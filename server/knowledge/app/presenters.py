@@ -20,7 +20,7 @@ from typing import Any, Final, cast
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
-from server.core.ch import set_query_tag
+from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -144,8 +144,10 @@ async def handle_knowledge_source_presenter_set(
         raise _missing()
     connection = await _connection(org, person, src.kind)
     async with sources_lease(org, src.namespace):
-        # Under the lease no other source write lands, and no other join counts.
-        src = await _observed_source(org, source_id)
+        # Under the lease no other source write lands, and no other join counts. A
+        # removal that released it a moment ago is read on every replica.
+        with sequential_reads():
+            src = await _observed_source(org, source_id)
         prior = (await store.own_rows(org, [source_id], [person])).get(source_id)
         held = prior is not None and observed.joined(prior.state)
         cap = settings.knowledge_observed_presenters_max
@@ -193,21 +195,35 @@ def _presented(
     return row
 
 
+async def _own_row(org: str, source_id: str, person: str) -> store.PresenterRow:
+    """`person`'s row on the source, else the missing-row answer."""
+    row = (await store.own_rows(org, [source_id], [person])).get(source_id)
+    if row is None:
+        raise _missing()
+    return row
+
+
 async def _stop(org: str, source_id: str) -> KnowledgeSourcePresenterSetOutput:
     """A stop: the caller's row on the source written `stopped`, whatever their role or
-    notice; the missing-row answer when they hold none."""
+    notice; the missing-row answer when they hold none, or once the source is removed."""
     found, person = await connected_accounts.own_subject(current_auth())
     if found != org:
         raise _missing()
-    prior = (await store.own_rows(org, [source_id], [person])).get(source_id)
-    if prior is None:
-        raise _missing()
+    prior = await _own_row(org, source_id, person)
     if prior.state == observed.PresenterState.STOPPED:
         return _answer(prior, changed=False)
-    row = dataclasses.replace(
-        prior, state=observed.PresenterState.STOPPED.value, version=_version(prior)
-    )
-    await store.write([row])
+    async with sources_lease(org, prior.namespace):
+        # Under the lease a removal either deleted the source's rows already, and the
+        # source reads removed, or deletes this one after it.
+        with sequential_reads():
+            await _observed_source(org, source_id)
+        prior = await _own_row(org, source_id, person)
+        if prior.state == observed.PresenterState.STOPPED:
+            return _answer(prior, changed=False)
+        row = dataclasses.replace(
+            prior, state=observed.PresenterState.STOPPED.value, version=_version(prior)
+        )
+        await store.write([row])
     return _answer(row, changed=True)
 
 

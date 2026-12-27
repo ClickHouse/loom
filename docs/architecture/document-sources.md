@@ -4926,7 +4926,10 @@ it stores. A present echoes the notice's version (`observed.NOTICE_VERSION`), an
 version is refused `preview_changed`, so a person consents to the text they were shown.
 The act stays a person's: MCP never offers the op, and a bot, a service token, a minted
 token or a call acting for someone else is refused. A stop reads no notice and no grant,
-so it always lands; a stopped presenter admits nothing at once, before any pass runs.
+so it always lands while the source exists; a stopped presenter admits nothing at once,
+before any pass runs. A present and a stop write under the namespace's sources lease and
+read the source again there with sequential consistency, so neither writes a row after a
+removal deleted the source's rows.
 
 `loom.knowledge_source_presenters` holds one row per source and person
 (`ReplacingMergeTree(version)`, ordered by org, source and person): the person's login

@@ -20,7 +20,7 @@ import pytest
 from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-from server.knowledge.app import conformance, mirror_readiness, source_gates
+from server.knowledge.app import conformance, mirror_readiness
 from server.knowledge.app import sources as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
@@ -90,12 +90,13 @@ def test_an_observed_add_is_stored_observed_and_read_by_its_presenters(
     assert src.access == domain.OBSERVED_ACCESS and domain.observed_synced(src)
     assert out.access_rule is not None
     assert out.access_rule.reader_policy == domain.POLICY_PRESENTERS_LISTED
-    assert world["asked"][:3] == [
+    # The handler's own fleet check, then readiness, then the add's gate on its shapes.
+    assert world["asked"][:4] == [
         ("proof", "gdrive"),
         ("fleet", observed.OBSERVED_MIGRATION),
         ("readiness",),
+        ("fleet", observed.OBSERVED_MIGRATION),
     ]
-    assert source_gates.access_gate(domain.OBSERVED_ACCESS) == observed.OBSERVED_MIGRATION
 
 
 def test_a_kind_whose_listing_is_not_proven_is_refused_first(

@@ -197,9 +197,9 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# What the extractors' serving index lists a source by (`index_sources_of`): its address,
-# kind and access, whether it is a worker's, and when it was registered. No secret,
-# config, item or option is read.
+# What a list of sources names each by (`index_sources_of`, `active_with_access`): its
+# address, kind and access, whether it is a worker's, and when it was registered. No
+# secret, config, item or option is read.
 _INDEX_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
 )
@@ -702,12 +702,13 @@ async def active_sources_in(
 async def active_with_access(
     org: str, access: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
-    """The org's active sources stored with `access`, by namespace and name: one statement
-    over the table key's `org` prefix."""
+    """The org's active sources stored with `access`, by namespace and name, with only
+    `_INDEX_COLUMNS`: their secrets, config, items and options are left empty. One
+    statement over the table key's `org` prefix."""
     if pg.enabled():
         return [_source(r) for r in await pg_sources.with_access(org, access)]
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active AND access = {access:String} "
         "ORDER BY namespace, name",
         params={"org": org, "access": access},

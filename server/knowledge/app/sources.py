@@ -1124,29 +1124,22 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
 MEMBERS_NEED_AUTH = "members_need_auth"
 
 
-def mirror_refusal(
-    what: str,
-    *,
-    without_sign_in: str = "",
-    error: type[BadConfigError | PreconditionFailedError] = BadConfigError,
-    switch_only: bool = False,
-) -> BadConfigError | PreconditionFailedError | None:
+def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | None:
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
     its namespace's mirror, or None where it takes it: with mirrored sources off it is
     refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
     the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
     sources are off while the switch is off or mirror readiness is not green
-    (`mirror_readiness.serving_now`); with `switch_only`, while the switch is off, the
-    caller refusing a readiness that is not green itself. `error` is the refusal's class.
-    A kept source's copies are read while sign-in is on, whatever the setting says. Each
-    add, update and assignment that needs a mirror reads it, and so do the list's
-    `linear_private_team_members` and `slack_private_channel_members`."""
+    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
+    whatever the setting says. Each add, update and assignment that needs a mirror reads
+    it, and so do the list's `linear_private_team_members` and
+    `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
-        return error(
+        return BadConfigError(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not (mirror_readiness.asked() if switch_only else mirror_readiness.serving_now()):
-        return error(
+    if not mirror_readiness.serving_now():
+        return BadConfigError(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
             f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
@@ -3567,7 +3560,7 @@ async def _add_shared(
                     items,
                     options,
                     stored,
-                    access=domain.MIRRORED_ACCESS if per_item else None,
+                    access=_added_access(observed_add=observed_add, per_item=per_item),
                 ),
                 source_gates.credential_gate(kind, input.credential),
             )
@@ -3676,8 +3669,8 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
     probe, else the verdict's reason; then, unless a dry run, 503 `rollout_incomplete`
     until every live process runs the migration `source_gates.access_gate` names for it,
     since an older build serves no such source; then 409 while this replica serves no
-    per-item path (`_require_observed_mirror`). The fleet check runs here rather than in
-    the add's own gate, which runs after the readiness check and the probe."""
+    per-item path (`_require_observed_mirror`). The fleet check runs here, before the
+    readiness check, as well as in the add's own gate, which runs after it."""
     if input.access != domain.OBSERVED_ACCESS:
         return False
     proof = conformance.kind_person_listing(kind)
@@ -3698,15 +3691,19 @@ async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
 async def _require_observed_mirror() -> None:
     """409 `PRECONDITION_FAILED` while this replica serves no per-item path: an observed
     source keeps every copy in the namespace's mirror, each read by a signed-in person.
-    `mirrored_sources_off` without sign-in or with the switch off (`mirror_refusal`), else
+    `mirrored_sources_off` without sign-in or with the switch off, else
     `mirror_readiness_red` naming each prerequisite that is not green."""
-    if refused := mirror_refusal(
-        "access: observed",
-        without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF,
-        error=PreconditionFailedError,
-        switch_only=True,
-    ):
-        raise refused
+    if not settings.auth_actually_required():
+        raise PreconditionFailedError(
+            "access: observed needs sign-in; this deployment runs without auth",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
+    if not mirror_readiness.asked():
+        raise PreconditionFailedError(
+            "access: observed needs the namespace's mirror, and mirrored sources are off on "
+            f"this deployment ({mirror_readiness.why_off()})",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
     if await mirror_readiness.serving():
         return
     readiness = await mirror_readiness.state()

@@ -8,8 +8,10 @@ A defect these fail on: a bot, a minted token or an MCP call presenting for some
 present under an old notice, from a person who lost the collection or with no account of
 the kind; a present past the cap; a failed grant read taken as no access, or as access; a
 present through a new account keeping the old account's listing; a stop refused for an
-old tab or a lost collection; a list that shows a source on a collection the caller does
-not read, or another person's state; and a present the op does not route to the person.
+old tab or a lost collection, or written after the source's removal; a present or stop
+that reads the source outside the lease or from a lagging replica; a list that shows a
+source on a collection the caller does not read, or another person's state; and a
+present the op does not route to the person.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, reach, sharing
+from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
@@ -72,6 +75,9 @@ class World:
     written: list[store.PresenterRow] = dataclasses.field(default_factory=list)
     leases: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     role_reads: int = 0
+    # Each source read: whether the lease was held, and whether it read sequentially.
+    source_reads: list[tuple[bool, bool]] = dataclasses.field(default_factory=list)
+    held: bool = False
 
 
 @pytest.fixture
@@ -85,6 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return ORG, PERSON
 
     async def _latest(org: str, ids: list[str]) -> list[domain.KnowledgeSource]:
+        w.source_reads.append((w.held, sequential_reads_active()))
         return [s for s in w.sources if s.source_id in ids]
 
     async def _role(org: str, person: str, namespace: str) -> Role | None:
@@ -115,7 +122,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     @contextlib.asynccontextmanager
     async def _lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
         w.leases.append((org, namespace))
-        yield
+        w.held = True
+        try:
+            yield
+        finally:
+            w.held = False
 
     async def _active(org: str, access: str) -> list[domain.KnowledgeSource]:
         return [s for s in w.sources if s.access == access]
@@ -169,6 +180,9 @@ def test_a_present_records_the_person_under_the_current_notice(world: World) -> 
     assert (row.person, row.connection_id, row.state) == (PERSON, "conn-1", "presenting")
     assert row.opt_in_spaces == ("a", "b") and row.last_complete_listing_at == store.NEVER
     assert world.leases == [(ORG, "support")]
+    # Read again under the lease, on every replica: a removal that just released it
+    # leaves no row behind.
+    assert world.source_reads == [(False, False), (True, True)]
 
 
 def test_only_a_person_s_own_sign_in_session_presents_or_stops(
@@ -301,6 +315,21 @@ def test_a_stop_reads_no_notice_and_no_grant(world: World) -> None:
 def test_a_stop_with_no_presenter_row_is_missing(world: World) -> None:
     refused = _refusal(_set(present=False))
     assert (refused["status"], refused["code"]) == (404, "SOURCE_NOT_FOUND")
+
+
+def test_a_stop_writes_under_the_lease_and_never_after_the_source_is_removed(
+    world: World,
+) -> None:
+    """Fails when a stop that read its row before a removal deleted the source's rows
+    writes a `stopped` row after it, keeping the person's login handle and connection."""
+    world.rows[SID] = _row()
+    world.sources = [dataclasses.replace(WIKI, active=False)]
+    refused = _refusal(_set(present=False))
+    assert (refused["status"], refused["code"]) == (404, "SOURCE_NOT_FOUND")
+    assert world.written == [] and world.source_reads == [(True, True)]
+    world.sources = [WIKI]
+    assert asyncio.run(_set(present=False)).changed
+    assert world.leases == [(ORG, "support")] * 2 and world.written[-1].state == "stopped"
 
 
 def test_the_audit_row_records_the_act_and_the_spaces_by_count(world: World) -> None:

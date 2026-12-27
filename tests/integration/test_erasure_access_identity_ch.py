@@ -4,10 +4,10 @@ and leaves another person's; a namespace's erasure deletes every presenter row o
 sources registered in it, and leaves another namespace's. The census of the scope then
 counts none.
 
-A defect these fail on: a step keyed on `person` alone, which keeps a row whose
-`user_id` is the only column naming the user, a step that matches one spelling's case
-only, a delete that leaves the older version of a row a stop wrote over, and a census
-predicate the table refuses.
+A defect these fail on: a step or census keyed on `person` alone, which keeps a row
+whose `user_id` is the only column naming the user, a step that matches one spelling's
+case only, a delete that leaves the older version of a row a stop wrote over, and a
+census predicate the table refuses.
 
 Skips without LOOM_CH_HOST.
 """
@@ -25,6 +25,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from server.core.ch import get_client  # noqa: E402
+from server.core.ch_writes import committed_insert_settings  # noqa: E402
 from server.erasure.app import saga_steps  # noqa: E402
 from server.erasure.store import census  # noqa: E402
 from server.knowledge.domain.observed import PresenterState  # noqa: E402
@@ -34,6 +36,8 @@ from tests.integration._resources import unique_org  # noqa: E402
 
 TEAM, ELSEWHERE = "team", "elsewhere"
 ADA, BOB = "ada@example.com", "bob@example.com"
+# A handle no directory ties to ada, on a row whose `user_id` names her.
+UNTIED = "ada.alt@example.com"
 _STEP = "knowledge_source_presenters.delete"
 _AT = datetime(2026, 3, 2, 9, 30, tzinfo=UTC)
 
@@ -70,12 +74,17 @@ def test_an_erasure_leaves_no_presenter_row_in_its_scope(ch_client: Any, scope_t
         _row(org, TEAM, wiki, BOB),
         _row(org, ELSEWHERE, other, BOB),
     ]
+    # Only `user_id` names ada here: the step and the census must match it too.
+    by_user_id = presenters._columns(_row(org, TEAM, notes, UNTIED)) | {"user_id": ADA}
     value = ADA if scope_type == "user_id" else TEAM
     steps = {"user_id": saga_steps.USER_STEPS, "namespace": saga_steps.NAMESPACE_STEPS}
     [step] = [fn for name, fn in steps[scope_type] if name == _STEP]
 
     async def erase() -> int:
         await presenters.write(rows)
+        await get_client().insert(
+            presenters.TABLE, [by_user_id], settings=committed_insert_settings()
+        )
         await step(org, value)
         spellings = await saga_steps.census_spellings(org, scope_type, value)
         residue = await census.table_residue(

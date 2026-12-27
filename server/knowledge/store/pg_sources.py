@@ -165,11 +165,26 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+# The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
+# or option.
+_LISTED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, created_at"
+)
+
+
 async def with_access(org: str, access: str) -> list[dict[str, Any]]:
-    """The org's active rows stored with `access`, by namespace and name."""
+    """The org's active rows stored with `access`, by namespace and name, with the columns
+    `sources.active_with_access` reads."""
     if not _held(org, access):
         return []
-    return await rows("org = $1 AND active AND access = $2", org, access, order="namespace, name")
+    found = await pg.fetch(
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active AND access = $2 "
+        "ORDER BY namespace, name",
+        org,
+        access,
+    )
+    return [_row(r) for r in found]
 
 
 async def index_rows(org: str) -> list[dict[str, Any]]:
@@ -178,9 +193,7 @@ async def index_rows(org: str) -> list[dict[str, Any]]:
     if not _held(org):
         return []
     found = await pg.fetch(
-        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
-        f"credential_mode, created_at FROM {TABLE} WHERE org = $1 AND active "
-        "ORDER BY namespace, name",
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active ORDER BY namespace, name",
         org,
     )
     return [_row(r) for r in found]

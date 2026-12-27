@@ -3883,8 +3883,9 @@ the source never fetches an item it matches. A rule matches by kind:
   It records why (`reason`: `privacy`, the default, `legal`, `quality` or `other`) and who
   asked (`requester`: an email address or a principal, the caller by default, refused
   otherwise with `requester_invalid`); the preview hash binds both, and any other kind
-  refuses them (`field_not_for_kind`). On a mirrored source it deletes the copy in the
-  namespace's mirror; a mirrored source takes no other kind (`rule_kind`). The dashboard
+  refuses them (`field_not_for_kind`). On a mirrored or observed source it deletes the
+  copy in the namespace's mirror; such a source takes no other kind (`rule_kind`), and
+  its rules keep no note and answer no value or preview title. The dashboard
   adds one from the Documents page's **Exclude from its source…**, with the document's
   title as the note, the reason and the requester, and on a Zoom transcript offers a
   `meeting` rule for its series from the dry run's `meeting_id`.
@@ -3912,7 +3913,7 @@ has it. On a Slack source a preview counts the stored channel-days whose every m
 matches in `matches`, and those it would only shorten in `partial`.
 
 Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
-credential, and a `document` rule to a mirrored source too. `knowledge.source.list` and `inspect` answer every reader
+credential, and a `document` rule to a mirrored or observed source too. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
 rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
@@ -4093,7 +4094,9 @@ run is answered. It needs sign-in and mirrored sources on: 409 `PRECONDITION_FAI
 with `mirrored_sources_off` otherwise, and `mirror_readiness_red`, naming each red
 prerequisite in `red` and the setting in `setting`, while
 [mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
-As for a mirrored source, the choice holds for the source's life.
+As for a mirrored source, the choice holds for the source's life. This build runs no
+listing pass with a presenter's account, so an observed source takes no sync turn and
+stores no copy: presenting records who presents, and nobody reads anything through it.
 
 A person presents to an observed source by their own act, in Settings → Connected
 accounts → **Present to**, after reading the notice, which says what Loom reads with
@@ -4124,11 +4127,11 @@ sign_in_session_required`. With `present: true` it needs:
 open is stored, read by them alone; by default it is not. A present answers the row's
 `presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
 the call reads no notice and no grant, so a person with an old tab, or who lost the
-collection, can always stop; it answers 404 only when the caller never presented. A stop
-takes effect at once: a stopped presenter reads none of the source's copies through
-their presence, and no listing uses their account. The audit log records each call with
-the source, whether it presented or stopped, and a present's notice version and opt-ins.
-Removing the source deletes who presented to it.
+collection, can always stop; it answers 404 only when the caller never presented, or
+once the source is removed. A stop takes effect at once: a stopped presenter reads none
+of the source's copies through their presence, and no listing uses their account. The
+audit log records each call with the source, whether it presented or stopped, and a
+present's notice version and opt-ins. Removing the source deletes who presented to it.
 
 ### Items a shared source already gives you
 

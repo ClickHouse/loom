@@ -9,17 +9,18 @@ not read the collection is answered as for a source that does not exist, in
 `knowledge.source.list` with `presentable` and in a present.
 
 The servers here run in this process, which turns mirrored sources on and stands in for a
-kind's live verdict, the fleet and mirror readiness, as each case says. The connected
-account's provider client is not configured here: an active account row of the kind
-stands in for a usable one. Skips without LOOM_CH_HOST.
+kind's live verdict, the fleet, mirror readiness and a delegation's consent checks, as
+each case says. The connected account's provider client is not configured here: an
+active account row of the kind stands in for a usable one. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -29,6 +30,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.auth import consent
 from server.auth.jwt import mint_token
 from server.core import instances
 from server.core.ch import get_client, sequential_reads, set_query_tag
@@ -49,6 +51,7 @@ from tests.integration._resources import mirrored_sources_on, unique_org
 pytestmark = pytest.mark.asyncio
 
 OP = "knowledge.source.presenter_set"
+NO_HEADERS: Mapping[str, str] = MappingProxyType({})
 KIND = "notion"
 # A Drive add's config and credential, refused before the credential is read.
 DRIVE = {
@@ -92,18 +95,22 @@ class World:
         """A service token that administers the source's collection."""
         return str(self.mint(org=self.org, namespaces=[self.ns], roles=["admin"]))
 
-    async def call(self, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    async def call(
+        self, token: str, op: str, body: dict[str, Any], headers: Mapping[str, str] = NO_HEADERS
+    ) -> httpx.Response:
         return await self.client.post(
             f"/v1/{op}",
             json={"org": self.org, **body},
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}", **headers},
         )
 
-    async def present(self, token: str, **body: Any) -> httpx.Response:
+    async def present(
+        self, token: str, headers: Mapping[str, str] = NO_HEADERS, **body: Any
+    ) -> httpx.Response:
         sent = {"source_id": self.source_id, "present": True}
         if body.get("present", True):
             sent["notice_version"] = observed.NOTICE_VERSION
-        return await self.call(token, OP, {**sent, **body})
+        return await self.call(token, OP, {**sent, **body}, headers)
 
 
 async def _usable(account: ConnectedAccount) -> bool:
@@ -205,7 +212,7 @@ async def _stored_names(w: World) -> list[str]:
 async def test_an_add_on_a_kind_whose_listing_is_not_proven_is_refused_and_stores_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DC-F106.1: a kind with no verdict, and one whose verdict failed a probe."""
+    """A kind with no verdict, and one whose verdict failed a probe, is refused."""
     w = world
     refused = await _added(w)
     assert refused.status_code == 422, refused.text[:300]
@@ -223,7 +230,7 @@ async def test_an_add_on_a_kind_whose_listing_is_not_proven_is_refused_and_store
 async def test_an_add_before_the_fleet_mark_answers_rollout_incomplete(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DC-F106.16: one live process below the presenter migration."""
+    """One live process below the presenter migration holds every observed add back."""
     w = world
     _verdict(monkeypatch, "gdrive", NativePersonListing(True, "", True))
 
@@ -272,8 +279,8 @@ async def test_an_add_needs_mirrored_sources_on_and_readiness_green(
 
 
 async def test_a_person_s_own_session_presents_and_the_act_is_audited(world: World) -> None:
-    """DC-F106.7, over HTTP: the row records the notice version and the connection, and
-    the audit row the act."""
+    """Over HTTP the row records the notice version and the connection, and the audit row
+    the act."""
     w = world
     out = await w.present(w.session(w.ada), opt_in_spaces=["space-b", "space-a"])
     assert out.status_code == 200, out.text[:300]
@@ -304,25 +311,56 @@ async def test_a_person_s_own_session_presents_and_the_act_is_audited(world: Wor
     }
 
 
-async def test_no_bot_service_minted_or_acting_token_presents(world: World) -> None:
-    """DC-F106.7: each answers 403 and nothing is recorded."""
+async def _consent_stands(_auth: Any) -> None:
+    """The consent behind a delegation token is live, its bot and its person active."""
+
+
+async def test_no_bot_service_minted_delegated_or_acting_call_presents(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each answers 403 and nothing is recorded, though ada reads the collection and holds
+    an account of its kind: only her own sign-in session presents. A bot trusted to act
+    for people stands in for the gateway, and the delegation token's consent checks, which
+    are tested apart, pass."""
     w = world
-    tokens = {
-        "service": w.mint(org=w.org, namespaces=[w.ns], roles=["viewer"], subject=w.ada),
-        "minted by the person": mint_token(
-            w.ada, w.org, [w.ns], ["viewer"], is_service_account=False, creator=w.ada
+    bot = f"sa:desk-{uuid.uuid4().hex[:6]}"
+    monkeypatch.setattr(settings, "trusted_callers", bot)
+    monkeypatch.setattr(consent, "verify", _consent_stands)
+    delegated = consent.token_claims(
+        w.ada, bot, uuid.uuid4().hex, {w.ns: "viewer"}, since=int(time.time()), ttl=300
+    )
+    acting_for_ada = {"X-Loom-On-Behalf-Of": w.ada}
+    calls: dict[str, tuple[str, dict[str, str]]] = {
+        "service": (w.mint(org=w.org, namespaces=[w.ns], roles=["viewer"], subject=w.ada), {}),
+        "a bot's own": (
+            mint_token(
+                bot, w.org, [w.ns], ["viewer"], ttl_seconds=300, bot_flags={"read_only": True}
+            ),
+            {},
         ),
-        "a client's sign-in that is not first-party": w.session(w.ada, first_party=False),
+        "a bot acting for the person": (
+            mint_token(bot, w.org, [w.ns], ["viewer"], ttl_seconds=300),
+            acting_for_ada,
+        ),
+        "a bot reading as the person under their consent": (
+            mint_token(w.ada, w.org, [w.ns], [], **delegated),
+            {},
+        ),
+        "minted by the person": (
+            mint_token(w.ada, w.org, [w.ns], ["viewer"], is_service_account=False, creator=w.ada),
+            {},
+        ),
+        "a client's sign-in that is not first-party": (w.session(w.ada, first_party=False), {}),
     }
-    for who, token in tokens.items():
-        refused = await w.present(token)
+    for who, (token, headers) in calls.items():
+        refused = await w.present(token, headers=headers)
         assert refused.status_code == 403, (who, refused.text[:300])
         assert _detail(refused)["reason"] == "sign_in_session_required", who
     assert await _presenter_rows(w) == []
 
 
 async def test_mcp_never_offers_the_present(world: World) -> None:
-    """DC-F106.7, over MCP: as a listed tool's name and through loom_op."""
+    """Neither under a listed tool's name nor through loom_op."""
     w = world
     arguments = {"org": w.org, "source_id": w.source_id, "present": True, "notice_version": 1}
     calls = [
@@ -343,7 +381,7 @@ async def test_mcp_never_offers_the_present(world: World) -> None:
 
 
 async def test_a_present_under_an_old_notice_records_nothing(world: World) -> None:
-    """DC-F106.19: no presenter row and no audit row."""
+    """A stale notice leaves no presenter row and no audit row."""
     w = world
     stale = await w.present(w.session(w.ada), notice_version=observed.NOTICE_VERSION + 1)
     assert stale.status_code == 409, stale.text[:300]
@@ -372,8 +410,8 @@ async def test_a_stop_needs_no_notice_and_without_a_row_is_missing(world: World)
 async def test_a_person_who_does_not_read_the_collection_is_shown_none_of_it(
     world: World,
 ) -> None:
-    """DC-F106.21: the presentable list omits the source, and a present answers as for a
-    source that does not exist and records nothing."""
+    """The presentable list omits the source, and a present answers as for a source that
+    does not exist and records nothing."""
     w = world
     listed = await w.call(
         w.session(w.bob), "knowledge.source.list", {"namespace": w.other, "presentable": True}
