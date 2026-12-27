@@ -794,15 +794,17 @@ def _without_repeated_site(text: str) -> str:
     if not tail or not _MEASURED_VALUE.fullmatch(tail["previous"]):
         return text
     claim = body[: tail.start()]
+    # A service in the introduction can belong to a different policy.
+    reading = _SENTENCE_GAP.split(claim)[-1]
     location = _service_name(site["site"])
-    if _FOR_WORD.search(claim):
-        _, scope = _inline_target(claim)
+    if _FOR_WORD.search(reading):
+        _, scope = _inline_target(reading)
         if service:
             return body if scope == _target_at(service, site["site"]) else text
         if scope.endswith(" " + location):
             return body
-    place = _reading_site(claim)
-    if not place and (current := _SITE_WITH_SERVICE.search(claim)):
+    place = _reading_site(reading)
+    if not place and (current := _SITE_WITH_SERVICE.search(reading)):
         place = current["site"]
     if _service_name(place) != location:
         return text

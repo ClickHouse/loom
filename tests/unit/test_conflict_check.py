@@ -1168,19 +1168,31 @@ async def test_an_earlier_service_does_not_make_a_change_a_duplicate(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "intro", ["", "Prepare invoices for the archive. Check the service settings. "]
+)
 @pytest.mark.parametrize("amount", [1, 2, 4])
-@pytest.mark.parametrize("where", ["in production for billing", "for billing in production"])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "The retry delay is 1ms in production, down from 2ms for billing in production.",
+        "The retry delay is 1ms in production instead of 2ms in production for billing.",
+        "The retry delay is 1ms in production for billing, down from 2ms for billing in production.",
+    ],
+)
 async def test_a_repeated_location_can_name_the_service_on_the_earlier_amount(
-    env: NS, reverse: bool, amount: int, where: str
+    env: NS, reverse: bool, amount: int, change: str, intro: str, threshold: float
 ) -> None:
-    note = f"The retry delay is {amount}ms in production for billing."
-    change = f"The retry delay is 1ms in production, down from 2ms {where}."
+    note = intro + f"The retry delay is {amount}ms in production for billing."
+    change = intro + change
     old, new = (change, note) if reverse else (note, change)
     env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.10)]
     result = await _check(
-        json.dumps(new), memory_key="records/next", resolved_duplicate_threshold=0.85
+        json.dumps(new), memory_key="records/next", resolved_duplicate_threshold=threshold
     )
-    assert result.verdict == ("duplicate" if amount == 1 else "conflict")
+    match = "duplicate" if threshold == 0.85 else "clear"
+    assert result.verdict == (match if amount == 1 else "conflict")
 
 
 @pytest.mark.parametrize("distance", [0.01, 0.08])
