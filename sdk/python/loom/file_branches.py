@@ -52,7 +52,7 @@ def _condition(report: str, action: str) -> tuple[re.Match[str], str, str] | Non
             return assignment, tail[2:], action
     elif not report and (assignment := _SETTING.search(action)):
         if assignment.end() == len(action) and action[: assignment.start()].endswith(" "):
-            return assignment, "", action[: assignment.start() - 1]
+            return assignment, "", action[: assignment.start()].rstrip(" ,")
     return None
 
 
@@ -83,26 +83,50 @@ def _assignment(stmt: ast.stmt) -> tuple[ast.expr, ast.expr] | None:
     return None
 
 
-def _copies(block: list[ast.stmt], value: ast.expr, result: str, key: str, args: set[str]) -> bool:
-    # Follow at most the preceding local binding in the same straight-line block.
-    if isinstance(value, ast.Name) and len(block) > 1:
-        prior = _assignment(block[-2])
-        if value.id in (key, result):
+def _iterates_keys(loop: ast.For, source: str, key: str) -> bool:
+    # Intersection, an allowlist, or iterating another argument cannot
+    # establish that an unrecognized input entry reaches this write.
+    if not key or _name(loop.target) != key:
+        return False
+    expr = loop.iter
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub):
+        if not _name(expr.right) or _name(expr.right) == source:
             return False
-        if prior and _name(prior[0]) == value.id:
+        expr = expr.left
+    if not isinstance(expr, ast.Call):
+        return _name(expr) == source
+    if expr.keywords:
+        return False
+    if isinstance(expr.func, ast.Attribute):
+        return expr.func.attr == "keys" and not expr.args and _name(expr.func.value) == source
+    return _name(expr.func) == "set" and len(expr.args) == 1 and _name(expr.args[0]) == source
+
+
+def _copies(loop: ast.For, value: ast.expr, result: str, key: str, args: set[str]) -> bool:
+    block = loop.body
+    # Follow at most the preceding local binding in the same straight-line block.
+    # No intervening filters or jumps may skip a subset of the input.
+    if len(block) == 2:
+        prior = _assignment(block[0])
+        if not prior or not (local := _name(prior[0])) or local in (key, result):
+            return False
+        if _name(value) == local:
             value = prior[1]
+    elif len(block) != 1:
+        return False
     return (
         isinstance(value, ast.Subscript)
         and _name(value.value) in args
         and _name(value.value) != result
-        and bool(key)
+        and _iterates_keys(loop, _name(value.value), key)
         and _name(value.slice) == key
     )
 
 
-def _guard(
-    branch: ast.If, block: list[ast.stmt], result: str, args: set[str]
-) -> tuple[str, str] | None:
+def _guard(loop: ast.For, result: str, args: set[str]) -> tuple[str, str] | None:
+    branch = loop.body[-1]
+    if not isinstance(branch, ast.If):
+        return None
     test = branch.test
     if not (
         isinstance(test, ast.Compare)
@@ -121,7 +145,7 @@ def _guard(
     if not isinstance(dest, ast.Subscript) or _name(dest.value) != result:
         return None
     return (
-        (name, option) if _copies(block, value, result, _name(dest.slice), args - {name}) else None
+        (name, option) if _copies(loop, value, result, _name(dest.slice), args - {name}) else None
     )
 
 
@@ -199,14 +223,13 @@ def _tail(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[bytes]:
             continue
         last = block[-1]
         if isinstance(last, ast.If):
-            pair = _guard(last, block, result, args)
-            if pair and pair[1] not in params and not writes[pair[1]] and uses[pair[1]] == 1:
-                keys.append(_setting(*pair))
             pending.append(last.body)
             if last.orelse:
                 pending.append(last.orelse)
         elif isinstance(last, ast.For) and not last.orelse:
-            pending.append(last.body)
+            pair = _guard(last, result, args)
+            if pair and pair[1] not in params and not writes[pair[1]] and uses[pair[1]] == 1:
+                keys.append(_setting(*pair))
     return keys
 
 

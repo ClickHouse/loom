@@ -41,6 +41,21 @@ _BOUND = re.compile(
 _TARGET = re.compile(rf"(?i:for|on) {_FIELD}$")
 
 
+_DECLARATION = re.compile(
+    r"(?:where is (?:the )?(?:(?:inclusive|exclusive) (?:upper|lower) (?:bound|limit) )?"
+    r"(?:annotation )?@\w+(?: annotation)? (?:declared|defined)"
+    r"|(?:which|what) (?:java )?(?:file|class) (?:declares|defines) "
+    r"(?:the )?(?:annotation )?@\w+(?: annotation)?)"
+    r"(?:(?:, | (?:for|as|with) )[\w ]+)?",
+    re.I,
+)
+
+
+def _asks_for_declaration(query: str) -> bool:
+    request = location_request(query)
+    return bool(request and not request.report and _DECLARATION.fullmatch(request.action))
+
+
 def names_annotation(query: str, paths: tuple[str, ...]) -> bool:
     """An annotation declaration alone cannot establish its boundary predicate."""
     if not paths or "@" not in query or len(query) > 256:
@@ -48,13 +63,7 @@ def names_annotation(query: str, paths: tuple[str, ...]) -> bool:
     if (
         not re.search(r"\b(?:upper|lower) (?:bound|limit)\b", query, re.I)
         or not re.search(r"\b(?:inclusive|exclusive)\b", query, re.I)
-        or re.fullmatch(
-            r"(?:where is (?:the )?@\w+(?: annotation)? (?:declared|defined)"
-            r"|which (?:file|class) (?:declares|defines) @\w+)"
-            r"(?: (?:for|as|with) [\w ]+)?\??",
-            query,
-            re.I,
-        )
+        or _asks_for_declaration(query)
     ):
         return False
     markers = {name + ".java" for name in re.findall(r"@([A-Z]\w*)", query)}

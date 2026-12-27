@@ -16,6 +16,8 @@ from tests.unit import test_sdk_file_branches as copies
         "Where do original values get passed through to the output with policy = KEEP?",
         "If policy=KEEP, an unknown value remains unchanged. Which function copies it into the result?",
         "With policy=KEEP, where does a key get copied to the result?",
+        "With policy=KEEP where is a key copied to the result?",
+        "Where is an input key copied into the result, with policy=KEEP?",
     ],
 )
 def test_the_assignment_can_precede_or_follow_a_copy(question):
@@ -155,3 +157,33 @@ def test_an_explicit_request_for_the_annotation_still_selects_its_declaration():
     q = "Where is @Ceiling defined for an exclusive upper bound?"
     catalog, _ = bounds._catalog()
     assert catalog.shortlist(q, expected_commit=bounds._COMMIT) == (bounds._LIMIT,)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        'for name in values.keys() & {"title", "id"}:',
+        'for name in values:\n        if name not in {"title", "id"}: continue',
+        'for name in values:\n        if name != "title": return output',
+        "for name in allowed:",
+        "for other in values:",
+        'for name in values:\n        name = "fixed"',
+        "for name in set(values) - set(values):",
+        "for name in values.values():",
+    ],
+)
+def test_a_loop_over_selected_keys_cannot_prove_an_unknown_entry_is_copied(header):
+    source = copies._IMPL.replace("for name in values:", header)
+    local, _ = copies._catalog(source)
+    q = "When I import with policy=KEEP, where does an extra input item get copied unchanged into the resulting object?"
+    assert not local.shortlist(q, expected_commit=copies._REV)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    ["values.keys()", "set(values)", "set(values) - configured", "values.keys() - configured"],
+)
+def test_copies_can_iterate_the_input_keys_or_exclude_known_fields(keys):
+    source = copies._IMPL.replace("for name in values:", f"for name in {keys}:")
+    local, _ = copies._catalog(source)
+    assert local.shortlist(copies._QUERY, expected_commit=copies._REV) == ("src/transform.py",)

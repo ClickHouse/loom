@@ -7,7 +7,8 @@ from typing import NamedTuple
 
 _REQUEST = re.compile(r"\b(?:where|which|what|why|how|who)\b", re.I)
 _LOCATION = re.compile(
-    r"(?:where|(?:which|what) (?:function|method|check|rule|code|line|file)) ", re.I
+    r"(?:where|(?:which|what) (?:function|method|check|rule|code|line|(?:java )?(?:file|class))) ",
+    re.I,
 )
 
 
@@ -27,9 +28,12 @@ def location_request(query: str) -> LocationRequest | None:
     if len(starts) != 1:
         return None
     offset = starts[0]
-    if offset and text[offset - 2 : offset] not in {", ", ". "}:
+    if offset and text[offset - 1] != " ":
         return None
     action = text[offset:]
     if not _LOCATION.match(action):
         return None
-    return LocationRequest(text[: max(0, offset - 2)], action)
+    report = text[:offset].rstrip()
+    if report.endswith((",", ".")):
+        report = report[:-1]
+    return LocationRequest(report, action)
