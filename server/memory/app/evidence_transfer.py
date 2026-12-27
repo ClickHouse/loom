@@ -275,7 +275,7 @@ async def _export_chunks(
     links: dict[tuple[str, int], list[str]] = {}
     hidden: set[str] = set()
 
-    async def read(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
+    async def read_chunks(after: tuple[str, int] | None, size: int) -> list[dict[str, Any]]:
         clauses, bound = list(where), {**params, "lim": size}
         if after is not None:
             clauses.append("(session_id, chunk_index) > ({c_sid:String}, {c_idx:UInt32})")
@@ -319,7 +319,9 @@ async def _export_chunks(
             if parent.memory_key not in keys.hidden and parent not in withheld
         ]
 
-    shown, last = await _filled(read, serve, _chunk_at, _decode_cursor(input.cursor), input.limit)
+    shown, last = await _filled(
+        read_chunks, serve, _chunk_at, _decode_cursor(input.cursor), input.limit
+    )
     chunks = [
         EvidenceChunk(
             session_id=str(r["session_id"]),
