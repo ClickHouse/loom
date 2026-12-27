@@ -20,10 +20,10 @@ import { BusyButton } from "./ui/BusyButton";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtInt, shortDay } from "../lib/format";
+import { REQUEST_PUBLICATION } from "../lib/labelWords";
 
 export const STAYS_PRIVATE = "This stays private.";
 export const WITHDRAWN_LINE = "Withdrawn: the memory changed after the request. Request publication again.";
-export const REQUEST_LABEL = "Request publication…";
 export const TYPED = "Another namespace";
 export const TYPED_LABEL = "Namespace to publish to";
 /** The people a line names: the first `NAMED_MAX`, then how many more. */
@@ -140,7 +140,7 @@ export function PublicationStatus({
       {other && <p className="m-0 text-text-muted">{other}</p>}
       {offer && (
         <Button type="secondary" htmlType="button" onClick={onRequest}>
-          {REQUEST_LABEL}
+          {REQUEST_PUBLICATION}
         </Button>
       )}
     </section>

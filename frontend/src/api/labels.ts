@@ -1,10 +1,12 @@
 // Labelled outputs: the rows a derived write left hidden behind the namespaces it read,
 // listed for whoever answers for them (`governance.labelled_list`), the declassify that
-// removes namespaces from their labels after a dry run (`governance.declassify`), and the
+// removes namespaces from their labels after a dry run (`governance.declassify`), the
 // disclosure that publishes a row's restricted items to its target's readers after a
-// preview (`memory.update_by_id` with `disclosure`). The Labelled outputs tab's client,
-// loaded with the tab.
+// preview (`memory.update_by_id` or `memory.set` with `disclosure`), the dry run that says
+// before a save where it would be stored, and the share of a row kept in its person's own
+// scope. Loaded with the screens that call it, never with the shell.
 import { post } from "../api";
+import { ApiError } from "../lib/errors";
 import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import type { WorklistEntry } from "./assistant";
 import { LABELLED_KIND } from "./reviewWork";
@@ -49,6 +51,29 @@ export interface Withheld {
   kept_in: KeptIn | null;
   ways_forward: { route: string; change: string | null; link: string | null }[];
   items: string[] | null;
+  /** How many items the write draws on; set with `items`. */
+  items_total?: number | null;
+}
+
+/** Where a write drawn from restricted items is stored, as its answer, or its dry run's,
+ *  says (`PerItemRow`): `withheld` for one kept in its writer's own scope (`kept_in` set) or
+ *  labelled for readers that cannot be counted, `withheld_from_readers` for a labelled one
+ *  that leaves readers out. Neither for a write no such item draws on, nor from a server a
+ *  release behind. */
+export interface OutcomeAnswer {
+  withheld: Withheld | null;
+  withheld_from_readers: number | null;
+}
+
+const outcomeOf = (r: Partial<OutcomeAnswer>): OutcomeAnswer => ({
+  withheld: r.withheld ?? null,
+  withheld_from_readers: r.withheld_from_readers ?? null,
+});
+
+/** Where the memory.set write `body` (`memorySetBody`) would be stored: its dry run, which
+ *  stores nothing and records no read. */
+export async function previewOutcome(body: Record<string, unknown>, signal?: AbortSignal): Promise<OutcomeAnswer> {
+  return outcomeOf(await post<Partial<OutcomeAnswer>>("/v1/memory.set", { ...body, dry_run: true }, signal));
 }
 
 export type ItemKind = "memory" | "working_memory" | "document";
@@ -303,9 +328,11 @@ interface DisclosureReply {
 }
 
 const UPDATE_BY_ID = "memory.update_by_id";
+const SET = "memory.set";
 const DISCLOSURE_WORDS = {
   labels: { disclosure: "publishing", dry_run: "the preview", preview_sha256: "the confirm" },
 };
+const SHARE_WORDS = { governance: true, labels: { per_item_outcome: "sharing", dry_run: "the count" } };
 
 /** What the dialog says when the row is gone, or the caller no longer reads it. */
 export const DISCLOSURE_GONE = "This memory is gone; nothing was published.";
@@ -333,13 +360,18 @@ export async function previewDisclosure(org: string, memoryId: string, target: s
     if (r.updated === false) throw new Error(DISCLOSURE_GONE);
     throw new NotAppliedError(UPDATE_BY_ID, ["disclosure"], { governance: true, ...DISCLOSURE_WORDS });
   }
+  return previewOf(p, p.preview_sha256);
+}
+
+/** The preview `p` the server filled, its hash `sha` checked present. */
+function previewOf(p: Partial<DisclosurePreview>, sha: string): DisclosurePreview {
   return {
     items: p.items ?? [],
     item_count: p.item_count ?? p.items?.length ?? 0,
     target_readers: p.target_readers ?? null,
     newly_reading: p.newly_reading ?? null,
     readers_over: p.readers_over ?? null,
-    preview_sha256: p.preview_sha256,
+    preview_sha256: sha,
   };
 }
 
@@ -363,4 +395,69 @@ export async function confirmDisclosure(
     { governance: true, ...DISCLOSURE_WORDS },
   );
   return r.updated !== false;
+}
+
+/** The preview of publishing the new memory.set write `body` (`memorySetBody`) to every
+ *  reader of its own namespace: the server fills the items the write would carry and stores
+ *  nothing. A person who could not complete the disclosure is refused 403
+ *  `disclosure_not_allowed` (`cannotDisclose`); a server that does not publish names
+ *  `disclosure` as ignored. */
+export async function previewWriteDisclosure(
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<DisclosurePreview> {
+  const sent = { ...body, disclosure: { target: body.namespace }, dry_run: true };
+  const r = requireApplied(SET, await post<DisclosureReply>(`/v1/${SET}`, sent, signal), ["disclosure"], {
+    governance: true,
+    ...DISCLOSURE_WORDS,
+  });
+  const p = r.disclosure_preview;
+  if (!p?.preview_sha256) throw new NotAppliedError(SET, ["disclosure"], { governance: true, ...DISCLOSURE_WORDS });
+  return previewOf(p, p.preview_sha256);
+}
+
+/** The confirm of `preview`: the write `body` stored in its namespace without the items it
+ *  named, with every one of them and the preview's hash. */
+export async function confirmWriteDisclosure(body: Record<string, unknown>, preview: DisclosurePreview): Promise<void> {
+  const sent = {
+    ...body,
+    disclosure: { target: body.namespace, disclose_items: preview.items },
+    preview_sha256: preview.preview_sha256,
+  };
+  requireApplied(SET, await post<DisclosureReply>(`/v1/${SET}`, sent), ["disclosure", "preview_sha256"], {
+    governance: true,
+    ...DISCLOSURE_WORDS,
+  });
+}
+
+/** Whether `e` refuses a disclosure to a person who could not complete it: no declassify role
+ *  on an item's collection, an item's list that leaves them out, no writer grant on the
+ *  target, or no dashboard sign-in session. */
+export const cannotDisclose = (e: unknown): boolean =>
+  e instanceof ApiError && e.status === 403 && e.detail.reason === "disclosure_not_allowed";
+
+/** The share of the row `memoryId`, kept in the caller's own scope, with the readers of its
+ *  target that every item's list admits, or with `dryRun` its count, storing nothing: then
+ *  `dry_run` is true, and false for a row the caller does not share, as `updated` is for the
+ *  share itself. A server that does not share names the fields as ignored, or refuses the
+ *  dry run. */
+export async function shareKept(
+  org: string,
+  memoryId: string,
+  dryRun: boolean,
+  signal?: AbortSignal,
+): Promise<OutcomeAnswer & { updated: boolean; dry_run: boolean }> {
+  const body = { org, memory_id: memoryId, per_item_outcome: "labelled", ...(dryRun ? { dry_run: true } : {}) };
+  const sent = dryRun ? ["per_item_outcome", "dry_run"] : ["per_item_outcome"];
+  const r = requireApplied(
+    UPDATE_BY_ID,
+    await post<Partial<OutcomeAnswer> & { updated?: boolean; dry_run?: boolean; ignored_args?: string[] | null }>(
+      `/v1/${UPDATE_BY_ID}`,
+      body,
+      signal,
+    ),
+    sent,
+    SHARE_WORDS,
+  );
+  return { ...outcomeOf(r), updated: r.updated === true, dry_run: r.dry_run === true };
 }

@@ -59,6 +59,7 @@ import {
   memoryLineage,
   conflictKeys,
   getProvenance,
+  memorySetBody,
   moveMemory,
   restoreMemory,
   relatedFacts,
@@ -72,6 +73,11 @@ import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge, NameBadge } from "./AgentBadge";
 import { LabelBadge } from "./LabelBadge";
+import { KeptSaveNotice } from "./KeptNotice";
+import { KeptShare } from "./KeptShare";
+import type { PublishSubject } from "./PublishDialog";
+import { savedOutcomeLine } from "../lib/labelWords";
+import { useOutcomeDryRun } from "../lib/useOutcomeDryRun";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
@@ -403,6 +409,20 @@ function parsesAsJson(text: string) {
   }
 }
 
+/** The value an edit saves: the draft parsed as JSON when it reads as an object or an
+ *  array, else the text as it is. */
+function draftValue(draft: string): unknown {
+  const trimmed = draft.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return JSON.parse(draft);
+    } catch {
+      /* keep raw string */
+    }
+  }
+  return draft;
+}
+
 /** The app drawer reads a selected memory under the identity that wrote it. */
 export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "identity" | "memoryKey">) {
   const agent = useStore((s) => s.inspectedAgent);
@@ -528,8 +548,11 @@ export function MemoryInspector({
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
-  // Publish to <namespace>…: the row's id and its own target, fixed when the dialog opened.
-  const [publishing, setPublishing] = useState<{ memoryId: string; target: string; keeps: string[] } | null>(null);
+  // Publish to <namespace>…: the row by its id, or an edit before its save by its body, and
+  // the target, fixed when the dialog opened.
+  const [publishing, setPublishing] = useState<{ subject: PublishSubject; target: string; keeps: string[] } | null>(
+    null,
+  );
   // A kept memory's request for publication: its dialog, and a count the drawer's status
   // reads again by after a request.
   const [requesting, setRequesting] = useState(false);
@@ -1630,7 +1653,33 @@ export function MemoryInspector({
     await reread();
   };
 
-  const onSaveEdit = async () => {
+  // The write Save new version sends: its dry run, and a Publish before the save, send the
+  // same body.
+  const editWrite = (d: MemoryDetail, labelled = false) =>
+    [
+      rowIdentity(identity, d),
+      memoryKey,
+      draftValue(draft),
+      {
+        memoryType: d.memory_type || "semantic",
+        // The person read the text and saved it: that decides a row that reads undecided by
+        // its tags, unless they kept it undecided to reword the idea only.
+        tags: d.kept_tags?.length && !keepUndecided ? d.kept_tags : d.tags,
+        charLimit: d.char_limit ?? undefined,
+        labelled,
+      },
+    ] as const;
+  // Where the edit would be stored, asked when the editor opens on a row and once per key; a
+  // private note is for its person alone already.
+  const dryRunOf = editing && detail?.found && !repository && !detail.private ? detail : null;
+  const editKept = useOutcomeDryRun(
+    dryRunOf && draft.trim() ? memorySetBody(...editWrite(dryRunOf)) : null,
+    dryRunOf ? `${JSON.stringify(rowIdentity(identity, dryRunOf))}\n${memoryKey}` : null,
+  );
+
+  /** `labelled`: store an edit drawn from restricted items for the readers its items admit.
+   *  `request`: once it is saved kept, ask for its publication. */
+  const onSaveEdit = async (as: "auto" | "labelled" | "request" = "auto") => {
     if (!detail || setReason) return;
     const session = formSession.current;
     // Over a stored object, text that is no JSON is refused: saved as it is, it would
@@ -1648,29 +1697,17 @@ export function MemoryInspector({
     // An edge moved, or one was refused after others moved.
     if (moved === null || moved.length > 0) rereadLinks();
     if (moved === null) return;
+    let askPublication = false;
     try {
-      // Parse JSON if it looks like an object/array; else keep the string.
-      let nextValue: unknown = draft;
-      const trimmed = draft.trim();
-      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-        try {
-          nextValue = JSON.parse(draft);
-        } catch {
-          /* keep raw string */
-        }
-      }
-      const saved = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
-        memoryType: detail.memory_type || "semantic",
-        // The person read the text and saved it: that decides a row that reads undecided by
-        // its tags, unless they kept it undecided to reword the idea only.
-        tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
-        charLimit: detail.char_limit ?? undefined,
-      });
+      const saved = await setMemory(...editWrite(detail, as === "labelled"));
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
       if (settles && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, "edit", Math.floor(saved.version / 1e6));
-      toast(savedLine(moved), "ok");
+      // The write's own answer says where it went, which a read since its dry run may have
+      // changed.
+      toast([savedLine(moved), savedOutcomeLine(saved, identity.namespace)].filter(Boolean).join(" "), "ok");
+      askPublication = as === "request" && !!saved.withheld?.kept_in;
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
       // no form to stand beside: its failure is toasted and leaves the open form's notice
@@ -1690,6 +1727,7 @@ export function MemoryInspector({
     // A save that answers after another Edit leaves that editor open.
     if (formSession.current === session) setEditing(false);
     await reread();
+    if (askPublication && showing()) setRequesting(true);
   };
 
   // After a move: with a redirect the old key still answers (now carrying
@@ -1924,7 +1962,7 @@ export function MemoryInspector({
             icon: "share",
             onSelect: handOff(() =>
               setPublishing({
-                memoryId: detail.memory_id ?? "",
+                subject: { memoryId: detail.memory_id ?? "" },
                 target: detail.label?.disclosure_target ?? "",
                 keeps: detail.label?.namespaces ?? [],
               }),
@@ -2149,6 +2187,17 @@ export function MemoryInspector({
 
             {!reading && detail && detail.found && (
               <>
+                {/* Offered from the row's own label view: a memory kept for the caller. */}
+                {!repository && !!detail.memory_id && (
+                  <KeptShare
+                    org={identity.org}
+                    memoryId={detail.memory_id}
+                    memoryKey={memoryKey}
+                    namespace={identity.namespace}
+                    label={detail.label}
+                    onShared={() => void reread()}
+                  />
+                )}
                 {/* Offered from the row's own label view: a memory kept for the caller that the
                     caller cannot publish. A memory kept in a personal collection has no target
                     of its own, so its status reads the last request to any target. */}
@@ -2259,6 +2308,20 @@ export function MemoryInspector({
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
                       {editHold && <SuiteHoldNotice hold={editHold} scope={identity} admin={suiteAdmin} retry="save" />}
+                      <KeptSaveNotice
+                        save={editKept}
+                        namespace={identity.namespace}
+                        busy={false}
+                        onLabelled={() => void onSaveEdit("labelled")}
+                        onPublish={() =>
+                          setPublishing({
+                            subject: { write: memorySetBody(...editWrite(detail)) },
+                            target: identity.namespace,
+                            keeps: [],
+                          })
+                        }
+                        onRequest={() => void onSaveEdit("request")}
+                      />
                       {upstreamNow.length > 0 && (
                         <div className="space-y-1">
                           <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
@@ -2272,7 +2335,7 @@ export function MemoryInspector({
                           Cancel
                         </Button>
                         {/* The edit closes when its reason appears; onSaveEdit guards the render before. */}
-                        <Button type="primary" htmlType="button" iconLeft="disk" onClick={onSaveEdit}>
+                        <Button type="primary" htmlType="button" iconLeft="disk" onClick={() => void onSaveEdit()}>
                           Save new version
                         </Button>
                       </div>
@@ -3236,12 +3299,15 @@ export function MemoryInspector({
             <Suspense fallback={null}>
               <PublishDialog
                 org={identity.org}
-                memoryId={publishing.memoryId}
+                subject={publishing.subject}
                 memoryKey={memoryKey}
                 target={publishing.target}
                 keeps={publishing.keeps}
                 onClose={() => setPublishing(null)}
-                onDone={() => void reread()}
+                onDone={() => {
+                  if ("write" in publishing.subject) setEditing(false);
+                  void reread();
+                }}
               />
             </Suspense>
           )}

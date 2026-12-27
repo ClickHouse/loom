@@ -12,7 +12,8 @@ refused `share_width` with nothing stored, and from a token of x's that cannot w
 label also carries a person entry from a read made for x is refused
 `audience_person_entry`. A share that also sends a value is refused `share_changes`, and
 one into `eng` once an agent may read it, whose readers no list names, answers `withheld`
-with the labelled message and counts none.
+with the labelled message and counts none. The share's dry run answers its count and
+stores nothing, neither a row nor a label set.
 """
 
 from __future__ import annotations
@@ -132,6 +133,28 @@ async def test_a_share_serves_the_readers_its_items_admit_and_counts_the_rest(
     assert await writes.items_of(int(head["item_set_id"])) == {writes.w.item_p}
     assert await _value(writes, "l") == KEPT
     assert await _value(writes, "r") is None
+
+
+async def test_a_shares_dry_run_answers_its_count_and_stores_nothing(
+    writes: Writes,  # noqa: F811
+) -> None:
+    memory_id = await _kept(writes, beside=True)
+    before = await _sides(writes)
+    sets = (
+        "SELECT count() AS n FROM loom.label_sets FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    stored = await writes.w.store.query_one(sets, {"org": writes.w.org})
+    r = await _share(writes, memory_id, dry_run=True)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["updated"], out["dry_run"]) == (False, True), out
+    assert (out["withheld"], out["withheld_from_readers"]) == (None, 1), out
+    assert await _sides(writes) == before
+    assert await writes.w.store.query_one(sets, {"org": writes.w.org}) == stored
+    assert await _value(writes, "r") == SHARED
+    shared = (await _share(writes, memory_id)).json()
+    assert (shared["updated"], shared["withheld_from_readers"]) == (True, 1), shared
 
 
 async def test_a_shared_kept_revision_is_the_keys_one_current_version(

@@ -10,6 +10,7 @@ import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from
 import type { LabelView } from "../api/labels";
 import { publicationRequest, type PublicationRequest, type PublishRequestAnswer } from "../api/publication";
 import { ApiError } from "../lib/errors";
+import { REQUEST_PUBLICATION as REQUEST_LABEL } from "../lib/labelWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
@@ -19,7 +20,6 @@ import { MemoryInspector } from "./MemoryInspector";
 import {
   elsewhereLine,
   noPublisherLine,
-  REQUEST_LABEL,
   STAYS_PRIVATE,
   TYPED,
   TYPED_LABEL,

@@ -1,13 +1,21 @@
 // Publish to <namespace>: the preview of disclosing a row's restricted items to the readers of
-// its own target, read on open, then its confirm with the preview's hash. The server names
-// the target (the row's label view), fills the items and counts the readers; the dialog shows
-// its answer and offers no other target. A preview whose readers or items changed before the
-// confirm is refused, and the dialog reads the preview again for the person to review. A row
-// whose label also names namespaces keeps them, so only the target's readers who read them
-// will read it.
-import { useEffect, useState } from "react";
+// its own target, read on open, then its confirm with the preview's hash; or, from the memory
+// editor before a save, of a new write to the readers of the namespace it is written in. The
+// server names the target (the row's label view, or the write's namespace), fills the items
+// and counts the readers; the dialog shows its answer and offers no other target. A preview
+// whose readers or items changed before the confirm is refused, and the dialog reads the
+// preview again for the person to review. A row whose label also names namespaces keeps
+// them, so only the target's readers who read them will read it.
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import { confirmDisclosure, DISCLOSURE_GONE, previewDisclosure, type DisclosurePreview } from "../api/labels";
+import {
+  confirmDisclosure,
+  confirmWriteDisclosure,
+  DISCLOSURE_GONE,
+  previewDisclosure,
+  previewWriteDisclosure,
+  type DisclosurePreview,
+} from "../api/labels";
 import { Skeleton } from "./Skeleton";
 import { toast } from "./Toast";
 import { Alert } from "./ui";
@@ -40,9 +48,13 @@ export function readersLine(p: DisclosurePreview, target: string, keeps: readonl
   return `${people}; ${keeps.length ? "up to " : ""}${fmtInt(p.newly_reading)} of them will read it for the first time.`;
 }
 
+/** What is published: a stored row by its id (the drawer's), or a new write by the memory.set
+ *  body its save would send (`memorySetBody`), which only the confirm stores. */
+export type PublishSubject = { memoryId: string } | { write: Record<string, unknown> };
+
 export function PublishDialog({
   org,
-  memoryId,
+  subject,
   memoryKey,
   target,
   keeps = [],
@@ -50,9 +62,10 @@ export function PublishDialog({
   onDone,
 }: {
   org: string;
-  memoryId: string;
+  subject: PublishSubject;
   memoryKey: string;
-  /** The row's own target, `label.disclosure_target`: fixed, never picked here. */
+  /** The row's own target, `label.disclosure_target`, or the namespace a new write is written
+   *  in: fixed, never picked here. */
   target: string;
   /** The namespaces the row's label names (`label.namespaces`), which publishing keeps. */
   keeps?: readonly string[];
@@ -65,12 +78,16 @@ export function PublishDialog({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
+  const held = useRef(subject);
+  held.current = subject;
+  const memoryId = "memoryId" in subject ? subject.memoryId : "";
 
   useEffect(() => {
     let live = true;
     setPreview(null);
     setError(null);
-    previewDisclosure(org, memoryId, target).then(
+    const s = held.current;
+    ("write" in s ? previewWriteDisclosure(s.write) : previewDisclosure(org, s.memoryId, target)).then(
       (p) => live && setPreview(p),
       (e: unknown) => live && setError(e),
     );
@@ -84,7 +101,11 @@ export function PublishDialog({
     setBusy(true);
     setError(null);
     try {
-      const done = await confirmDisclosure(org, memoryId, target, preview);
+      const s = held.current;
+      const done =
+        "write" in s
+          ? await confirmWriteDisclosure(s.write, preview).then(() => true)
+          : await confirmDisclosure(org, s.memoryId, target, preview);
       if (done) {
         toast(`Published ${memoryKey} to ${target}`);
         onDone();
