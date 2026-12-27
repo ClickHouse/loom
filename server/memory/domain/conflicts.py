@@ -669,6 +669,8 @@ def _service_targets(text: str) -> Iterator[str]:
                 yield _service_name(place["scope"] + place["site"])
                 claim = rest
             elif service := _FOR_TARGET.fullmatch(prefix):
+                if not location and (trailing := _TRAILING_SITE.search(rest)):
+                    location = trailing["site"]
                 yield _target_at(service["scope"], location)
                 claim = rest
         before: set[int] = set()

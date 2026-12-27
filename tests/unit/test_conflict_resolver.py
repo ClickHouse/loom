@@ -2824,6 +2824,28 @@ async def test_a_repeated_current_limit_cannot_trigger_a_flag_or_retirement(
     assert row_env.audits[0][0]["reason"] == "same_current_value"
 
 
+@pytest.mark.parametrize("site", ["in production", "on node 2", "at station 1"])
+@pytest.mark.parametrize("delay", [1, 2])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_location_after_the_delay_keeps_the_service_in_scope(
+    row_env: NS, site: str, delay: int, reverse: bool
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    prefix = f"The timeout is 1ms for billing {site}. For billing, the retry delay "
+    a = prefix + f"changed from 4ms to 1ms {site}."
+    b = prefix + f"is {delay}ms {site}."
+    if reverse:
+        a, b = b, a
+    assert same_content_words(a, b) is (delay == 1)
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert counts.cleared == (1 if delay == 1 else 0)
+
+
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("agrees", [True, False])
 @pytest.mark.parametrize(
