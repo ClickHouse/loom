@@ -774,7 +774,7 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
         # ingestions, drafts, marks, links, derivation records, per-item labels' references
-        # and item reads, and the decision proposals that quote it.
+        # and item reads, the decision proposals that quote it and its mining state.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -790,6 +790,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.run_reads",
             "pg:loom.run_read_items",
             "loom.decision_proposals",
+            "loom.decision_mining",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -1098,6 +1099,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.instance_transfer_parts",
                 "loom.code_paths_parts",
                 "loom.agent_run_claims",
+                "loom.capture_inbox",
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
@@ -1118,6 +1120,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.decision_mining": PathRule(
+        "housekeeping",
+        frozenset({"loom.decision_mining"}),
+        "worker",
+        reason=(
+            "deletes the mining state of a document the decision mining worker reads as "
+            "removed or no longer finds: its address and revisions, never its text, which no "
+            "reader is served"
         ),
     ),
     "knowledge.catalog_index_purge": PathRule(

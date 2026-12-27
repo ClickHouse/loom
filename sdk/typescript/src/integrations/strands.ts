@@ -15,10 +15,10 @@
  * Identity (org, namespace, agent) comes from the loom `Agent`; the Strands
  * side never sees a partition key. `search` is a read the client makes on its own
  * (`Agent.automaticRead`), which sends the client's `automaticPerItem` (`per-item.ts`): a
- * memory that carries per-item content, one Loom kept or labelled, comes back only at
- * `true`. An `add` kept outside the namespace, or under another user than the scope's
- * `userId` when it names one (`-` names none), where `search` does not read it back, warns
- * with a `LoomKeptWriteWarning`.
+ * memory that carries per-item content, one Loom kept or labelled, comes back at `true`,
+ * and at `"own"` when the client's token wrote it. An `add` kept outside the namespace,
+ * or under another user than the scope's `userId` when it names one (`-` names none),
+ * where `search` does not read it back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Scope } from "../agent.js";

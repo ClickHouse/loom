@@ -3801,6 +3801,14 @@ settings:
   # 0. [live]
   # observe_extract_backoff_cap_seconds: 21600
 
+  # Seconds between passes of the capture sweep (ClickHouse authority only), which lands
+  # the captures loom.capture_inbox still holds in loom.memory. [restart]
+  # capture_sweep_interval_seconds: 15.0
+
+  # Seconds a capture inbox entry waits before the capture sweep lands it; until then it
+  # is left to the landing its own request runs after the answer. [live]
+  # capture_sweep_grace_seconds: 30.0
+
   # Tool names (case-insensitive globs, comma-separated) whose observations are stored
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
@@ -4805,9 +4813,10 @@ settings:
   # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
   # knowledge_source_sync_held_interval_seconds: 60
 
-  # Seconds one sync pass may run before it is cancelled; it stops starting sources at
-  # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
-  # document's extraction and 30 for its writes before the deadline. [restart]
+  # Seconds one sync pass, and one decision mining pass, may run before it is cancelled;
+  # the sync stops starting sources at three quarters of it. At least 180: a mining
+  # pass's scans may take half of it, which leaves 60 of read time for one document's
+  # extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
@@ -4838,8 +4847,8 @@ settings:
   # Documents one sync turn fetches, writes or retires, at most (unchanged listed
   # documents do not count); the turn then ends with cut_reason `documents` and its next
   # turn goes on. Every turn has its own, and so has a pass's retirement of removed
-  # sources and its decision mining. Also the documents the turns sync requests start
-  # may handle in one sync interval, all of them together. [live]
+  # sources. Also the documents the turns sync requests start may handle in one sync
+  # interval, all of them together. [live]
   # knowledge_source_sync_documents_per_turn: 500
 
   # Sync turns one process runs at once. The sync worker runs on every workers pod under
@@ -4935,10 +4944,14 @@ settings:
   # Bytes of one file a sync downloads or exports; a larger file is not ingested. [live]
   # knowledge_source_sync_max_file_bytes: 67108864
 
-  # The share of a namespace's daily LLM cost cap the sync may spend mining changed
-  # documents for decisions, counted over its own calls; the rest stays for requests.
+  # The share of a namespace's daily LLM cost cap the decision mining worker may spend
+  # mining sources' documents, counted over its own calls; the rest stays for requests.
   # [live]
   # knowledge_source_sync_cap_share: 0.25
+
+  # Seconds a chat, issue or email thread waits after its last message before it is
+  # mined; 0 mines at once. A thread already waiting keeps its time. [live]
+  # knowledge_mining_quiet_period_seconds: 21600
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
@@ -5531,10 +5544,10 @@ settings:
   # 0: none, and their read is not sent. [live]
   # memory_set_older_max: 5
 
-  # How many writes of new keys a process may have answered, or be storing, before their
-  # verdict: each counts from before its insert until its check ends. A write past it
-  # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
-  # waits. [live]
+  # How many `memory.set` writes a process may have answered, or be storing, before
+  # their verdict: each counts from before its insert until its check ends. A write past
+  # it waits for its verdict, so a writer faster than the checks is slowed. 0: every
+  # write waits. [live]
   # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
@@ -5770,7 +5783,10 @@ settings:
   # one without the other for broken. Two workers read it: the orphan vector reconcile
   # leaves a younger unmatched embedding alone (not a deletion), and the embedding
   # worker's orphan scan leaves alone a younger memory whose key holds no embedding row,
-  # or one of other text (not a failed write). [restart]
+  # or one of other text (not a failed write). A `memory.set` answered `pending` over a
+  # key's live value holds its search document's stub from the embedding worker for as
+  # long, so after its step fails or is cancelled no search serves the key until then.
+  # [restart]
   # orphan_vector_reconcile_grace_seconds: 600
 
   # --- procedures ---
@@ -6702,8 +6718,9 @@ settings:
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
   # working-memory blocks neither reuses nor stores one, nor does an ask that shows
-  # source passages while memory_ask_exclude_unverified_external is on. A per-request
-  # precedents field overrides. [live]
+  # source passages while memory_ask_exclude_unverified_external is on, and an ask that
+  # read a raw session turn stores none. A per-request precedents field overrides.
+  # [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -7060,10 +7077,11 @@ settings:
   # scan slot. 0 = no limit. [live]
   # memory_search_slot_statements: 0
 
-  # Tier waterfall stop: a per-tier best similarity at or above this stops the search
-  # before lower-priority tiers. A control cutoff, not a return filter
-  # (memory_search_min_similarity still gates rows); keep it above the noise band
-  # (~0.10-0.25) or a middling hit hides a stronger one. [live]
+  # Tier waterfall stop: a per-tier best similarity at or above this stops the vector
+  # search of the question before lower-priority tiers; the legs that read every
+  # namespace go on. A control cutoff, not a return filter (memory_search_min_similarity
+  # still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides
+  # a stronger one. [live]
   # memory_search_tier_stop_similarity: 0.4
 
   # A key matches when it covers at least this share of the query's idf-weighted stems

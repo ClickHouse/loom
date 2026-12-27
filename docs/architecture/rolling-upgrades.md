@@ -6803,7 +6803,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these steps, in this order:
+     the start runs them first. N names these steps, in this order: `captures_landed`, which
+     refuses the boot while the capture inbox holds an entry (rule 976),
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
@@ -13659,7 +13660,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 610. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
      `sources.GDRIVE_ROLLING_MIGRATION`). N keeps every Drive source's copies under a
      rolling window ([rolling sources](source-governance.md#rolling-sources)). From N's
-     deploy, with no gate, N mines no Drive source (`sources.mines`),
+     deploy, with no gate, N mines no Drive source (`mining.mines`),
      `loom decisions extract` refuses a copy of one, N's writes of a Drive copy stamp
      `source_terms: rolling` and `derived_at` and reuse no stored vector, a
      `memory.ask` over a Drive passage skips the LLM response cache and stores no
@@ -22752,18 +22753,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `decision.record` or its own miner) keeps the removals on the row, which takes those
      of the version it replaces, and writes a record that every reader of the namespace
      reads. So until `machines.fleet_at` says every live process runs migration 464
-     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions
-     would carry removals before any chunk read or model call and reports
-     `rollout_incomplete` as a wait (`ExtractReport.label_wait`): `loom decisions extract`
-     exits 1, and the source sync counts no try and tries the document again on a later
-     pass. It stops the source's turn at a document that carries no label of its own,
-     since every document of its namespace waits with it. A document whose decisions
-     carry no removal is mined as before. **Rollback**: below the migration the rows and
-     records N wrote stay, and N-1 reads them by their label columns; N-1's rewrite of
-     such a decision writes the new record version without the removals.
-     `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
-     file, and `tests/unit/test_decision_extract.py` checks that the miner waits for it;
-     the mixed-version gate does not check this rule.
+     (`decision_gates.removals_ready`), N's miner stops on a document whose decisions would
+     carry removals before any chunk read or model call and reports `rollout_incomplete` as
+     a wait (`ExtractReport.label_wait`): `loom decisions extract` exits 1. It stops the
+     source's turn at a document that carries no label of its own, since every document of
+     its namespace waits with it. A candidate whose shown decisions pass on a removal the
+     document does not is deferred before the model reads them. A candidate compared with
+     a link scope's decisions, which pass on their namespace's removal, is written with its
+     scope link left unsent. The run reports the same wait for either:
+     `loom decisions extract` exits 2. For every such wait the mining worker counts no try
+     and mines the document again only once the mark holds. A document whose decisions
+     carry no removal, in a namespace with no link scope, is mined as before.
+     **Rollback**: below the migration the rows and records N wrote stay, and N-1 reads
+     them by their label columns; N-1's rewrite of such a decision writes the new record
+     version without the removals. `tests/unit/test_decision_gates.py` checks the gate and
+     ties the constant to the file, `tests/unit/test_decision_extract.py` checks that the
+     miner waits for it, and `tests/unit/test_decision_mining_pass.py` that the worker
+     mines a waiting document again only once it holds; the mixed-version gate does not
+     check this rule.
 
 931. **The remaining reads name the class their text is read by** (no migration; two
      response fields added). N names `source_class` on each document of
@@ -23969,6 +23976,218 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_restore_reconcile.py`, `tests/unit/test_knowledge_gaps.py`,
      `tests/unit/test_answer_record.py`, `tests/unit/test_answer_feedback_close.py` and
      `tests/integration/test_run_read_items_pg.py` check N; the mixed-version gate does not
+     check this rule.
+
+972. **A worker or push source's email thread is composed only once every live build
+     composes it** (`487_email_thread_shape_gate.sql`, no statement). N-1 refuses the
+     record (`application/vnd.loom.email-thread+json`) as invalid input: its put model
+     refuses the media type with 422, and its `put_batch` input refuses a call that
+     carries one with 422 as for an issue thread's (rule 965). N lists `email_thread_put`
+     among a claim's `server_features` only once every live replica runs migration 487
+     (`instances.fleet_at_cached(EMAIL_THREAD_SHAPE_MIGRATION)`), and before then answers
+     a put of a record with 503 `OVERLOADED`, reason `rollout_incomplete`, and a
+     `put_batch` entry of one with `failed`, error code `OVERLOADED`. A worker or a push
+     session of N sends a record only to a claim that lists the word, and counts it
+     `withheld_n1` otherwise. The put status
+     `mailbox_refused` and the commit count of the same name are N's: N answers the
+     status only to a put of a record, which only a worker that read the word sends, and
+     N-1 ignores the count. A part past the first carries a `continues` link, a seed
+     relation of N: N writes one only behind the gate, and N-1's derive keeps a link of a
+     relation its registry does not name out of the store and counts it, so a copy N
+     wrote and N-1 derives again keeps its text and turns without the link. **Rollback**:
+     N-1 keeps each copy N composed, parts included, and retires a first part alone. Back
+     on N, `stored` lists a thread only at its first part, so no listing reports such a
+     document absent: its later parts stay until the worker reports it gone, which
+     retires every part its first part's head counts, as every part keeps the document's
+     id, or sends it again, which writes the thread over them and retires the parts past
+     its new end. N-1 measures the share a turn may retire as
+     absent against every part, where N counts a thread once, so it holds a short
+     listing of such a source later. N-1's claim lists no `email_thread_put`, so the
+     worker sends no record and counts each `withheld_n1`.
+     `tests/unit/test_email_thread_put.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+973. **Decisions are mined by the decision mining worker only once every live build
+     leaves mining to it** (`488_decision_mining.sql`, additive: the table
+     `decision_mining` and one string column `knowledge_source_controls.mining_json` with
+     an empty default). N's sync pass mines nothing; N-1's mines the sources it syncs, as
+     it did, and records them in the sync state's `mined` and `extract_waits` keys, which
+     N's writes of the state keep. N's worker (`decision_mining`) runs no pass until
+     every live replica runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), so a source that only N
+     replicas sync waits for its mining, a delay that loses nothing. At its first pass
+     over a native source the worker records as mined each revision the source's `mined`
+     key names, then removes both keys. Every read of the rows that a write of them
+     follows (the import, a page of the backfill or the scan, the settle of a run) is
+     sequentially consistent, whichever process's pass carries the backfill on, and so is
+     the read again of a source's chosen rows once its lease is held, so no document N-1
+     mined is mined again. The choice of ripe rows and the counts are not. Where a
+     source's backfill stands, and the counts of its rows, are `loom.code_index_state`
+     rows of its namespace under the `decision_mining/` prefix, which N's
+     `CodeRepo.state_generation` leaves out; N-1 writes none, and after a rollback it
+     counts the rows N left, which no longer move.
+     `knowledge.source.list` and `knowledge.source.inspect` serve `pending_extract`,
+     `extract_error`, `extracted`, `unextracted` and `last_extracted_at` from the sync
+     state until then and from the counts the worker keeps after, with `flagged_pinned` 0. A
+     `knowledge.source.update` that sets `mine_decisions` on a source assigned to a
+     worker answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then; N-1 refuses
+     `mine_decisions: true` on such a source with 422, as a source it never mines. The
+     worker books its calls as `worker.decision_mining`, which its share of the daily cap
+     (`knowledge_source_sync_cap_share`) reads, so on the day the last N-1 replica stops
+     the calls its sync booked as `worker.knowledge_source_sync` count only in the whole
+     cap.
+     **Rollback**: N-1 reads neither the table nor `mining_json`, so it mines no assigned
+     source, and its sync pass mines again each document of a native source whose
+     `mined` key N removed, a model call a document within each pass's read time. An N-1
+     write of a source's controls stores the row without `mining_json`, so an assigned
+     source's switch reads off again when N is back.
+     `tests/unit/test_decision_mining_pass.py`,
+     `tests/unit/test_source_mining_switch.py` and
+     `tests/integration/test_source_sync_mining_moved.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+974. **`memory.ask` reads the turns of a count question and of waiting batches inside
+     its caller's session reach, and stores no answer that read a raw turn** (no
+     migration; a stored answer's key changes; no wire field added or removed). N reads
+     the turns that state a value a count question names, and the turns of a batch still
+     waiting for extraction, inside the caller's session reach and the request's read
+     scope, as `memory.recall` reads the dated turns: where the caller reads only its
+     own sessions, the turns its writer list wrote. A waiting batch's writer is whom its
+     replay stamps its turns with: the `session_owner` its stored request carries, else
+     its enqueuer, and a batch that names neither is nobody's; a batch queued before the
+     retention window's start is not read. N's first read also binds the user the ask
+     names, and its second the session of a token bounded to one. N-1 reads the first by
+     the request's read scope alone and the second by the agent and user the ask names.
+     So while both builds serve, the same ask can read more turns on N-1 than on N. N
+     answers from the turns it reads and refuses nothing, and a namespace directory it
+     cannot read gives it none of those turns, which `degraded` names. Where stored
+     answers are on, by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's
+     `precedents: true`, which overrides the setting, N stores no answer of an ask that
+     read a raw turn: a waiting batch's, a literal turn, a dated turn of the order
+     window or of the second reading, or a turn of the deep pass, whose answers alone
+     N-1 leaves unstored. The two builds hash different shapes for a stored answer: N
+     adds a mark to the shape a stored answer is keyed by (`ask_shape_sha256`), since a
+     stored answer names no caller's reach and N-1 may have written one from a turn a
+     later caller does not read. So N serves no answer N-1 stored and N-1 none N stored.
+     Each build stores and serves its own while both serve, so N-1 can still serve an
+     answer it wrote from such turns. A question whose answer N-1 stored misses once on
+     N, which stores its own answer unless the ask read a raw turn, and the rows N-1
+     stored expire by the table's TTL, at a merge once 30 days have passed since each
+     was written. No operator step is needed. After a rollback N-1 serves none of the
+     answers N stored. A rollback needs no step.
+     `tests/unit/test_ask_literal_evidence.py`, `tests/unit/test_pending_evidence.py`,
+     `tests/unit/test_extraction_jobs.py` and
+     `tests/unit/test_ask_holds_out_external_turns.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+975. **A search's memory leg names the namespaces the vector search of its question
+     ended before** (no migration; no field added). On `search.query` and
+     `memory.search`, N answers the memory coverage leg `partial` with reason
+     `tier_stop` when the vector search of the question ended at a tier of a scoped
+     token's order, names the readable namespaces it ended before in the leg's
+     `namespaces`, and answers `complete: false`; MCP `loom_search` prints the names on
+     a line of their own. N-1 answers the same request with the leg `searched`, so
+     during a rollout one search reads either way by the replica that serves it, with
+     the same hits. `reason` is a string on the wire. No dashboard or chat app build
+     gives the leg a line of its own, with or without words for `tier_stop`: each lists
+     the legs that served no read, and a `partial` leg served its read. The reason's
+     words are in the answer's `summary`, which N words, so a view that shows that
+     sentence reads them whatever its build. N counts each such answer in
+     `loom.search.coverage_incomplete` under `reason` `leg_partial`, so that series
+     rises as replicas run N. A paged `memory.search` of N parks the names with its
+     page under `tier_stopped`, a key N-1 ignores: N-1 serves that page without them,
+     as N serves a page N-1 parked, which holds no such key. Nothing else is stored, so
+     a rollback needs no step. `tests/unit/test_memory_leg_tier_stop.py` checks N's
+     side; the mixed-version gate does not check this rule.
+
+976. **A capture answers from an inbox** (`489_capture_inbox.sql`: the KeeperMap table
+     `loom.capture_inbox`; `capture_inbox.MIGRATION`; the worker `capture_sweep`; wire
+     change): under the ClickHouse authority N's `observe.record` answers once its capture
+     is an entry of `loom.capture_inbox`, with `queued: true`, and lands the row in
+     `loom.memory` after its answer; N-1 writes the row before it answers, and its answer
+     has no `queued`. N-1 knows nothing of the table: its user and namespace erasures have
+     no step for it, so an erasure N-1 runs would leave the entries in its scope, and its
+     `observe.crystallize` reads a session without landing the session's entries first. So N
+     queues no capture until `instances.fleet_at_cached` says every live replica runs
+     migration 489; until then N writes the row before its answer, as N-1 does. Only N lands
+     an entry: its request, its `observe.crystallize`, its fix record's read of a session's
+     steps or its `capture_sweep`. An org deletion either build runs reaches the table
+     through its `org` column (`org_scope.org_tables`). In a rollback N stops queueing
+     within 30 s of the first N-1 replica's start, and N's requests and sweep land the
+     entries left while N serves; an entry left when the last N process exits stays unlanded
+     and unread, and out of reach of N-1's erasures, until N returns. Only an N process that
+     holds the workers' lease sweeps the inbox and reports `loom.capture.inbox_entries`,
+     which is missing, not 0, while an N-1 process holds it. So roll the workers back last,
+     and before the last N process exits, wait until `capture_sweep`'s last pass reads
+     `left` 0 and `entries` equal to `held`: with no landing left, a held entry is of an org
+     whose work is refused, not one waiting for an erasure, and it waits for the org under
+     either build and goes with the org's deletion. A move to the Postgres authority, under
+     which nothing lands or erases an entry, waits until
+     `SELECT count() FROM loom.capture_inbox` reads 0: the first boot under it refuses while
+     the inbox holds an entry (the one-time step `captures_landed`, rule 335), a held one
+     too, which lands once its org takes work again and goes with the org's deletion. An
+     entry lands in the landing build's columns (`capture_inbox.decode_row`): a column the
+     accepting build did not write takes its first-version default, so a later build that
+     adds a `loom.memory` column gives it one in `FIRST_VERSION_DEFAULTS`, and a column the
+     landing build does not know is left out, as its own insert leaves it. A later build
+     also reads N's encoding of an entry: a datetime tagged `$time`, and no `value_json`
+     where it equals `value`. `tests/unit/test_capture_inbox.py` checks the gate, the step,
+     the defaults and the encoding; the mixed-version gate does not check this rule.
+
+977. **A stored procedure graph of more nodes or edges than a procedure write and the
+     folds over it leave is read by its default and refused by a write** (no migration;
+     no field added). N reads a procedure row's `graph` of more than 256 nodes or more
+     than 66,560 edges as rule 939's graph its model refuses: `procedure.match` serves
+     no `graph`, `procedure.locate` matches no node and lists no entry, and
+     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer that rule's 422
+     `VALIDATION_FAILED`, `reason` `procedure_unreadable`, with `graph` in `fields`, and
+     write nothing. N reads the two lengths before the graph's model reads a node or an
+     edge, and N's model refuses a list of nodes or edges at its first entry in another
+     shape. The `graph` of a `pending_revision` has the same bound, and a write over a
+     row that holds one past it names `pending_revision`, as rule 955 says of that
+     record in another shape. A row with no `graph` is walked in the linear graph of its
+     `steps` by `procedure.locate` and by those writes: where the steps are more than
+     256 strings N's locate lists no entry and N's write names `steps`, and a match
+     serves the steps on both builds. The check of a correction plan's `procedure` item
+     refuses each such row the same way on N, and an accept and a read of a plan read a
+     `graph` past the bound as rule 939 says of one its model refuses. N-1 walks such a
+     graph whole: its match serves it, its locate lists entry ids and transitions of it,
+     and its evolve, revise and fork write a version made of it; its evolve and its fork
+     of a row with no `graph` store the linear graph of the steps, which N reads as a
+     `graph` past the bound where they are more than 256. The bound is what
+     `procedure.add` and `procedure.revise` accept and what a fold grows from it: they
+     accept 256 nodes and 1,024 edges on every build, and no write adds a node. A fold
+     that keeps rule 939's bound adds no edge past 1,024; a fold without it adds one for
+     each transition between two nodes that the graph lacks, so at most one for each
+     ordered pair of 256 nodes, 65,536 more. So N refuses no row for a `graph` those two
+     ops wrote, whatever fold of either build followed, and this rule changes no answer
+     over such a graph. The rows N refuses hold `steps` or a `graph` that came another
+     way: `memory.set` of a procedure body of more than 256 steps or of a `graph` past
+     the bound, or N-1's evolve, revise or fork over such a row, which stores, keeps or
+     copies it. Their writer writes each again as procedures within the bound, and a
+     match serves their steps on both builds until then. Both builds store the same
+     rows, and a rollback needs no step. `tests/unit/test_procedure_stored_shape.py`,
+     `tests/unit/test_procedure_graph.py` and `tests/unit/test_correction_plan.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+978. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
+     verdict** (no migration; no wire change). N stores such a write's row, then a stub of
+     its search document, with no vector, at the row's version and with a retry time past
+     the step, and answers `conflict_verdict` `pending`. The step after the answer embeds
+     the row, stores its document over the stub, judges it and runs the restate probe of the
+     value it replaced, and the revision's graph work runs beside the answer. N-1 embeds and
+     judges the write before its insert and answers its verdict. While both serve, a near
+     duplicate or a close write against a pinned row is stored and flagged when it reaches
+     N, and answered or refused when it reaches N-1. Either build's search ranks no document
+     without a vector, so until the step's document is in neither serves the key, the
+     replaced value included. Either build's embedding worker leaves the stub until its
+     retry time, a failed or cancelled step's included, then fills it from the row's value
+     as it fills any stub, with no verdict. N-1's `namespace.validate` ages its `unembedded`
+     check from a row's first write, so while both serve it reports a key whose stub is held
+     as an error; N ages it from the row's `updated_at`, which the revision sets. No stored
+     row changes shape, so a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does not
      check this rule.
 
 ## What checks them

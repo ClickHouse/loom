@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
 from server.core.per_item_scope import Rows
+from server.memory.domain.set_chunk_session import SESSION_PREFIX
 from tests.unit import clickhouse_local
 
 ORG = "acme"
@@ -84,6 +85,70 @@ def test_own_reads_the_readers_own_per_item_rows_by_actor() -> None:
 )
 def test_own_without_a_writer_reads_as_none(kw: dict[str, Any]) -> None:
     assert _render(_scope(), per_item=Rows.OWN, **kw) == _render(_scope(), per_item=Rows.NONE)
+
+
+# The tables of a memory row's search documents, each with how its rows name their row
+# (`{a}` for the alias): a chunk in either spelling of an anonymous user or session.
+EMBEDDINGS, CHUNKS = "loom.memory_embeddings", "loom.memory_chunks"
+_DOCUMENTS = {
+    EMBEDDINGS: "({a}agent, {a}user_id, {a}session_id, {a}memory_key)",
+    CHUNKS: (
+        "({a}agent, if({a}user_id = '', '-', {a}user_id),"
+        " if({a}session_id = '', '-', {a}session_id), {a}parent_memory_key)"
+    ),
+}
+# The key of each memory row the reader wrote, as each table's rows name it: a chunk in
+# either spelling, and a point write's chunks of a key under the key's own session.
+_WRITTEN = {
+    EMBEDDINGS: "agent, user_id, session_id, memory_key",
+    CHUNKS: (
+        "agent, if(user_id = '', '-', user_id), arrayJoin([if(session_id = '', '-',"
+        " session_id), concat({ls_op:String}, memory_key)]), memory_key"
+    ),
+}
+
+
+@pytest.mark.parametrize("table", [EMBEDDINGS, CHUNKS])
+def test_own_reads_the_readers_own_search_documents_by_their_memory_row(table: str) -> None:
+    """Fails when a search under `own` ranks none of the reader's own per-item rows, or
+    the documents of a row another writer wrote: a document names no writer, so it is let
+    in by its memory row's key, of the reader's rows of the shadow's per-item sets."""
+    sql, params = _render(_scope(), per_item=Rows.OWN, own_actor="sa:x", table=table)
+    document = _DOCUMENTS[table].replace("{a}", "")
+    assert sql == (
+        "(namespace = {ls_t0:String} OR (namespace = {ls_s0:String}"
+        " AND (label_set_id IN {ls_l0:Array(UInt64)}"
+        " OR (label_set_id IN {ls_l0_k:Array(UInt64)}"
+        f" AND {document} IN (SELECT {_WRITTEN[table]} FROM loom.memory FINAL"
+        " WHERE org = {ls_oo:String} AND namespace = {ls_s0:String}"
+        " AND label_set_id IN {ls_l0_k:Array(UInt64)} AND actor = {ls_o:String}"
+        " AND tombstoned_at IS NULL)))))"
+    )
+    assert (params["ls_oo"], params["ls_o"], params["ls_l0_k"]) == (ORG, "sa:x", [ITEMS])
+    # The session a point write's chunks carry (`set_chunk_session`), bound.
+    assert params.get("ls_op") == (SESSION_PREFIX if table == CHUNKS else None)
+    # No write's clause, and a read of the names alone reads the shadow.
+    assert "ls_w0" not in params
+    own = replace(_scope((ITEMS,)), own_actor="sa:x")
+    assert label_scope.read_names(own, per_item=Rows.OWN, table=table) == ["c", SHADOW]
+    # A document is judged by its memory row in SQL alone: a row read without it is not
+    # the reader's.
+    row = {"namespace": SHADOW, "label_set_id": ITEMS, "reach_removed": [], "actor": "sa:x"}
+    assert not label_scope.admits(row, own, per_item=Rows.OWN, table=table)
+
+
+@pytest.mark.parametrize("table", [EMBEDDINGS, CHUNKS])
+def test_a_search_reads_a_set_a_limit_refuses_on_the_readers_own_rows(table: str) -> None:
+    sql, params = _render(_clamped(), table=table, alias="e")
+    document = _DOCUMENTS[table].replace("{a}", "e.")
+    assert f"{document} IN (SELECT {_WRITTEN[table]} FROM loom.memory FINAL" in sql
+    assert (params["ls_l0_k"], params["ls_o"]) == ([CLAMPED], "sa:x")
+    assert label_scope.reads_shadows(_clamped(), ["c"], table=table) == [SHADOW]
+    # Under `none`, or with no writer bound, the documents of those rows are read by no one.
+    assert _render(_clamped(), table=table, per_item=Rows.NONE)[0] == "(namespace = {ls_t0:String})"
+    assert _render(_scope(), per_item=Rows.OWN, table=table) == _render(
+        _scope(), per_item=Rows.NONE
+    )
 
 
 def test_a_write_keeps_its_own_writer_clause_under_none() -> None:
@@ -292,3 +357,45 @@ def test_admits_keeps_the_rows_the_condition_keeps(
         )
     ]
     assert [int(r["i"]) for r in got] == expected
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse-local")
+def test_a_chunk_of_the_readers_own_row_is_read_in_either_spelling_and_by_its_key() -> None:
+    """Fails when, under `own`, the reader's own chunks are left out because they spell an
+    anonymous user or session otherwise than their memory row, or a key's point-write
+    chunk because it carries the key's own session, or when another writer's chunk, or
+    another user's point-write chunk of the key, is let in."""
+    own = replace(_scope((ITEMS,)), own_actor="sa:x")
+    params: dict[str, Any] = {}
+    condition = label_scope.namespaces_sql(own, params, alias="c", per_item=Rows.OWN, table=CHUNKS)
+    # The memory rows of the shadow's per-item set: two the reader wrote, one another's.
+    written = [("sa:x", "-", "-", "k1"), ("sa:x", "u", "s", "k2"), ("sa:y", "-", "-", "k3")]
+    memory = ", ".join(
+        f"('{ORG}', '{SHADOW}', 'a', '{user}', '{session}', '{key}', 1, '{actor}', {ITEMS})"
+        for actor, user, session, key in written
+    )
+    chunks = [
+        ("", "", "k1"),  # the reader's row, '' for an anonymous user and session
+        ("-", "-", "k1"),
+        ("u", f"{SESSION_PREFIX}k2", "k2"),  # the reader's point write of k2
+        ("u", "s", "k2"),
+        ("-", "-", "k3"),  # another writer's row
+        ("v", f"{SESSION_PREFIX}k2", "k2"),  # another user's point write of k2
+    ]
+    rows = ", ".join(
+        f"('{ORG}', '{SHADOW}', 'a', '{user}', '{session}', {i}, '{key}', {ITEMS})"
+        for i, (user, session, key) in enumerate(chunks)
+    )
+    got = clickhouse_local.run(
+        [
+            clickhouse_local.ddl("memory"),
+            clickhouse_local.ddl_less_vector_codec("memory_chunks"),
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" version, actor, label_set_id) VALUES {memory}",
+            "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id,"
+            f" chunk_index, parent_memory_key, label_set_id) VALUES {rows}",
+        ],
+        f"SELECT chunk_index FROM loom.memory_chunks AS c WHERE {condition} ORDER BY chunk_index",
+        params,
+    )
+    assert [int(r["chunk_index"]) for r in got] == [0, 1, 2, 3]

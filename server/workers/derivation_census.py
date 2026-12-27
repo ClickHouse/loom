@@ -273,6 +273,12 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "retires documents past retention and retags copies in versions that keep their "
             "label columns",
         ),
+        "decision_mining": (
+            "union",
+            "mines decisions from a source's documents, each labelled with the label derived "
+            "from its document's served row and the decisions its placement read "
+            "(labels.derive_label); a mirrored source is never mined",
+        ),
         "decision_cascade": (
             "carries",
             "retires, restores or repairs mined decisions in versions that keep their label "
@@ -385,6 +391,15 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "skips_mirror_documents",
         "a decision mined from a mirrored document would be served to every reader of its "
         "namespace, past the document's own access list, so no mirror's document is mined",
+    ),
+    DerivationLeg(
+        "decision_mining",
+        "server.knowledge.app.decision_mining",
+        "_mine_one",
+        "labels",
+        "mines one document through `decision_extract.extract_document`, which labels each "
+        "decision it writes from the document's served row and the decisions its placement "
+        "showed the model (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",

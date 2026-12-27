@@ -69,7 +69,7 @@ from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain import access_list, rate_budget
+from server.knowledge.domain import access_list, email_thread, rate_budget
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
@@ -98,7 +98,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
@@ -3148,7 +3148,7 @@ async def _copy_rows(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
-        # How the copy was converted: the extraction leg mines none of some formats.
+        # How the copy was converted.
         "JSONExtractString(metadata, 'ingested_format') AS ingested_format, "
         # A meeting summary's: the revision of the transcript it is built from.
         "JSONExtractString(metadata, 'source_transcript_revision') AS transcript_revision, "
@@ -3414,14 +3414,25 @@ async def sync_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
+# The metadata keys that place a copy in an email thread, as `_STORED_COLUMNS` and
+# `_LATER_PART` bind them.
+_THREAD_KEYS = {
+    "item_type_key": ITEM_TYPE_KEY,
+    "part_key": email_thread.PART_KEY,
+    "parts_key": email_thread.PARTS_KEY,
+}
 # What a turn reads of a copy: its address, the host's document id and revision its
-# metadata names, and its document hash.
+# metadata names, its document hash, and its item type with the part of a thread it holds
+# and, on a thread's first part, how many parts there are (`_THREAD_KEYS`).
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
     "JSONExtractString(metadata, 'source_revision') AS source_revision, "
     "content_sha256, "
-    "JSONExtractString(access_json, 'checked_at') AS access_checked_at"
+    "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
+    "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
+    "JSONExtractUInt(metadata, {part_key:String}) AS part, "
+    "JSONExtractUInt(metadata, {parts_key:String}) AS parts"
 )
 
 
@@ -3433,6 +3444,9 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access_checked_at": str(row.get("access_checked_at") or ""),
+        "item_type": str(row.get("item_type") or ""),
+        "part": int(row.get("part") or 0),
+        "parts": int(row.get("parts") or 0),
     }
 
 
@@ -3478,6 +3492,7 @@ async def assigned_stored(
             "after": after,
             "last": uris[-1],
             "limit": limit,
+            **_THREAD_KEYS,
         },
     )
     return [_stored_copy(r) for r in rows]
@@ -3512,6 +3527,7 @@ async def assigned_stored_at(
             "actor": SYNC_WORKER_ACTOR,
             "uris": wanted,
             "limit": len(wanted),
+            **_THREAD_KEYS,
         },
     )
     return [_stored_copy(r) for r in rows]
@@ -3619,15 +3635,44 @@ async def count_assigned_copies(
 ) -> int:
     """How many live copies the assigned source `source_id` owns (`assigned_copies`), the
     one at the address `besides` left out ('' leaves none out)."""
+    return await _count_assigned(org, namespace, source_id, besides, documents=False, ch=ch)
+
+
+async def count_assigned_documents(
+    org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
+) -> int:
+    """How many documents the assigned source `source_id` holds: its live copies
+    (`count_assigned_copies`) less the later parts of its email threads, so a thread
+    counts once, as a listing names it."""
+    return await _count_assigned(org, namespace, source_id, besides, documents=True, ch=ch)
+
+
+# A copy that holds a later part of an email thread (`_THREAD_KEYS`).
+_LATER_PART = (
+    "(JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+    "AND JSONExtractUInt(metadata, {part_key:String}) > 0)"
+)
+
+
+async def _count_assigned(
+    org: str, namespace: str, source_id: str, besides: str, *, documents: bool, ch: _CHClient | None
+) -> int:
+    """The one statement of `count_assigned_copies` and, with `documents`, of
+    `count_assigned_documents`, which leaves an email thread's later parts out."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "prefix": assigned_prefix(source_id),
+        "actor": SYNC_WORKER_ACTOR,
+        "besides": besides,
+    }
+    later = ""
+    if documents:
+        later = f" AND NOT {_LATER_PART}"
+        params |= {**_THREAD_KEYS, "thread": email_thread.FORMAT}
     row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "besides": besides,
-        },
+        f"SELECT count() AS n {_ASSIGNED_COPIES} AND source_uri != {{besides:String}}{later}",
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 
@@ -3748,6 +3793,7 @@ __all__ = [
     "container_counts",
     "copies_at",
     "count_assigned_copies",
+    "count_assigned_documents",
     "count_stale_lists",
     "count_copies_by_source",
     "count_documents",

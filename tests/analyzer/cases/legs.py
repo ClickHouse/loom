@@ -995,7 +995,7 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
     from server.memory.app import link_ends
-    from server.memory.store import operator_edges, reads
+    from server.memory.store import operator_edges, reads, shared
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
@@ -1019,6 +1019,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    await shared.guidance_heads(ORG, [(NS, "k")])
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
     await reads.row_dates([(ORG, NS, AGENT, "-", "-", "k")])
@@ -1285,12 +1286,74 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The user turns that hold a value a count question names, with and without the
-    turns the ask's probation holds."""
+    """The user turns that hold a value a count question names and that the caller's
+    session reach reads, with and without the turns the ask's probation holds; `asked`
+    names a user in a namespace that keeps its turns for a window."""
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.app.ask_literal_evidence import fetch_turns_with_literal
 
+    asked = c["asked"]
+    # A shared namespace with recording off, with a retention window when asked.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={
+            NS: NamespaceReach(
+                NS,
+                everyone=False,
+                own=False,
+                recording=False,
+                not_before_s=1_700_000_000 if asked else 0,
+                owner_email="",
+            )
+        },
+    )
     await fetch_turns_with_literal(
-        org=ORG, namespace=NS, literal="Chicago", limit=5, held_out=c["held"], ch=ch
+        org=ORG,
+        namespace=NS,
+        literal="Chicago",
+        limit=5,
+        held_out=c["held"],
+        reach=reach,
+        user_id="u1" if asked else None,
+        ch=ch,
+    )
+
+
+async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The batches still waiting for extraction that the caller's session reach and the
+    request's read scope read, with and without a retention window; `narrowed` is a
+    token bounded to one session whose ask names its agent and user."""
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
+    from server.memory.app.pending_evidence import pending_batches
+
+    narrowed = c["narrowed"]
+    # A shared namespace with recording off. The reach is bound as arrays, so a caller
+    # who reads every session sends the same statement.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={
+            NS: NamespaceReach(
+                NS,
+                everyone=False,
+                own=False,
+                recording=False,
+                not_before_s=1_700_000_000 if c["window"] else 0,
+                owner_email="",
+            )
+        },
+    )
+    own = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    await pending_batches(
+        org=ORG,
+        namespace=NS,
+        scope=own if narrowed else WHOLE_NAMESPACE,
+        reach=reach,
+        agent="a" if narrowed else None,
+        user_id="u1" if narrowed else None,
+        limit=5,
+        ch=ch,
     )
 
 
@@ -1909,7 +1972,13 @@ def cases() -> list[Case]:
             "literal_turns",
             "server.memory.app.ask_literal_evidence",
             _literal_turns,
-            {"held": (False, True)},
+            {"held": (False, True), "asked": (False, True)},
+        ),
+        Case(
+            "waiting_batches",
+            "server.memory.app.pending_evidence",
+            _waiting_batches,
+            {"narrowed": (False, True), "window": (False, True)},
         ),
         Case(
             "source_bodies",

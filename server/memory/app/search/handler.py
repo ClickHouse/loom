@@ -76,7 +76,11 @@ from server.memory.app.search.ranking import (
     _pin_identifiers,
     _run_external_rerank,
 )
-from server.memory.app.search.request import _resolve_search_input, _settle_scope
+from server.memory.app.search.request import (
+    _resolve_search_input,
+    _settle_scope,
+    pin_search_filters,
+)
 from server.memory.app.search.scope import (
     _launch_scope_reads,
     _prelaunch_canonical_lookup,
@@ -310,6 +314,8 @@ def _coverage(
     or, under `taken_up`, past the third or the scope ceiling. The scope is the one the
     search settled (`_settle_scope`), so a `taken_up` request read as `all_mine` names the
     fan-out's limit; a parked page, which keeps no settled input, settles the request's.
+    The leg also names the namespaces the vector search of the question ended before at a
+    tier (`Looked.tier_stopped`), for that reason when no limit left any (`fanout_leg`).
     Every path that answers the op (a search, a parked page) passes here. The memories the
     search withheld for the audience are `tally`'s, and the namespaces the request withheld
     for their default label are counted apart (`reach.withheld_counts`). The first page of
@@ -321,7 +327,13 @@ def _coverage(
     audience cut records nothing (`audience_count`)."""
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
-    leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
+    leg = fanout_leg(
+        "memory",
+        out.namespaces_skipped,
+        reason=reason,
+        hits=len(out.results),
+        ended_before=out._looked.tier_stopped,
+    )
     leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
@@ -353,7 +365,7 @@ async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
         with degradations.unit():
             return await past_time.search_at(input, instants)
     if getattr(input, "page", ""):
-        return await _serve_parked_page(input)
+        return await _serve_parked_page(pin_search_filters(input))
     # Inside the unit `current()` reads this pass's notes alone, which its parked pages
     # keep; a reread re-enters in a unit of its own.
     with degradations.unit():

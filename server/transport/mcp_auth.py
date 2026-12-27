@@ -97,10 +97,7 @@ def _not_accessible_result(
     from server.transport import access_refusal as ar
 
     if ar.is_plane_tool(str(tool_name or "")):
-        # One answer whether or not the check ran: a restricted code namespace is refused
-        # before the grant read that fails.
-        noted = authz.wielding_admits(auth, role, org, ns)
-        return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+        return _plane_refusal(auth, ns, org, role)
     if is_reserved_name(ns):
         # No grant admits a mirror's or a code store's name, so no advice could work: the
         # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
@@ -170,6 +167,16 @@ def _not_accessible_result(
             msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, auth, org, role, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns, auth, org, role)
+
+
+def _plane_refusal(auth: Any, ns: str, org: str, role: Role) -> dict[str, Any]:
+    """A code or tracker index's refusal in `org` of a call needing `role`
+    (`access_refusal.refusal`). One answer whether or not the check ran: a restricted code
+    namespace is refused before the grant read that fails."""
+    from server.transport import access_refusal as ar
+
+    noted = authz.wielding_admits(auth, role, org, ns)
+    return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
 
 
 def _refusal_body(
@@ -700,12 +707,7 @@ async def _screen_tool_call(
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
     except LoomServerError as e:
-        # A read the check could not make past its cache (a 503): counted against the
-        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A 4xx (another cell's org, one the org registry refuses) is the caller's
-        # to fix, and a tool error. Escaping, either would answer a bare HTTP error with no
-        # JSON-RPC frame. A tool that is no op is named by the method, never by the
-        # caller's text.
+        # A tool that is no op is named by the method, never by the caller's text.
         from server.transport.mcp_call import gate_answer
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
@@ -722,7 +724,6 @@ async def _branch_namespace(
     req_ns: str,
     consumer: str,
     *,
-    no_router: bool,
     role: Role,
 ) -> str | dict[str, Any] | None:
     """For the `namespace` of a tool that may name a branch (`nr.names_branch`) spelled
@@ -754,9 +755,9 @@ async def _branch_namespace(
     except ActedForRefused:
         raise  # the subject's, which the screen answers
     except PermissionError:
-        refusal = _not_accessible_result(
-            tool_name, auth, req_ns, org=org, unverified=True, role=role, no_router=no_router
-        )
+        # The form is the code plane's on every tool that reads it: the plane's refusal,
+        # under the code HTTP answers this check with (`http._resolve_branch_name`).
+        refusal = _plane_refusal(auth, req_ns, org, role)
         code = str(refusal["structuredContent"]["code"])
         _ledger_refusal(
             tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer
@@ -811,7 +812,6 @@ async def _screen_namespace(
             req_ns,
             consumer,
             role=role,
-            no_router=no_router,
         )
     if isinstance(branch, dict):
         return branch  # UNKNOWN_BRANCH

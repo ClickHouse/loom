@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
@@ -48,13 +49,19 @@ class _Route(NamedTuple):
     verb: str
 
 
-def _origin(start: str, key: str) -> str:
+def _origin(start: str, key: str, configured: str) -> str:
     """The owner may supply the setting directly or be the source of a transfer."""
     intro = re.match(r"(?:trace|follow|track|(?:how|where)(?: does| is|'s)) ", start)
     if not intro:
         return ""
     subject, directed, owner = start[intro.end() :].partition(" from ")
     trace = intro[0] in ("trace ", "follow ", "track ")
+    if configured:
+        return (
+            configured
+            if trace and not directed and subject in ("this setting", "that setting")
+            else ""
+        )
     if directed:
         if not trace:
             subject = re.sub(
@@ -80,12 +87,12 @@ def _origin(start: str, key: str) -> str:
     return found[1] if found else ""
 
 
-def _transfer(text: str, key: str) -> tuple[str, str, str, str] | None:
+def _transfer(text: str, key: str, configured: str) -> tuple[str, str, str, str] | None:
     parts = _TRANSFER.split(text, maxsplit=1)
     if len(parts) != 2:
         return None
     origin = re.sub(rf" and {_FORWARD}$", "", parts[0])
-    if not (owner := _origin(origin, key)):
+    if not (owner := _origin(origin, key, configured)):
         return None
     dest = parts[1]
     if options := _OPTIONS.match(dest):
@@ -115,7 +122,7 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
     )
     subject = re.sub(
         rf"^(?:(?:(?:the|its) )?(?:choice|selection) of|choosing|selecting|using"
-        rf"|which|what|(?:show(?: me| us)? )?how(?: is|'s| {picks})) ",
+        rf"|which|what|(?:(?:show(?: me| us)?|explain) )?how(?: is|'s| {picks})) ",
         "",
         _EFFECT.sub("", subject),
     )
@@ -125,7 +132,7 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
         "",
         subject,
     )
-    obj = re.fullmatch(rf"(?:the )?([a-z]+) {prop}", subject)
+    obj = re.fullmatch(rf"(?:(?:the|an?) )?([a-z]+) {prop}", subject)
     return (obj[1], stage[1] or stage[2]) if obj else None
 
 
@@ -147,7 +154,9 @@ def _preservation(report: str, key: str, prop: str) -> str:
         rf"(?:how does {key}(?: let (?:me|us))?|(?:i|we) (?:need|want|expect)) ", pieces[0]
     )
     body = pieces[0][need.end() :] if need else pieces[0]
-    if need and (active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)):
+    if (need or body.startswith("to ")) and (
+        active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)
+    ):
         return active[1]
     if key in report.split():
         return ""
@@ -179,8 +188,16 @@ def _request(query: str) -> tuple[_Route, str] | None:
     ]
     if len(clauses) > 3:
         return None
+    # A demonstrative can refer back to a setter on an explicit owner.
+    # Keep any stated purpose for the same property and modifier checks.
+    configured = ""
+    if setup := re.fullmatch(
+        rf"(?:(to [^,]+), )?(?:i|we) (?:set|enable) {key} on (?:the |an? )?([a-z]+)", clauses[0]
+    ):
+        configured = setup[2]
+        clauses[:1] = [setup[1]] if setup[1] else []
     for i, clause in enumerate(clauses):
-        if not (flow := _transfer(clause, key)):
+        if not (flow := _transfer(clause, key, configured)):
             continue
         owner, prop, consumer, end = flow
         choice = _selection(end, prop, consumer) if end else None
@@ -197,13 +214,20 @@ def _request(query: str) -> tuple[_Route, str] | None:
     return None
 
 
-def _candidate(catalog: FileCatalog) -> bool:
+def go_package(catalog: FileCatalog) -> bool:
     modules = catalog._modules
     return (
-        3 <= len(modules) <= 32
+        1 <= len(modules) <= 32
         and all(m.path.endswith(".go") for m in modules)
         and sum(m.size_bytes or 0 for m in modules) <= _BUDGET
         and len({m.path.rpartition("/")[0] for m in modules}) == 1
+    )
+
+
+def _candidate(catalog: FileCatalog) -> bool:
+    return (
+        len(catalog._modules) >= 3
+        and go_package(catalog)
         and any(link.kind == "inherits" for link in catalog._links)
         and any(link.kind == "calls" for link in catalog._links)
     )
@@ -328,6 +352,55 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
                         return {}
                     result[tail] = _Decl(row, node)
     return result
+
+
+GoLoader = Callable[[], dict[str, _Decl]]
+
+
+def go_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> GoLoader:
+    """Share verified declarations while building the index. Keep no trees in the catalog."""
+
+    @cache
+    def load() -> dict[str, _Decl]:
+        return _decls(catalog, sources, parser) if (parser := _parser()) else {}
+
+    return load
+
+
+def _nodes(node: Node, *kinds: str) -> Iterator[Node]:
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current.type in kinds:
+            yield current
+        stack.extend(_items(current))
+
+
+def _rebound(scope: Node | None, *names: str) -> bool:
+    """Decline if a local declaration or assignment could change a tracked binding."""
+    if not scope:
+        return True
+    for ident in _nodes(scope, "identifier", "type_identifier"):
+        if _text(ident) not in names or not (parent := ident.parent):
+            continue
+        if ident in parent.children_by_field_name("name"):
+            return True
+        if parent.type == "expression_list" and (statement := parent.parent):
+            if parent in (
+                statement.child_by_field_name("left"),
+                statement.child_by_field_name("alias"),
+            ):
+                return True
+    return False
+
+
+def _imports(root: Node | None) -> set[str]:
+    return {
+        _text(spec)
+        for child in _items(root)
+        if child.type == "import_declaration"
+        for spec in _nodes(child, "import_spec")
+    }
 
 
 def _fields(decl: _Decl) -> dict[str, str]:
@@ -486,25 +559,32 @@ class _Option(NamedTuple):
     slot: str
 
 
-def _constructor(decls: dict[str, _Decl], fn: _Decl, field: str) -> _Option | None:
+def _constructed(decls: dict[str, _Decl], fn: _Decl) -> tuple[_Decl, dict[str, str]] | None:
     result = re.fullmatch(r"\(\*(\w+), error\)", _child(fn.node, "result"))
     if not result or not (obj := decls.get(result[1])) or obj.row.path != fn.row.path:
         return None
     steps = _body(fn.node)
     if not steps or steps[-1].type != "return_statement":
         return None
-    params = _items(fn.node.child_by_field_name("parameters"))
     vals = _items(_items(steps[-1])[0]) if _items(steps[-1]) else []
     if len(vals) != 2 or _text(vals[-1]) != "nil":
         return None
     lit = vals[0].child_by_field_name("operand")
     if not lit or _child(lit, "type") != result[1]:
         return None
-    carried = _keyed(lit)
     if not _stays_live(steps[:-1]) or any(
         re.search(r"\breturn\b(?!\s+nil\s*,(?!\s*nil\b))", _text(n)) for n in steps[:-1]
     ):
         return None
+    return obj, _keyed(lit)
+
+
+def _constructor(decls: dict[str, _Decl], fn: _Decl, field: str) -> _Option | None:
+    if not (created := _constructed(decls, fn)):
+        return None
+    obj, carried = created
+    steps = _body(fn.node)
+    params = _items(fn.node.child_by_field_name("parameters"))
     found = []
     for i, param in enumerate(params):
         if len(param.children_by_field_name("name")) != 1:
@@ -529,7 +609,7 @@ def _constructor(decls: dict[str, _Decl], fn: _Decl, field: str) -> _Option | No
                     for k, expr in carried.items()
                 )
             ):
-                found.append(_Option(typ, i, len(params), result[1], slot))
+                found.append(_Option(typ, i, len(params), obj.row.name, slot))
     return found[0] if len(found) == 1 else None
 
 
@@ -632,20 +712,14 @@ def _preserves(steps: list[Node], recv: str, out: str, err: str, fields: dict[st
     return True
 
 
-def _forwards(
-    decls: dict[str, _Decl],
-    bridge: _Decl,
-    config: _Decl,
-    method: Node,
-    fn: str,
-    target: _Option,
-    field: str,
-) -> bool:
-    """Bind the keyed literal at the actual parameter position, then require use of the result."""
+def _stored_call(
+    decls: dict[str, _Decl], bridge: _Decl, method: Node, fn: str, owner: _Decl
+) -> tuple[list[Node], list[Node]] | None:
+    """Find the arguments of a constructor whose checked result reaches the receiver."""
     recv, _ = _receiver(method)
     steps = _body(method)
     if not recv or len(re.findall(rf"\b{fn}\b", _text(method))) != 1:
-        return False
+        return None
     for i, step in enumerate(steps):
         if step.type != "short_var_declaration":
             continue
@@ -653,21 +727,9 @@ def _forwards(
         if len(values) != 1 or _child(values[0], "function") != fn:
             continue
         args = _items(values[0].child_by_field_name("arguments"))
-        if len(args) != target.arity or _child(args[target.position], "type") != target.name:
-            return False
-        literal = _keyed(args[target.position])
-        siblings = set(_fields(config)) | set(_fields(bridge))
-        if (
-            literal.get(field) != recv + "." + field
-            or not _simple(literal, field)
-            or any(k != target.position and not _text(v).isidentifier() for k, v in enumerate(args))
-            or not _stays_live(steps[:i])
-            or _escapes(steps[:i], recv, siblings - {field})
-        ):
-            return False
         left = _items(step.child_by_field_name("left"))
         if len(left) != 2:
-            return False
+            return None
         out, err = map(_text, left)
         after = steps[i + 1 :]
         if (
@@ -678,9 +740,37 @@ def _forwards(
             or " ".join(_text(after[0]).split()) != f"if {err} != nil {{ return {err} }}"
             or not _stores(decls, after[-2], bridge, recv, out)
         ):
-            return False
-        return _preserves(after[1:-2], recv, out, err, _fields(decls[target.owner]))
-    return False
+            return None
+        if _stays_live(steps[:i]) and _preserves(after[1:-2], recv, out, err, _fields(owner)):
+            return args, steps[:i]
+        return None
+    return None
+
+
+def _forwards(
+    decls: dict[str, _Decl],
+    bridge: _Decl,
+    config: _Decl,
+    method: Node,
+    fn: str,
+    target: _Option,
+    field: str,
+) -> bool:
+    """Bind the keyed literal at the actual parameter position, then require use of the result."""
+    if not (call := _stored_call(decls, bridge, method, fn, decls[target.owner])):
+        return False
+    args, before = call
+    recv, _ = _receiver(method)
+    if len(args) != target.arity or _child(args[target.position], "type") != target.name:
+        return False
+    literal = _keyed(args[target.position])
+    siblings = set(_fields(config)) | set(_fields(bridge))
+    return (
+        literal.get(field) == recv + "." + field
+        and _simple(literal, field)
+        and all(k == target.position or _text(v).isidentifier() for k, v in enumerate(args))
+        and not _escapes(before, recv, siblings - {field})
+    )
 
 
 def _choice(n: Node, option: _Option, field: str) -> tuple[str, str, str, str] | None:
@@ -808,12 +898,12 @@ def _route(
 
 
 def option_routes(
-    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
+    catalog: FileCatalog, load: GoLoader, digest: Callable[[str], bytes]
 ) -> dict[bytes, OptionProof]:
     """Bind one inheritance edge and one call through the file that assembles the options."""
-    if not _candidate(catalog) or not (parser := _parser()):
+    if not _candidate(catalog):
         return {}
-    decls = _decls(catalog, sources, parser)
+    decls = load()
     setters = _setters(decls)
     if not setters:
         return {}

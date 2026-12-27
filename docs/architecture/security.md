@@ -1036,14 +1036,20 @@ in its own org with `org.admin.add` and `org.admin.remove`; both run on the org'
 (else 409 `PRECONDITION_FAILED`, `reason: "cell"`). An add
 needs an account of the org, since a row on a name nobody holds would keep the next sign-up
 from taking it, and is audited as `org_admin.granted`; the role takes effect at the account's
-next sign-in. `org.admin.add` and `org.admin.remove` answer `changed`: false when the
-account already was an org admin, or an earlier call had removed it, and such a call
-leaves the row as it is. The op's audit row records it, and so does the row each add and
-each removal writes through either op: `org_admin.granted` for an add and
-`org_admin.revoked` for a removal, which is where an `org.update` records it. The
-answer is the write's own: on Postgres the one statement that grants or revokes says
-whether it changed the row, and in ClickHouse the row is read under the org's lease, which
-the write is made under. A removal of an account that never was an org admin answers 404.
+next sign-in. The host makes one too, outside the role: `loom org admin add`, run with the
+configuration of the org's cell, or with no router under the ClickHouse authority with the
+deployment's, writes the row through the same add, audited in the org with actor
+`operator:<os user>`. With no router under the ClickHouse authority, `--claim` issues the
+org's owner claim instead ([with no router](cells.md#with-no-router)). Under Postgres with
+no router the command refuses both forms: that deployment keeps no org admin rows.
+`org.admin.add` and `org.admin.remove` answer `changed`: false when the account already was
+an org admin, or an earlier call had removed it, and such a call leaves the row as it is.
+The op's audit row records it, and so does the row each add and each removal writes through
+either op: `org_admin.granted` for an add and `org_admin.revoked` for a removal, which is
+where an `org.update` records it. The answer is the write's own: on Postgres the one
+statement that grants or revokes says whether it changed the row, and in ClickHouse the row
+is read under the org's lease, which the write is made under. A removal of an account that
+never was an org admin answers 404.
 A removal ends the tokens carrying `org_admin` in the org that were issued to
 the subject before it (`revocation.org_admin_key`, audited as a revocation): at once on the
 process that served it, and on the others at their next revocation refresh
@@ -1623,6 +1629,20 @@ session reach (`server/knowledge/app/session_reach.py`):
 - `memory.evidence` links an item to its session and turn only from turns in reach
   (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
   fails links nothing instead of refusing the read.
+- `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
+  turns of an ordering question's window and of the not-recorded second reading are
+  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
+  batch still waiting for extraction, are read inside the caller's session reach and the
+  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
+  first are also those of the user the ask names, and a waiting batch's writer is the owner
+  stored when it was queued, else its enqueuer, as the replay stamps its turns, under either
+  storage authority; a batch queued before the retention window's start is not read. The deep
+  pass opens the source turns of the memories in the ask's pool, the evidence of memories the
+  caller reads. A namespace directory that cannot be read gives the ask none of the turns its
+  reach decides, and the answer's `degraded` names the drop, instead of refusing the ask. An ask
+  that read a raw turn on any of these paths stores no answer for reuse: a stored answer is
+  keyed by the question and the request's shape, not by whose turns its caller reads, so it
+  would be served to a caller who reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of

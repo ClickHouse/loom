@@ -14416,6 +14416,7 @@ type KnowledgeSearchInput struct {
 	Lifecycle          *string                              `json:"lifecycle,omitempty"`
 	MachineAuthored    *string                              `json:"machine_authored,omitempty"`
 	IncludeHidden      *bool                                `json:"include_hidden,omitempty"`
+	CitationPrior      *float64                             `json:"citation_prior,omitempty"`
 	Expand             Optional[ExpandRequest]              `json:"expand,omitempty"`
 	Facets             Optional[map[string]json.RawMessage] `json:"facets,omitempty"`
 	FacetCounts        Optional[[]string]                   `json:"facet_counts,omitempty"`
@@ -16186,6 +16187,7 @@ type KnowledgeSourceWorkerCounts struct {
 	AccessMissing    *int64            `json:"access_missing,omitempty"`
 	ACLStale         *int64            `json:"acl_stale,omitempty"`
 	WithheldN1       *int64            `json:"withheld_n1,omitempty"`
+	MailboxRefused   *int64            `json:"mailbox_refused,omitempty"`
 	FieldsDropped    *int64            `json:"fields_dropped,omitempty"`
 	RedactionsDomain *int64            `json:"redactions_domain,omitempty"`
 	RedactionsMask   *int64            `json:"redactions_mask,omitempty"`
@@ -24174,6 +24176,7 @@ type ObserveRecordOutput struct {
 	HasError          *bool              `json:"has_error,omitempty"`
 	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
 	SkippedReason     *string            `json:"skipped_reason,omitempty"`
+	Queued            *bool              `json:"queued,omitempty"`
 }
 
 // OlderNote is a model used by Loom operations.
@@ -29259,6 +29262,7 @@ type SearchInput struct {
 	IncludeSuperseded  *bool                                `json:"include_superseded,omitempty"`
 	Page               *string                              `json:"page,omitempty"`
 	IncludeTurns       *bool                                `json:"include_turns,omitempty"`
+	CitationPrior      *float64                             `json:"citation_prior,omitempty"`
 	Sections           Optional[[]string]                   `json:"sections,omitempty"`
 	Coverage           *string                              `json:"coverage,omitempty"`
 	SnippetChars       Optional[int64]                      `json:"snippet_chars,omitempty"`

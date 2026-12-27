@@ -88,10 +88,11 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  *
  * Every read of the items is one the client makes on its own (`Agent.automaticRead`), which
  * sends the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item
- * content, one Loom kept or labelled, comes back only at `true`. So do the reads behind
- * `popItem` and `clearSession`, which at `"own"` and `false` neither pop nor clear such an
- * item. An addition kept in another namespace or under another user, where the session
- * does not read it back, warns with a `LoomKeptWriteWarning`.
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it. So do the reads behind `popItem` and `clearSession`, which at
+ * `"own"` pop or clear only the token's own such items and at `false` none. An addition
+ * kept in another namespace or under another user, where the session does not read it
+ * back, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
