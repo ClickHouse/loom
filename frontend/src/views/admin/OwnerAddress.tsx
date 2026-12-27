@@ -1,11 +1,14 @@
 /**
  * Users › Operator access › Owner address: the email the org's owner claim was made for,
  * which org.create named or a self-service sign-up verified. After that only the org's own
- * admins change it, each on their own sign-in: org.owner.set refuses a token of another org.
+ * admins change it, each on their own sign-in: org.owner.set refuses a token of another org
+ * and a platform admin's token of this one, which other pages count as an org admin's, so
+ * the panel shows such a token the address without the change.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import type { WhoAmI } from "../../api";
 import { getOrgOwner, setOrgOwner } from "../../api/orgOwner";
 import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -20,7 +23,14 @@ function noDirectory(e: unknown): boolean {
   return e instanceof ApiError && e.code === "ORG_REGISTRY_UNAVAILABLE";
 }
 
-export function OwnerAddress({ org }: { org: string }) {
+/** Whether org.owner.set can take the token: one minted with org_admin itself
+ *  (`authz.holds_org_admin`), never a scoped or delegated one. */
+function changesOwner(whoami: WhoAmI | null): boolean {
+  if (!whoami?.authenticated || whoami.delegated || whoami.ns_roles) return false;
+  return (whoami.roles ?? []).some((r) => r.toLowerCase() === "org_admin");
+}
+
+export function OwnerAddress({ org, whoami }: { org: string; whoami: WhoAmI | null }) {
   const [owner, setOwner] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
@@ -78,19 +88,30 @@ export function OwnerAddress({ org }: { org: string }) {
               {owner ? <span className="font-mono">{owner}</span> : `${org} has no owner address.`}
             </p>
           )}
-          <div className="mt-3 flex flex-wrap items-end gap-3">
-            <TextField
-              id="owner-address"
-              label="New owner address"
-              type="email"
-              value={draft}
-              onChange={setDraft}
-              maxLength={320}
-            />
-            <Button type="primary" htmlType="button" disabled={busy || draft.trim() === ""} onClick={() => void save()}>
-              Save address
-            </Button>
-          </div>
+          {changesOwner(whoami) ? (
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <TextField
+                id="owner-address"
+                label="New owner address"
+                type="email"
+                value={draft}
+                onChange={setDraft}
+                maxLength={320}
+              />
+              <Button
+                type="primary"
+                htmlType="button"
+                disabled={busy || draft.trim() === ""}
+                onClick={() => void save()}
+              >
+                Save address
+              </Button>
+            </div>
+          ) : (
+            <p className="mt-3 text-sm text-text-muted">
+              Only an org admin of {org} changes it, signed in on their own token: a platform admin's token cannot.
+            </p>
+          )}
         </>
       )}
     </Panel>

@@ -2679,17 +2679,17 @@ org created before owner claims: a platform admin issues one with
   org_admin among its own roles (`authz.holds_org_admin`): a platform admin's token, of the
   org or of another, and a `*`, scoped or delegated token are refused, as is a third-party
   client's session. With no router the change gives an org in use with no row its row first,
-  as the host's `loom org admin add` does. The address is stored as given, with no
-  confirmation mail: the dashboard shows it to every admin of the org. The org's cell serves
-  both ops, and the router takes the change only from the cell the org is placed on (404 for
-  another) and only for an active or suspended org. No audit row holds the address, since
-  `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record whether one
-  was named, `org.owner.set`'s whether it changed, and the router's `org_owner_set` the
-  version. The deletion's tombstone blanks it. The cell's copy in `loom.orgs` has no
-  address, so the carry of a row a directory restore rewound blanks it, since the restored
-  address may be one the org's admins replaced: the org has none until an admin sets it
-  again. Under the Postgres authority with no router there is no directory, and both ops
-  answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+  as the host's `loom org admin add` does. The address is stored trimmed and lowercased,
+  with no confirmation mail: the dashboard shows it to every admin of the org. The org's
+  cell serves both ops, and the router takes the change only from the cell the org is placed
+  on (404 for another) and only for an active or suspended org. No audit row holds the
+  address, since `loom.audit_log` outlives the org: `org.create`'s and `org.update`'s record
+  whether one was named, `org.owner.set`'s whether it changed, and the router's
+  `org_owner_set` the version. The deletion's tombstone blanks it. The cell's copy in
+  `loom.orgs` has no address, so the carry of a row a directory restore rewound blanks it,
+  since the restored address may be one the org's admins replaced: the org has none until an
+  admin sets it again. Under the Postgres authority with no router there is no directory,
+  and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 
