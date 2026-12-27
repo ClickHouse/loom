@@ -47,7 +47,7 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 import { SPOOLED_OPS, appendWrite, spoolable, startReplay, writeOutcome } from "./write-spool.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
-import { armProtection, envProtected, envRootName, keepFlag } from "./session-protection.mjs";
+import { armProtection, envProtected, envRootName, keepFlag, protectionHost } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1368,6 +1368,13 @@ function failureCode(e) {
   return e?.name === "TimeoutError" || e?.name === "AbortError" ? "TIMEOUT" : "";
 }
 
+/** What a request to `url` sends of `body`: one made on the client's own asks for
+ *  per-item content as its setting says, any other goes as given. */
+const askedBody = (url, body) =>
+  automaticCall()
+    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
+    : { body, headers: {} };
+
 /**
  * One bounded JSON request: `{ status, body, error, code }`, status 0 when no
  * response arrived (refused, reset, timed out), with `error` and `code`
@@ -1389,10 +1396,7 @@ export async function requestJson(
   // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
   const blocked = sendBlocked(url, body);
   if (blocked) return blocked;
-  // A read made on the client's own asks for per-item content as its setting says.
-  const asked = automatic
-    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
-    : { body, headers: {} };
+  const asked = askedBody(url, body);
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
   try {
@@ -1492,6 +1496,9 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
   if (!tid || sendBlocked(url, body)) return send();
   const key = randomUUID();
   headers["Idempotency-Key"] = key;
+  // The body as sent: the setting may change before the replay, and the server
+  // refuses the key with another body.
+  const asked = askedBody(url, body);
   const sessionId = body?.session_id ?? hookCall().payload?.session_id;
   _inflight.set(key, {
     // `bearer` is only what appendWrite checks the line against; it is never written.
@@ -1503,15 +1510,19 @@ export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } 
       key,
       ts_ms: Date.now(), // when it was sent: the server's record of the key runs from there
       session_id: typeof sessionId === "string" ? sessionId : "",
+      // Where the session rule keeps this session's flag, which the replay reads.
+      client: protectionHost(hookCall().payload),
+      root: envRootName(),
       // What requestJson adds to this request, taken now: the replay sends it again.
       headers: {
         ...hookCall().headers,
         ...toolsetHeaders(),
+        ...asked.headers,
         ...hookNameHeaders(_hookScript.getStore()),
         ...hookLineHeaders(),
         ...headers,
       },
-      body,
+      body: asked.body,
     },
   });
   if (!_exitListens) {

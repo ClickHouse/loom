@@ -191,8 +191,9 @@ is JSON on stdin.
   appended to an owner-only spool file in the temporary directory, one for each
   server and token (`lib/write-spool.mjs`). The line holds the body as it was
   sent, already redacted, and the request's headers except the token and any
-  cookie; a token with no `jti` has no spool, and a session off the record
-  writes none. A spool keeps at most 2,000 writes or 8 MiB; the write that
+  cookie, with the client and the session protection root that name the
+  session's own flag; a token with no `jti` has no spool, and a session off the
+  record, or one the session rule flagged (it saw a mirrored answer), writes none. A spool keeps at most 2,000 writes or 8 MiB; the write that
   passes a limit cuts it to 90% of both, the oldest dropped first, though the
   newest write stays if it fits alone. A line is never sent once it is 24 hours
   old, and it leaves the disk at the next replay or session start after that,
@@ -207,9 +208,11 @@ is JSON on stdin.
   stops at the first answer that says to retry (the store is down or busy, a
   configuration the server has not finished, 401, 429, no answer) and keeps the
   rest; it reads each line's session just before its post, and again after such
-  an answer, and drops a line of one that went off the record meanwhile and goes
-  on. Before it puts the rest back it reads their sessions once more, so an
-  off-record line it did not reach, or whose plane is off, leaves the disk too.
+  an answer, and drops a line of one that went off the record or was flagged meanwhile and
+  goes on. The flag it reads is that of the line's own client and session, not of
+  the session that started the replay, and one it cannot read counts as flagged.
+  Before it puts the rest back it reads their sessions once more, so such a
+  line it did not reach, or whose plane is off, leaves the disk too.
   It also drops a line the server refuses for good (a 403 or 404 included) and a
   line past 24 hours less two minutes. A usage write answered 200 with
   `recorded: 0` (the insert failed) is dropped too, and the replay stops there;

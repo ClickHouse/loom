@@ -333,8 +333,8 @@ A detached process posts the file again at a session start, or when a later
 `observe.record` or `cost.record_turns` is stored, with the first send's
 `Idempotency-Key`, and removes each line once the server took or refused it. A line
 whose cited run the server does not know is posted once more, without the citation. A
-session off the record writes none, and a line that waits from before the switch is
-dropped at the next replay. A line waits for the token that sent it: when a renewed token
+session off the record, or one that saw a mirrored answer, writes none, and a line that
+waits from before that is dropped at the next replay. A line waits for the token that sent it: when a renewed token
 has another `jti`, the line expires unsent. A token with no `jti` has no file, and neither
 has a server URL with an `@` in it, as one with a user or password has.
 `loom-write-spool-<hash>.drops.json` holds only counts of the writes dropped, by reason.

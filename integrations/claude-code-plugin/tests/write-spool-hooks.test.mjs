@@ -18,6 +18,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { postFireAndForget } from "../lib/loom-client.mjs";
+import { PROTECTION_ENV, SHELL_ROOT_ENV } from "../lib/session-protection.mjs";
 import { appendWrite, replayWrites, spoolBacklog, startReplay } from "../lib/write-spool.mjs";
 import { assertMode, hostEnv, withEnv } from "./host-env.mjs";
 
@@ -242,6 +243,7 @@ test("a refused connection spools the observation, silently, with its headers an
     assert.equal(line.srv, url);
     assert.equal(line.tid, "t");
     assert.equal(line.session_id, SESSION);
+    assert.deepEqual([line.client, line.root], ["claude-code", ""]);
     assert.equal(line.body.session_id, SESSION);
     assert.equal(line.body.tool_name, "Bash");
     assert.equal(line.headers["Idempotency-Key"], line.key);
@@ -526,6 +528,7 @@ const spoolWrite = (box, url, fields = {}) =>
         op: "observe.record",
         key: "00000000-0000-4000-8000-000000000001",
         session_id: SESSION,
+        client: "claude-code",
         headers: { "x-request-id": "loomhook-1" },
         body: { org: "o", namespace: "n", session_id: SESSION, text: "waited" },
         ...fields,
@@ -549,6 +552,8 @@ test("startReplay: nothing waiting starts nothing; a waiting spool starts one re
       LOOM_BASE_URL: url,
       LOOM_API_KEY: TOKEN,
       LOOM_GATE_OFF: "1",
+      [PROTECTION_ENV]: "a",
+      [SHELL_ROOT_ENV]: "b",
     });
     withEnv(vars, () => {
       const now = Date.now();
@@ -565,7 +570,8 @@ test("startReplay: nothing waiting starts nothing; a waiting spool starts one re
       assert.match(starts[0].argv[0], /hooks[\\/]loom-write-replay\.mjs$/);
       assert.equal(starts[0].opts.kind, "write-replay");
       assert.equal(starts[0].opts.tmp, box.tmp);
-      assert.equal("LOOM_GATE_OFF" in starts[0].opts.env, false, "the replayer checks each session itself");
+      for (const name of ["LOOM_GATE_OFF", PROTECTION_ENV, SHELL_ROOT_ENV])
+        assert.equal(name in starts[0].opts.env, false, `the replayer checks each session itself: ${name}`);
       assert.equal(starts[0].opts.env.LOOM_API_KEY, TOKEN);
       assert.equal(starts[0].opts.env.LOOM_HOOK_TIMEOUT_MS, "15000", "a slow server gets longer than a hook gives it");
       // Within the minute, from this hook or another: no second start.

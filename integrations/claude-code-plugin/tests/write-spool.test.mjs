@@ -24,6 +24,12 @@ import {
   sweepExpiredSpools,
   startReplay,
 } from "../lib/write-spool.mjs";
+import {
+  bindProtectionAlias,
+  createProtectionRoot,
+  flagSession,
+  protectSession,
+} from "../lib/session-protection.mjs";
 import { claimFile, sweepStaleStateFiles, tmpStatePath, writePrivateFile } from "../lib/tmp-state.mjs";
 import { assertMode, hostEnv, withEnv } from "./host-env.mjs";
 
@@ -65,6 +71,8 @@ const write = (fields = {}) => {
     op: "observe.record",
     key: `key-${n}`,
     session_id: "s1",
+    client: "claude-code",
+    root: "",
     headers: { "x-request-id": `r-${n}`, "x-loom-hook": "capture" },
     body: { text: `body ${n}` },
     ...fields,
@@ -195,9 +203,11 @@ test("appendWrite: a 0600 spool of the named fields, with no bearer or cookie an
     const [line] = lines(tmp);
     assert.deepEqual(Object.keys(line).sort(), [
       "body",
+      "client",
       "headers",
       "key",
       "op",
+      "root",
       "session_id",
       "srv",
       "tid",
@@ -854,7 +864,7 @@ test("replay drops a line of a session that is off the record, and counts it", (
     appendWrite(write({ key: "off", session_id: "off-1", ts_ms: now - 2000 }), { tmp, now });
     appendWrite(write({ key: "on", session_id: "on-1", ts_ms: now - 1000 }), { tmp, now });
     const s = server();
-    const out = await replayWrites({ tmp, now, post: s.post, isOff: (id) => id === "off-1" });
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: ({ session_id: id }) => id === "off-1" });
     assert.deepEqual(
       s.calls.map((c) => c.key),
       ["on"],
@@ -902,6 +912,56 @@ test("replay reads the session record itself, and an unreadable one or no sessio
       ["fine"],
     );
     assert.equal(out.off_record, 2);
+  }));
+
+const ONE = "11111111-1111-4111-8111-111111111111";
+const TWO = "22222222-2222-4222-8222-222222222222";
+
+test("replay drops the lines of a session the session rule flagged, and sends another's", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    // Codex's session, replayed from a Claude Code hook's environment.
+    const root = createProtectionRoot();
+    bindProtectionAlias(root, "codex", ONE);
+    assert.ok(flagSession("codex", ONE));
+    appendWrite(write({ key: "one", session_id: ONE, client: "codex", ts_ms: now - 3000 }), { tmp, now });
+    appendWrite(write({ key: "two", session_id: TWO, ts_ms: now - 2000 }), { tmp, now });
+    // A child of a flagged session's shell keeps no alias: its line names the root.
+    appendWrite(write({ key: "child", session_id: "child", root: root.id, ts_ms: now - 1000 }), { tmp, now });
+    const s = server();
+    const out = await replayWrites({ tmp, now, post: s.post });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["two"],
+    );
+    assert.deepEqual([out.sent, out.off_record, out.kept], [1, 2, 0]);
+    assert.deepEqual(lines(tmp), []);
+  }));
+
+test("a session flagged during a pass sends no later line and leaves none on disk", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const root = createProtectionRoot();
+    bindProtectionAlias(root, "claude-code", ONE);
+    const seeded = [
+      ["b1", TWO],
+      ["a1", ONE],
+      ["b2", TWO],
+      ["a2", ONE],
+    ];
+    for (const [i, [key, session_id]] of seeded.entries())
+      appendWrite(write({ key, session_id, ts_ms: now - 4000 + i }), { tmp, now });
+    const s = server((key) => {
+      if (key === "b1") protectSession(root);
+      return key === "b2" ? DOWN : 200;
+    });
+    const out = await replayWrites({ tmp, now, post: s.post });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["b1", "b2"],
+    );
+    // a1 before its post, a2 before the put-back.
+    assert.deepEqual([out.off_record, keys(tmp)], [2, ["b2"]]);
   }));
 
 test("replay drops a line older than 24 h and counts it", () =>
@@ -1260,7 +1320,7 @@ test("a line whose session goes off the record during a post that got no answer 
       if (i === 0) off.add("a");
       return DOWN;
     });
-    const out = await replayWrites({ tmp, now, post: s.post, isOff: (id) => off.has(id) });
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: ({ session_id: id }) => off.has(id) });
     assert.equal(s.calls.length, 2);
     assert.deepEqual([out.off_record, out.kept], [1, 1]);
     assert.deepEqual(keys(tmp), [b.key]);
@@ -1276,7 +1336,7 @@ test("a replay that stops early still drops the off-record lines it did not reac
       { key: "theirs", tid: "u", session_id: "b", ts_ms: now - 1000 },
     ]);
     const s = server(() => RETRY);
-    const out = await replayWrites({ tmp, now, post: s.post, isOff: (id) => id === "b" });
+    const out = await replayWrites({ tmp, now, post: s.post, isOff: ({ session_id: id }) => id === "b" });
     assert.deepEqual(
       s.calls.map((c) => c.key),
       ["a"],
@@ -1308,7 +1368,7 @@ test("a replay drops an off-record line whose plane is off, one switched off aft
       tmp,
       now,
       post: s.post,
-      isOff: (id) => off.has(id),
+      isOff: ({ session_id: id }) => off.has(id),
       allowed: (op) => op === "cost.record_turns",
     });
     assert.deepEqual(
