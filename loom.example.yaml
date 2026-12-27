@@ -4943,7 +4943,8 @@ settings:
 
   # Seconds a chat, issue or email thread waits after its last message before its
   # decisions are mined, so a conversation still going is mined once it settles. 0 mines
-  # a thread at once. [live]
+  # a thread at once. A change applies to threads found after it; a thread already
+  # waiting keeps its time. [live]
   # knowledge_mining_quiet_period_seconds: 21600
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;

@@ -1,10 +1,11 @@
 """The mining worker over the documents every engine writes, on the test's own ClickHouse
 through the real HTTP transport in this process: an issue thread a mapped, a table or a
 push source sends is mined as an issue (as a chat where a live server does not tell the
-two apart), its decision quoting the comment with its author, time and link; a backfill
-larger than a pass's batch mines the newest said first and leaves the oldest pending; an
-org's scan reads its mining homes' rows alone; a machine-authored copy is skipped and
-never sent to the model; and a thread waits the quiet period after its last message."""
+two apart), its decision quoting the comment with its author, time and link; the sources
+of one namespace each mine their own copies in one pass; a backfill larger than a pass's
+batch mines the newest said first and leaves the oldest pending; an org's scan reads its
+mining homes' rows alone; a machine-authored copy is skipped and never sent to the
+model; and a thread waits the quiet period after its last message."""
 
 from __future__ import annotations
 
@@ -18,17 +19,20 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from tests.integration import _in_process
-from tests.integration._mining import (
+from tests.fixtures.mining_sources import (
     assign,
+    assign_each,
     decision_sources,
     mine,
+    mining_owners,
     mining_rows,
     page,
     send,
+    source_name,
     switch,
     thread,
 )
+from tests.integration import _in_process
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -123,6 +127,42 @@ async def test_an_issue_thread_of_each_engine_is_mined_quoting_its_comment(
         "2026-02-01T09:00:00+00:00",
         "https://tracker.example.com/ENG-1#c1",
     )
+
+
+async def test_the_mining_sources_of_one_namespace_each_mine_their_own_copies(
+    served: httpx.AsyncClient,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    quiet: Any,
+) -> None:
+    """Fails when the one scan of a namespace that several mining sources share does not
+    hold each copy to the source that wrote it: a copy is mined twice, under another
+    source's row, or not at all."""
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("mine-shared"))
+    readers = ("http_mapped", "table", "push")
+    worker = await assign_each(served, mint_test_token, ch_client, org, HOME, readers)
+    held: dict[str, str] = {}
+    for reader in readers:
+        name = source_name(reader)
+        [put] = await send(
+            served,
+            worker,
+            org,
+            HOME,
+            [thread("ENG-1", "Export format", SAID)],
+            reader=reader,
+            name=name,
+        )
+        src = await source_store.get_source(org, HOME, name)
+        assert src is not None
+        held[put["source_uri"]] = src.source_id
+    mined = await mine(org)
+    assert (mined.mined, mined.failed, mined.errors) == (len(readers), 0, [])
+    assert mining_owners(ch_client, org) == held
+    assert {state for state, _, _ in mining_rows(ch_client, org).values()} == {"mined"}
 
 
 async def test_a_backfill_mines_the_newest_said_first(

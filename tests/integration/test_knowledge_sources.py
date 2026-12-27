@@ -19,8 +19,8 @@ import httpx
 import pytest
 
 from tests import end_user_issuer
+from tests.fixtures.mining_sources import mine
 from tests.integration._eventually import acl_change_adopted, wait_until
-from tests.integration._mining import mine
 from tests.integration._resources import unique_org
 from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server

@@ -4853,7 +4853,7 @@
           "maximum": 604800,
           "minimum": 0,
           "type": "integer",
-          "description": "Seconds a chat, issue or email thread waits after its last message before its decisions are mined, so a conversation still going is mined once it settles. 0 mines a thread at once."
+          "description": "Seconds a chat, issue or email thread waits after its last message before its decisions are mined, so a conversation still going is mined once it settles. 0 mines a thread at once. A change applies to threads found after it; a thread already waiting keeps its time."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,

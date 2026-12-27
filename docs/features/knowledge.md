@@ -4894,7 +4894,8 @@ map), else at its item time. A thread (a chat, an issue thread or an email threa
 ripe once the quiet period has passed since its last message, so a
 conversation still going is mined once it settles, and a later message makes it pending
 again with a later time. The quiet period is `knowledge_mining_quiet_period_seconds`,
-six hours by default. Any other document is ripe at once.
+six hours by default. A change of it applies to threads found after it; a thread already
+waiting keeps its time. Any other document is ripe at once.
 
 A document is mined at its revision, with the hash of its text where its copy records
 one, so a rewrite of its metadata alone mines nothing again. The revision is recorded as

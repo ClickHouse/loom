@@ -17,8 +17,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from tests.integration import _in_process
-from tests.integration._mining import (
+from tests.fixtures.mining_sources import (
     assign,
     decision_sources,
     mine,
@@ -27,6 +26,7 @@ from tests.integration._mining import (
     send,
     switch,
 )
+from tests.integration import _in_process
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")

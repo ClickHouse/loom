@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.mining_sources import mine, mining_rows
 from tests.integration import _in_process
-from tests.integration._mining import mine, mining_rows
 from tests.integration._resources import seed_namespaces, unique_org
 from tests.integration._sources import ATTESTED, NAME, seed_source
 from tests.integration.test_knowledge_sources import _drive

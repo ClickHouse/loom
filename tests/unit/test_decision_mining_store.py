@@ -79,6 +79,20 @@ def test_the_held_counts_of_every_org_are_one_statement() -> None:
     assert sent.params == {"keys": [("acme", A), ("globex", B)]}
 
 
+def test_the_held_counts_of_more_keys_than_a_field_carries_are_added_up() -> None:
+    """Fails when every org's keys are bound in one parameter, which ClickHouse refuses
+    past its form field's size, so the counts of a large deployment are never read."""
+    from server.core.ch_params import FIELD_BYTES, rendered_width
+
+    ch = RecordingCH().on("FROM loom.decision_mining FINAL", [{"notice": 2, "no_entry": 1}])
+    keys = [(f"org-{n:05d}", A) for n in range(3 * FIELD_BYTES // rendered_width(("org", A)))]
+    notice, no_entry = asyncio.run(store.held_counts(keys, ch=ch))
+    sent = ch.statements()
+    assert len(sent) > 1 and (notice, no_entry) == (2 * len(sent), len(sent))
+    assert [k for s in sent for k in s.params["keys"]] == keys
+    assert all(rendered_width(s.params["keys"]) <= FIELD_BYTES for s in sent)
+
+
 def test_a_forget_is_a_lightweight_delete_by_address() -> None:
     ch = RecordingCH()
     asyncio.run(store.forget(ORG, "docs", ["u2", "u1", "u2"], ch=ch))

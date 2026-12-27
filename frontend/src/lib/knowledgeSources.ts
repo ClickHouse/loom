@@ -1137,7 +1137,8 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
+ *  that states the value. A mirrored or rolling source is never mined; an assigned
+ *  source's switch is set by `mine_decisions` sent alone. */
 export function hasMiningSwitch(
   s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
 ): boolean {

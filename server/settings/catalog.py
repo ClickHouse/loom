@@ -4352,7 +4352,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
     # Seconds a chat, issue or email thread waits after its last message before its
     # decisions are mined, so a conversation still going is mined once it settles. 0 mines
-    # a thread at once.
+    # a thread at once. A change applies to threads found after it; a thread already
+    # waiting keeps its time.
     knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=0, le=604_800
     )

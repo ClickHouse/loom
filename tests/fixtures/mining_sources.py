@@ -1,8 +1,11 @@
-"""Decision mining on the test's own ClickHouse, through the real HTTP transport in this
-process: a source assigned to a worker subject, its documents sent through the worker
-turn ops, its switch turned by a namespace admin, and one mining pass over an org's
-sources, its discovery and its ripe rows, as the `decision_mining` worker runs it for
-that org. The model is the deployment's (the fake provider in CI)."""
+"""The mining sources of the decision mining tests, on the test's own ClickHouse through
+the real HTTP transport in this process: a source of each reader whose sources mine (a
+pages, a mapped, a table and a push source) assigned to a worker subject, alone or
+several in one namespace, its documents sent through the worker turn ops, its switch
+turned by a namespace admin, and one mining pass over an org's sources, its discovery
+and its ripe rows, as the `decision_mining` worker runs it for that org. The model is
+the deployment's (the fake provider in CI). A native source's case seeds its own source
+and its sync's documents (`tests/integration/test_source_sync_mining_moved.py`)."""
 
 from __future__ import annotations
 
@@ -93,6 +96,32 @@ async def switch(
     """`knowledge.source.update` turning the source's mining on or off."""
     body = {"org": org, "namespace": home, "name": name, "mine_decisions": on}
     return await post(client, token, "knowledge.source.update", body)
+
+
+def source_name(reader: str) -> str:
+    """The name `assign_each` gives the source of `reader`."""
+    return reader.replace("_", "-")
+
+
+async def assign_each(
+    client: httpx.AsyncClient,
+    mint_test_token: Any,
+    ch_client: Any,
+    org: str,
+    home: str,
+    readers: Sequence[str],
+) -> str:
+    """`home` holding a mining source of each of `readers`, named after it (`source_name`),
+    all assigned to the worker whose subject is `WORKER`: the worker's token."""
+    worker = ""
+    for reader in readers:
+        name = source_name(reader)
+        admin, worker = await assign(
+            client, mint_test_token, ch_client, org, home, reader=reader, name=name
+        )
+        turned = await switch(client, admin, org, home, True, name=name)
+        assert turned.status_code == 200, turned.text[:300]
+    return worker
 
 
 def thread(document_id: str, title: str, comments: Sequence[tuple[str, str]]) -> dict[str, Any]:
@@ -201,6 +230,16 @@ def mining_rows(ch_client: Any, org: str) -> dict[str, tuple[str, str, str]]:
         parameters={"org": org},
     ).result_rows
     return {uri: (state, reason, origin) for uri, state, reason, origin in rows}
+
+
+def mining_owners(ch_client: Any, org: str) -> dict[str, str]:
+    """The org's mining rows: address -> the id of the source that holds the row."""
+    rows = ch_client.query(
+        "SELECT source_uri, toString(source_id) FROM loom.decision_mining FINAL "
+        "WHERE org = {org:String}",
+        parameters={"org": org},
+    ).result_rows
+    return {uri: source_id for uri, source_id in rows}
 
 
 def decision_sources(ch_client: Any, org: str, home: str) -> list[dict[str, Any]]:

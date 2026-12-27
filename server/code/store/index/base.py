@@ -141,14 +141,16 @@ class CodeRepoBase:
         the compiler tier's watermarks. So the value moves when the name table does,
         also at a fixed indexed commit. Routine rows written on every ingest pass
         (`clone_head`) move it too: name answers live about one ingest interval. Rows
-        whose key starts with `entity_` are left out: entity resolution and catalogue
-        progress share the table but are not code index state, so their writes do not
-        move what code readers cache on. A point read on the namespace's few rows."""
+        whose key starts with `entity_` or `decision_mining/` are left out: entity
+        resolution, catalogue progress and where a decision mining backfill stands share
+        the table but are not code index state, so their writes do not move what code
+        readers cache on. A point read on the namespace's few rows."""
         row = await self._ch.query_one(
             """
             SELECT sum(toUInt128(version)) AS generation FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND NOT startsWith(state_key, 'entity_')
+              AND NOT startsWith(state_key, 'decision_mining/')
             """,
             {"org": org, "ns": ns},
         )

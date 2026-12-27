@@ -4607,8 +4607,8 @@ The decision mining worker holds back a Slack document whose channel the source 
 no entry for (`no_entry`), or whose entry holds no walk or is not `named` (`notice`;
 `slack.mining_hold_of`): its row waits with reason `no_entry` or `pending_notice`, and it
 is mined once confirmed. After each pass, the process that runs the deployment-wide part
-of the sharded workers counts the rows that wait so (`held_notice`, `held_no_entry` in
-its outcome) and sets the gauge `loom.knowledge.source.mining_held` from them; every
+of the sharded workers counts the rows that wait so (`mining_held_notice`,
+`mining_held_no_entry` in its outcome) and sets the gauge `loom.knowledge.source.mining_held` from them; every
 other process sets it to 0, so the counts are exported once. The source's `pending_extract` counts only
 what it may mine. `loom decisions extract` refuses such a
 copy, a dry run too (`slack_sources.copy_mining_hold`). It reads the source's follow

@@ -18,8 +18,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from tests.integration import _in_process
-from tests.integration._mining import (
+from tests.fixtures.mining_sources import (
     DIGEST,
     NAME,
     READERS,
@@ -33,6 +32,7 @@ from tests.integration._mining import (
     switch,
     thread,
 )
+from tests.integration import _in_process
 from tests.integration._resources import grant_row, grant_rows, seed_namespaces, unique_org
 from tests.integration._sources import put_source
 

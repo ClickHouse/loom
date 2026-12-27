@@ -54,7 +54,7 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "
     "source's mirror row, recorded on the row read",
-    ("knowledge/app/decision_mining.py", "_import_mined", 0): "a native source's first "
+    ("knowledge/app/decision_mining.py", "_clear_mined", 0): "a native source's first "
     "decision mining backfill, dropping the mined map it took from the detail read again "
     "under the lease",
     ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "

@@ -180,16 +180,17 @@ async def held_counts(
 ) -> tuple[int, int]:
     """The chat documents of the sources `keys` (org, source id) waiting for their
     channel's notice (`pending_notice`) and for its entry (`no_entry`): one statement for
-    every org. No key, no read."""
-    if not keys:
-        return 0, 0
-    row = await (ch or _default_client()).query_one(
+    every org, or one for each slice of keys a form field carries, the counts added up. No
+    key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
         "SELECT countIf(state = 'waiting' AND reason = 'pending_notice') AS notice, "
         "countIf(state = 'waiting' AND reason = 'no_entry') AS no_entry "
         f"FROM {TABLE} FINAL WHERE (org, source_id) IN {{keys:Array(Tuple(String, UUID))}}",
         {"keys": sorted(set(keys))},
+        "keys",
     )
-    return (int(row["notice"]), int(row["no_entry"])) if row else (0, 0)
+    return sum(int(r["notice"]) for r in rows), sum(int(r["no_entry"]) for r in rows)
 
 
 async def forget(

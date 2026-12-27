@@ -556,6 +556,27 @@ def test_a_native_source_s_mined_map_is_taken_once_and_its_keys_cleared(
     assert after == {"status": "ok"} and world.states["decks"]["state_value"] == "v"
 
 
+def test_a_native_source_s_imported_rows_are_read_where_they_were_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the pass that records a native source's mined revisions reads those rows
+    back from a replica that has not seen them yet: its documents are made pending over
+    them and mined again."""
+    from server.core.ch import sequential_reads_active
+
+    world.write("u1")
+    world.states["decks"] = {"state_value": "v", "detail": json.dumps({"mined": {"u1": "r1"}})}
+    rows_of = world.table.rows_of
+
+    async def lagging(org: str, keys: Any, **kw: Any) -> dict[Any, MiningRow]:
+        # A replica that missed every write of the pass answers no row.
+        return await rows_of(org, keys, **kw) if sequential_reads_active() else {}
+
+    monkeypatch.setattr(mining_store, "rows_of", lagging)
+    world.run()
+    assert world.mined == [] and world.table.of("u1").state == "mined"
+
+
 # --- Mining ---
 
 
@@ -918,12 +939,66 @@ def test_the_org_s_last_source_mining_again_is_backfilled_again(
     assert world.uris_mined() == ["u2", "u1", "u0"]
 
 
+def test_a_source_mining_again_backfills_from_its_first_address(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source that mines again reads back where its backfill stands right
+    after resetting it: a replica that has not seen the reset answers where its last
+    backfill ended, and a document changed while the source did not mine is never mined."""
+    monkeypatch.setattr(dm, "BACKFILL_PAGE", 2)
+    world.sources.append(_drive("notes", NOTES))  # it keeps the org's scan going
+    for i in range(5):
+        world.write(f"u{i}")
+    _known(world)
+    assert world.state[(ORG, NS, f"decision_mining/backfill/{DECKS}")] == "u3"
+    world.sources[0] = _drive(mine_decisions=False)
+    world.run()
+    world.write("u0", revision="r2")
+    world.run()  # the scan reads the write, which no mining source holds
+    lagging = dict(world.state)
+
+    class _Lagging:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return lagging.get((org, ns, key), "")
+
+        async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
+            world.state[(org, ns, key)] = value
+
+    monkeypatch.setattr(dm, "code_index", _Lagging)
+    world.sources[0] = _drive()
+    world.pages.clear()
+    world.run()
+    assert world.pages[0] == ("source:decks", "") and world.uris_mined() == ["u0"]
+
+
 def test_an_org_s_state_stays_while_another_process_scans_it(world: _World) -> None:
     _known(world)
     world.sources = [_drive(mine_decisions=False)]
     world.busy.add(f"decision_mining:discovery:{ORG}")
     world.run()
     assert world.cursor[f"discovery/{ORG}"]["mining"] == [DECKS]
+
+
+def test_an_org_s_state_left_uncleared_stops_neither_the_other_orgs_nor_the_mining(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org whose discovery state cannot be cleared stops the orgs after it
+    or the pass's mining, or goes uncounted."""
+    _known(world)
+    world.write("u1")
+    stale = {"version": 1, "mining": [NOTES], "backfill": []}
+    world.cursor.update({f"discovery/{OTHER}": stale, "discovery/initech": stale})
+    cursor = dm._cursor
+
+    class _Refusing:
+        async def clear(self) -> None:
+            raise RuntimeError("replica unavailable")
+
+    monkeypatch.setattr(dm, "_cursor", lambda org: _Refusing() if org == OTHER else cursor(org))
+    result = world.run()
+    assert world.cursor[f"discovery/{OTHER}"] == stale and world.cursor["discovery/initech"] == ""
+    assert result.errors == [f"{OTHER}: discovery state RuntimeError"]
+    assert world.uris_mined() == ["u1"]
 
 
 def test_no_org_s_scan_starts_past_the_pass_s_discovery_share(
