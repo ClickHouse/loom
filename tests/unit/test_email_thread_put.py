@@ -1,0 +1,544 @@
+"""An email thread a mapped or table reader, or a push, sends as one record
+(`application/vnd.loom.email-thread+json`) by put or in a put_batch: refused before it is
+composed unless the source's guard admits its mailbox, else composed on the server by the
+mail composer, a turn per message, and written as one document per part, each later part
+continuing the one before it. The registry, the lease table and the documents are the
+worker ops' in memory."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+from datetime import timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pydantic
+import pytest
+from loom import push_session
+
+from server.core import instances, ttl_cache
+from server.core.errors import OverloadedError
+from server.identity.domain import relations
+from server.knowledge.api.models_source_worker import (
+    THREAD_ENTRIES_MAX,
+    KnowledgeSourceWorkerPutBatchInput,
+)
+from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
+from server.knowledge.app import discussion_writes, mail_guard, worker_mail
+from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.app.item_links_write import normalised
+from server.knowledge.domain import email_thread, issue_thread
+from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.kinds import mail
+from server.knowledge.domain.mail_guard import Facts, MailConfig
+from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import documents as documents_repo
+from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit import test_source_worker_ops as ops
+from tests.unit import test_source_worker_put_batch as batches
+from tests.unit.test_source_worker_ops import library as library  # the fixture
+from tests.unit.test_source_worker_ops import world as world  # the fixture
+from tests.unit.test_source_worker_put_batch import lane as lane  # the fixture
+
+_WORKER = Path(__file__).resolve().parents[2] / "source_worker"
+
+HELP, SALES, ANA_BOX = "help@example.com", "sales@example.com", "ana.ruiz@example.com"
+ANA = {"name": "Ana Ruiz", "email": "Ana.Ruiz@Example.com"}
+BEN = {"name": "Ben Ode", "email": "ben@example.com"}
+DESK = {"name": "Help desk", "email": HELP}
+
+
+def _message(n: int, sender: dict[str, str], body: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "message_id": f"<m{n}@example.com>",
+        "subject": "Launch plan",
+        "sender": sender,
+        "to": [DESK],
+        "sent_at": f"2026-02-01T09:{n:02d}:00+00:00",
+        "url": f"https://mail.example.com/m/{n}",
+        "body_text": body,
+        "content_type": "text/plain",
+        **fields,
+    }
+
+
+# One thread: a question, a reply quoting it, and an automatic answer, whose header marks
+# it, beside a header no composer reads.
+RECORD: dict[str, Any] = {
+    "mailbox": "Help@Example.com",
+    "conversation_id": "conv-1",
+    "messages": [
+        _message(0, ANA, "Shall we launch on Monday?", headers={"X-Tracking": "trk-5521"}),
+        _message(
+            1,
+            BEN,
+            "Monday works.\n\nOn Sun, Feb 1, 2026 Ana Ruiz wrote:\n> Shall we launch on Monday?",
+            in_reply_to="<m0@example.com>",
+            references=["<m0@example.com>"],
+            subject="Re: Launch plan",
+            cc=[ANA],
+            attachments=[{"name": "plan.pdf", "bytes": 2048}],
+        ),
+        _message(
+            2,
+            DESK,
+            "We received your message.",
+            headers={"Auto-Submitted": "auto-replied"},
+            in_reply_to="<m1@example.com>",
+        ),
+    ],
+}
+
+
+def _thread(record: Any = None, document_id: str = "conv-1", **fields: Any) -> dict[str, Any]:
+    """A put, or a batch entry, of `record` (RECORD by default) as its JSON text."""
+    text = record if isinstance(record, str) else json.dumps(RECORD if record is None else record)
+    return {
+        "document_id": document_id,
+        "revision": "r1",
+        "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "title": "",
+        "mime_type": email_thread.MEDIA_TYPE,
+        "payload": text,
+        **fields,
+    }
+
+
+def _long(count: int) -> dict[str, Any]:
+    """A thread of `count` messages, Ana and Ben by turns, each a minute after the last."""
+    messages = [
+        _message(
+            n % 60,
+            ANA if n % 2 == 0 else BEN,
+            f"Point {n} of the plan.",
+            message_id=f"<p{n}@example.com>",
+            sent_at=f"2026-02-01T{9 + n // 60:02d}:{n % 60:02d}:00Z",
+        )
+        for n in range(count)
+    ]
+    return {"mailbox": HELP, "conversation_id": "conv-2", "messages": messages}
+
+
+class _Mail:
+    """The source's mail column, which every read of it answers, the person stores'
+    facts each read finds, and each outcome the thread metric counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *boxes: str) -> None:
+        self.mail = MailConfig(rules.SHAPE, boxes).as_json() if boxes else ""
+        self.persons: set[str] = set()
+        self.outcomes: list[str] = []
+
+        async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+            return {key: self.mail for key in keys} if self.mail else {}
+
+        async def facts_for(org: str, addresses: Any) -> Facts:
+            return Facts(frozenset(self.persons))
+
+        monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+        monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+        monkeypatch.setattr(
+            worker_mail.metrics,
+            "record_mail_thread",
+            lambda *, outcome: self.outcomes.append(outcome),
+        )
+
+
+@pytest.fixture
+def maps(monkeypatch: pytest.MonkeyPatch) -> dict[str, TurnMap]:
+    """Each turn map a write stored, by its copy's address."""
+    stored: dict[str, TurnMap] = {}
+
+    async def record_turn_map(row: Any, turn_map: Any) -> None:
+        stored[row["source_uri"]] = turn_map
+
+    monkeypatch.setattr(discussion_writes, "record_turn_map", record_turn_map)
+    return stored
+
+
+@pytest.fixture
+def heads(library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The heads of the copies, read from the library as the statement reads them."""
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
+        return {uri: library.docs[uri] for uri in uris if uri in library.docs}
+
+    monkeypatch.setattr(documents_repo, "head_facts", head_facts)
+
+
+def _open(world: ops._World) -> None:
+    """Every live process reads mail sources and composes email threads."""
+    world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
+    instances._fleet.clear()
+    ttl_cache.clear_all()  # the fleet answers a process keeps
+
+
+def _admitted(world: ops._World, *boxes: str) -> str:
+    """A claim of a turn after one whose last commit reported `boxes` as shared mailboxes
+    read by a credential scoped to them: the guard admits each."""
+    evidence = [{"address": b, "type": "shared", "credential_scope": "mailboxes"} for b in boxes]
+    ops._done(ops._claim().claim, mailbox_evidence=evidence)
+    world.now += timedelta(days=1)
+    return ops._claim().claim
+
+
+def test_a_thread_is_composed_a_turn_per_message_with_its_quotes_and_automated_mail_left_out(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker's email thread is stored as its JSON, keeps a reply's quote of
+    the message before it or an automatic answer, keeps a header the composer does not
+    read, or is titled other than by its subject, `(no subject)` for none."""
+    src = world.assign()
+    box = _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _admitted(world, HELP)
+    answer = ops._put(claim, _thread())
+    uri = assigned_uri(src.source_id, "conv-1")
+    assert (answer.status, answer.source_uri) == ("stored", uri)
+    row = library.docs[uri]
+    assert row["title"] == "Launch plan"
+    content = row["content"]
+    assert "Shall we launch on Monday?" in content and "Monday works." in content
+    assert content.count("Shall we launch on Monday?") == 1  # the quote stripped
+    assert "We received your message." not in content
+    assert "trk-5521" not in content + row["metadata"] and '"messages"' not in content
+    metadata = json.loads(row["metadata"])
+    assert metadata["source_item_type"] == metadata["ingested_format"] == "email_thread"
+    assert (metadata["mailbox"], metadata["part"], metadata["parts"]) == (HELP, 0, 1)
+    assert metadata["stripped_quotes"] >= 1 and metadata["automated_left_out"] == 1
+    assert metadata["source_author"] == "Ana Ruiz"
+    turn_map = maps[uri]
+    assert (turn_map.kind, turn_map.item_type) == ("chat", "email_thread")
+    assert [t.speaker for t in turn_map.turns] == ["Ana Ruiz", "Ben Ode"]
+    assert {p.email for p in turn_map.participants} == {ANA_BOX, BEN["email"], HELP}
+    # The same record again is the copy it is.
+    writes = library.writes
+    assert ops._put(claim, _thread()).status == "unchanged"
+    assert library.writes == writes
+    assert box.outcomes == ["stored", "unchanged"]
+    # A thread with no subject is titled as a mail source's is: no copy is untitled.
+    bare = {**RECORD, "messages": [{**m, "subject": ""} for m in RECORD["messages"]]}
+    assert ops._put(claim, _thread(bare, "conv-2")).status == "stored"
+    assert library.docs[assigned_uri(src.source_id, "conv-2")]["title"] == "(no subject)"
+
+
+def _worker(monkeypatch: pytest.MonkeyPatch, name: str) -> ModuleType:
+    monkeypatch.syspath_prepend(str(_WORKER))
+    return importlib.import_module(f"loom_source_worker.{name}")
+
+
+def _mapped_text(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The record a mapped reader builds of RECORD as an upstream answers it: its own
+    keys, a list of headers and a time with its offset."""
+    mapping = _worker(monkeypatch, "mapping")
+    read = _worker(monkeypatch, "mapping_read")
+    sent = _worker(monkeypatch, "email_thread")
+    block = mapping.EmailThread.model_validate_json(
+        json.dumps(
+            {
+                "shape": "email_thread",
+                "mailbox_path": "$.box",
+                "conversation_id_path": "$.id",
+                "messages": {
+                    "items_path": "$.items[*]",
+                    "message_id_path": "$.mid",
+                    "in_reply_to_path": "$.parent",
+                    "references_path": "$.refs[*]",
+                    "subject_path": "$.subject",
+                    "sender": {"name_path": "$.from.name", "email_path": "$.from.address"},
+                    "to": {
+                        "items_path": "$.to[*]",
+                        "name_path": "$.name",
+                        "email_path": "$.address",
+                    },
+                    "cc": {
+                        "items_path": "$.cc[*]",
+                        "name_path": "$.name",
+                        "email_path": "$.address",
+                    },
+                    "sent_path": "$.at",
+                    "url_path": "$.link",
+                    "body_path": "$.text",
+                    "headers_path": "$.headers",
+                    "content_type_path": "$.type",
+                    "attachments": {
+                        "items_path": "$.files[*]",
+                        "name_path": "$.file",
+                        "bytes_path": "$.size",
+                    },
+                },
+            }
+        )
+    )
+
+    def people(found: list[dict[str, str]]) -> list[dict[str, str]]:
+        return [{"name": p["name"], "address": p["email"]} for p in found]
+
+    upstream = {
+        "id": RECORD["conversation_id"],
+        "box": RECORD["mailbox"],
+        "items": [
+            {
+                "mid": m["message_id"],
+                "parent": m.get("in_reply_to"),
+                "refs": m.get("references", []),
+                "subject": m["subject"],
+                "from": people([m["sender"]])[0],
+                "to": people(m["to"]),
+                "cc": people(m.get("cc", [])),
+                "at": m["sent_at"].replace("+00:00", "+01:00").replace("T09", "T10"),
+                "link": m["url"],
+                "text": m["body_text"],
+                "headers": [{"name": k, "value": v} for k, v in m.get("headers", {}).items()],
+                "type": m["content_type"],
+                "files": [
+                    {"file": a["name"], "size": a["bytes"]} for a in m.get("attachments", [])
+                ],
+            }
+            for m in RECORD["messages"]
+        ],
+    }
+    record = read.email_thread_record(upstream, block, "iso8601", link=lambda url: url)
+    assert record["mailbox"] == HELP
+    assert record["messages"][0]["headers"] == {}  # a header no composer reads stays
+    return sent.text_of(record)
+
+
+def _table_text(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The record a table reader builds of a row whose body column holds RECORD's
+    messages."""
+    table = _worker(monkeypatch, "readers.table")
+    row = {"thread_mailbox": RECORD["mailbox"], "thread_conversation_id": "conv-1"}
+    text, mailbox = table._email_thread_record(row, json.dumps(RECORD["messages"]))
+    assert mailbox == HELP and "trk-5521" not in text
+    return text
+
+
+def test_a_mapped_walk_a_table_row_and_a_push_of_one_thread_compose_the_same_copy(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record a mapped reader or a table reader builds of a thread, or the
+    one a push session sends, composes another text, other turns or other metadata than
+    the others."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _admitted(world, HELP)
+    pushed, media_type = push_session._text({"shape": "email_thread", "thread": RECORD})
+    assert media_type == email_thread.MEDIA_TYPE
+    texts = {
+        "mapped": _mapped_text(monkeypatch),
+        "table": _table_text(monkeypatch),
+        "push": pushed,
+    }
+    for document_id, text in texts.items():
+        assert ops._put(claim, _thread(text, document_id)).status == "stored"
+    rows = [library.docs[assigned_uri(src.source_id, d)] for d in texts]
+    assert {row["content"] for row in rows} == {rows[0]["content"]}
+    assert {row["title"] for row in rows} == {"Launch plan"}
+
+    def own(row: dict[str, Any]) -> dict[str, Any]:
+        metadata = json.loads(row["metadata"])
+        assert metadata["stripped_quotes"] >= 1
+        return {k: v for k, v in metadata.items() if not str(v).startswith(tuple(texts))}
+
+    assert own(rows[0]) == own(rows[1]) == own(rows[2])
+    turns = [maps[assigned_uri(src.source_id, d)].turns for d in texts]
+    assert turns[0] == turns[1] == turns[2] and len(turns[0]) == 2
+
+
+def test_a_thread_past_the_message_bound_is_written_in_parts_each_continuing_the_last(
+    world: ops._World,
+    library: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a long thread is cut, its later parts are written at addresses a thread
+    sent again does not write again, a part declares no `continues` link to the one before
+    it, a thread sent again shorter keeps the parts past its new end, or a first part
+    reported gone leaves its later parts served."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    uris = [assigned_uri(src.source_id, email_thread.part_id("conv-2", n)) for n in range(3)]
+    assert library.copies(src.source_id) == sorted(uris)
+    first, second, third = (json.loads(library.docs[u]["metadata"]) for u in uris)
+    assert (first["parts"], second["part"], third["part"]) == (3, 1, 2)
+    assert {m["source_document_id"] for m in (first, second, third)} == {"conv-2"}
+    assert second["entry_links"] == [
+        {"relation": email_thread.CONTINUES, "target": uris[0], "attributes": {}}
+    ]
+    assert third["entry_links"][0]["target"] == uris[1] and "entry_links" not in first
+    # Every namespace's registry takes the link between two parts.
+    link = normalised(relations._seed_index(), email_thread.CONTINUES, uris[1], uris[0])
+    assert not isinstance(link, relations.Refusal)
+    assert library.docs[uris[1]]["title"] == "Launch plan (part 2)"
+    assert [len(maps[u].turns) for u in uris] == [10, 10, 3]
+    # Sent again in two parts, the third is retired.
+    assert ops._put(claim, _thread(_long(15), "conv-2", revision="r2")).status == "stored"
+    assert library.copies(src.source_id) == sorted(uris[:2])
+    assert json.loads(library.docs[uris[0]]["metadata"])["parts"] == 2
+    # The first part reported gone takes the second with it.
+    ops._done(claim, observations=[{"document_id": "conv-2", "kind": "gone"}])
+    assert library.copies(src.source_id) == []
+
+
+@pytest.mark.parametrize(
+    ("boxes", "persons", "rule"),
+    [
+        ((SALES,), set(), rules.MAILBOX_UNNAMED),
+        ((), set(), rules.MAILBOX_UNNAMED),  # a source with no mail fields
+        ((HELP,), set(), "mailbox_pending"),
+        ((HELP,), {HELP}, "person_address"),
+    ],
+)
+def test_a_thread_from_a_mailbox_the_guard_does_not_admit_is_refused_and_writes_nothing(
+    world: ops._World,
+    lane: ops._Library,
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+    boxes: tuple[str, ...],
+    persons: set[str],
+    rule: str,
+) -> None:
+    """Fails when a put or a batch entry of a thread from a mailbox the source does not
+    name, or one the guard holds pending or refuses, is written, answered without its
+    rule, or not counted as refused; or when such an entry ends its batch."""
+    world.assign()
+    box = _Mail(monkeypatch, *boxes)
+    box.persons = persons
+    _open(world)
+    claim = ops._claim()
+    assert email_thread.PUT_FEATURE in claim.server_features
+    answer = ops._put(claim.claim, _thread())
+    assert (answer.status, answer.reason, answer.source_uri) == ("mailbox_refused", rule, "")
+    answer = batches._batch(claim.claim, _thread(document_id="conv-3"), batches._entry("page-1"))
+    assert [(r.status, r.reason) for r in answer.results] == [
+        ("mailbox_refused", rule),
+        ("stored", ""),
+    ]
+    assert list(lane.docs) == [assigned_uri(world.rows["notes"].source_id, "page-1")]
+    assert box.outcomes == ["mailbox_refused", "mailbox_refused"]
+
+
+def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothing(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim names the word before every live process composes an email
+    thread, or a put or a batch entry of one is taken then: an older process would store
+    the record's JSON as text."""
+    world.assign()
+    _Mail(monkeypatch, HELP)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    ttl_cache.clear_all()
+    claim = ops._claim()
+    assert email_thread.PUT_FEATURE not in claim.server_features
+    with pytest.raises(OverloadedError) as refused:
+        ops._put(claim.claim, _thread())
+    assert refused.value.to_detail()["reason"] == "rollout_incomplete"
+    answer = batches._batch(claim.claim, batches._entry("page-2"), _thread())
+    assert [(r.status, r.error_code) for r in answer.results] == [
+        ("stored", ""),
+        ("failed", OverloadedError.code),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"mailbox": "not an address"}, "mailbox"),
+        ({"messages": []}, "messages"),
+        ({"messages": [{"message_id": "<m0@example.com>"}]}, "messages.0.sent_at"),
+        (
+            {"messages": [_message(0, ANA, "x", sent_at="2026-02-01T09:00:00")]},
+            "messages.0.sent_at",
+        ),
+        ({"thread": "x"}, "thread"),
+    ],
+)
+def test_a_record_the_format_refuses_answers_invalid_format_and_writes_nothing(
+    world: ops._World,
+    library: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    """Fails when a record the format refuses is written, checked against the guard, or
+    answered without the path of the field it breaks."""
+    world.assign()
+    box = _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = ops._claim().claim
+    answer = ops._put(claim, _thread({**RECORD, **change}))
+    assert (answer.status, answer.reason, library.writes) == ("invalid_format", reason, 0)
+    assert box.outcomes == ["invalid_format"]
+
+
+def test_a_put_or_a_batch_that_writes_a_thread_is_held_to_its_budget(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a put or a batch that writes an email thread is held to a budget that
+    does not price its parts, or a batch's to one past the worker's wait."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        worker_mail, "note_costlier_budget_shape", lambda op, shape: noted.append((op, shape))
+    )
+    world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread()).status == "stored"
+    entry = _thread(document_id="conv-2")
+    assert batches._statuses(batches._batch(claim, entry)) == ["stored"]
+    shape = worker_mail.EMAIL_THREAD_SHAPE
+    assert noted == [(turns.WORKER_PUT, shape), (turns.WORKER_PUT_BATCH, shape)]
+    put, batch = (OP_SHAPE_BUDGETS_P99_MS[op] for op in (turns.WORKER_PUT, batches.PUT_BATCH))
+    assert put[shape] >= put["transcript"]
+    assert (
+        batch["unfurl"] < batch[shape] < knowledge_source_worker_put_batch.client_timeout_s * 1000
+    )
+
+
+def test_a_batch_counts_email_threads_against_its_bound_of_threads() -> None:
+    """Fails when a put_batch whose issue and email threads together pass the op's bound
+    is taken: each of either shape is written alone, at a put's cost."""
+    half = THREAD_ENTRIES_MAX // 2
+    issues = [
+        _thread(document_id=f"issue-{n}", mime_type=issue_thread.MEDIA_TYPE) for n in range(half)
+    ]
+    mails = [_thread(document_id=f"conv-{n}") for n in range(THREAD_ENTRIES_MAX - half + 1)]
+    with pytest.raises(pydantic.ValidationError) as refused:
+        KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *issues, *mails))
+    assert f"at most {THREAD_ENTRIES_MAX} threads" in str(refused.value)
+    KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *issues, *mails[1:]))
+
+
+def test_the_worker_keeps_the_headers_the_composer_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the worker's list of the headers that mark automated mail differs from
+    the composer's: a header the worker drops is one the composer never reads."""
+    worker = _worker(monkeypatch, "email_thread")
+    assert worker.AUTOMATED_HEADERS == mail.AUTOMATED_HEADERS
+    assert worker.MEDIA_TYPE == email_thread.MEDIA_TYPE
+    assert worker.FEATURE == email_thread.PUT_FEATURE
+    assert push_session.EMAIL_THREAD_MEDIA_TYPE == email_thread.MEDIA_TYPE

@@ -5,7 +5,8 @@ matched. An address that only an account's verified email, the address history (
 hard-deleted owner) or an erased person's keep-out entry holds is refused at assignment, as
 are an erased user's verified email and alias, a mailbox converted from a user mailbox at
 the update and the pass after its evidence, and a person found after registration at the
-next pass. An attestation or an acknowledgement from a service token over HTTP, or from a
+next pass, when a put of a thread from that mailbox is refused too and the threads kept
+stay. An attestation or an acknowledgement from a service token over HTTP, or from a
 person's token over MCP, is refused 403 `person_only` and writes nothing. Under the Postgres
 authority, the guard reads each person store that authority holds (the SCIM users, the
 accounts and the alias rows) from its head."""
@@ -24,10 +25,19 @@ from server.auth import alias_rows, scim
 from server.core import pg
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import mail_guard
+from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
-from tests.integration.test_source_worker_turn_ch import DIGEST, HOME, HOST, POLL, WORKER, _post
+from tests.integration.test_source_worker_turn_ch import (
+    DIGEST,
+    HOME,
+    HOST,
+    POLL,
+    WORKER,
+    _post,
+    _upload,
+)
 
 NAME = "help-desk"
 ADMIN = "dana@example.com"  # a person holding admin on the namespace
@@ -342,6 +352,67 @@ def test_a_person_found_after_registration_is_withheld_at_the_next_pass(
     answer = _post(base, host, "knowledge.source.update", update)
     assert _refused(answer, "personal_mailbox") == {shared: "person_address"}
     assert handle not in answer.text
+
+
+def _thread(
+    base: str, worker: str, org: str, turn: dict[str, Any], mailbox: str, document_id: str
+) -> dict[str, Any]:
+    """The answer to a put of a one-message thread read from `mailbox`."""
+    message = {
+        "message_id": f"<{document_id}@example.com>",
+        "subject": "Launch plan",
+        "sender": {"name": "Ana Ruiz", "email": "ana@example.com"},
+        "sent_at": "2026-03-01T09:00:00Z",
+        "body_text": "Shall we launch on Monday?",
+    }
+    text = json.dumps({"mailbox": mailbox, "messages": [message]})
+    at = {"org": org, "namespace": HOME, "name": NAME, "claim": turn["claim"]}
+    put = _upload(document_id, text, title="", mime_type=email_thread.MEDIA_TYPE)
+    answer = _post(base, worker, "knowledge.source.worker.put", {**at, **put})
+    assert answer.status_code == 200, answer.text[:400]
+    return dict(answer.json())
+
+
+def _kept(base: str, worker: str, org: str, turn: dict[str, Any]) -> list[str]:
+    """The documents the source holds a copy of."""
+    at = {"org": org, "namespace": HOME, "name": NAME, "claim": turn["claim"]}
+    listed = _post(base, worker, "knowledge.source.worker.stored", at)
+    assert listed.status_code == 200, listed.text[:400]
+    return sorted(item["document_id"] for item in listed.json()["items"])
+
+
+def test_a_thread_is_stored_only_from_a_mailbox_the_guard_admits(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a put of a thread from a mailbox the source does not name, one still
+    pending, or one whose address became a person's during the turn is stored or answered
+    without its rule, or when the threads stored before the mailbox was refused are not
+    kept."""
+    base = control_plane_url
+    org, host, worker, writer = _home(base, mint_test_token, ch_client, worker_source_org, "mt")
+    shared, unnamed = _box("help"), _box("sales")
+    _assigned(base, host, org, shared)
+    turn = _claimed(base, worker, org)
+    assert email_thread.PUT_FEATURE in turn["server_features"]
+    pending = _thread(base, worker, org, turn, shared, "conv-1")
+    assert (pending["status"], pending["reason"]) == ("mailbox_refused", "mailbox_pending")
+    other = _thread(base, worker, org, turn, unnamed, "conv-2")
+    assert (other["status"], other["reason"]) == ("mailbox_refused", "mailbox_unnamed")
+    assert _kept(base, worker, org, turn) == []
+    _end(base, worker, org, turn, mailbox_evidence=[_evidence(shared)])
+
+    turn = _next(base, worker, writer, org)
+    assert _thread(base, worker, org, turn, shared, "conv-1")["status"] == "stored"
+    handle = _person(ch_client, org, shared)
+    racing = _thread(base, worker, org, turn, shared, "conv-3")
+    assert (racing["status"], racing["reason"]) == ("mailbox_refused", "person_address")
+    assert handle not in json.dumps(racing)
+    _end(base, worker, org, turn)
+
+    turn = _next(base, worker, writer, org)
+    assert _withheld(turn) == {shared: "mailbox_refused:person_address"}
+    assert _kept(base, worker, org, turn) == ["conv-1"]
+    _end(base, worker, org, turn)
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> dict[str, Any]:

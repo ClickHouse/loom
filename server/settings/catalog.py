@@ -10642,7 +10642,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # extractions, then one bulk write: one priors read, one vector lookup and one
     # provider batch for up to 500 documents' windows, one chunks insert, one documents
     # commit and the turn's proof again around them. Priced at the extractions and the
-    # embedding call. A batch that writes an issue thread is the shape `issue_thread`.
+    # embedding call. A batch that writes an issue thread is the shape `issue_thread`, one
+    # that writes an email thread `email_thread`.
     "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
@@ -11652,14 +11653,19 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
     # put of a transcript, parsed, its turn map built and written as one document.
     # "issue_thread": a put of an issue thread's record, parsed, composed with a turn per
-    # comment and per field change, and written as a transcript is. "unfurl": a put whose
-    # source unfurls links also fetches them, side by side under one deadline of at most
-    # 30 s (`knowledge_unfurl_timeout_s`); an original's, a transcript's or a thread's put
-    # is held to the larger of its two budgets. Not measured.
+    # comment and per field change, and written as a transcript is. "email_thread": a put
+    # of an email thread's record, its mailbox decided, composed with a turn per message
+    # and written as its parts, each as a transcript is: its texts together stay within
+    # the put's text bound, so they embed no more than a transcript does, in a call a
+    # part. "unfurl": a put whose source unfurls links also fetches them, side by side
+    # under one deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's, a
+    # transcript's or a thread's put is held to the larger of its two budgets. Not
+    # measured.
     "knowledge.source.worker.put": {
         "original": 200_000,
         "transcript": 30_000,
         "issue_thread": 30_000,
+        "email_thread": 60_000,
         "unfurl": 33_000,
     },
     # "unfurl": a batch whose source unfurls links fetches for at most 40 s
@@ -11671,9 +11677,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # embedding call and the turn map's write of each. The texts of the call stay within
     # its 32,000,000 bytes, so the threads together embed no more than one bulk write
     # does, in up to 20 calls: 60 s more than the batch's own 60 s and the unfurl's 40 s,
-    # whose deadline the threads' fetches keep too, still under the worker's 180 s. Not
+    # whose deadline the threads' fetches keep too, still under the worker's 180 s.
+    # "email_thread": a batch that writes email threads, as many as issue threads and
+    # within the same texts, each written as its put writes it, part by part. Not
     # measured.
-    "knowledge.source.worker.put_batch": {"unfurl": 100_000, "issue_thread": 160_000},
+    "knowledge.source.worker.put_batch": {
+        "unfurl": 100_000,
+        "issue_thread": 160_000,
+        "email_thread": 160_000,
+    },
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

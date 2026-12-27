@@ -950,12 +950,12 @@ option is a column of the source's controls row
 unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
 from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
 turn reads once for its secret policy; a put batch unfurls the entries it is about to
-write, its issue threads included, under one deadline for the call, taken at its first
-fetch, and an entry whose fetches would end past it answers `not_attempted` with every
-entry after it. A put of text, of an original, of a transcript or of an issue thread,
-and the media job that writes the transcript of a worker's audio or video original,
-quote through the one copy write (`source_worker_turns.write_copy`), which leaves alone
-the links in the passages an extracted file hid. A put that writes an
+write, its issue and email threads included, under one deadline for the call, taken at
+its first fetch, and an entry whose fetches would end past it answers `not_attempted`
+with every entry after it. A put of text, of an original, of a transcript or of an issue
+or email thread, and the media job that writes the transcript of a worker's audio or
+video original, quote through the one copy write (`source_worker_turns.write_copy`),
+which leaves alone the links in the passages an extracted file hid. A put that writes an
 original's copy again under a new title or tags sends the item's own text, the part
 before the pages, and quotes its links again as a text put's are. Every path checks the
 item's own text first: a sync turn runs the keep-out over it before any fetch, and under
@@ -1368,9 +1368,11 @@ which has the next turn start a minute later, and, when the turn failed, one err
 
 **What a turn uploads.** `put` carries one document: its `document_id`
 and `revision` on the host, a `title`, a `source_link`, a `mime_type`
-(`text/plain`, `text/markdown`, or an issue thread's record,
+(`text/plain`, `text/markdown`, an issue thread's record,
 `application/vnd.loom.issue-thread+json`, which Loom composes as a native
-tracker's issue: [shapes](../guides/document-worker-as-a-service.md#shapes)),
+tracker's issue, or an email thread's record,
+`application/vnd.loom.email-thread+json`, which Loom composes as a mail source's
+thread: [shapes](../guides/document-worker-as-a-service.md#shapes)),
 an optional `modified_at` (when the host last changed the document, ISO 8601
 with an offset), an optional `created_at` (when the host created it, in the
 same form) and `source_author` (who created it, a display name of at most 512
@@ -1399,15 +1401,16 @@ tags are plain document tags: `knowledge.list` and `knowledge.search` filter by 
 by any tag. A copy keeps the tags of the upload that wrote it, so an upload answered
 `unchanged` changes none. The answer's `status` says what happened:
 
-| `status`         | Meaning                                                                                                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `stored`         | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
-| `unchanged`      | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
-| `too_large`      | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
-| `over_cap`       | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
-| `over_budget`    | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
-| `access_missing` | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
-| `invalid_format` | The issue thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                                        |
+| `status`          | Meaning                                                                                                                                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stored`          | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
+| `unchanged`       | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
+| `too_large`       | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
+| `over_cap`        | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
+| `over_budget`     | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
+| `access_missing`  | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
+| `invalid_format`  | The issue or email thread's record breaks its format; `reason` is the dotted path of the first key it refused. Nothing is written.                                                                                                               |
+| `mailbox_refused` | The email thread's mailbox is one the source does not name, or one the personal-mailbox guard holds pending or refuses; `reason` is the rule. Nothing is written.                                                                                |
 
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title
@@ -1461,20 +1464,20 @@ file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) i
 a file past it answers `too_large`. Its copy stores the extractor's Markdown and the
 bytes' hash as `source_bytes_sha256`, and an entry whose copy holds the same bytes,
 revision, title and list answers `unchanged` without an extraction, so a batch sent
-again costs the extractor nothing. An issue thread's record
-([shapes](../guides/document-worker-as-a-service.md#shapes)), at most 20 of them a call,
+again costs the extractor nothing. An issue or email thread's record
+([shapes](../guides/document-worker-as-a-service.md#shapes)), at most 20 threads a call,
 is written alone, in its place, after the entries before it, as its `put` writes it: the
 bulk write stores no turn map. A document id appears once a call, and the call is
 refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
-`over_cap`, `over_budget`, `access_missing` or, for an issue thread, `invalid_format`,
-and for a document type `no_extractor` (no extractor of the deployment converts it, or
+`over_cap`, `over_budget`, `access_missing` or, for an issue or email thread,
+`invalid_format`, for an email thread `mailbox_refused`, and for a document type `no_extractor` (no extractor of the deployment converts it, or
 the one it goes to refuses the server's credential) or `extraction_failed` (the
 extractor's code is the `reason`). It is decided as a `put` of it alone would be, with
-one difference: a batch never rewrites a copy's row alone, but for an issue thread,
-which it writes as its `put` does. A new revision of a copy's text, or a list due a
-refresh at the same revision, is written whole and answers `stored`, where `put`
+one difference: a batch never rewrites a copy's row alone, but for an issue or email
+thread, which it writes as its `put` does. A new revision of a copy's text, or a list
+due a refresh at the same revision, is written whole and answers `stored`, where `put`
 rewrites the row and answers `unchanged`; its vectors are reused from the copy's chunks,
 so it costs no embedding call. The entries are taken in order and the call stops at the
 first that fails: that entry answers `failed` with the `error_code`, `reason` and
@@ -1490,8 +1493,8 @@ written whole or not at all. On a mirrored source whose namespace has no mirror 
 first entry whose list the call accepts makes the mirror, as a `put` of it would; a
 batch with no such entry, or one that ends before it, makes none.
 
-The call decides the whole batch before it writes, up to its first issue thread: one
-keyed read of the copies at the entries' addresses, the exclusion list and the card's
+The call decides the whole batch before it writes, up to its first thread: one keyed
+read of the copies at the entries' addresses, the exclusion list and the card's
 tags once, each entry's access list, a text's payload before its fields and a document
 type's bytes after them, a document type extracted once no other writer holds its
 address and the source's cap admits its copy, or may once the keep-out read retires a
@@ -1536,7 +1539,7 @@ and its label.
 `loom-source-sync` service and beside an account host (`host.run_once`), queues a turn's
 uploads while the claim answer lists `put_batch` and sends them before each commit, so a
 checkpoint never passes an upload that was not answered: up to `batch_entries` uploads
-(500), 20 issue threads and 16 MiB a call, half the default request cap, or the host
+(500), 20 threads and 16 MiB a call, half the default request cap, or the host
 channel's cap, and a document id that is already queued sends the queue first. The queue
 is also sent with the turn's first upload to an id with no copy and with its first past
 the claim's `remaining_documents`, so `over_budget` at the claim and `over_cap` stop the

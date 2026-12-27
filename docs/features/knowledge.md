@@ -1713,7 +1713,11 @@ assigned source. Every other caller gets none of the three keys:
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists,
-  took no files or composed no issue threads.
+  took no files or composed no issue or email threads.
+- `mailbox_refused`: email threads not stored because the source's personal-mailbox
+  guard does not admit their mailbox: the worker sent nothing of a thread from a
+  mailbox the claim withheld, or the server refused the put
+  ([mail sources](../guides/mail-sources.md#threads)).
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -2552,7 +2556,7 @@ Changing the option leaves stored quotes in place until the source rewrites the 
 A sync that skips an unchanged item makes no page requests. If the source sends a new
 revision with the same text and tags, a single upload can keep the existing chunks and
 quotes. A batch rewrites the item and fetches its links under the current option,
-except an issue thread, which it keeps as a single upload does.
+except an issue or email thread, which it keeps as a single upload does.
 With the option off, or its link gone, the rewritten item has no quote from that link.
 In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
 under the same heading. Only the imported item carries `synced_from`.

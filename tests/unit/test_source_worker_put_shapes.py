@@ -597,7 +597,7 @@ def test_a_batch_carries_at_most_its_bound_of_threads() -> None:
     entries = [_thread(document_id=f"page-{n}") for n in range(THREAD_ENTRIES_MAX + 1)]
     with pytest.raises(pydantic.ValidationError) as refused:
         KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries))
-    assert f"at most {THREAD_ENTRIES_MAX} issue threads" in str(refused.value)
+    assert f"at most {THREAD_ENTRIES_MAX} threads" in str(refused.value)
     KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries[1:]))
 
 

@@ -1,0 +1,269 @@
+"""A source worker's email thread: a put, or a put_batch entry, whose text is one record
+under `email_thread.MEDIA_TYPE`. Once the exclusion list, the access check and the
+source's controls let the document in, its mailbox is checked first, as a claim checks
+it (`mail_guard.ThreadGate`): a thread from a mailbox the source does not name, or one
+the guard does not admit, answers `mailbox_refused` with the rule, and nothing of it is
+composed, written or logged. An admitted thread is composed here by the mail composer
+(`email_thread.compose`) and written as the source's copies, one a part, each with its
+turn map: a turn for each message. Taken once every live process runs
+`email_thread.EMAIL_THREAD_SHAPE_MIGRATION`: before that a put of a record is refused 503
+`rollout_incomplete`, as an older build refuses the record as invalid input and the
+worker would count its document failed.
+
+Part 0 is the copy of the put's document, at its address; part n is at
+`email_thread.part_id(document_id, n)`, declares a `continues` link to the part before
+it, which its derive writes and its retirement retracts, and keeps the document's id, so
+the source's stored copies name the document once for every part. Part 0 records how
+many parts there are: a thread sent again in fewer parts retires the rest, and a first
+part retired as gone or absent takes the later ones with it
+(`source_worker_turns.retire_uris`). The record is never stored, only the composed text
+and its turn map, each part written as a transcript put's is
+(`worker_originals.write_discussion`): after the speaker suppression and a person
+erasure's keep-out read on the composed text, by `source_worker_turns.write_copy`. Each
+put counts its outcome in
+`loom.knowledge.mail_threads_total`, never a mailbox.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from collections.abc import Awaitable, Callable
+from datetime import datetime
+from typing import Any, Final
+
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerPutInput,
+    KnowledgeSourceWorkerPutOutput,
+)
+from server.knowledge.app import document_state, mail_guard, worker_originals
+from server.knowledge.app import source_worker_turns as turns
+from server.knowledge.domain import email_thread
+from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
+from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
+from server.knowledge.domain.email_thread import (
+    CONTINUES,
+    MAILBOX_KEY,
+    PART_KEY,
+    PARTS_KEY,
+    THREAD_KEY,
+    RecordInvalid,
+)
+from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
+from server.knowledge.domain.item_links import WriteCounts
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
+from server.knowledge.domain.source_worker_observations import clean_title
+from server.memory.app import labels as write_labels
+from server.observability import metrics
+from server.observability.budget_shape import note_costlier_budget_shape
+from server.settings import settings
+
+Answer = KnowledgeSourceWorkerPutOutput
+# The budget shape of a request that writes an email thread (OP_SHAPE_BUDGETS_P99_MS).
+EMAIL_THREAD_SHAPE: Final = "email_thread"
+# A part's write: `worker_originals.write_discussion` under the thread's label, time, op
+# and deadline.
+_Write = Callable[[turns.Turn, turns.Copy, DiscussionItem], Awaitable[str]]
+# The statuses of a thread whose parts are all held as composed.
+_HELD: Final = frozenset({"stored", "unchanged"})
+
+
+async def put(
+    turn: turns.Turn,
+    input: KnowledgeSourceWorkerPutInput,
+    declared: write_labels.Declared,
+    now: datetime,
+) -> Answer:
+    """A put of an email thread's record written as the source's copies, labelled from
+    `declared` as a text put's copy is: `unchanged` for an address the exclusion list
+    names, `access_missing`, `unchanged` for one the source's retention or first-run
+    window keeps out, then invalid input for a payload that cannot be read or is not the
+    text `text_sha256` names, `too_large`, `invalid_format`, `mailbox_refused`, then as
+    `write` answers. Its answer counts what of the upload its copies do not keep, as a
+    text put's does."""
+    checked = turns.checked_upload(input)
+    derive_counts: dict[str, WriteCounts] = {}
+    with turns.derive_counted(turn, derive_counts):
+        answer = await _admitted(turn, input, checked, declared, now)
+    return turns.counted_answer(answer, checked, derive_counts)
+
+
+async def thread_of(
+    gate: mail_guard.ThreadGate, text: str, document_id: str
+) -> email_thread.Thread | Answer:
+    """The record `text` holds, the thread `document_id`, composed once `gate` admits its
+    mailbox; else the answer, counted: `invalid_format` naming the first field the format
+    refuses, or `mailbox_refused` with the rule, before anything of it is composed."""
+    try:
+        record = email_thread.parse(text)
+    except RecordInvalid as e:
+        return _answered(Answer(status="invalid_format", reason=e.location))
+    if rule := await gate.rule(email_thread.mailbox_of(record)):
+        return _answered(Answer(status="mailbox_refused", reason=rule))
+    return await composed(record, document_id)
+
+
+def _answered(answer: Answer) -> Answer:
+    metrics.record_mail_thread(outcome=answer.status)
+    return answer
+
+
+async def _admitted(
+    turn: turns.Turn,
+    input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
+    declared: write_labels.Declared,
+    now: datetime,
+) -> Answer:
+    """The put admitted as an original's is (`worker_originals.admit`), its record read,
+    its mailbox decided and the thread composed only then, and every part written under
+    the private scope of a mirror (`write`)."""
+    admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
+    if isinstance(admitted, Answer):
+        return admitted
+    inflated = turns.upload_text(input)
+    if inflated is None:
+        return Answer(status="too_large")
+    turn = admitted.turn
+    gate = mail_guard.ThreadGate(turn.src, turn.detail)
+    thread = await thread_of(gate, inflated[0], input.document_id)
+    if isinstance(thread, Answer):
+        return thread
+    filled = upload_of(checked, thread)
+    copy = await worker_originals.copy_of(
+        admitted, input, filled, ingested_format=email_thread.FORMAT
+    )
+    turns.note_stale(turn, copy.access, now)
+    async with turns.mirror_scope(turn.src, copy.home):
+        return await write(turn, copy, input.document_id, thread, declared, now)
+
+
+async def composed(record: email_thread.EmailThreadRecord, document_id: str) -> email_thread.Thread:
+    """`record`, the thread `document_id`, composed off the event loop under the thread
+    window and message bound in force: a thread of thousands of messages is many turns."""
+    compose = functools.partial(
+        email_thread.compose,
+        record,
+        document_id,
+        window_days=settings.knowledge_mail_thread_window_days,
+        per_thread_max=settings.knowledge_mail_messages_per_thread_max,
+    )
+    return await asyncio.to_thread(compose)
+
+
+def upload_of(checked: turns.Upload, thread: email_thread.Thread) -> turns.Upload:
+    """`checked` with what the upload leaves empty taken from the thread: the title (its
+    subject, which the composer never leaves empty), when its first message was sent and
+    who sent it, so the copies' fields and the catalog's tags read them as any thread's."""
+    if not thread.parts:
+        return checked
+    first = thread.parts[0].record
+    sender = first.messages[0].sender
+    return checked._replace(
+        title=checked.title or clean_title(first.subject),
+        created=checked.created or first.messages[0].sent_at.isoformat(),
+        author=checked.author or sender.name,
+    )
+
+
+async def write(
+    turn: turns.Turn,
+    copy: turns.Copy,
+    document_id: str,
+    thread: email_thread.Thread,
+    declared: write_labels.Declared,
+    now: datetime,
+    *,
+    op: str = turns.WORKER_PUT,
+    unfurl_by: Callable[[], float] | None = None,
+) -> Answer:
+    """The composed `thread` written by `op` as the copies of `document_id`, part 0 as
+    `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`), then
+    the parts an earlier write of it held past its new last retired. The request is held
+    to the op's `email_thread` budget. The answer is the first part's that was neither
+    stored nor unchanged, else `stored` when any part was written and `unchanged` when
+    none was; a thread every message of which is automated mail writes nothing and
+    answers `unchanged`."""
+    note_costlier_budget_shape(op, EMAIL_THREAD_SHAPE)
+    src = turn.src
+    before = await _parts_held(src.org, copy.home, copy.uri)
+    discussion: _Write = functools.partial(
+        worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
+    )
+    statuses = [
+        await _write_part(turn, copy, document_id, thread, n, discussion)
+        for n in range(len(thread.parts))
+    ]
+    if len(thread.parts) < before:
+        gone = range(len(thread.parts), before)
+        await turns.retire_uris(
+            turn, [copy_uri(src, email_thread.part_id(document_id, n)) for n in gone]
+        )
+    status = next((s for s in statuses if s not in _HELD), None)
+    if status is None:
+        status = "stored" if "stored" in statuses else "unchanged"
+    held = status in _HELD and bool(thread.parts)
+    return _answered(Answer(status=status, source_uri=copy.uri if held else ""))
+
+
+async def _parts_held(org: str, home: str, uri: str) -> int:
+    """How many parts the live first part at `uri` says its thread was written as; 0 for
+    none."""
+    head = (await document_state.head_facts(org, home, [uri])).get(uri)
+    if head is None or head.deleted:
+        return 0
+    return email_thread.parts_of(head.metadata)
+
+
+async def _write_part(
+    turn: turns.Turn,
+    copy: turns.Copy,
+    document_id: str,
+    thread: email_thread.Thread,
+    n: int,
+    discussion: _Write,
+) -> str:
+    """Part `n` of `thread` written as its copy, with its turn map: `unchanged` for a later
+    part the exclusion list names, then as `discussion` (`worker_originals.write_discussion`
+    under the thread's write) answers."""
+    src = turn.src
+    part = thread.parts[n]
+    composed = part.composed
+    own_id = email_thread.part_id(document_id, n)
+    address = assigned_uri(src.source_id, own_id)
+    uri = copy.uri if n == 0 else copy_uri(src, own_id)
+    if n and await turns.excluded(turn, address):
+        await turns.admitted(turn, uri)
+        return "unchanged"
+    metadata: dict[str, Any] = {
+        **copy.metadata,
+        ITEM_TYPE_KEY: email_thread.FORMAT,
+        MAILBOX_KEY: thread.mailbox,
+        THREAD_KEY: part.record.thread_key,
+        PART_KEY: n,
+        "automated_left_out": composed.automated_left_out,
+        "stripped_quotes": composed.stripped_quotes,
+        "encrypted_messages": composed.encrypted_n,
+    }
+    title = copy.title
+    if n == 0:
+        metadata[PARTS_KEY] = len(thread.parts)
+    else:
+        # A later part declares only the part it continues; the upload's own links stay
+        # with the first.
+        before = assigned_uri(src.source_id, email_thread.part_id(document_id, n - 1))
+        metadata[ENTRY_LINKS_KEY] = [{"relation": CONTINUES, "target": before, "attributes": {}}]
+        title = clean_title(f"{copy.title} (part {n + 1})")
+    meta = ItemMeta(
+        item_id=own_id,
+        address=uri,
+        item_type=email_thread.FORMAT,
+        item_time=composed.item_time,
+        title=title,
+        topic=part.record.subject,
+    )
+    item = DiscussionItem(meta, title, composed.text, composed.turn_map(), {})
+    return await discussion(turn, copy._replace(uri=uri, title=title, metadata=metadata), item)
+
+
+__all__ = ["EMAIL_THREAD_SHAPE", "composed", "put", "thread_of", "upload_of", "write"]

@@ -69,6 +69,15 @@ comments or changes value that is no JSON array of objects is that row's defect,
 `shape_column_invalid`, and a row with no creation time or date
 `shape_record_incomplete`.
 
+A `thread` block with `shape: email_thread` reads each row as an email thread
+(`email_thread`): the body column holds its messages, a JSON array of the record's
+message objects as text, at most MAX_TEXT_BYTES, and the block maps the mailbox it was
+read from and, optionally, the upstream's conversation id. Of each message's headers
+only those that mark automated mail are sent. A messages value that is no JSON array of
+objects is that row's defect, `shape_column_invalid`, and a row with no message or no
+mailbox `shape_record_incomplete`. The copy's title is the title column's, else the
+thread's subject.
+
 A profile with `body_format: object` reads a manifest: each row names a file in an
 S3-compatible store (`object_uri`) with its media type, size and SHA-256, and the copy is
 that file, which the turn uploads under its claim and puts (`objects`). Such a row has no
@@ -103,7 +112,7 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import Field, StringConstraints, ValidationError, model_validator
 
-from .. import budget, issue_thread
+from .. import budget, email_thread, issue_thread
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
 from .._syntax import (
@@ -340,6 +349,23 @@ class _ThreadColumns(Strict):
         return {f"thread_{key}": column for key, column in found.items()}
 
 
+class _EmailThreadColumns(Strict):
+    """A profile's `thread` block for email threads (`shape: email_thread`): each row is
+    one, sent as one record the server composes (`email_thread`), its messages the body
+    column's, with these columns besides the document's own, each read as
+    `thread_<key>`: the mailbox it was read from and the upstream's conversation id
+    (strings)."""
+
+    shape: email_thread.Shape
+    mailbox: _Name
+    conversation_id: _Name | None = None
+
+    def mapped(self) -> dict[str, str]:
+        """Each mapped column by the name a statement reads it as (`thread_<key>`)."""
+        found = self.model_dump(exclude_none=True, exclude={"shape"})
+        return {f"thread_{key}": column for key, column in found.items()}
+
+
 class _Config(Strict):
     """A table profile's own keys."""
 
@@ -375,8 +401,11 @@ class _Config(Strict):
     page_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
     # The columns of a row that may leave the worker, and how they are redacted.
     fields: FieldsSpec | None = None
-    # Each row is an issue thread, sent as one record with these columns.
-    thread: _ThreadColumns | None = None
+    # Each row is an issue or an email thread, by the block's `shape`, sent as one record
+    # with these columns.
+    thread: Annotated[_ThreadColumns | _EmailThreadColumns, Field(discriminator="shape")] | None = (
+        None
+    )
 
     @model_validator(mode="after")
     def _held_to(self) -> _Config:
@@ -425,9 +454,9 @@ class _Config(Strict):
 
     @model_validator(mode="after")
     def _shaped(self) -> _Config:
-        """A profile of issue threads maps the issue's body and reads it as it is: as
-        text, with no body format column, no objects and no field profile, as the record
-        is the server's to compose."""
+        """A profile of threads maps the issue's body, or the email thread's messages, and
+        reads it as it is: as text, with no body format column, no objects and no field
+        profile, as the record is the server's to compose."""
         if self.thread is None:
             return self
         if self.columns.body is None:
@@ -580,7 +609,7 @@ class _Statements:
             # A thread's comments and changes are its text too: the bound is on all three,
             # each NULL read as '', so a NULL body still bounds the other two.
             texts = [body]
-            if thread is not None:
+            if isinstance(thread, _ThreadColumns):
                 named = (columns.body, thread.comments, thread.events)
                 texts = [f"ifNull({column(c)}, '')" for c in named if c]
             over = f"{' + '.join(f'length({t})' for t in texts)} > {{text_bytes:UInt64}}"
@@ -1252,10 +1281,11 @@ def _participants(row: dict[str, Any]) -> tuple[tuple[str, str], ...] | None:
 
 
 def _objects(value: object) -> list[dict[str, Any]]:
-    """A thread column's comments or changes: the objects of its JSON array, none for
-    NULL or '', each link the record may not carry (`issue_thread.record_link`) sent as
-    none. Text that is no JSON array of objects refuses with `shape_column_invalid`; a
-    link of another type is left for the server's format to refuse."""
+    """A thread column's comments, changes or messages: the objects of its JSON array,
+    none for NULL or '', each link the record may not carry (`issue_thread.record_link`)
+    sent as none. Text that is no JSON array of objects refuses with
+    `shape_column_invalid`; a link of another type is left for the server's format to
+    refuse."""
     if value is None or value == "":
         return []
     try:
@@ -1270,6 +1300,30 @@ def _objects(value: object) -> list[dict[str, Any]]:
         else one
         for one in found
     ]
+
+
+def _email_thread_record(row: dict[str, Any], messages: str) -> tuple[str, str]:
+    """The email thread's record a row holds, as the put's text, and its mailbox: the
+    messages its body column holds (`messages`), each with only the headers that mark
+    automated mail, the mailbox and conversation id its thread columns name. A row with
+    no message or no mailbox refuses with `shape_record_incomplete`, a messages value
+    as `_objects` does."""
+    found = _objects(messages)
+    mailbox = _text(row, "thread_mailbox")
+    if not found or not mailbox.strip():
+        raise ReaderError("shape_record_incomplete")
+    kept = [
+        {**one, "headers": email_thread.kept_headers(one["headers"])} if "headers" in one else one
+        for one in found
+    ]
+    record = email_thread.record(mailbox, _text(row, "thread_conversation_id"), kept)
+    try:
+        text = email_thread.text_of(record)
+    except ValueError:  # a number JSON cannot spell
+        raise ReaderError("shape_column_invalid") from None
+    if (utf8_size(text) or 0) > MAX_TEXT_BYTES:
+        raise ReaderError("too_large")
+    return text, record["mailbox"]
 
 
 def _thread_record(
@@ -1798,7 +1852,12 @@ class TableReader:
         created = iso_time(answered_ms(row.get("created_at")))
         modified = iso_time(answered_ms(row.get("date")))
         dropped: tuple[tuple[str, int], ...]
-        if (thread := self._config.thread) is not None:
+        mailbox = ""
+        if isinstance(thread := self._config.thread, _EmailThreadColumns):
+            text, mailbox = _email_thread_record(row, body)
+            # The server titles a copy with no title from the thread's subject.
+            mime_type, dropped, title = email_thread.MEDIA_TYPE, (), _text(content, "title")
+        elif thread is not None:
             opened = created or modified
             record = _thread_record(
                 row, thread, _text(content, "title"), body, link, author, opened
@@ -1830,6 +1889,7 @@ class TableReader:
             derived_from_run=run,
             dropped=dropped,
             original=original,
+            mailbox=mailbox,
         )
 
     def _original(self, row: dict[str, Any]) -> OriginalRow:

@@ -575,6 +575,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "mailbox_refused": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "no_extractor": {
               "default": 0,
               "minimum": 0,
@@ -1706,7 +1711,7 @@
         },
         "mime_type": {
           "default": "",
-          "pattern": "^(text/(plain|markdown)|application/vnd\\.loom\\.issue-thread\\+json)?$",
+          "pattern": "^(text/(plain|markdown)|application/vnd\\.loom\\.(issue|email)-thread\\+json)?$",
           "type": "string"
         },
         "modified_at": {

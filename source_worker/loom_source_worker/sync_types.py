@@ -209,9 +209,11 @@ class OriginalRow:
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain`,
-    `text/markdown` or an issue thread's record (`issue_thread.MEDIA_TYPE`). `access`
-    is the upstream's list of who may read it, from a reader that reads one; None when
-    the document carries none. `created_at` (ISO 8601 with an
+    `text/markdown` or an issue or email thread's record (`issue_thread.MEDIA_TYPE`,
+    `email_thread.MEDIA_TYPE`), and `mailbox` the mailbox an email thread was read from,
+    as its record names it ('' for any other document). `access` is the upstream's list
+    of who may read it, from a reader that reads one; None when the document carries
+    none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
@@ -252,6 +254,7 @@ class SyncDocument:
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
     original: OriginalRow | None = None
+    mailbox: str = ""
 
 
 class ObjectMissing(Exception):

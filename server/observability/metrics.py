@@ -112,6 +112,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _mail_mailboxes_refused: Any = None
+_mail_threads: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -1197,7 +1198,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck, _mail_mailboxes_refused
+    global _hidden_recheck, _mail_mailboxes_refused, _mail_threads
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1224,6 +1225,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         name="loom.knowledge.mail_mailboxes_refused",
         description="Mailboxes of mail sources a turn's claim withheld as refused by the "
         "personal-mailbox guard, by rule, counted at each claim",
+        unit="1",
+    )
+    _mail_threads = meter.create_counter(
+        name="loom.knowledge.mail_threads",
+        description="Email threads a worker, a mapped or table reader or a push sent, by "
+        "outcome: written, unchanged, mailbox_refused, invalid_format, or a put status "
+        "that wrote none",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -4407,6 +4415,19 @@ def record_mail_mailbox_refused(*, rule: str) -> None:
         return
     try:
         _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mail_thread(*, outcome: str) -> None:
+    """One email thread a source's put answered: `written` for `stored`, else the put's
+    status. Never a mailbox, org or namespace."""
+    if _mail_threads is None:
+        return
+    try:
+        label = "written" if outcome == "stored" else str(outcome)[:24]
+        _mail_threads.add(1, attributes={"outcome": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

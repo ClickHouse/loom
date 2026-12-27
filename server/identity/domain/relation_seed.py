@@ -110,6 +110,14 @@ SEED: Final[tuple[RelationDef, ...]] = (
         description="The item now lives at the other item's address.",
     ),
     RelationDef(
+        "continues",
+        inverse="continued_by",
+        from_types=_ITEM,
+        to_types=_ITEM,
+        origin="seed",
+        description="The item goes on from the other item, the part of one thread before it.",
+    ),
+    RelationDef(
         "decided_in",
         inverse="decided_from",
         direction=("item", "item:decision"),

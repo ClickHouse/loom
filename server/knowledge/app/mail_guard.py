@@ -418,6 +418,45 @@ async def claim_mailboxes(
     return out
 
 
+class ThreadGate:
+    """The guard of one call's email thread puts of `src`, deciding each thread's mailbox as
+    a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
+    sync state) holds and the person stores' facts about it, read fresh once a mailbox,
+    so a put racing a claim that withholds a mailbox is refused too."""
+
+    def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
+        self._src = src
+        self._entries = stored_entries(detail)
+        self._config: tuple[MailConfig | None] | None = None
+        self._rules: dict[str, str] = {}
+
+    async def rule(self, mailbox: str) -> str:
+        """'' when the guard admits `mailbox` (lower-cased), else the rule a put of a thread
+        from it is refused under (`PUT_RULES`): `mailbox_unnamed` for one the source does not
+        name, a source with no mail fields included, else the pending or refused rule. A
+        card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+        if (known := self._rules.get(mailbox)) is not None:
+            return known
+        if self._config is None:
+            self._config = (stored_config(await _card_mail(self._src)),)
+        (config,) = self._config
+        if config is None or mailbox not in config.mailboxes:
+            rule = rules.MAILBOX_UNNAMED
+        else:
+            entry = self._entries.get(mailbox)
+            verdict = rules.decide(
+                mailbox,
+                _evidence(entry),
+                config.attestations.get(mailbox),
+                await facts_for(self._src.org, [mailbox]),
+                wide_ack=config.credential_ack,
+                unmapped=_unmapped(entry),
+            )
+            rule = "" if verdict.state == "ok" else verdict.rule
+        self._rules[mailbox] = rule
+        return rule
+
+
 def _withheld(verdict: Verdict) -> str:
     if verdict.state == "ok":
         return ""

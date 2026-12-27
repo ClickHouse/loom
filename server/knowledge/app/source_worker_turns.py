@@ -66,8 +66,10 @@ protocol words this server serves (`server_features`), so a worker sends a field
 a server that reads it; `upstream_disabled`, the commit's error code for an API the
 upstream's admin turned off, only once every live process takes it, and `originals`, a
 put of a file uploaded under the turn's claim or of a transcript
-(`app.worker_originals`), likewise, and `issue_thread_put`, a put of an issue thread's
-record the server composes (`app.worker_threads`), likewise.
+(`app.worker_originals`), likewise, `issue_thread_put`, a put of an issue thread's
+record the server composes (`app.worker_threads`), likewise, and `email_thread_put`, a
+put of an email thread's record, composed per part from a mailbox the source's guard
+admits (`app.worker_mail`), likewise.
 
 The copies of a source assigned with `access: mirrored` live in its namespace's mirror,
 the turn's `home` (`mirrors.assigned_home`), each with the access list its upload
@@ -214,6 +216,7 @@ from server.knowledge.domain import (
     access_list,
     card_tags,
     convert,
+    email_thread,
     entry_links,
     hidden_text,
     issue_thread,
@@ -607,6 +610,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(mail_guard.FEATURE)
     if await instances.fleet_at_cached(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION):
         features.append(issue_thread.PUT_FEATURE)
+    if await instances.fleet_at_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION):
+        features.append(email_thread.PUT_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -1059,7 +1064,7 @@ async def _qualify_noted(
     under the same lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
-        await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
+        await retire_uris(turn, [copy_uri(turn.src, stale_id)])
     async with source_ops.sources_lease(src.org, src.namespace):
         stored = await source_ops._read_state(src)
         after = domain.json_object(stored.get("detail", ""))
@@ -1883,7 +1888,7 @@ async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
     if not document_id:
         return
     try:
-        await _retire_uris(turn, [copy_uri(turn.src, document_id)])
+        await retire_uris(turn, [copy_uri(turn.src, document_id)])
     except Exception as e:  # noqa: BLE001 — the commit landed; a probe left behind admits no reader
         log.warning(
             "knowledge.source.worker: retiring the access probe failed: %s", type(e).__name__
@@ -2355,7 +2360,7 @@ async def _retire_observed(
     """The addresses of the copies `input.observations` report the upstream no longer
     serves, less the `absent` ones with `absent_held` (over the share nothing a listing
     lacks is retired), and how many of them the commit retired before its checkpoint
-    (`_retire_uris`): a retirement that fails, or that unread holds keep back, refuses
+    (`retire_uris`): a retirement that fails, or that unread holds keep back, refuses
     the commit. A `revoked` last commit retires none here: they go past the lease with
     every other copy (`_retire_revoked`), so unread holds do not refuse it. Either way
     their open media jobs are asked to stop (`_cancel_media_jobs`)."""
@@ -2364,7 +2369,7 @@ async def _retire_observed(
         for seen in input.observations
         if not (absent_held and seen.kind == observations.ABSENT)
     ]
-    retired = 0 if revoked else await _retire_uris(turn, observed)
+    retired = 0 if revoked else await retire_uris(turn, observed)
     await _cancel_media_jobs(turn, observed)
     return observed, retired
 
@@ -2391,12 +2396,14 @@ async def cancel_jobs(org: str, home: str, jobs: Sequence[Mapping[str, Any]]) ->
         await ingest_jobs.request_cancel(org, home, job["ingestion_id"], author)
 
 
-async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
+async def retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     """Retire the turn's copies at the addresses `uris` under the turn's lease, proved
     again first: the copies past the source's retention that no hold keeps through the
     retention funnel (`_retire_past_retention`), the rest by one bulk delete, a held one
     kept with a deferral the release leg retires. An address the source holds no copy at
-    is ignored. How many were retired. HoldsUnreadableError when the holds cannot be
+    is ignored. An email thread's first part takes its later parts with it
+    (`_later_parts`), also once the first is gone. How many were retired.
+    HoldsUnreadableError when the holds cannot be
     read, or a hold placed since the read refuses the delete, after any copy the
     retention funnel removed: such a copy has no queue entry, so the caller does not go
     past it, and the next call retires it or defers it under that hold."""
@@ -2405,6 +2412,8 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     src = turn.src
     item = _retirement(turn, _REPORTED)
     held = await source_retirements.copies_at(item, list(uris))
+    if parts := await _later_parts(turn, uris):
+        held = sorted({*held, *await source_retirements.copies_at(item, parts)})
     if not held:
         return 0
     await _still_current(turn)
@@ -2415,6 +2424,25 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
         ):
             raise HoldsUnreadableError(unreadable_message("retire"))
     return len(held)
+
+
+async def _later_parts(turn: Turn, uris: Sequence[str]) -> list[str]:
+    """The addresses of the later parts of each email thread whose first part's copy is at
+    one of `uris` (`email_thread.parts_of`), live or deleted: a first part a build that
+    writes no thread retired alone leaves no later part behind. Read
+    only for a mail source, whose state keeps its mailboxes' entries: no other source
+    writes a thread, whose mailbox the guard admits only on stored evidence."""
+    if mail_guard.STATE_KEY not in turn.detail:
+        return []
+    src = turn.src
+    parts: list[str] = []
+    for head in (await document_state.head_facts(src.org, turn.home, uris)).values():
+        document_id = head.metadata.get(DOCUMENT_ID_KEY)
+        if not isinstance(document_id, str):
+            continue
+        for n in range(1, email_thread.parts_of(head.metadata)):
+            parts.append(copy_uri(src, email_thread.part_id(document_id, n)))
+    return parts
 
 
 async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
@@ -3018,6 +3046,12 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         from server.knowledge.app import worker_threads  # it builds on this module
 
         return await worker_threads.put(turn, input, declared, now)
+    if input.mime_type == email_thread.MEDIA_TYPE:
+        # An older build would store the record's JSON as text.
+        await machines.require_fleet_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION)
+        from server.knowledge.app import worker_mail  # it builds on this module
+
+        return await worker_mail.put(turn, input, declared, now)
     homed = await put_home(turn, input, now)
     if isinstance(homed, KnowledgeSourceWorkerPutOutput):
         return homed

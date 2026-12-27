@@ -10,6 +10,8 @@ import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
   BATCH_THREADS,
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
   GZIP_ABOVE_BYTES,
   ISSUE_THREAD_MEDIA_TYPE,
   ISSUE_THREAD_PUT,
@@ -133,6 +135,15 @@ const RECORD = {
 
 function thread(id: string): PushDocument {
   return { id, title: "", revision: "r1", shape: "issue_thread", thread: RECORD };
+}
+
+const EMAIL = {
+  mailbox: "help@example.com",
+  messages: [{ message_id: "<m0@example.com>", sent_at: "2026-03-01T09:00:00Z", body_text: "Monday?" }],
+};
+
+function email(id: string): PushDocument {
+  return { id, title: "", revision: "r1", shape: "email_thread", thread: EMAIL };
 }
 
 const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
@@ -747,14 +758,15 @@ describe("PushSession", () => {
     expect([result.written, result.refused]).toEqual([1, { invalid_format: 1 }]);
   });
 
-  // Fails when a put_batch carries more issue threads than the server takes in a call,
-  // which it writes one by one, or a batch is cut before that bound by its threads.
-  it("sends a batch once it holds its bound of issue threads", async () => {
+  // Fails when a put_batch carries more threads, issue and email ones together, than the
+  // server takes in a call, which it writes one by one, or a batch is cut before that bound
+  // by its threads.
+  it("sends a batch once it holds its bound of threads", async () => {
     const { fake, bot } = harness();
-    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT, EMAIL_THREAD_PUT];
     const result = await PushSession.run(bot, OPTS, async (push) => {
       for (let n = 0; n <= BATCH_THREADS; n++) {
-        await push.put(thread(`eng-${n}`));
+        await push.put(n % 2 ? thread(`eng-${n}`) : email(`conv-${n}`));
         await push.put(doc(`page-${n}`));
       }
       return push.finish();
@@ -810,6 +822,47 @@ describe("PushSession", () => {
     });
     expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
     expect(result.refused).toEqual({ validation_failed: 1 });
+  });
+
+  // Fails when an email thread is sent other than as its record's JSON with sorted keys
+  // under its media type, or a thread the server refuses for its mailbox is counted other
+  // than `mailbox_refused`, in the result and in the commit's counts.
+  it("sends an email thread as its record and counts a refused mailbox", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT];
+    fake.putBatch = (ids) =>
+      ids.map((id) =>
+        id === "other" ? { status: "mailbox_refused", reason: "mailbox_unnamed" } : { status: "stored" },
+      );
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put({ ...email("other"), thread: { ...EMAIL, mailbox: "x@example.com" } });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect([entry?.mime_type, entry?.title]).toEqual([EMAIL_THREAD_MEDIA_TYPE, ""]);
+    expect(entry?.payload).toBe(
+      '{"mailbox":"help@example.com","messages":[{"body_text":"Monday?",' +
+        '"message_id":"<m0@example.com>","sent_at":"2026-03-01T09:00:00Z"}]}',
+    );
+    expect([result.written, result.refused]).toEqual([1, { mailbox_refused: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ mailbox_refused: 1 });
+  });
+
+  // Fails when an email thread is sent to a server whose claim lists `issue_thread_put`
+  // but not `email_thread_put`, or is not counted `withheld_n1`.
+  it("withholds an email thread from a server that composes issue threads alone", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put(thread("eng-7"));
+      return push.finish();
+    });
+    const sent = fake.ops("knowledge.source.worker.put_batch").flatMap((b) => b.entries as Json[]);
+    expect(sent.map((e) => e.document_id)).toEqual(["eng-7"]);
+    expect(result.refused).toEqual({ withheld_n1: 1 });
   });
 
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {

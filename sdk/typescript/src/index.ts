@@ -115,6 +115,8 @@ export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from 
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
 export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
 export {
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
   ISSUE_THREAD_MEDIA_TYPE,
   ISSUE_THREAD_PUT,
   PUSH_CONTRACT,
