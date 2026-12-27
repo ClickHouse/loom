@@ -2560,11 +2560,19 @@ column under `"C"` instead, which lowers ASCII letters alone in any locale. Only
 longer in bytes than in characters can keep a capital that fold leaves, so each step first
 reads those values once. It then binds the user's spellings together with the `"C"` fold of
 each such value that lowercases to one of them: for `josé@x.io`, a writer `human:JOSÉ@x.io`
-adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). A marker naming the user is
-matched by the spellings as given, under the database's locale, so under C a marker's
-capital beyond ASCII is not matched. The count of what a user erasure leaves
-(`memories_written_left`) groups such writers in its own statement and lowercases them in
-Python instead, so the polled `erasure.status` reads the heads once.
+adds `josÉ@x.io` (`server/erasure/store/pg_spellings.py`). The count of what a user erasure
+leaves (`memories_written_left`) groups such writers in its own statement and lowercases
+them in Python instead, so the polled `erasure.status` reads the heads once. A label set's
+person entry is matched as a writer is, by the persons beyond ASCII its org's sets hold. A
+`resolve:` marker naming the user is matched by a regular expression, as ClickHouse-only's
+RE2 matches it: in a spelling that holds a character beyond ASCII, the pattern writes each
+character whose case class under Unicode's simple case folding holds one beyond ASCII, the
+ASCII `k` and `s` among them, as the bracket of that class (`jo[Ssſ][Éé]\@x\.io`), and
+Postgres reads the trace under `"C"`, so both stores find the same markers in any locale. A
+spelling of ASCII alone keeps its pattern, so a ClickHouse-only step that reruns across an
+upgrade binds the string the earlier build bound and finds its own pending mutation; a
+marker that spells its `k` or `s` with the Kelvin sign or the long s is therefore matched in
+ClickHouse alone.
 
 The principal step first reads whose memory each one is, and which memories carry a
 marker naming the user, from the heads, the journal and ClickHouse's history

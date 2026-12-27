@@ -19,7 +19,12 @@ export const figure = (over: Partial<Figure> = {}): Figure => ({
   ...over,
 });
 
-const NOT_MEASURED = figure({ hits: 0, n: 0, value: null, ci_low: null, ci_high: null, state: "not_measured" });
+const OVER_NONE = { hits: 0, n: 0, value: null, ci_low: null, ci_high: null } as const;
+// A report gates every figure at 30 items, so a figure over none reads too few.
+const NONE_YET = figure({ ...OVER_NONE, state: "too_few" });
+// Only a people figure of a report stored by a build whose review could not correct that
+// field reads not measured.
+const NOT_MEASURED = figure({ ...OVER_NONE, state: "not_measured" });
 
 export const originFigures = (over: Partial<OriginFigures> = {}): OriginFigures => ({
   decision_precision: figure(),
@@ -28,8 +33,8 @@ export const originFigures = (over: Partial<OriginFigures> = {}): OriginFigures 
   due_precision: NOT_MEASURED,
   decision_recall: figure({ hits: 20, n: 40, value: 0.5, ci_low: 0.35, ci_high: 0.65, state: "fail" }),
   owner_recall: figure({ hits: 12, n: 18, value: 0.67, ci_low: 0.44, ci_high: 0.84, state: "too_few" }),
-  lineage_precision: NOT_MEASURED,
-  lineage_recall: NOT_MEASURED,
+  lineage_precision: NONE_YET,
+  lineage_recall: NONE_YET,
   ...over,
 });
 

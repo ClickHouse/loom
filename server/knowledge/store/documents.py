@@ -634,13 +634,21 @@ def held_addresses_sql(
 
 
 async def admitted_heads(
-    org: str, namespace: str, source_uris: list[str]
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    columns: Sequence[str] = _HEAD_LABELS,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """`head_labels` less the heads the label condition leaves out: what a read that
-    serves a head's existence, revision or labels without its text answers from."""
+    """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
+    `columns` and the label columns, less the heads the label condition leaves out: what a
+    read that serves a head's existence, revision or labels without its text answers
+    from."""
     if not source_uris:
         return {}
-    heads = await head_labels(org, namespace, source_uris)
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
     return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
 
 

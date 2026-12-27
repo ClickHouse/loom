@@ -1593,6 +1593,7 @@ jobs:
           tests/integration/test_assistant_sink.py
           tests/integration/test_assistant_live.py
           tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_credits.py
           tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py

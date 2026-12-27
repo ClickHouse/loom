@@ -1599,18 +1599,27 @@ async def sampled(ch, copy: Copy, org):
 
 async def untyped(ch, copy, org):
     return await ch.query_all(copy.count, {"org": org})
+
+
+async def nested(ch, copy: Copy, org):
+    async def nested_read():
+        return await ch.query_all(copy.count, {"org": org})
+
+    return await nested_read()
 """
 
 
 def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
     """Fails when a read of a statement held in a field of a module-level instance, through
     a parameter annotated with its class, is not seen as a read of what each instance's
-    field reads, so a read with no condition would pass."""
+    field reads, so a read with no condition would pass. A closure reads the field of its
+    enclosing function's parameter as that function would."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
     index = label_reads.analyse([module])
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
     assert {name: fn.tables for name, fn in reads.items()} == {
         "counted": {"memory_embeddings"},
         "sampled": {"memory_chunks"},
+        "nested_read": {"memory_embeddings"},
     }
     assert not any(fn.guarded for fn in reads.values())
