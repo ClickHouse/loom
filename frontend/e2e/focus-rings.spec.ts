@@ -655,5 +655,62 @@ for (const phone of [false, true]) {
       await expect(page.getByRole("complementary", { name: "Task detail" }).or(page.getByRole("dialog"))).toBeVisible();
       await expectWhole(page, "task detail", { targets: [".tq-panel button"] });
     });
+
+    // Fails if a focused review row draws its ring outset, which the table's scroll box clips
+    // on every side. Tab never reaches the row (tabindex -1), so no page walk checks it.
+    test("Apply file's refused row, focused from the keyboard by its show-it button: its ring is drawn whole", async ({
+      page,
+    }) => {
+      await installApi(page);
+      await page.route("**/v1/memory_schema.list", (route) => route.fulfill({ json: { schemas: [] } }));
+      await page.route("**/v1/profile_schema.get", (route) =>
+        route.fulfill({ json: { found: false, json_schema: {}, updated_by: "", updated_at: null } }),
+      );
+      await page.route("**/v1/namespace.list_ontology", (route) =>
+        route.fulfill({ json: { entries: [], derived_max_path: 3 } }),
+      );
+      await page.route("**/v1/namespace.list_categories", (route) => route.fulfill({ json: { categories: [] } }));
+      const term = (name: string, action: string, extra: object) => ({
+        kind: "entity_type",
+        name,
+        action,
+        sha256: "a".repeat(64),
+        ...extra,
+      });
+      const rows = [
+        term("invoice", "add", { consequence: "Extraction offers it within a minute.", type_delta: 1 }),
+        term("incident", "refused", {
+          refusal: { reason: "alias_taken", field: "aliases", text: "Not applied: its alias outage is taken." },
+        }),
+      ];
+      await page.route("**/v1/namespace.plan_ontology", (route) =>
+        route.fulfill({
+          json: {
+            rows,
+            totals: {},
+            plan_sha256: "a".repeat(64),
+            expect: rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
+            types_accepted: 3,
+            offered_per_input: 20,
+          },
+        }),
+      );
+      await page.goto("/settings?tab=structure");
+      await page.getByRole("button", { name: "Apply a file" }).click();
+      const dialog = page.getByRole("dialog", { name: "Apply file" });
+      await dialog.getByLabel("loom-ontology/1 file").setInputFiles({
+        name: "ontology.yaml",
+        mimeType: "text/yaml",
+        buffer: Buffer.from("format: loom-ontology/1\nterms: []\n"),
+      });
+      await dialog.getByRole("button", { name: "1 refused: show it" }).focus();
+      await page.keyboard.press("Enter");
+      const row = dialog.locator('tr[data-row="entity_type/incident"]');
+      await expect(row).toBeFocused();
+      expect(await row.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
+      const stop = await stopAt(page, "tab", true, null, []);
+      expect(stop.ringless).toBe(false);
+      expect(stop.clipped).toEqual([]);
+    });
   });
 }
