@@ -2567,9 +2567,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
      (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
-     order. It first gives each row link written without its row's sort key that key
-     (rule 199). It then writes,
-     by inserts only, a row link for each fact a row's memory key names and no link of
+     order. In the first sweep a build begins, a pass first gives each row link written
+     without its row's sort key that key (rules 199 and 970). Each pass then writes, by
+     inserts only, a row link for every fact that a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
      hash otherwise. For a live row that links a triple only at a value it no longer
