@@ -12,7 +12,7 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
-from loom.file_intent import command_text
+from loom.file_intent import _COMMAND, command_text, sentences
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -486,6 +486,7 @@ _OTHER_INTENT = re.compile(
 )
 _OTHER_OWNER = re.compile(
     r"\b(?:(?:callers?|callees?|users?|consumers?) of|references? to|usages? of"
+    r"|(?:their|its) (?:callers?|callees?|references|users|uses)"
     r"|(?:who|what|which (?:functions?|methods?|files?|class(?:es)?)) (?:calls?|invokes?|uses?)"
     r"|where (?:are|were) .+ (?:called|invoked|used|referenced|tested))\b",
     re.I,
@@ -496,11 +497,14 @@ def _context_only(query: str) -> bool:
     """Named operations can be inputs to a request for another artifact."""
     if len(query) > 256 or len(_ordered_anchors(query)) < 2:
         return False
-    # A report about tests or documentation can precede a request for
-    # implementations. Keep artifact words local to the named question.
-    for part in re.split(r"(?<=[.?!])\s+", query):
-        if len(_ordered_anchors(part)) < 2:
-            continue
+    # The report can name the operations or mention other artifacts.
+    # When there is an explicit request, use it to determine their role.
+    questions = [
+        part.action
+        for part in sentences(query)
+        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+    ]
+    for part in questions or [query]:
         prose = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part)
         if _OTHER_INTENT.search(prose):
             return True

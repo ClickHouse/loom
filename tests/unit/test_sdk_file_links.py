@@ -868,3 +868,31 @@ def test_a_named_caller_can_have_two_named_callees() -> None:
         "lib/frame.py",
         "lib/log.py",
     )
+
+
+@pytest.mark.parametrize(
+    "report,action,wants_files",
+    [
+        (
+            "The tests call send_batch and packet_encoder.",
+            "Where are send_batch and packet_encoder implemented?",
+            True,
+        ),
+        (
+            "The documentation names send_batch and packet_encoder.",
+            "Please show me where they are defined.",
+            True,
+        ),
+        ("I saw send_batch and packet_encoder.", "Where are their tests?", False),
+        ("I saw send_batch and packet_encoder.", "Who calls them?", False),
+        ("I saw send_batch and packet_encoder.", "Show me the documentation.", False),
+        ("I use send_batch and packet_encoder.", "Find references to both.", False),
+    ],
+)
+def test_the_request_sets_the_role_of_names_in_a_report(
+    report: str, action: str, wants_files: bool
+) -> None:
+    catalog = _catalog(*_entries())
+    query = f"{report} {action}"
+    expected = ("lib/send.py", "lib/frame.py") if wants_files else ()
+    assert catalog.shortlist(query, expected_commit=_HEAD) == expected
