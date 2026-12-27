@@ -120,6 +120,7 @@ async def _plan(
     *,
     parked: Any = None,
     served: Any = None,
+    named: Any = None,
     knowledge: KnowledgeReads = ("pub",),
 ) -> Any:
     """A search.query plan of `request` for what is held now, by relevance, with no named
@@ -129,7 +130,9 @@ async def _plan(
         scope = SimpleNamespace(namespaces=list(knowledge))
     return SimpleNamespace(
         input=request,
+        parked=parked,
         namespace=request.namespace,
+        namespaces=(request.namespace,),
         view="full",
         order="relevance",
         instants=None,

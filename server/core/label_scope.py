@@ -4,8 +4,8 @@ A row written from reads of other namespaces is stored in its target's derived s
 (`naming.shadow_of`) with the label entries it needs a reader to hold. A head table carries
 the four head columns; a dependent table, whose rows a read takes without their head (chunks,
 embeddings), carries the label set id and the removals. Every content table the erasure census
-knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it needs neither
-(`tests/unit/test_label_table_census.py`).
+knows is one of the two, a content shard's head table (`CONTENT_HEAD_TABLES`), or is listed in
+`UNLABELLED_TABLES` with the reason it needs neither (`tests/unit/test_label_table_census.py`).
 
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes
 (`working_memory.set`, `working_memory.append`, `working_memory.replace`) compute their own
@@ -135,6 +135,10 @@ LABELLED_TABLES: Final = frozenset(
         "loom.working_memory",
     }
 )
+# A content shard's heads (docs/architecture/content-shards.md), in each shard's
+# database: they carry the head columns, and every other content table is read through
+# them. Kept apart from `LABELLED_TABLES`, whose tables are the cell's.
+CONTENT_HEAD_TABLES: Final = frozenset({"content.heads"})
 # The tables whose rows a read takes without their head.
 DEPENDENT_TABLES: Final = frozenset(
     {
@@ -960,7 +964,10 @@ class LabelScope:
     instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
     no read counts, so each read that takes the scope reads partial for the audience. The
     condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
-    `cache_key` leaves them out."""
+    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -975,6 +982,7 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
+    kept_person_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
     kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
 
@@ -1675,6 +1683,21 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     return bool(entries) and carries_none and set_admitted(entries, scope.admit)
 
 
+def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
+    """Whether `row`, a row a read serves under `scope`, is per-item content another
+    principal wrote: a row of a target's shadow, written by an actor other than
+    `own_actor`, whose label set carries items (`LabelScope.per_item`) or whose label
+    holds a person's kept entry (`holds_kept`)."""
+    get = _getter(row)
+    namespace = str(get("namespace", "") or "")
+    if not naming.is_shadow(namespace) or str(get("actor", "") or "") == own_actor:
+        return False
+    label = int(get("label_set_id", 0) or 0)
+    if label in scope.per_item.get(namespace, ()):
+        return True
+    return holds_kept(str(e) for e in get("input_namespaces", ()) or ())
+
+
 def judged_rows[R: Mapping[str, Any]](
     rows: Sequence[R], *, deleted_column: str, version_column: str = "version"
 ) -> list[R]:
@@ -2042,6 +2065,15 @@ _DECISION_SAMPLE = (
     "admits its document or the reader's access list admits its copy at its exact address"
 )
 
+_CONTENT_THROUGH_HEAD = (
+    "a content shard's rows of a document, served only through a join with the document's "
+    "head (`CONTENT_HEAD_TABLES`), which carries the label"
+)
+_CONTENT_NO_DOCUMENT = (
+    "a content shard's derived rows of no document (term counts, list centres, access "
+    "bitmaps), which a read uses only to rank or withhold the heads it checks"
+)
+
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "loom.shared": _PROMOTED,
@@ -2327,5 +2359,42 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,
+        **dict.fromkeys(
+            (
+                "content.segments",
+                "content.document_blobs",
+                "content.postings",
+                "content.vectors",
+                "content.vector_codes",
+                "content.access_groups",
+                "content.access_members",
+                "content.sync_entries",
+                "content.held_keys",
+                "content.datasets",
+                "content.dataset_rows",
+                "content.discussion_turns",
+                "content.document_parses",
+                "content.document_anchors",
+                "content.document_facets",
+                "content.document_facet_items",
+                "content.document_links",
+                "content.document_link_targets",
+                "content.document_marks",
+                "content.document_mark_events",
+                "content.document_open_marks",
+                "content.item_derivations",
+                "content.knowledge_held_items",
+                "content.item_links",
+                "content.item_link_ends",
+                "content.address_aliases",
+                "content.address_alias_owners",
+                "content.link_audit_labels",
+            ),
+            _CONTENT_THROUGH_HEAD,
+        ),
+        **dict.fromkeys(
+            ("content.term_df", "content.vector_centres", "content.access_principal_groups"),
+            _CONTENT_NO_DOCUMENT,
+        ),
     }
 )

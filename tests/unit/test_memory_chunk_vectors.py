@@ -601,12 +601,14 @@ def _rows(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
     ]
 
 
-async def _search(monkeypatch: pytest.MonkeyPatch, plan: leg.ChunkPlan, ch: _StageCH) -> None:
+async def _search(
+    monkeypatch: pytest.MonkeyPatch, plan: leg.ChunkPlan, ch: _StageCH, *, run_id: str | None = None
+) -> None:
     async def chunk_candidates(q: Any, limit: int, *, ch: Any) -> leg.ChunkPlan:
         return plan
 
     monkeypatch.setattr(chunks, "chunk_candidates", chunk_candidates)
-    q = _q(scope="private", query_text="deploy window", top_k=5)
+    q = _q(scope="private", query_text="deploy window", top_k=5, run_id=run_id)
     await chunks._search_memory_chunks(ch, q, {"q": q.query_vec})  # type: ignore[arg-type]
 
 
@@ -639,6 +641,19 @@ async def test_stage_one_ranks_the_graphs_chunks_by_their_distance_without_the_v
     # Stage 2 is the keyed read of the candidates stage 1 kept, as for the scan.
     assert "FROM loom.memory_chunks AS c FINAL" in stage2
     assert (p2["cand_sess"], p2["cand_idx"]) == (["s1"], [0])
+
+
+@pytest.mark.asyncio
+async def test_a_graph_candidate_is_read_only_in_the_requested_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _StageCH(_rows(("s1", 0)), [])
+    await _search(monkeypatch, _planned(False, ("s1", 0, NEW, 0.1)), ch, run_id="r1")
+    assert len(ch.calls) == 2
+    assert "{g_sess:Array(String)}" in ch.calls[0][0]
+    for sql, params in ch.calls:
+        assert "AND c.run_id = {run_id:String}" in sql
+        assert params["run_id"] == "r1"
 
 
 @pytest.mark.asyncio

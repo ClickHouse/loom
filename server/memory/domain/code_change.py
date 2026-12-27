@@ -52,7 +52,7 @@ says that nothing changed, since Loom knows only the calls and reads its index r
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from operator import itemgetter
 from types import SimpleNamespace
@@ -491,9 +491,13 @@ def moved_places(hit: Any) -> bool:
 
 
 def below_the_floor(hit: Any) -> bool:
-    """A row the search serves only as filler: under the similarity floor, or flagged
-    below the abstain threshold."""
-    return bool(hit.score_components.get("below_floor") or getattr(hit, "below_threshold", False))
+    """A row served only as filler. A named answer may carry the low similarity
+    warning but still yields its place to facts that hold for the caller."""
+    parts = hit.score_components
+    return bool(
+        parts.get("below_floor")
+        or (getattr(hit, "below_threshold", False) and not parts.get("named_match"))
+    )
 
 
 def holds_place(hit: Any) -> bool:
@@ -504,7 +508,13 @@ def holds_place(hit: Any) -> bool:
     return _placed(hit) or below_the_floor(hit) or bool(getattr(hit, "_code_settled", False))
 
 
-def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:
+def rank_down(
+    hits: list[Any],
+    places: int,
+    *,
+    rescore: bool = True,
+    can_rise: Callable[[Any], bool] | None = None,
+) -> list[Any]:
     """`hits` with each one marked to move down (its code changed, `_code_ranked_down`, a
     memory it rests on changed, `_upstream_ranked_down`, it is a refuted or set-aside row,
     `_kind_ranked_down`, or it is undecided or applies elsewhere,
@@ -512,6 +522,7 @@ def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any
     marked, already moved, nor placed by an identifier match or a tier, never past the last
     nor below a row served only as filler (`below_the_floor`). A placed row is never
     counted as a place and never moved down (one the move passes rises a slot).
+    A caller may also rule out a replacement with `can_rise`.
 
     A moved hit scores between the rows around it (or ties the one above, when they
     tie), so a stable sort by score keeps the order; with `rescore` False it keeps its
@@ -536,6 +547,7 @@ def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any
                 id(out[i]) not in moving
                 and not _placed(out[i])
                 and not moved_for_stale_code(out[i])
+                and (can_rise is None or can_rise(out[i]))
             ):
                 passed, to = passed + 1, i
         if not passed:

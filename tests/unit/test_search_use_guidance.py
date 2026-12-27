@@ -677,6 +677,36 @@ async def test_a_parked_target_row_carrying_a_removal_its_reader_lacks_is_not_se
     assert kept == ([page] if holds_removal else [])
 
 
+@pytest.mark.parametrize(
+    ("left", "limit", "wait"),
+    [(6, None, 1.0), (0.8, None, 0.4), (0.1, None, 0.05), (6, 0.1, 0.1), (6, 0, 0)],
+)
+async def test_the_label_check_has_time_to_read_a_parked_fact(monkeypatch, left, limit, wait):
+    """The label check can remove a fact before the page checks its evidence."""
+    from server.core import cut_deadline
+
+    waits = []
+
+    async def read(query, *, timeout_s, parked):
+        assert parked
+        waits.append(timeout_s)
+        return await query
+
+    async def heads(keys):
+        assert keys == [_SHADOW_KEY]
+        return {_SHADOW_KEY: _head(label_set_id=7)}
+
+    _reader_holds(monkeypatch, 7)
+    monkeypatch.setattr(guidance, "_read_heads", read)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    row = search_pages.label_row(search_pages.first_page_row(_shadow_hit(), history=True))
+    assert row is not None
+    options = {} if limit is None else {"timeout_s": limit}
+    with cut_deadline.cut_by(lambda: left):
+        assert await guidance.label_withheld(_INPUT, [row], **options) == set()
+    assert waits == [wait]
+
+
 @pytest.mark.asyncio
 async def test_a_parked_shadow_row_whose_head_was_not_read_is_left_out(monkeypatch):
     """The label test alone, apart from the evidence a head gives: a row of a derived
@@ -831,6 +861,72 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
     monkeypatch.setattr(shared, "_default_client", lambda: None)
     heads = await shared.guidance_heads("o", [("n", "k")])
     assert heads[("n", "k")]["content_sha256"] == sha256_value(value)
+
+
+@pytest.mark.parametrize(
+    ("reason", "left", "limit", "wait"),
+    [
+        ("name", 6, None, 1.0),
+        ("name", 0.8, None, 0.4),
+        ("replacement", 0.8, None, 0.4),
+        ("name", 6, 0.1, 0.1),
+        ("optional", 6, None, guidance.MARK_TIMEOUT_S),
+        ("page", 6, None, 1.0),
+        ("page", 0.8, None, 0.4),
+        ("page", 0.1, None, 0.05),
+        ("page", 6, 0.1, 0.1),
+    ],
+)
+async def test_a_required_head_can_use_half_the_remaining_time(
+    monkeypatch, reason, left, limit, wait
+):
+    """A missing head removes a named result or a later page's fact.
+    Optional guidance and an explicit caller limit keep their own bounds."""
+    from server.core import cut_deadline
+
+    waits = []
+
+    async def read(query, *, timeout_s, parked):
+        waits.append(timeout_s)
+        return await query
+
+    async def heads(keys):
+        return {_KEY: _head()}
+
+    monkeypatch.setattr(guidance, "_read_heads", read)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    if reason == "name":
+        hit.score_components["named_match"] = 1
+    if reason == "page":
+        page = search_pages.unparked(search_pages.parked_row(hit))
+        assert page is not None
+        hit = page
+    options = {} if limit is None else {"timeout_s": limit}
+    with cut_deadline.cut_by(lambda: left):
+        kept = await guidance.attach_search_guidance(
+            _INPUT,
+            [hit],
+            replacing_name=reason == "replacement",
+            parked=reason == "page",
+            **options,
+        )
+    assert kept == [hit]
+    assert waits == [wait, wait]
+
+
+async def test_a_named_fact_needs_its_head_even_when_time_runs_out(monkeypatch):
+    from server.observability import degradations
+
+    async def heads(keys):
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.score_components["named_match"] = 1
+    degradations.begin()
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == []
+    assert "memory.search: guidance_heads_unread (TimeoutError)" in degradations.current()
 
 
 @pytest.mark.parametrize(

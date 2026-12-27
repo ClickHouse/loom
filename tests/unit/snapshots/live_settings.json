@@ -210,6 +210,7 @@
  "knowledge_identity_max_groups_per_reader",
  "knowledge_identity_nesting_max_depth",
  "knowledge_ingest_max_chunks",
+ "knowledge_issue_events_max",
  "knowledge_links_expand_max",
  "knowledge_links_hub_degree",
  "knowledge_links_per_item_max",

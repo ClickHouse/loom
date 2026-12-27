@@ -3010,7 +3010,9 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
 Lapses = dict[str, Mapping[str, tuple[Removal, LapseReason]]]
 
 
-async def view_of(org: str, row: LabelledRow, lapses: Lapses | None = None) -> LabelView | None:
+async def view_of(
+    org: str, row: LabelledRow | Mapping[str, Any], lapses: Lapses | None = None
+) -> LabelView | None:
     """The label a read serves with `row`, a row the reader is served: its label
     namespaces, whether its label holds a person's entry, and its removal entries that
     lapsed whose namespace the reader holds, each with why. None for a row with neither a
@@ -3018,13 +3020,12 @@ async def view_of(org: str, row: LabelledRow, lapses: Lapses | None = None) -> L
     served. An answer of many rows passes one `lapses` for them all."""
     from server.auth import authz
 
-    entries = [str(e) for e in row.input_namespaces]
-    removed = sorted({str(e) for e in row.reach_removed})
+    entries, removed = rules.row_label(row)
     if not entries and not removed:
         return None
     lapsed: list[LapsedEntry] = []
     if removed:
-        target = naming.target_of(row.namespace)
+        target = naming.target_of(str(rules.column(row, "namespace") or ""))
         held = None if lapses is None else lapses.get(target)
         if held is None:
             try:

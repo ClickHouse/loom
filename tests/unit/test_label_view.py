@@ -55,10 +55,12 @@ async def test_a_lapsed_entry_only_for_a_reader_of_its_namespace(
 ) -> None:
     row = _row(namespace="team", reach_removed=["news#0:everyone"])
     assert await labels.view_of("acme", row) is None
+    assert await labels.view_of("acme", vars(row)) is None
     reach[("news", Role.VIEWER)] = True
     view = await labels.view_of("acme", row)
     assert view is not None
     assert [(e.namespace, e.reason) for e in view.lapsed] == [("news", "everyone_revoked")]
+    assert await labels.view_of("acme", vars(row)) == view
 
 
 async def test_an_answer_of_many_rows_reads_each_targets_lapses_once(

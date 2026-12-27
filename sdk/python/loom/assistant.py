@@ -92,8 +92,8 @@ class AssistantCitation:
     A verified citation of a decision carries `decision`, the server's dict: `origin`,
     `source_title`, `speaker`, `said_at`, `offset_ms`, `recording_file`, the
     `decision_maker` and `owner` with their `_basis` and `_resolved` fields, `version`,
-    `state` (`current`, `superseded` or '' when its read did not say) and `line`, the one
-    line to show for it; its `title` is the title of the source the
+    `state` (`current` or `superseded` as a `memory.history` read gives it, else `""`) and
+    `line`, the one line to show for it; its `title` is the title of the source the
     decision's quote is from, its `link` the quote's link at the quote's offset, and its
     `modified_at`, and so its `date` (`date_kind` `modified`), the decision's `said_at`.
     None for any other citation, and from an older server.

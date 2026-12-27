@@ -22,8 +22,9 @@ the centroids' migration, a batch, a training or a serve that writes copy rows,
 centroids or state rows after an erasure's reset, a rewrite or a prune that deletes
 outside the build's journal path, a graph namespace's clusters build that writes the
 graph build's `build` row, runs for a small graph or goes on once the method is another,
-and a first clusters build that does not keep the graph serving when it served then,
-keeps a graph that did not, or loses the mark at a later reset or retraining.
+a memory index that reads `clusters` rows, which it never holds, and a first clusters
+build that does not keep the graph serving when it served then, keeps a graph that did
+not, or loses the mark at a later reset or retraining.
 """
 
 from __future__ import annotations
@@ -1722,6 +1723,21 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     assert await build.clusters_rows(plane.spec, ivf_only) == []
     flights = await build.pass_flights(plane, ivf_only, {}, [], [])
     assert read == [] and flights == budget.Flights()
+
+
+async def test_a_memory_index_reads_no_clusters_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Memory clusters no copy for a graph, so its index has no `clusters` rows to read,
+    even where every namespace asks for its graph."""
+    from server.memory.app import vector_index_build as memory_build
+
+    async def read_slots(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise AssertionError("a memory index read its clusters rows")
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
+    states = [IndexState(ORG, n, vi.HNSW, 0, 0, False, vi.READY, 0, {}, {}) for n in "ab"]
+    assert all(s.asks_graph() for s in states)
+
+    assert await build.clusters_rows(memory_build.MEMORY.spec, states) == []
 
 
 def test_a_batch_of_wide_vectors_holds_fewer_rows() -> None:

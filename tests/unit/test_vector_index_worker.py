@@ -72,7 +72,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.store import steps_index_vectors
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.app import vector_method_move
+from server.knowledge.app import vector_index_discovery, vector_index_upgrade, vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
@@ -700,6 +700,16 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     monkeypatch.setattr(engine, "get_client", lambda: client)
     monkeypatch.setattr(build, "get_embedder", lambda: _Embedder())
+
+    # The upgrade and the discovery that open each pass are tested in
+    # tests/unit/test_vector_index_upgrade.py and tests/unit/test_vector_index_discovery.py;
+    # here neither is due. Their fleet read takes the process's own client, which no test
+    # connects and whose schema guard reads the migrations ledger once a minute.
+    async def not_due() -> None:
+        return None
+
+    monkeypatch.setattr(vector_index_upgrade, "due", not_due)
+    monkeypatch.setattr(vector_index_discovery, "due", not_due)
 
     async def delete_build_row(org: str, namespace: str) -> None:
         client.calls.append(("delete", "build row", {"org": org, "ns": namespace}, {}))
