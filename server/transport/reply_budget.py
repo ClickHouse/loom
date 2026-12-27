@@ -1477,6 +1477,10 @@ async def fit_answer(
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
     )
+    if op.name == "search.query" and parked.defer_ranked_cut(
+        result, fitted.kept, bool((fitted.payload.get("cut") or {}).get("next"))
+    ):
+        fitted = dataclasses.replace(fitted, payload=without(fitted.payload, ["memory.cut"]))
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     carried, filed = fitted.carried, cut
     if private_notes.team_part(result) is not result:

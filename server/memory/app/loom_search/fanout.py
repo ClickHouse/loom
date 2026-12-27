@@ -1391,7 +1391,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
         if memory_result is not None and memory_result.leg.state in SERVED_STATES:
             payload[SERVED_PASS_TYPE_CHECK] = memory_result.value._pass_type_check
-            await keep_visible_history(
+            payload[SERVED_RANKED_HISTORY] = await keep_visible_history(
                 plan.input,
                 home,
                 memory_result.value,
@@ -1725,6 +1725,7 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 SERVED_MEMORY_HITS = "_memory_hits"
 # Earlier answers that explain a historical result when the reply is cut.
 SERVED_HISTORY = "_memory_history"
+SERVED_RANKED_HISTORY = "_ranked_history"
 # The same for the caller's private notes beside them (`SearchOutput._private_hits`).
 SERVED_PRIVATE_HITS = "_private_hits"
 # The same for the type check of the memory search's own pass

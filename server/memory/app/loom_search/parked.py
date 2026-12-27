@@ -208,6 +208,7 @@ class ParkedRef(TypedDict, total=False):
     doc_version: int
     revision: int  # knowledge: the revision the chunk was written at
     row: dict[str, Any]  # memory: the hit as `search_pages.parked_row` stores it
+    history_rank: int  # decision that can explain a later hit in the ranked memory list
     span_at: list[float]  # knowledge: a narrowed hit's `_SPAN_FIELDS`
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
@@ -416,9 +417,13 @@ def _ref_of(
     if section == "code":
         return _candidate_ref(hit, result)
     if section == "memory":
-        return ParkedRef(
+        memory = ParkedRef(
             section="memory", row=_memory_row(hit, result, getattr(input, "namespace", ""))
         )
+        if isinstance(result, SearchOutput) and (history := result._ranked_history):
+            if (rank := history.positions.get(id(hit))) is not None:
+                memory["history_rank"] = rank
+        return memory
     if section == "conversations":
         # A page reads a turn again under the caller's reach, which cannot keep it to one
         # user, so a read scoped below the namespace parks none rather than a page that
@@ -619,10 +624,35 @@ async def park(
                 for hit in result._memory_hits[:kept]
             ),
         ]
+    if isinstance(result, SearchOutput) and result._ranked_history and result.memory:
+        if (cut := result.memory.get("cut")) and any("history_rank" in ref for ref in refs):
+            history = result._ranked_history
+            blob["ranked_tail"] = {
+                "cut": cut.model_dump(mode="json", exclude_none=True),
+                "base": history.base,
+                "omitted": sorted(history.omitted),
+            }
     if isinstance(result, SearchOutput) and result._memory_page is not None:
         query, filters = result._memory_page
         _continue_memory(blob, query, filters)
     return _next(op, input, await _store(auth, input, blob))
+
+
+def defer_ranked_cut(
+    result: Any, kept: Mapping[str, tuple[int, int, int]], continues: bool
+) -> bool:
+    """A dropped decision must be served or skipped before the ranked tail can use it."""
+    if not isinstance(result, SearchOutput) or not (result.memory or {}).get("cut"):
+        return False
+    if result._parked_page is not None:
+        return continues
+    if result._ranked_history is None:
+        return False
+    prefix = kept.get("memory.results") or kept.get("memory.rows")
+    if prefix is None:
+        return False
+    positions = result._ranked_history.positions
+    return any(id(hit) in positions for hit in result._memory_hits[prefix[1] :])
 
 
 def _continue_memory(blob: dict[str, Any], query: str, filters: PageFilters) -> None:
@@ -973,7 +1003,7 @@ async def serve_page(*, op: str, found: search_pages.ParkedPage | None) -> PageA
                 break
             end = min(len(refs), start + (REFILL_PER_MISSING_HIT * missing if refill else first))
             await _serve_window(op, asked, blob, [(i, refs[i]) for i in range(start, end)], answer)
-            if "history" in blob:
+            if "history" in blob or "ranked_tail" in blob:
                 shown = set(answer.at())
                 skipped = {
                     i
@@ -1282,6 +1312,8 @@ async def search_query_page(
     if answer is None:
         return None
     sections = await _page_sections(input, answer)
+    if answer.end is None and "ranked_tail" in found[2]:
+        await _resume_ranking(input, sections["memory"], found[2], answer)
     coverage = page_coverage(answer, view=input.coverage)
     metrics.record_coverage("search.query", coverage)
     out = SearchOutput.model_validate({**sections, "coverage": coverage, "applied": answer.applied})
@@ -1291,6 +1323,21 @@ async def search_query_page(
         base = found[2].get("history_base", answer.blob_key)
         out._skipped_memory = (base, answer.skipped_memory)
     return out
+
+
+async def _resume_ranking(
+    input: SearchInput, section: dict[str, Any], blob: dict[str, Any], answer: PageAnswer
+) -> None:
+    """The reply's last page can now say which decisions actually reached the reader."""
+    tail = blob["ranked_tail"]
+    section["cut"] = tail["cut"]
+    skipped = answer.skipped_memory | set(blob.get("history_omitted") or ())
+    missed = {r["history_rank"] for i in skipped if "history_rank" in (r := blob["refs"][i])}
+    if missed:
+        home = section["cut"]["next"]["arguments"]["namespace"]
+        await search_pages.omit_history(
+            input, home, section, tail["base"], frozenset(tail["omitted"]) | missed
+        )
 
 
 async def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:

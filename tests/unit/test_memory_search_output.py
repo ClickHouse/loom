@@ -1039,6 +1039,59 @@ async def test_a_reply_cut_keeps_a_decision_chain_across_read_windows(
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("skipped", [False, True])
+async def test_the_ranked_page_follows_a_decision_cut_from_the_reply(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    skipped: bool,
+) -> None:
+    """Only a decision the reader saw can admit the predecessor on the ranked page."""
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.ops_loom_search import search
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+    from server.transport.reply_budget import HTTP_MEASURE, fit_answer
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 2)
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=2,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert [h.memory_key for h in out._memory_hits] == ["first", "new"]
+    payload = out.model_dump(mode="json")
+    assert payload["memory"]["cut"]["next"]
+    limit = HTTP_MEASURE.whole(payload) - 50
+    with bind_budget(ReplyBudget(limit, "call")):
+        fitted = await fit_answer(
+            search, out, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+        )
+    assert HTTP_MEASURE.whole(fitted.payload) <= limit
+    assert [h["memory_key"] for h in fitted.payload["memory"]["results"]] == ["first"]
+    if skipped:
+        world.heads["new"].update(version=2, tags=[HERE, SESSION])
+    reply = await handle_search(
+        SearchInput.model_validate(fitted.payload["cut"]["next"]["arguments"])
+    )
+    assert [h.memory_key for h in reply._memory_hits] == ([] if skipped else ["new"])
+    if skipped:
+        world.heads["new"].update(version=3, tags=[HERE])
+    section = reply.model_dump()["memory"]
+    assert "cut" not in fitted.payload["memory"]
+    args = {"org": "o", **section["cut"]["next"]["arguments"]}
+    page = await handle_search(SearchInput.model_validate(args))
+    assert [h.memory_key for h in page._memory_hits] == (["spare"] if skipped else ["spare", "old"])
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("skipped", [False, True])
 @pytest.mark.parametrize("cut_again", [False, True])
 async def test_a_skipped_decision_cannot_qualify_a_later_reply(
     world: SimpleNamespace,

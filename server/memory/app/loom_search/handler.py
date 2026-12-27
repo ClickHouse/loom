@@ -49,6 +49,7 @@ from server.memory.app.loom_search.fanout import (
     SERVED_PASS_TYPE_CHECK,
     SERVED_PAST,
     SERVED_PRIVATE_HITS,
+    SERVED_RANKED_HISTORY,
     SERVED_TEAM_BLOCK,
     clears_floor,
     memory_home,
@@ -68,7 +69,13 @@ from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window, type_check
 from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION, ParkedPage
-from server.memory.domain.search_types import Looked, NotesRead, PageFilters, RecentNote
+from server.memory.domain.search_types import (
+    Looked,
+    NotesRead,
+    PageFilters,
+    RankedHistory,
+    RecentNote,
+)
 from server.observability import metrics
 from server.observability.invocation import call_transport
 from server.operations import read_projection
@@ -212,6 +219,7 @@ class _MemoryServed(NamedTuple):
     private_hits: list[Any]
     pass_check: TypeCheck | None
     history: list[dict[str, Any]]
+    ranked: RankedHistory | None
 
     @classmethod
     def take(cls, payload: dict[str, Any]) -> _MemoryServed:
@@ -221,12 +229,14 @@ class _MemoryServed(NamedTuple):
             payload.pop(SERVED_PRIVATE_HITS, []),
             payload.pop(SERVED_PASS_TYPE_CHECK, None),
             payload.pop(SERVED_HISTORY, []),
+            payload.pop(SERVED_RANKED_HISTORY, None),
         )
 
     def keep(self, out: SearchOutput) -> None:
         """Kept on `out`, never on the wire."""
         out._memory_hits = self.hits
         out._memory_history = self.history
+        out._ranked_history = self.ranked
         out._private_hits = self.private_hits
         out._memory_type_check = self.pass_check
 

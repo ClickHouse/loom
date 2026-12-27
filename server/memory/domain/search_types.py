@@ -520,6 +520,14 @@ class RecentNote(NamedTuple):
     repo: str = ""
 
 
+class RankedHistory(NamedTuple):
+    """Decisions on this page that can explain a later result, by hit identity."""
+
+    base: str
+    omitted: frozenset[int]
+    positions: dict[int, int]
+
+
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
     of the list checks again: `reviewed_only`, the date window, the hard tag filter, the

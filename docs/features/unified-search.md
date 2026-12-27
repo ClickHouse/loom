@@ -463,6 +463,9 @@ An answer names the call that reads more in a `next`, which a client makes as it
   search alone (`sections: ["memory"]`) and counts its matches only. Follow the returned call to keep the page size,
   requested tags, scope, review and type filters, and the same memory text and explanation options.
   For example, a search with `bodies: "none"` still leaves out the text when an agent follows that call.
+  If a decision can explain an older result and the reply has no room for that decision, follow `cut.next`
+  first. The final page of that reply supplies `memory.cut.next`. A decision skipped on the way cannot
+  bring back an older result that scored too low on its own.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
   `cut.next` instead, which reads the hits it left out and then the next documents; when that page cannot be stored,

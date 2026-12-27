@@ -55,6 +55,7 @@ from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import (
     PageFilters,
     ParkedLabelRow,
+    RankedHistory,
     RowKey,
     RowLabel,
     hit_row_key,
@@ -750,17 +751,26 @@ async def keep_visible_history(
     output: MemorySearchOutput,
     section: dict[str, Any],
     shown: Sequence[_MemorySearchHit],
-) -> None:
+) -> RankedHistory | None:
     """A result removed by the final answer cannot qualify a later predecessor.
     When that happens, keep only a reference and the omitted positions. The
     original page still owns all the content, access checks and expiry.
     """
     if not output._page_positions or not section.get("cut"):
-        return
+        return None
     kept = {id(h) for h in shown}
-    omitted = {i for i, row in output._page_positions.items() if id(row) not in kept}
-    if not omitted:
-        return
+    positions = {id(h): i for i, h in output._page_positions.items() if id(h) in kept}
+    omitted = output._page_positions.keys() - set(positions.values())
+    history = RankedHistory(output._history_base, output._history_omitted | omitted, positions)
+    if omitted:
+        await omit_history(input, namespace, section, history.base, history.omitted)
+    return history if positions and section.get("cut") else None
+
+
+async def omit_history(
+    input: BaseModel, namespace: str, section: dict[str, Any], base: str, omitted: frozenset[int]
+) -> None:
+    """Point the continuation at the original ranking with the unseen positions excluded."""
     args = section["cut"]["next"]["arguments"]
     parsed = parse_handle(args.get("page", ""))
     if parsed is None:
@@ -768,8 +778,8 @@ async def keep_visible_history(
     content = json.dumps(
         {
             "v": PAGE_VERSION,
-            "history_base": output._history_base,
-            "history_omitted": sorted(output._history_omitted | omitted),
+            "history_base": base,
+            "history_omitted": sorted(omitted),
         }
     )
     owner = page_owner(input)
