@@ -11,7 +11,8 @@ named with the reason:
 
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
-- the graph is not built (`building`);
+- the graph is not built (`building`), or is the class default of a namespace below the
+  graph minimum, for which none is built (`below_min_size`);
 - neither a `ready` row nor the `graph_verified_at` of a build, or of a move to another
   method, that keeps the graph serving vouches for it in the last ten minutes
   (`unverified`), a source of the namespace is withheld (`filtered`), or this process
@@ -30,10 +31,14 @@ named with the reason:
   process saw a read of it pass `vector_index_read_timeout_ms` in the last 30 s
   (`cold`). So `cold` names only a scan the graph's warm-up would have spared.
 
-A namespace whose `hnsw` or `ivf` is the class default, with no `method` row, is ranked
-by its scan with no reason: a build begins only for a namespace whose `method` row names
-the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are planned
-for it.
+A namespace whose `ivf` is the class default, with no `method` row, is ranked by its
+scan with no reason: a build of clusters begins only for a namespace whose `method` row
+names `ivf`. One whose `hnsw` is the class default is read through its graph once the
+build's discovery or a set of the class default asked for it
+(`state.indexed_namespaces`); until then its scan ranks it, named `below_min_size` below
+the graph minimum (`knowledge_vector_index_min_chunks`), with no reason past it while
+its back-fill settles or its graph would pass the memory budget. A mirror, a code store
+or a derived shadow gets no such graph, and its scan ranks it with no reason.
 
 A graph read under filters, or under removals the count says hide rows, asks for
 `vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a filtered
@@ -90,16 +95,18 @@ condition leaves out (`filtered`: the probed clusters are the query's nearest wh
 the reader may see in them), its clustered read failed in the last `INDEX_SKIP_SECONDS`
 (`failed`), or the request reads no clusters (its reason).
 
-**What a graph namespace falls to.** A namespace whose `method` row says `hnsw` and whose
-graph does not serve a request, for any reason above but brute force, every index turned
-off for the deployment included, is read as its fallback says (`methods.fallback_of`: its
+**What a graph namespace falls to.** A namespace whose graph is asked for
+(`MethodState.asks_graph`: its `method` row says `hnsw`, or it follows the class default
+and the build's discovery or a set of the default asked for its graph) and whose graph
+does not serve a request, for any reason above but brute force, every index turned off
+for the deployment included, is read as its fallback says (`methods.fallback_of`: its
 `fallback` row, else `vector_graph_fallback`): `exact` by the full-precision scan, a
 graph read that gives no page included; `copy` through its clusters where a verified
 generation serves and the request reads clusters (as an `ivf` namespace is read, named
 with the graph's reason), else by the class's scan, which ranks its coded copy. A graph
 read that gives no page under `copy` takes the class's scan in that request; the next
-requests in `INDEX_SKIP_SECONDS` plan the graph `cold` or `failed` and read the clusters.
-A failed read of the clusters skips them for as long, apart from the graph
+requests in `INDEX_SKIP_SECONDS` plan the graph `cold` or `failed` and read the
+clusters. A failed read of the clusters skips them for as long, apart from the graph
 (`_cluster_skips`). Each such leg notes its reason for the request's ledger row
 (`record`), which a dry run of a fallback weighs.
 
@@ -318,8 +325,8 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
-    # The namespace's `method` row says `hnsw`: a leg that does not read its graph is
-    # answered by its fallback (`_fallen`), which `record` notes.
+    # The namespace's graph is asked for (`MethodState.asks_graph`): a leg that does not
+    # read its graph is answered by its fallback (`_fallen`), which `record` notes.
     of_graph: bool = False
 
 
@@ -574,8 +581,8 @@ async def plan(
     # The namespaces served by a scan, each with whether that scan reads full precision:
     # those whose copy read may serve in place of their scan.
     exact_scan: dict[str, bool] = {}
-    # The namespaces whose `method` row says `hnsw`: what each reads where its graph
-    # does not serve the request is its fallback (`_fallen`).
+    # The namespaces whose graph is asked for (`MethodState.asks_graph`): what each reads
+    # where its graph does not serve the request is its fallback (`_fallen`).
     graphs: dict[str, methods.MethodState] = {}
     # Those of them whose fallback may read their clusters: where one does, the scope and
     # the withheld sources below are read for it too, and its scan reads no copy.
@@ -583,7 +590,7 @@ async def plan(
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
-        if state.configured == "hnsw" and state.source != "default":
+        if state.asks_graph():
             graphs[ns] = state
             full = full or state.fallback == "exact"
             if _through_clusters(q, state):
@@ -863,7 +870,7 @@ async def _kept_share(
 
 
 def _through_clusters(q: search.HybridSearchQuery, state: methods.MethodState) -> bool:
-    """Whether the fallback of a namespace whose `method` row says `hnsw` may read its
+    """Whether the fallback of a namespace whose graph is asked for may read its
     clusters: it is `copy`, a verified generation serves (`MethodState.generation`), the
     request reads clusters at all (`_clusters_reason`), and some index is on: with every
     one turned off no read routes by centroids (`ivf_routers`), so the copy is scanned."""
@@ -881,7 +888,7 @@ def _fallen(
     state: methods.MethodState,
     out: AbstractSet[str],
 ) -> LegPlan:
-    """The leg of a namespace whose `method` row says `hnsw`, as its fallback
+    """The leg of a namespace whose graph is asked for, as its fallback
     (`MethodState.fallback`) reads it where its graph does not serve the request: `exact`
     by the full-precision scan, and a graph read that gives no page too (`own_scan`);
     `copy` through its clusters (`_through_clusters`) unless it is among those `out` names
@@ -1022,7 +1029,7 @@ _GRAPHS_OFF: Final = "disabled"
 
 def _fell_back(leg: LegPlan) -> str:
     """Why a scan or the clusters answered `leg` in place of a graph: `cold`, or the
-    reason of a leg of a namespace whose `method` row says `hnsw` that its graph did not
+    reason of a leg of a namespace whose graph is asked for that its graph did not
     serve (`LegPlan.of_graph`), `_GRAPHS_OFF` where it names none; '' when a graph served
     it or the request asked for brute force."""
     if leg.skipped == vi.SKIP_COLD:

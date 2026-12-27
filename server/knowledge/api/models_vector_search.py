@@ -13,19 +13,21 @@ and `other`. Each has a default method, a platform setting, and each scope of it
 override. The status lists a class's scopes only where the namespace holds its vectors
 or set its method.
 
-A search ranks a document namespace with no `method` row by the documents default, and
-`hnsw` or `ivf` there by the scan: a graph or clusters are built only for a namespace
-set to one. A document namespace set to `hnsw` whose graph cannot serve a search reads
-its fallback: `copy`, its coded copy (through its clusters once they are verified), or
-`exact`, a full-precision scan; the scope's choice, else the deployment's
-`vector_graph_fallback`. Past the class's scan threshold its graph serves only once its
-coded copy is clustered and verified. A filtered search reads a namespace's `hnsw` index
-while its filters keep at least `vector_filter_postfilter_min_share` of the namespace's
-rows, and its scan otherwise. A memory search and a write's conflict check candidate
-read rank a scope with no memory `method` row by the memory default, and `hnsw` there by
-the scan; an `exact` memory default also turns the codes-first read of a memory search's
-main fact leg off. A search of another class ranks a scope with no `method` row by its
-class's default, and `hnsw` there by the scan.
+A search ranks a document namespace with no `method` row by the documents default: `ivf`
+there by the scan, since clusters are built only for a namespace set to `ivf`, and
+`hnsw` by the scan until the namespace passes the graph minimum and its graph is built.
+A document namespace whose graph is asked for, set to `hnsw` or built by default, reads
+its fallback while that graph cannot serve a search: `copy`, its coded copy (through its
+clusters once they are verified), or `exact`, a full-precision scan; the scope's choice,
+else the deployment's `vector_graph_fallback`. Past the class's scan threshold its graph
+serves only once its coded copy is clustered and verified. A filtered search reads a
+namespace's `hnsw` index while its filters keep at least
+`vector_filter_postfilter_min_share` of the namespace's rows, and its scan otherwise. A
+memory search and a write's conflict check candidate read rank a scope with no memory
+`method` row by the memory default, and `hnsw` there by the scan; an `exact` memory
+default also turns the codes-first read of a memory search's main fact leg off. A search
+of another class ranks a scope with no `method` row by its class's default, and `hnsw`
+there by the scan.
 """
 
 from __future__ import annotations

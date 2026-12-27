@@ -47,7 +47,6 @@ from server.core.vectors.index.domain import (
     BUILD,
     DROP_DONE,
     DROP_PENDING,
-    HNSW,
     IVF,
     METHOD,
     RESET_ERASURE,
@@ -1760,15 +1759,15 @@ async def _clustered_of(
     org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
-    whose `ivf` build, or the clusters build of a namespace whose method is `hnsw` (its
-    `clusters` row), is under way, whose generation goes with the user's erasure, since
-    a training it ran may have sampled the vectors of the user's chunk rows not copied
-    yet, and the build trains again (a build where the user wrote nothing keeps its
-    progress); and those that serve a generation, whose every cluster the erasure moves,
-    since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took."""
+    whose `ivf` build, or the clusters build of a namespace whose graph is asked for (its
+    `clusters` row, `IndexState.asks_graph`), is under way, whose generation goes with the
+    user's erasure, since a training it ran may have sampled the vectors of the user's
+    chunk rows not copied yet, and the build trains again (a build where the user wrote
+    nothing keeps its progress); and those that serve a generation, whose every cluster
+    the erasure moves, since a centroid may hold the vector of a row of the user's the
+    copy's retention TTL took."""
     states, rows = state
-    graphs = {s.namespace for s in states if s.method == HNSW}
+    graphs = {s.namespace for s in states if s.asks_graph()}
     building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
         str(r["namespace"])
         for r in rows
@@ -2341,8 +2340,9 @@ async def drop_vector_partitions_of_build(
 
 
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The `build` row of a namespace that holds no `method` row: what an index build
-    left that wrote it after an erasure deleted the namespace's state."""
+    """The `off` build row of a namespace that holds no `method` row, which the index
+    build's sweep deletes: what the build left of a row a build wrote after an erasure
+    deleted the namespace's state, or of a graph of the class default it turned off."""
     from server.core import pg
 
     if pg.enabled():

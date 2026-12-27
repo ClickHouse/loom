@@ -61,16 +61,18 @@ batch writes back a row it deleted. The re-centre deletes the generation of a bu
 under way, which may have sampled an erased vector, and the build trains again
 (`GenerationGone`).
 
-A namespace whose `method` row says `hnsw` has its copy clustered by the same build: its
-graph serves past the scan threshold, as its copy's `copy/documents` row counts it, only
-with a verified generation (`methods.clustered_enough`), which a search its graph cannot
-serve then reads in place of the whole copy. The build begins once that same count
-reaches the threshold (`ivf.wants_clusters`, `_clustered_graphs`) and trains on whatever
-rows the copy holds then (`_Turn.trains_from`), so no namespace the gate holds waits for
-a build that never begins or that ends with no generation. Its `build` row is the graph
-build's, so this build keeps its progress in the namespace's `clusters` row
+A namespace whose graph is asked for (`IndexState.asks_graph`: its `method` row says
+`hnsw`, or it follows the class default and the build's discovery or a set of the
+default asked for its graph) has its copy clustered by the same build: its graph serves
+past the scan threshold, as its copy's `copy/documents` row counts it, only with a
+verified generation (`methods.clustered_enough`), which a search its graph cannot serve
+then reads in place of the whole copy. The build begins once that same count reaches the
+threshold (`ivf.wants_clusters`, `_clustered_graphs`) and trains on whatever rows the
+copy holds then (`_Turn.trains_from`), so no namespace the gate holds waits for a build
+that never begins or that ends with no generation. Its `build` row is the graph build's,
+so this build keeps its progress in the namespace's `clusters` row
 (`methods.CLUSTERS_SLOT`), with the states, detail and stamps it would write on a `build`
-row, and stops once the namespace's method is no longer `hnsw`. It takes a slot of the
+row, and stops once the namespace's graph is no longer asked for. It takes a slot of the
 builds in flight like an `ivf` build, which every build pass counts from the `clusters`
 rows (`build.pass_flights`), and an erasure waits out its fill starts on that row as on
 a `build` row (`vi.FILL_SLOTS`).
@@ -209,7 +211,7 @@ def _slot_of(slots: _Slots, org: str, namespace: str, slot: str) -> tuple[str, d
 
 
 def _clusters_state(slots: _Slots, state: IndexState) -> IndexState:
-    """The state of the clusters build of a namespace whose method is `hnsw`, as a turn
+    """The state of the clusters build of a namespace whose graph is asked for, as a turn
     reads it: its `clusters` row in place of the `build` row, which is the graph
     build's. Its stamps stay in its detail, which orders a queued build (`_turn_order`)."""
     row = slots.get((state.org, state.namespace, methods.CLUSTERS_SLOT)) or {}
@@ -229,7 +231,7 @@ class GenerationGone(LookupError):
 
 class _Turn:
     """One namespace's turn: the build row's `detail` it is changing, or the `clusters`
-    row's of a namespace whose method is `hnsw` (`slot`)."""
+    row's of a namespace whose graph is asked for (`slot`)."""
 
     def __init__(self, state: IndexState, env: Pass, slot: str = "") -> None:
         self.state, self.env, self.slot = state, env, slot
@@ -302,16 +304,15 @@ class _Turn:
     async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
         """Stamp a start on the build row, left as `value`, where an erasure waits it
         out, then read the state now: False when a newer reset, or another method, asks
-        for no more of this build. Every batch, write of another of the namespace's rows
-        and write that settles the build begins so: an erasure deletes the state rows
-        once every start inside the fill limit is waited out."""
+        for no more of this build: of a graph namespace's clusters, once its graph is no
+        longer asked for (`IndexState.asks_graph`). Every batch, write of another of the
+        namespace's rows and write that settles the build begins so: an erasure deletes
+        the state rows once every start inside the fill limit is waited out."""
         await self.write(value, vi.FILL_STARTED_AT)
         with own_write_reads():
             now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
-        method = vi.HNSW if self.slot else vi.IVF
-        return (
-            now.method == method and now.reset == self.detail.get("reset") and not now.reset_pending
-        )
+        asked = now.asks_graph() if self.slot else now.method == vi.IVF
+        return asked and now.reset == self.detail.get("reset") and not now.reset_pending
 
     async def generation(self, *, fresh_rows: int = 0) -> ivf.Centroids:
         """The centroids of the generation the build trained, as a read will route by
@@ -348,7 +349,7 @@ class _Turn:
 
 async def turn(state: IndexState, env: Pass, slot: str = "") -> str:
     """One turn of a namespace whose method is `ivf`, or of the clusters of one whose
-    method is `hnsw` (`slot`, with `state` as `_clusters_state` reads it): what it
+    graph is asked for (`slot`, with `state` as `_clusters_state` reads it): what it
     left the build as, or `waiting` when it wrote nothing."""
     if state.reset_pending:
         return "waiting"
@@ -1277,8 +1278,8 @@ async def _read_slots(clusters: Sequence[dict[str, Any]] | None) -> _Slots:
 
 
 async def _clustered_graphs(graphs: Sequence[IndexState], slots: _Slots) -> list[IndexState]:
-    """The clusters builds of the namespaces of `graphs`, whose method is `hnsw`, as their
-    turns read them (`_clusters_state`): each whose `clusters` row a build wrote, which
+    """The clusters builds of the namespaces of `graphs`, whose graph is asked for, as
+    their turns read them (`_clusters_state`): each whose `clusters` row a build wrote, which
     goes on, looks again at a copy that serves no generation and prunes the generations
     below the one it serves; and each that serves no generation and whose copy, as its
     `copy/documents` row counts it, holds the scan threshold's rows (`ivf.wants_clusters`):
@@ -1300,7 +1301,7 @@ async def _clustered_graphs(graphs: Sequence[IndexState], slots: _Slots) -> list
     large = {
         (s.org, s.namespace)
         for s in unbuilt
-        if ivf.wants_clusters(s.method, counted.get((s.org, s.namespace), 0), scan_rows=scan_rows)
+        if ivf.wants_clusters(vi.HNSW, counted.get((s.org, s.namespace), 0), scan_rows=scan_rows)
     }
     return [
         _clusters_state(slots, s)
@@ -1322,19 +1323,19 @@ async def _copy_counts(states: Sequence[IndexState]) -> dict[tuple[str, str], in
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """One pass over every namespace whose method is `ivf`, and over the clusters of every
-    one whose method is `hnsw` and whose copy is large or clustered (`_clustered_graphs`),
-    over the state, the orgs that take work and the builds in flight the `hnsw` pass read
-    (`build.AfterPass`), inside the budget of the worker's pass: none with every index
-    turned off for the deployment, and none while a process below the centroids'
-    migration is live. Its outcomes are named `ivf.<outcome>`; with no such namespace it
-    reads nothing, and with graph namespaces whose clusters want no turn the rows of
-    `_PASS_SLOTS`, of which the `clusters` rows are those the `hnsw` turns read where they
-    ran (`build.AfterPass.clusters`), and the copy counts of those with no clusters build
-    alone. The build takes a namespace whose `build` row is none, `off` or its own
-    (`_owns`)."""
+    one whose graph is asked for (`IndexState.asks_graph`) and whose copy is large or
+    clustered (`_clustered_graphs`), over the state, the orgs that take work and the
+    builds in flight the `hnsw` pass read (`build.AfterPass`), inside the budget of the
+    worker's pass: none with every index turned off for the deployment, and none while a
+    process below the centroids' migration is live. Its outcomes are named
+    `ivf.<outcome>`; with no such namespace it reads nothing, and with graph namespaces
+    whose clusters want no turn the rows of `_PASS_SLOTS`, of which the `clusters` rows
+    are those the `hnsw` turns read where they ran (`build.AfterPass.clusters`), and the
+    copy counts of those with no clusters build alone. The build takes a namespace whose
+    `build` row is none, `off` or its own (`_owns`)."""
     build.seed_reasons(COPY_TABLE_NAME, _FAIL_REASONS)
     asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
-    graphs = [s for s in after.states if s.method == vi.HNSW]
+    graphs = [s for s in after.states if s.asks_graph()]
     if not (asked or graphs) or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)

@@ -178,14 +178,15 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 
 def loads_graph(state: IndexState) -> bool:
-    """Whether the state's graph takes room in the cache: its index is ready, or has
-    been and is catching up, a build or a move to another method keeps it serving
-    (`IndexState.serving_graph`), or the budget admitted the build's own graphs
-    (`IndexState.admitted`). An index that has been ready keeps its graph while it
-    catches up; a build begun again drops the time it was first ready."""
+    """Whether the state's graph takes room in the cache: a build or a move to another
+    method keeps it serving (`IndexState.serving_graph`), or it is asked for
+    (`IndexState.asks_graph`) and its index is ready, or has been and is catching up, or
+    the budget admitted the build's own graphs (`IndexState.admitted`). An index that
+    has been ready keeps its graph while it catches up; a build begun again drops the
+    time it was first ready."""
     if state.serving_graph() is not None:
         return True
-    return state.method == vi.HNSW and (
+    return state.asks_graph() and (
         state.build == vi.READY or vi.READY_AT in state.ages_ms or state.admitted()
     )
 
@@ -264,15 +265,13 @@ def in_flight(state: IndexState) -> bool:
         return False
     if state.method == vi.IVF:
         return clusters_in_flight(state.build)
-    return (
-        state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
-    )
+    return state.asks_graph() and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
 
 
 def clusters_in_flight(value: str) -> bool:
     """Whether a clusters build holds a slot, by the `value` of the row that keeps its
     progress (an `ivf` build's `build` row, the `clusters` row of a namespace whose
-    method is `hnsw`): while it trains, fills or is checked."""
+    graph is asked for): while it trains, fills or is checked."""
     return value in (vi.CLUSTERING, vi.VERIFYING)
 
 
