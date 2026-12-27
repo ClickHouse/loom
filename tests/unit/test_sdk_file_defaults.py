@@ -516,3 +516,23 @@ def test_the_returned_argument_cannot_change_its_owner_or_direction(part, replac
     request = _INFER + " " + _DEFAULT_ROUTE
     assert part in request
     _decision(request.replace(part, replacement), False)
+
+
+@pytest.mark.parametrize("params", ["this: R", "this: R, ...input: unknown[]"])
+@pytest.mark.parametrize("description", ["argument", "input", "parameter", "value"])
+def test_an_explicit_receiver_is_not_a_returned_argument(params, description):
+    body = _GATE.replace("message: R", params)
+    assert body != _GATE
+    catalog = _listing(_rows(body))
+    data = {_FIRST: body, _SECOND: _PACKET}
+    q = _INFER.replace("message", description) + " " + _DEFAULT_ROUTE
+    for view in (
+        catalog.with_sources(data, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: data, expected_commit=_SHA),
+    ):
+        assert view
+        assert not view.shortlist(q, expected_commit=_SHA)
+        assert not view.shortlist(_QUERY.replace("message", description), expected_commit=_SHA)
+        assert view.shortlist(
+            "Trace Relay's default type argument to its definition.", expected_commit=_SHA
+        ) == (_FIRST, _SECOND)

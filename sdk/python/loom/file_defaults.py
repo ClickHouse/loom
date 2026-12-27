@@ -302,7 +302,9 @@ def read_interfaces(
             continue
         call = _CALL.fullmatch(body)
         argument = b""
-        if call and call[2] == param and call[1] != param:
+        # An explicit this parameter describes the receiver, even when
+        # there are also ordinary arguments in a rest parameter.
+        if call and call[2] == param and call[1] != param and call[3] != "this":
             argument = sha256(call[3].encode()).digest()
         found[name] = Interface(path, base or "", target, argument, b"")
     return found
