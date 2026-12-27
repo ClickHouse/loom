@@ -7,7 +7,7 @@ import {
   type ISupplyDataFunctions,
   type SupplyData,
 } from "n8n-workflow";
-import { identityProperties, memoryClient } from "../client";
+import { conversation, identityProperties, memoryClient, workflowProtection } from "../client";
 import { LoomChatHistory } from "./LoomChatHistory";
 
 export class LoomMemory implements INodeType {
@@ -68,9 +68,10 @@ export class LoomMemory implements INodeType {
       throw new NodeOperationError(this.getNode(), "Session ID must be a non-empty string or number");
     }
     const sessionId = String(rawSessionId);
-    const history = new LoomChatHistory(agent, JSON.stringify([this.getWorkflow().id, sessionId]), userId, {
+    const history = new LoomChatHistory(agent, conversation(this.getWorkflow().id, sessionId), userId, {
       reader,
       perItem,
+      protection: workflowProtection(this),
       // Into the execution's memory log, where the workflow's author sees it, and the n8n log.
       warn: (message) => {
         const memory = NodeConnectionTypes.AiMemory;

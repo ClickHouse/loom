@@ -19,9 +19,13 @@
  * A framework store, session or chat memory reads back its own scope as an automatic read:
  * a row there that carries per-item content, one its token kept or labelled, comes back
  * only at `true`, when the token's per-item check admits its documents. A save that drew on
- * per-item content can be kept in another namespace, or under another user, than the store
- * reads, as the write's answer says (`withheld.kept_in`); the store never reads such a row
- * back, so it warns of it (`warnKept`, `LoomKeptWriteWarning`).
+ * per-item content can be kept for the caller's person, filed under that person's user, as
+ * the write's answer says (`withheld.kept_in`). A `memory.get`, `memory.list` or
+ * `memory.bulk_get` the client makes on its own at `true` reads the caller's own kept rows
+ * of the namespace back whatever user it names. A row kept in another namespace than the
+ * store reads, or, for a reader that recalls through `memory.search` or `context.pack` under
+ * a named user (or checks the user of each row it reads), under another user, is never read
+ * back, so the writer warns of it (`warnKept`, `LoomKeptWriteWarning`).
  */
 
 import { LoomError } from "./errors.js";
@@ -116,9 +120,12 @@ function record(value: unknown): Record<string, unknown> | undefined {
 
 /**
  * The `withheld` of each row a write's answer kept where its writer does not read it back:
- * its `withheld.kept_in` names another namespace than `namespace` or, for a writer whose
- * reads are scoped to `userId`, another user. The answer itself for a write of one row, each
- * row of its `written` for a write of many.
+ * its `withheld.kept_in` names another namespace than `namespace` or, for a writer that
+ * recalls through `memory.search` or `context.pack` under `userId` (or reads only `userId`'s
+ * rows), another user. A writer that reads back through `memory.get`, `memory.list` or
+ * `memory.bulk_get` passes no user: at `true` those reads serve its own kept rows whatever
+ * user they name. The answer itself for a write of one row, each row of its `written` for a
+ * write of many.
  */
 export function keptElsewhere(answer: unknown, namespace: string, userId?: string): Kept[] {
   const written = record(answer)?.written;
@@ -160,8 +167,8 @@ export function keptMessage(writer: string, kept: Kept[]): string {
 
 /**
  * Warn when `answer` kept rows of `writer`'s save where it does not read them back: outside
- * `namespace` or, for a writer whose reads are scoped to `userId`, under another user
- * (`keptMessage`). A `LoomKeptWriteWarning` process warning where the runtime has one, else
+ * `namespace` or, for a writer that recalls under `userId` (`keptElsewhere`), under another
+ * user (`keptMessage`). A `LoomKeptWriteWarning` process warning where the runtime has one, else
  * a line on `log`.
  */
 export function warnKept(writer: object, answer: unknown, namespace: string, log: Logger, userId?: string): void {

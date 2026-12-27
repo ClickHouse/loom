@@ -50,7 +50,6 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import SENTINEL
 from loom.per_item import warn_kept
 from loom.session_protection import require_automatic_allowed
 from loom.tools import ToolSource, framework_tools
@@ -255,7 +254,7 @@ class LoomSession:
                 "memory.append_batch", {"entries": entries}, **self._scope()
             )
             require_automatic_allowed(self._agent.transport.session_protection)
-            warn_kept(self, answer, self._agent.namespace, self._user_id or SENTINEL)
+            warn_kept(self, answer, self._agent.namespace)
 
     async def pop_item(self) -> TResponseInputItem | None:
         with self._protection.observing(self._agent.transport.session_protection):

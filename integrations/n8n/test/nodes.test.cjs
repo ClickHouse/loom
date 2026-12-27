@@ -4,7 +4,8 @@ const { Agent } = require("@clickhouse/loom");
 const { HumanMessage, AIMessage } = require("@langchain/core/messages");
 const { Loom } = require("../dist/nodes/Loom/Loom.node.js");
 const { LoomMemory } = require("../dist/nodes/LoomMemory/LoomMemory.node.js");
-const { LoomChatHistory } = require("../dist/nodes/LoomMemory/LoomChatHistory.js");
+const { LoomChatHistory, PROTECTED_MESSAGE } = require("../dist/nodes/LoomMemory/LoomChatHistory.js");
+const { PROTECTION_REFRESH_MS, PROTECTION_RETENTION_MS, workflowProtection } = require("../dist/nodes/client.js");
 
 afterEach(() => mock.restoreAll());
 
@@ -16,12 +17,15 @@ const UNDECLARED = {
   namespaces: [],
 };
 
-// `refusal`: what each memory.set that sends no `labels` is refused with.
-function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
+// `refusal`: what each memory.set that sends no `labels` is refused with. `mirrored`: the ops
+// whose answers carry `mirrored`, as an answer that served per-item content does.
+function harness({ unserved = 0, cap = 500, kept, refusal = null, mirrored = [] } = {}) {
   const rows = new Map();
   const calls = [];
   const warnings = [];
   const executionLog = [];
+  // The workflow's static data, which every execution of an active workflow shares.
+  const staticData = {};
   const key = (body) =>
     JSON.stringify([body.org, body.namespace, body.agent, body.user_id, body.session_id, body.memory_key]);
   const fetch = async (url, options) => {
@@ -71,6 +75,7 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
     } else if (op === "knowledge.search") {
       output = { entries: [{ title: "Travel", content: "Aisle seats" }] };
     }
+    if (mirrored.includes(op)) output = { mirrored: true, ...output };
     return new Response(JSON.stringify(output), { status: 200 });
   };
   mock.method(globalThis, "fetch", fetch);
@@ -80,7 +85,13 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
     logLevel: "off",
     headers: { "X-Loom-Read": "automatic" },
   });
-  const reads = (perItem = "own") => ({ reader, perItem, warn: (message) => warnings.push(message) });
+  const protection = workflowProtection({ getWorkflowStaticData: () => staticData });
+  const reads = (perItem = "own") => ({
+    reader,
+    perItem,
+    warn: (message) => warnings.push(message),
+    protection,
+  });
   const context = (params = {}, overrides = {}) => ({
     getCredentials: async () => ({ baseUrl: "http://loom.test", apiKey: "test-token" }),
     getNodeParameter: (name) =>
@@ -94,6 +105,7 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
         ...params,
       })[name],
     getWorkflow: () => ({ id: "wf1" }),
+    getWorkflowStaticData: () => staticData,
     getInputData: () => [{ json: {} }],
     getNode: () => ({ name: "Loom", typeVersion: 1 }),
     continueOnFail: () => false,
@@ -105,7 +117,7 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null } = {}) {
     addOutputData: (type, index, data) => executionLog.push(["output", type, index, data]),
     ...overrides,
   });
-  return { agent, reads, rows, calls, warnings, executionLog, context };
+  return { agent, reads, rows, calls, warnings, executionLog, context, staticData };
 }
 
 test("history keeps repeats and long messages in order across server-capped filtered pages", async () => {
@@ -208,15 +220,105 @@ test("a turn kept where the history does not read it is reported, and one kept w
     ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
     ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: message } }]]],
   ]);
-  // Under another user than the history's, its reads do not find the turn either.
+  // Under another user than the history's, in its namespace, its reads, made on the client's
+  // own, serve its own kept turn whatever user they name.
   const person = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice@example.com" } } });
   const { response: other } = await new LoomMemory().supplyData.call(person.context(), 0);
   await other.saveContext({ input: "first" }, { output: "one" });
-  assert.equal(person.warnings.length, 2);
+  assert.deepEqual([person.warnings, person.executionLog], [[], []]);
   const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
   const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
   await same.saveContext({ input: "first" }, { output: "one" });
   assert.deepEqual([here.warnings, here.executionLog], [[], []]);
+});
+
+test("a conversation whose history read per-item content saves no more of its turns", async () => {
+  const { context, calls, warnings, executionLog } = harness({ mirrored: ["memory.list"] });
+  const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
+  await memory.loadMemoryVariables({});
+  await memory.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(calls.filter((call) => call.op === "memory.set").length, 0);
+  assert.deepEqual(warnings, [PROTECTED_MESSAGE, PROTECTED_MESSAGE]);
+  assert.deepEqual(executionLog[1], [
+    "output",
+    "ai_memory",
+    0,
+    [[{ json: { action: "saveContext", warning: PROTECTED_MESSAGE } }]],
+  ]);
+  // A later execution of the workflow saves none either; another conversation still saves.
+  const { response: later } = await new LoomMemory().supplyData.call(context(), 0);
+  await later.saveContext({ input: "second" }, { output: "two" });
+  const { response: other } = await new LoomMemory().supplyData.call(context({ sessionId: "other" }), 0);
+  await other.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(calls.filter((call) => call.op === "memory.set").length, 2);
+  assert.ok(
+    calls.filter((call) => call.op === "memory.set").every((call) => call.body.session_id !== calls[0].body.session_id),
+  );
+});
+
+test("a protected conversation idle past the retention is dropped, and one in use stays protected", () => {
+  const staticData = {};
+  let at = 0;
+  const protection = workflowProtection({ getWorkflowStaticData: () => staticData }, () => at);
+  protection.protect("a");
+  protection.protect("b");
+  // A refused turn of "a" starts its retention again.
+  at = PROTECTION_RETENTION_MS - 1;
+  assert.equal(protection.isProtected("a"), true);
+  at = PROTECTION_RETENTION_MS;
+  assert.deepEqual([protection.isProtected("a"), protection.isProtected("b")], [true, false]);
+  at += PROTECTION_REFRESH_MS;
+  protection.protect("a");
+  assert.deepEqual(staticData.loomProtectedConversations, { a: at });
+  at += PROTECTION_RETENTION_MS;
+  protection.protect("c");
+  assert.deepEqual(staticData.loomProtectedConversations, { c: at });
+});
+
+test("a conversation's use is recorded at most once a day, so an execution that only uses it changes no static data", () => {
+  const stored = { loomProtectedConversations: { a: 0 } };
+  let at = PROTECTION_REFRESH_MS - 1;
+  // n8n saves the static data of an execution that set a property on it.
+  let changed = false;
+  const staticData = new Proxy(stored, {
+    set(target, name, value) {
+      changed = true;
+      return Reflect.set(target, name, value);
+    },
+  });
+  const protection = workflowProtection({ getWorkflowStaticData: () => staticData }, () => at);
+  assert.equal(protection.isProtected("a"), true);
+  protection.protect("a");
+  assert.equal(changed, false);
+  at = PROTECTION_REFRESH_MS;
+  assert.equal(protection.isProtected("a"), true);
+  assert.deepEqual([changed, stored.loomProtectedConversations], [true, { a: at }]);
+});
+
+test("an answer of the Loom node that carries per-item content protects the conversation it names", async () => {
+  const { context, calls } = harness({ mirrored: ["knowledge.search"] });
+  const node = new Loom();
+  // Without a Session ID the node names no conversation.
+  await node.execute.call(context({ operation: "searchKnowledge", query: "seat", limit: 5, sessionId: "" }));
+  const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
+  await memory.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(calls.filter((call) => call.op === "memory.set").length, 2);
+  await node.execute.call(context({ operation: "searchKnowledge", query: "seat", limit: 5 }));
+  const { response: protectedMemory } = await new LoomMemory().supplyData.call(context(), 0);
+  await protectedMemory.saveContext({ input: "second" }, { output: "two" });
+  assert.equal(calls.filter((call) => call.op === "memory.set").length, 2);
+  // The conversation of another user, or of another workflow, with the same Session ID still
+  // saves, as does the same user's conversation under another Session ID.
+  const { response: bob } = await new LoomMemory().supplyData.call(context({ userId: "bob" }), 0);
+  await bob.saveContext({ input: "first" }, { output: "one" });
+  const { response: elsewhere } = await new LoomMemory().supplyData.call(
+    context({}, { getWorkflow: () => ({ id: "wf2" }) }),
+    0,
+  );
+  await elsewhere.saveContext({ input: "first" }, { output: "one" });
+  const { response: other } = await new LoomMemory().supplyData.call(context({ sessionId: "other" }), 0);
+  await other.saveContext({ input: "first" }, { output: "one" });
+  assert.equal(calls.filter((call) => call.op === "memory.set").length, 8);
 });
 
 test("the action node returns Loom search results and binds writes to the user", async () => {

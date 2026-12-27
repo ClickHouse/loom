@@ -1031,16 +1031,23 @@ documents the caller may read warns once per process with `loom.LoomPerItemWarni
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The stores and sessions (LangGraph, OpenAI Agents, Strands, Agno, Haystack's document
 store and `Session`) read back their own rows through it too, but for Haystack's get of
-a document by its URI, and warn with `loom.LoomKeptWriteWarning` of a save the answer
-kept in another namespace, or under another user, than they read. The warning names the
-first line outside the SDK that led to the save, which a `SyncAgent` raises in the thread
-that made the call once it returns, and the default `warnings` filter shows it once for
-each message and line
+a document by its URI, at `True` a row kept for the token's person under any user
+included, and warn with `loom.LoomKeptWriteWarning` of a save the answer kept where they
+do not read it back: in another namespace, or, for `Session`'s `resume()`, which packs
+under the session's user, under another user. The warning names the first line outside
+the SDK that led to the save, which a `SyncAgent` raises in the thread that made the call
+once it returns, and the default `warnings` filter shows it once for each message and
+line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, user_id=None)`, the `withheld` of each
 row the answer kept outside that scope, and warns as the stores do with
-`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`.
+`loom.per_item.warn_kept(writer, answer, namespace, user_id=None)`. Pass `user_id` only
+for a store that recalls through `memory.search` or `context.pack` under that user: an
+automatic `memory.get`, `memory.list` or `memory.bulk_get` at `True` reads the token's own
+kept rows whatever user it names, on a server of the SDK's release or later; an older
+server reads them only under the person's user, and against it a store neither reads such
+a save back under another user nor warns of it.
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

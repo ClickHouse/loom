@@ -157,7 +157,7 @@ class LoomMemoryDb(BaseDb):
             value=json.dumps(data),
             memory_type="episodic",
         )
-        warn_kept(self, answer, self._agent.namespace, self._user_id)
+        warn_kept(self, answer, self._agent.namespace)
         return UserMemory.from_dict(data) if deserialize else data
 
     def upsert_user_memory(

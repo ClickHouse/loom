@@ -942,7 +942,10 @@ class LabelScope:
     rows, while a caller that keeps the readable sets past the request (an erasure's plan)
     refuses instead. `uncounted` says the request's audience cut label sets of a shadow
     whose rows no read counts, so each read that takes the scope reads partial for the
-    audience. The condition reads neither, so `cache_key` leaves both out."""
+    audience. The condition reads neither, so `cache_key` leaves both out. `kept` maps a
+    shadow to the kept person entries its readable sets carry, which those sets' ids fix: a
+    read takes the caller's kept rows only from a shadow whose sets hold its entry, or a
+    capped one (`memory.store.sql.kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -957,6 +960,7 @@ class LabelScope:
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
+    kept: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def narrows(self) -> bool:
@@ -1631,6 +1635,21 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
     carries_none = label == label_identity(entries, 0)
     return bool(entries) and carries_none and set_admitted(entries, scope.admit)
+
+
+def foreign_per_item(row: object, scope: LabelScope, own_actor: str) -> bool:
+    """Whether `row`, a row a read serves under `scope`, is per-item content another
+    principal wrote: a row of a target's shadow, written by an actor other than
+    `own_actor`, whose label set carries items (`LabelScope.per_item`) or whose label
+    holds a person's kept entry."""
+    get = _getter(row)
+    namespace = str(get("namespace", "") or "")
+    if not naming.is_shadow(namespace) or str(get("actor", "") or "") == own_actor:
+        return False
+    label = int(get("label_set_id", 0) or 0)
+    if label in scope.per_item.get(namespace, ()):
+        return True
+    return any(is_kept_entry(str(e)) for e in get("input_namespaces", ()) or ())
 
 
 def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:

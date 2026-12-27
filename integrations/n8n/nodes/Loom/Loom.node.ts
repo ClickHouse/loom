@@ -6,7 +6,26 @@ import {
   type INodeType,
   type INodeTypeDescription,
 } from "n8n-workflow";
-import { client, identityProperties, remember } from "../client";
+import {
+  client,
+  conversation,
+  historySession,
+  identityProperties,
+  mirrored,
+  remember,
+  workflowProtection,
+} from "../client";
+
+/**
+ * Protect the conversation item `item` names by its Session ID, so the Loom Chat Memory that
+ * keeps it saves no more of its turns; without a Session ID no conversation is named.
+ */
+function protectConversation(context: IExecuteFunctions, item: number, userId: string | undefined): void {
+  const raw = context.getNodeParameter("sessionId", item, "");
+  if ((typeof raw !== "string" && typeof raw !== "number") || !String(raw).trim()) return;
+  const session = historySession(conversation(context.getWorkflow().id, String(raw)), userId);
+  workflowProtection(context).protect(session);
+}
 
 export class Loom implements INodeType {
   description: INodeTypeDescription = {
@@ -74,6 +93,14 @@ export class Loom implements INodeType {
         typeOptions: { minValue: 1, maxValue: 100 },
         displayOptions: { show: { operation: ["recall", "searchKnowledge"] } },
       },
+      {
+        displayName: "Session ID",
+        name: "sessionId",
+        type: "string",
+        default: "={{ $json.sessionId }}",
+        description:
+          "The conversation a Loom Chat Memory of this workflow keeps, as its Session ID names it: once an answer here carries content read through a document's own access list, that memory saves no more of the conversation's turns",
+      },
     ],
   };
 
@@ -109,6 +136,7 @@ export class Loom implements INodeType {
             result = await agent.call("knowledge.search", { query, top_k, namespace_scope: "this" }, scope);
           } else throw new NodeOperationError(this.getNode(), `Unknown operation: ${operation}`);
         }
+        if (mirrored(result)) protectConversation(this, i, userId);
         output.push({ json: result as INodeExecutionData["json"], pairedItem: { item: i } });
       } catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error));

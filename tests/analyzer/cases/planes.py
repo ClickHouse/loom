@@ -196,6 +196,7 @@ _SKIP_HANDLERS = {
     "handle_memory_cross_promote",
     "handle_erasure_request",
     "handle_memory_delete",
+    "handle_memory_delete_op",
     "handle_memory_redact",
     "handle_memory_outcome_run",
     "handle_memory_record_write",

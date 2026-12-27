@@ -935,7 +935,7 @@ def test_the_session_reads_its_items_as_automatic_reads_and_warns_of_a_kept_addi
     ]
 
 
-def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_user() -> None:
+def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace() -> None:
     kept_in: dict[str, str] = {}
 
     class Kept(_Memory):
@@ -952,10 +952,15 @@ def test_an_addition_warns_only_when_kept_outside_the_sessions_namespace_and_use
         asyncio.run(session.add_items([_msg("user", "hi")]))
     assert asyncio.run(session.get_items()) == [_msg("user", "hi")]
     assert agent.reads == ["memory.list"]
-    # Under another user the session's reads, which name its user, do not find it.
+    # Under the person's user the session's reads, made on the client's own, read its own
+    # kept rows back whatever user they name.
     kept_in.update(user_id="alice@example.com")
-    with pytest.warns(LoomKeptWriteWarning, match="under user 'alice@example.com'"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LoomKeptWriteWarning)
         asyncio.run(session.add_items([_msg("user", "again")]))
+    kept_in.update(namespace="personal")
+    with pytest.warns(LoomKeptWriteWarning, match="in namespace 'personal'"):
+        asyncio.run(session.add_items([_msg("user", "more")]))
 
 
 def test_pop_and_clear_read_the_items_as_the_setting_says(tmp_path: Path) -> None:

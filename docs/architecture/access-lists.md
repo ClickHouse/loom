@@ -349,7 +349,7 @@ Two request headers change how a call resolves:
   every row that carries per-item content under `"own"` and `false`, the rows the token
   kept or labelled included, since the check of a row's per-item entries admits no
   document there; under `true` they serve each one the check admits. A store warns of a
-  save the answer kept in another namespace, or under another user. The
+  save the answer kept where it does not read it back. The
   one exception is the Haystack store's get of a document by its URI, which sends neither:
   `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
   behind names its `include_per_item` in `ignored_args`. Sent with neither, a
@@ -398,6 +398,43 @@ connection of the assistant toolset. Each call of an op that takes `include_per_
 carries the value the answer's scope was resolved from, whatever the model sent, as the
 answer's other forced arguments do (`Tools.forced`), and so does the body of each read
 the answer makes for itself, such as its catalogue.
+
+A write kept for its person is filed under the person's user, so an erasure of that user
+reaches it, and a framework store reads under the user it names, or under none. So an
+automatic `memory.get`, `memory.bulk_get` or `memory.list` that serves the caller's own
+rows (`"own"` or `true`) by a caller that reads as a person (`run_reads.person_read_as`)
+also serves the rows of the namespace's derived shadow its writer actor wrote whose label
+holds that person's kept entry, whatever user it names (`per_item_scope.KeptRows`,
+`sql.user_sql`). The term is added only where a label set the caller reads of that shadow
+holds the entry, or the shadow is capped (`sql.kept_read`, `LabelScope.kept`), so a read
+with no kept row to find reads what it read before. A kept row's label carries the items
+it was drawn from, so only a read at `true`, whose check admits them, reads such a set.
+Where it is added, the read reads every row its agent holds in that shadow, of every
+user: the term matches a row by its label, not by a sort key column, so its cost grows
+with the agent's shadow rather than with the caller's kept rows. A key held both by the
+user it names and in a kept row answers once, with that user's row: `memory.get` looks
+the kept row up only after its reads of the user's row under the agent and under any
+agent miss, and `memory.list` picks one row of each key under an agent and session and
+counts the keys (`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a
+token, automatic or not, also removes the caller's own kept row of the key under the same
+agent and session, after both rows pass the lock, ownership and protection checks, so a
+store deletes what it reads back. A delete Loom makes in process, such as the forget step
+of `memory.set_from_messages`, reaches no kept row. That get and that delete look the
+kept row up alone (`get_by_key`'s `kept_only`), so a row of the user they name never
+hides it. The term adds only rows the caller wrote, filed under its own person, inside
+the label scope and the token's read scope, so it crosses no tenant or user boundary, and
+it stores nothing: a build without it reads such a row only under the person's user, and
+a client against it neither reads such a save back under another user nor warns of it.
+
+A `memory.get`, `memory.list` or `memory.bulk_get` that serves a row of a derived shadow
+written by another principal, whose label set carries items or whose label holds a
+person's kept entry, marks its answer `mirrored` as a read of a mirror does
+(`label_scope.foreign_per_item`, `per_item_marks.served`), so a client's session
+protection stops its automatic capture; where no request holds the mark, those rows are
+left out. That rule marks nothing for a principal's own kept or labelled rows; a read at
+`true` that checks their per-item entries against the mirrors that hold their items is
+marked by that check all the same. Each entry of those reads carries its row's `label`,
+as `memory.get` answers it ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts apart from the profile they inline, a worker), a read serves no

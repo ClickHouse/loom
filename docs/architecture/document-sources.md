@@ -3389,6 +3389,9 @@ the public fallback. No reranking provider receives the provisional pools.
   event or its response's first field) is marked and flagged, since its answer is model
   text written from tool results and need not carry the field the tools answered. An
   answer under a narrowed audience reads no mirror, so it is neither marked nor flagged.
+  A memory read that serves a kept or labelled row another principal drew from such
+  documents is marked and flagged as well, at the head of its answer only ([which
+  reads](access-lists.md#which-reads-serve-per-item-content)).
   While the session refusal holds, from the first time
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
   not the setting is on, both transports refuse every session-content op of a client

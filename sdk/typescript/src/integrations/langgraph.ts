@@ -359,8 +359,8 @@ export class LoomStore extends BaseStore {
       await this.agent.call("memory.delete", { memory_key: step.memoryKey }, {}, scope);
     } else if (step.kind === "set") {
       const answer = await writeFromOutside(step.body, (body) => this.agent.call("memory.set", body, {}, scope));
-      // The store reads its rows back under no user.
-      warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, "-");
+      // Its reads serve its own kept rows under any user, and its search reads every user.
+      warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log);
     } else if (step.kind === "search") {
       result = await this.runSearch(step, scope);
     } else {

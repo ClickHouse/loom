@@ -484,8 +484,10 @@ def _withheld(namespace: str = "personal", user_id: str = "alice", **more: Any) 
         # Kept in the namespace the store reads, it is read back.
         ({"withheld": _withheld("support")}, None, 0),
         ({"written": [{"withheld": _withheld("support")}]}, None, 0),
-        # A store whose reads name a user reads back only the rows kept under it.
+        # A recall that names a user reads back only the rows kept under it; one that names
+        # none reads the namespace's under any user.
         ({"withheld": _withheld("support", "alice@example.com")}, "alice", 1),
+        ({"withheld": _withheld("support", "alice@example.com")}, None, 0),
         ({"withheld": _withheld("support", "alice")}, "alice", 0),
         ({"withheld": _withheld("support", "-")}, "-", 0),
         # An answer without the field, or with another shape, says nothing.
@@ -562,19 +564,20 @@ def test_a_save_kept_where_the_store_does_not_read_warns() -> None:
     many = {"written": [{"memory_key": "k"}, {"memory_key": "k2", "withheld": _withheld()}]}
     assert _kept_saves(one, {}) == ["LoomStore", "LoomMemoryStore"]
     assert _kept_saves({}, many) == ["Session"]
-    # Kept in the namespace under a person's user: the LangGraph store, which reads its rows
-    # under no user, does not read it back; a search and a session that names no user do.
+    # Kept in the namespace under a person's user: the LangGraph store's reads, made on the
+    # client's own, serve its own kept rows at `True` whatever user they name; a search and a
+    # session that names no user reach it too.
     person = {"withheld": _withheld("support", "alice@example.com")}
-    assert _kept_saves(person, {"written": [person]}) == ["LoomStore"]
+    assert _kept_saves(person, {"written": [person]}) == []
     # Kept where the store reads back, no store warns.
     here = {"withheld": _withheld("support", "-")}
     assert _kept_saves(here, {"written": [here]}) == []
-    # A session that names a user: `resume()` reads its flush's memories under that user
-    # alone. `-` names none.
-    assert _kept_saves(person, {"written": [person]}, "alice") == ["LoomStore", "Session"]
+    # A session that names a user: `resume()`'s pack reads its flush's memories under that
+    # user alone. `-` names none.
+    assert _kept_saves(person, {"written": [person]}, "alice") == ["Session"]
     alice = {"withheld": _withheld("support", "alice")}
-    assert _kept_saves(alice, {"written": [alice]}, "alice") == ["LoomStore"]
-    assert _kept_saves(person, {"written": [person]}, "-") == ["LoomStore"]
+    assert _kept_saves(alice, {"written": [alice]}, "alice") == []
+    assert _kept_saves(person, {"written": [person]}, "-") == []
 
 
 def test_a_kept_warning_names_the_first_line_outside_the_sdk() -> None:

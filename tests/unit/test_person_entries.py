@@ -241,3 +241,20 @@ async def test_a_person_reading_for_a_group_leaves_out_their_own_rows(world: Any
     assert world.uncounted
     assert (await _read(world, "p2", "group:g")).shadows == {}
     assert not world.uncounted
+
+
+async def test_a_scope_names_the_kept_entries_of_the_sets_it_reads(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read takes the caller's kept rows only from a shadow one of whose readable sets
+    holds its kept entry (`LabelScope.kept`)."""
+    sets = ShadowSets((ShadowSet(21, (P1,)), ShadowSet(24, (P1 + KEPT,))))
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: sets if s == "c~derived" else ShadowSets() for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    scope = await _read(world, "p1")
+    assert scope.shadows == {"c~derived": (21, 24)}
+    assert scope.kept == {"c~derived": frozenset({P1 + KEPT})}
+    assert (await _read(world, "p2")).kept == {}

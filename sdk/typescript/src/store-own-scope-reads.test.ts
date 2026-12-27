@@ -263,8 +263,10 @@ describe("the kept warning", () => {
     // Kept in the namespace the store reads, it is read back.
     [{ withheld: withheld("support") }, undefined, 0],
     [{ written: [{ withheld: withheld("support") }] }, undefined, 0],
-    // A store whose reads name a user reads back only the rows kept under it.
+    // A recall that names a user reads back only the rows kept under it; one that names none
+    // reads the namespace's under any user.
     [{ withheld: withheld("support", {}, "alice@example.com") }, "alice", 1],
+    [{ withheld: withheld("support", {}, "alice@example.com") }, undefined, 0],
     [{ withheld: withheld("support", {}, "alice") }, "alice", 0],
     // An answer without the field, or with another shape, says nothing.
     [{}, "alice", 0],
@@ -319,17 +321,18 @@ describe("the kept warning", () => {
 
   it("each store's save warns when it was kept where the store does not read it", async () => {
     expect(await warners(withheld())).toEqual(["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"]);
-    // Kept in the namespace under the storage's user, only the LangGraph store, which reads
-    // under no user, misses it; under a person's user the storage misses it too.
-    expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
-    expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomStore", "LoomMemoryStorage"]);
+    // Kept in the namespace, the LangGraph store's reads, made on the client's own, serve its
+    // own kept rows at `true` whatever user they name; the Mastra storage reads only its
+    // resource's user, so it misses a row kept under another.
+    expect(await warners(withheld("support"))).toEqual([]);
+    expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomMemoryStorage"]);
     expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
-    // A session that names a user: `resume()` reads its flush's memories under that user
-    // alone. "-" names none.
+    // A session that names a user: `resume()`'s pack reads its flush's memories under that
+    // user alone. "-" names none.
     const person = withheld("support", {}, "alice@example.com");
-    expect(await warners(person, "alice")).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
-    expect(await warners(withheld("support"), "alice")).toEqual(["LoomStore"]);
-    expect(await warners(person, "-")).toEqual(["LoomStore", "LoomMemoryStorage"]);
+    expect(await warners(person, "alice")).toEqual(["LoomMemoryStorage", "Session"]);
+    expect(await warners(withheld("support"), "alice")).toEqual([]);
+    expect(await warners(person, "-")).toEqual(["LoomMemoryStorage"]);
   });
 
   it.each<[string, string, number]>([

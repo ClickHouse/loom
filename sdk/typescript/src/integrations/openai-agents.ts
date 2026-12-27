@@ -247,7 +247,7 @@ export class LoomSession implements Session {
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
     const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
-    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, this.userId ?? "-");
+    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log);
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

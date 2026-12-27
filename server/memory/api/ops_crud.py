@@ -58,7 +58,7 @@ from server.memory.app.clean_up import handle_memory_clean_up
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
     handle_memory_clear,
-    handle_memory_delete,
+    handle_memory_delete_op,
     handle_memory_delete_version,
     handle_memory_get_by_id_op,
     handle_memory_get_op,
@@ -143,7 +143,7 @@ memory_delete = Operation(
     name="memory.delete",
     input_model=MemoryDeleteInput,
     output_model=MemoryDeleteOutput,
-    handler=handle_memory_delete,
+    handler=handle_memory_delete_op,
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,  # delete is auditable

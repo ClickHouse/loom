@@ -1047,7 +1047,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
 
 class MemoryDeleteInput(_Identity):
     # The key to delete: tried under this identity, then the same user's row under
-    # any agent.
+    # any agent. A person's token also deletes its own row of the key kept for that person
+    # under this agent and session, whatever user it is filed under.
     memory_key: str
 
 
