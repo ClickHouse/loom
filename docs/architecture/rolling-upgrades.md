@@ -20169,10 +20169,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      searches by meaning write the trace row with an empty query and no query node. N-1
      stores each such query where query capture is on, so during the rollout a search
      N-1 serves still logs one. The rows N-1 logged, as those logged before the upgrade,
-     keep it, and no step but a namespace's erasure removes them sooner: the trace log
-     keeps them to its 180-day TTL, the query nodes with no TTL. A reader of either build
-     reads N's empty query as one not captured, as under a namespace whose capture is
-     off. Nothing is stored in another form, so a rollback needs no step.
+     keep it, and no step but a namespace's erasure, or a person erasure for the trace
+     rows whose reader is that person, removes them sooner: the trace log keeps them to its
+     180-day TTL, the query nodes with no TTL. A reader of either build reads N's empty
+     query as one not captured, as under a namespace whose capture is off. Nothing is
+     stored in another form, so a rollback needs no step.
      `tests/unit/test_search_trace_row.py`, `tests/unit/test_ask_scope_settles_once.py`,
      `tests/unit/test_decision_extract.py` and
      `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
@@ -23913,6 +23914,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_graph_relink_plan.py` checks the cursor's forms and the legs each
      sweep runs, `tests/integration/test_graph_relink.py` what a later sweep reads; the
      mixed-version gate does not check this rule.
+
+971. **A person erasure deletes the other read records that name the person by an address
+     that is no Loom account** (no migration, no gate). N's `speaker.receipts` also deletes,
+     by the receipts' rule, the person's rows of `loom.run_reads`, `loom.answer_feedback`,
+     `loom.search_misses` (with the gap builds of their namespaces), `loom.memory_exposures`
+     and `loom.search_trace_log` in the scope's namespaces and their mirrors, a run's rows
+     that name no namespace read by the namespace their request named as its own, and moves
+     the org's watermark of runs' reads on every run. N reads the person's end-user
+     principal (`user:<id>`, the subject of their end-user token) as the person in every
+     role, so it also takes the receipts and scrubs the ledger rows of that token, which N-1
+     keeps as naming another Loom user. Under the Postgres authority N's new step
+     `speaker.pg_reads`, after it, deletes the person's rows of `loom.run_reads` and
+     `loom.run_read_items` in Postgres, moves the org's watermark of runs' reads, and
+     marks `pg_steps` in a transaction of its own; a replay after a Postgres restore runs
+     it, never `speaker.receipts`, a replay after a ClickHouse restore the reverse, and a
+     reconcile on a promoted node refuses while it is unmarked and runs' reads first read
+     after the erasure completed name the person (`later_writes`). N reads the person's
+     spellings from those rows too, and its census counts the rows left under each table's
+     name, which reopens `speaker.receipts`, and under `pg:<table>`, which reopens
+     `speaker.pg_reads`. The statements read columns both builds hold. A saga N-1 runs
+     leaves those rows and its census counts none of them: run the erasure again once N
+     serves. When N resumes a saga whose `speaker.receipts` ran on N-1, N's census counts
+     the rows N-1 left and reopens the step, and N runs `speaker.pg_reads`. N-1 skips a
+     `speaker.pg_reads` it finds in a checkpoint or in `pg_steps`, as a step it does not
+     run, so a saga it resumes leaves the runs' reads in Postgres and a replay it runs
+     after a Postgres restore leaves the restored ones. N's answer record
+     (`answer_record.record_answer`), miss insert (`gaps.record_miss`), gap pass, gap
+     drafts and `assistant.feedback.close` count a person erasure that covers a namespace
+     they read or write; N-1's do not. While N-1 serves, an N-1 pass that read the misses
+     before N's `speaker.receipts` ran can write back a gap built from the person's
+     questions, which no speaker census counts (`loom.knowledge_gaps`), an N-1 answer
+     record or miss that lands after the step ran can name the person, which the census,
+     bounded at the second the erasure was recorded, does not count, and an N-1 close
+     after the census can write back a label the step deleted: run the erasure again once
+     N serves. N stamps a search's trace row (`loom.search_trace_log`) with the second the
+     search was served, where N-1 leaves `ts` to the insert's `DEFAULT now()`: the census
+     counts an N trace row that lands after the step ran for a search served before the
+     erasure was recorded and reopens the step, while an N-1 row stamped on landing can
+     escape it, so run the erasure again once N serves. Both builds read `ts` the same. A
+     rollback needs no step. `tests/unit/test_speaker_read_records.py`,
+     `tests/unit/test_speaker_receipts_store.py`, `tests/unit/test_speaker_match.py`,
+     `tests/unit/test_erasure_census_speaker.py`, `tests/unit/test_speaker_saga_steps.py`,
+     `tests/unit/test_restore_reconcile.py`, `tests/unit/test_knowledge_gaps.py`,
+     `tests/unit/test_answer_record.py`, `tests/unit/test_answer_feedback_close.py` and
+     `tests/integration/test_run_read_items_pg.py` check N; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

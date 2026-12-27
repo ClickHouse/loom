@@ -508,11 +508,14 @@ it. A bloom filter on `run_id` serves "what did this run read", and one on
 namespace that holds the item, so one read over several namespaces writes under each.
 
 Bloom filters on the lower-cased `person`, `actor`, `user_id` and `audience` entries
-(`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates,
-which compare each lower-cased column with `IN`; filters on `bot` and `source_id` serve
-those filters. Neither table carries a projection: their erasure deletes are lightweight,
-which a projection would refuse. Parts written before the indexes existed are not
-indexed; they are read whole until retention drops them.
+(`*_lc_bloom_idx`) serve a search for one person's receipts and the erasure predicates.
+Those compare a lower-cased column with `IN` of the bound spellings, or with `has`
+(`hasAny` for the audience entries) of an array built from them, such as a person
+erasure's `has(SPEAKER_NAMES, lowerUTF8(actor))`: forms the indexes serve, where `IN` of
+an array built in the query, or a term on the raw column, reads every granule. Filters on
+`bot` and `source_id` serve those filters. Neither table carries a projection: their
+erasure deletes are lightweight, which a projection would refuse. Parts written before the
+indexes existed are not indexed; they are read whole until retention drops them.
 
 | Column                              | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2003,9 +2006,9 @@ flowchart LR
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
   spelling the directory ties to the user, all compared lower-cased
   (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term compares a
-  lower-cased column with `IN`, which the `*_lc_bloom_idx` indexes serve. An unmapped
-  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
-  be read.
+  lower-cased column with `IN` of the bound spellings, or the lower-cased audience entries
+  with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped person is erased as
+  the user `unmapped:<id>`. It fails closed when the directory cannot be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served
@@ -2112,18 +2115,26 @@ the person read for in `user_id` (the end user a call named, or the unmapped per
 `subject` (the person a trusted caller acted for, on the request's row and on a row
 deferred from it such as a consistency verdict, which records no `impersonated_by`) or in
 `audience` (`SPEAKER_EVENT_SQL`); the scrub rewrites each of those columns that names the
-person and leaves the trusted caller's and a bot's:
+person and leaves the trusted caller's and a bot's. In every role, of these rows and of
+the other read records below, the person's end-user principal names the person too: an
+end-user token for them carries the subject `user:<id>`, which a row stores as its
+`actor` or `subject` (`SPEAKER_NAMES`):
 
 - **Where.** The scope's namespaces and every mirror they have had, a deleted one
   included: a private receipt of a mirrored item is filed under the mirror's name.
 - **Which spellings.** The step reads the unmapped ids and addresses the receipts
-  (`person`, `user_id`, `actor`, `audience`), the ledger rows (`user_id`, `subject`,
-  `audience`) and the spend rollup rows (`user_id`) of those namespaces name people by,
-  and keeps those whose hash the scope holds: `unmapped:<id>` for one of the person's
-  chat member ids or addresses, and each of the person's addresses. The statement hashes
-  each value, so the namespaces' other users do not come back; a value with a character
-  outside printable ASCII does, and the step folds and hashes it itself. A person found
-  only by a transcript name has no spelling, and the step sends nothing.
+  (`person`, `user_id`, `actor`, `audience`), the citation credits (`user_id`, the
+  subject of `actor`), the ledger rows (`user_id`, `subject`, `audience`), the spend
+  rollup rows (`user_id`) and the other read records below of those namespaces name
+  people by, and keeps those whose hash the scope holds: `unmapped:<id>` for one of the
+  person's chat member ids or addresses, and each of the person's addresses. The
+  statement hashes each value, so the namespaces' other users do not come back; a value
+  with a character outside printable ASCII does, and the step folds and hashes it
+  itself. Under the Postgres authority it reads the runs' reads and their item entries
+  Postgres holds the same way, in one statement on a dedicated long session with no
+  statement timeout: no term narrows the read to the person's rows, so it reads the
+  namespaces' rows whole, as the ClickHouse read runs under the DDL deadline. A person
+  found only by a transcript name has no spelling, and the step sends nothing.
 - **Not a Loom principal.** An address that names a Loom principal is dropped, and its rows
   stay for a user erasure: an account whose login handle it is (verified or not, active or
   not), an account whose verified contact email it is, a grant written under it (revoked
@@ -2149,18 +2160,65 @@ person and leaves the trusted caller's and a bot's:
   no census key counts it: it is one row per org and subject with no namespace, so an
   erasure scoped to namespaces cannot tell whether the calls it records were made in
   them. It holds the address and the time of the newest call, no content.
-- **The census** counts the same rows in both stores, the ledger streams and the spend
-  rollup over the same spellings and namespaces, stamped up to the second the erasure was
-  recorded in: a rollup row by the ingest time its fold reached. A ledger row's count is
-  reported as `events:<table>`, which reopens the step. The step scrubs the ledger before
-  it deletes the spend rollup rows, so a rerun after that delete failed still finds the
+- **Other read records.** By the same rule the step deletes the person's rows of the
+  other tables a read writes (`steps_ledgers.delete_speaker_reads`): a run's reads
+  (`loom.run_reads`, by `subjects`, with the rows of a run that name no namespace read,
+  its begin row, its link to the run it continues and its markers of lost reads, which
+  are found by the namespace their request named as its own), an answer's record and
+  labels (`loom.answer_feedback`: the asker or the person a label is for,
+  the labeler, the credential's principal, the audience; a judge's row by its asker
+  alone; of an answer asked in the namespaces or reading one of them), the search misses
+  (`loom.search_misses`: the asker and the end user), the exposure rows
+  (`loom.memory_exposures`: the token's subject and the end user), and the searches'
+  trace rows `search_trace_log_enabled` writes (`loom.search_trace_log`: the reader, the
+  token's subject as `kind:subject`, with the query). Before the misses go
+  it deletes the gap builds of the namespaces they are in, which the next pass rebuilds
+  without them. A row that also names a Loom user id in one of those roles, or in a run
+  read's person read as or delegator, stays. So does a run's row that names no
+  namespace read when its request named a namespace outside the erasure as its own: the
+  row says nothing of the namespaces it read, and the erasure of that namespace's person
+  takes it. A trace row names no other identity, so its reader alone decides, and no
+  user erasure takes a Loom user's trace rows. A search made for an unmapped person by a
+  trusted caller acting as itself, or for the end user a bot names, writes a trace row
+  under the caller's reader that holds the person's query and names no one: the step
+  cannot find it, and it stays until the table's 180-day TTL. Each run of the step then
+  moves the org's watermark of runs' reads, so every process records again a read whose
+  row it deleted.
+- **Under the Postgres authority** `speaker.pg_reads`, a step of its own after this one,
+  deletes the runs' reads and their item entries Postgres holds (`loom.run_reads`,
+  `loom.run_read_items`, `steps_pg.delete_pg_speaker_reads`) by the same rule and
+  spellings. It judges each row in Python, where the spellings were folded: the person
+  read as, the delegator and the audience sort under "C", whose `lower()` folds ASCII
+  letters alone. Its pages, and the census's count of these rows, run on a dedicated
+  long session with no statement timeout: no plan returns rows in `ctid` order, so a page
+  reads and sorts every candidate past its cursor, and the GIN on `subjects` narrows
+  those to the person's own rows. After its deletes it moves the org's watermark of runs'
+  reads, then marks the step in the erasure's ledger row in a transaction of its own, so
+  a replay after a restore taken later skips it. Which steps a replay runs is the step
+  lists' (`replay._replayed`): after a Postgres restore this one and never this step's
+  ClickHouse deletes, which would take rows written after the erasure, and after a
+  ClickHouse restore the reverse.
+- **The census** counts the same rows in both stores, the ledger streams, the spend rollup
+  and the other read records over the same spellings and namespaces, stamped up to the
+  second the erasure was recorded in. A row carries the time its read was served, whenever
+  it lands: a receipt, an exposure row and a trace row the time they were built, a run's
+  read its first read, in Postgres too under its authority (`pg:<table>`, which reopens
+  `speaker.pg_reads`), and a rollup row the ingest time its fold reached. An answer's
+  record and a search miss are stamped when they land, after the response, so neither is
+  written while a person erasure of a namespace it reads or names may have passed it: each
+  reads the erasure ledger first ([answer feedback](assistant.md#answer-feedback),
+  [knowledge gaps](knowledge-gaps.md#recording-misses)). A ledger row's count is reported
+  as `events:<table>`, which reopens the step. The step scrubs the ledger before it
+  deletes the spend rollup rows, so a rerun after that delete failed still finds the
   spelling in the rows it left.
 - **Later reads.** Reads served for the person after that second keep adding rows: a
   trusted caller that still answers them with `X-Loom-Unmapped-Person`, a bot that names
-  their address as its end user, or a call acting for them. Those are not what the
-  erasure was asked to delete, so the census does not count them and they do not fail
-  it. The step deletes and scrubs the ones that have landed when it runs; the rest
-  expire with the tables or leave with the person's next erasure.
+  their address as its end user, or a call acting for them. Those are not what the erasure
+  was asked to delete, so the census does not count them and they do not fail it. A read
+  served before that second whose row lands after the step ran is counted, since its row
+  carries the second it was served, and the census reopens the step. The step deletes and
+  scrubs the later rows that have landed when it runs; the rest expire with the tables or
+  leave with the person's next erasure.
 
 Where Loom holds no record of a principal, the check answers false and the person's
 erasure deletes the receipts naming that address: a user token's subject with no grant
@@ -2235,8 +2293,8 @@ receipt removed, altered or moved across windows after its window closed is a br
   runs to the time its first insert begins. Each slice is one quorum insert and its
   check, each under the delete's deadline class, so marking a large scope is bounded by
   its largest hour, and each statement reads the scope's receipts of the months its slice
-  touches; the predicates compare lower-cased columns with `IN`, so the marker's select
-  uses the same `_lc` indexes as the delete. Each insert goes without a deduplication
+  touches; the marker's select takes the delete's own predicate, so it uses
+  the same `_lc` indexes as the delete. Each insert goes without a deduplication
   token: a token names each block by its index, so a retry after a cut attempt would drop
   as many of its own blocks, whatever rows they hold, while without one the retry writes
   every marker again and the recount's distinct set absorbs the duplicates. After each
