@@ -277,6 +277,32 @@ def test_the_first_listing_adds_each_turn_s_issues_and_stays_once_it_ended(
     assert passes.ListingProgress.of(_detail(world)) == done
 
 
+def test_a_repository_the_source_gains_goes_on_with_the_listing_that_ended(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a turn that leaves every repository listed whole does not date the
+    source's last full listing, or when the issues of a repository the source gained once
+    its listing ended are left out of that listing, which would then show the first
+    repositories' issues alone however many the source reads."""
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=11)
+    hub.issue(WEB, 3, updated=12)
+    _sync()
+    first = passes.ListingProgress.of(_detail(world))
+    assert first is not None and first.ended_at and first.base_done == 1
+    assert _detail(world)["last_full_at"]
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API), _item(WEB)])]
+    _sync()
+    gained = passes.ListingProgress.of(_detail(world))
+    assert gained is not None and gained.ended_at and gained.started_at == first.started_at
+    # The first turn's issue, then the changes since API's stamp (issue 1 again) read with
+    # WEB's whole listing (its two issues).
+    assert gained.base_done == 4
+    _sync()
+    assert passes.ListingProgress.of(_detail(world)) == gained
+
+
 def test_author_tags_follow_the_option_and_the_author_is_stamped_either_way(
     world: _World, hub: FakeGitHub
 ) -> None:

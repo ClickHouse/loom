@@ -191,7 +191,7 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         status=422,
         code="VALIDATION_FAILED",
         next_step="Remove the named text or link, then save again.",
-        carries=("finding",),
+        carries=("findings",),
     ),
     *_rows(
         "audience_grants_entry_owned",

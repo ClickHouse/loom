@@ -13,6 +13,7 @@ export function useAdministers(namespace: string): boolean {
     whoami,
     mine?.find((g) => g.namespace === namespace),
     held,
+    namespace,
   );
 }
 

@@ -45,6 +45,7 @@ _DATA_TABLES = frozenset(
         "loom.chunk_vectors",
         "loom.chunk_vectors_staging",
         "loom.chunks",
+        "loom.citation_credits",
         "loom.code_answers",
         "loom.code_backport_gaps",
         "loom.code_call_sites_unresolved",
@@ -62,6 +63,7 @@ _DATA_TABLES = frozenset(
         "loom.code_gh_items",
         "loom.code_hook_events",
         "loom.code_index_state",
+        "loom.code_ingest_refusals",
         "loom.code_paths_batches",
         "loom.code_paths_parts",
         "loom.code_pr_decision_reads",
@@ -297,6 +299,10 @@ _DATA_TABLES = frozenset(
         # session's run, as for loom.agent_runs) and incomplete markers.
         "loom.run_reads",
         "loom.run_state",
+        # Written only under a caller's token, keyed by its label scope
+        # (`mentor._read_and_keep`); a `loom mentor` command reads under the plain scope,
+        # whose read goes to loom.stored_advice.
+        "loom.scoped_advice",
         "loom.search_misses",
         "loom.search_trace_log",
         # A round's org is security_canary_org, run only where it takes the org's work.

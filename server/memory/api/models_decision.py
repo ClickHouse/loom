@@ -389,7 +389,7 @@ class CorrectFields(BaseModel):
     decision_maker: str | None = Field(default=None, max_length=200)
 
 
-class DecisionReviewInput(BaseModel):
+class DecisionReviewInput(PerItemInput, AudienceInput):
     org: str
     # The namespace the caller works in; the decision's own namespace is found from its id.
     namespace: str
@@ -422,7 +422,7 @@ class DecisionReviewInput(BaseModel):
     proposed_revision_id: str = Field(default="", max_length=64)
 
 
-class DecisionReviewOutput(BaseModel):
+class DecisionReviewOutput(AudienceEcho):
     # False when no review record was written: a repeat of the same action by the same
     # caller (a confirm at the same content, the rejecter's or the withdrawer's retry),
     # which still finishes any write an earlier attempt left undone.
@@ -430,6 +430,10 @@ class DecisionReviewOutput(BaseModel):
     memory_id: str
     # The decision's namespace (the audit row is filed under it).
     namespace: str
+    # `imported` or `external` for a decision copied from outside Loom, `imported` too for
+    # one whose row stores no class Loom knows, so the prompt fence reads its people as it
+    # reads them on the decision; '' otherwise.
+    source_class: str = ""
     # The row's version and content hash after the action.
     version: int
     content_sha256: str
@@ -456,9 +460,12 @@ class DecisionReviewOutput(BaseModel):
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
-    # After confirm, correct and accept: the decision's people fields as stored, each with
-    # its basis, and which of them name no person (`unlinked`); null otherwise.
-    people: DecisionPeopleOut | None = None
+    # After confirm, correct and accept: the decision's people fields as its record now
+    # stores them, each with its basis, and which of them name no person (`unlinked`); null
+    # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
+    # (`stated`, `field`, or no basis) is fenced, as on every read of the decision; MCP
+    # does not serve this op.
+    stored_people: DecisionPeopleOut | None = None
 
 
 # What a reviewer settles on a decision (decision.review_queue's `kind`).

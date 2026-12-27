@@ -161,7 +161,10 @@ renaming it once the stream ended whole. `--check` prints the plan only.
 `--to 2026-01-31` covers that whole day (the window ends at 2026-02-01T00:00:00Z); a
 time is taken as given, UTC when it names no zone. `--org` defaults to the token's org,
 `--out` to `evidence-<org>-<since>-<until>.zip`, and `--json` prints the plan with the
-`path` and `bytes` written.
+`path` and `bytes` written. A plan whose `ignored_args` names `--sections` or
+`--read-rows` (`sections`, `read_rows`), from a server that does not know the field, is
+not the pack asked for: the command prints `not applied by this server: <field>; try
+again after the upgrade` on standard error, streams nothing and exits 1.
 
 The plan and the stream refuse the same way:
 

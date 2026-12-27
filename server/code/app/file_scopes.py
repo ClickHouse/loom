@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from server.code.domain.extract.lang_typescript_locals import MAX_LOCAL_DEPTH
 from server.code.domain.index.test_gate import is_test_path
 
 type Row = dict[str, Any]
@@ -63,7 +64,7 @@ def _positions(file: Row, rows: list[Row], nested: list[Row]) -> list[list[Any]]
         counts[qualified] += 1
         # A method of a returned object can occur between owner and helper.
         parent, _, relative = qualified.rpartition("::")
-        for _ in range(16):  # the parser's maximum depth
+        for _ in range(MAX_LOCAL_DEPTH):
             if not parent or parent in owners:
                 break
             parent, _, key = parent.rpartition("::")

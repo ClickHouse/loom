@@ -1096,58 +1096,17 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
 
         return asyncio.run(run(None))
 
-    async def not_revoked(subject: str) -> bool:
-        return False
-
-    @contextlib.asynccontextmanager
-    async def held(*_: Any) -> AsyncIterator[None]:
-        yield
-
     monkeypatch.setattr(bots, "run_connected", connected)
-    monkeypatch.setattr("server.auth.revocation.revoked_outright", not_revoked)
-    monkeypatch.setattr("server.identity.app.account_admin.bot_change", held)
-    monkeypatch.setattr("server.identity.app.account_admin.account_change", held)
-    monkeypatch.setattr("server.identity.app.account_admin.trusts_change", held)
-
-    async def active(org: str, namespace: str) -> bool:
-        return True
-
-    monkeypatch.setattr("server.identity.store.namespaces.is_active", active)
-    funcs = {"create": bots._cmd_create, "disable": bots._cmd_disable, "list": bots._cmd_list}
-    args = argparse.Namespace(
-        cmd="bot",
-        func=funcs[command],
-        name="triage",
-        org="acme",
-        namespace_role=["triage=writer"],
-        public_key=None,
-        generate_key=None,
-        issuer="https://ci.example",
-        audience="loom",
-        claim=["repository=acme/app"],
-        agent_claim="",
-        jwks_uri="",
-        max_token_age=3600,
-        max_agents=1000,
-        max_access_token_ttl=3600,
-        platform_admin=False,
-        read_only=False,
-        grants_only=None,
-        acting_for="attribution",
-        require_audience=False,
-        delegation="",
-        redirect_uri=[],
-        reads_as=[],
-        dry_run=False,
-        audience_groups=[],
-        companion_writer="",
-        declares_derivation=False,
-        isolates_contexts=False,
-        public_client=False,
-        client_id_url="",
-        replace=False,
-        clear_flags=False,
-    )
+    # Parsed as `loom bot` parses them, so an argument the command gains has its default.
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers(dest="cmd"))
+    options = {
+        "create": "--name triage --org acme --namespace-role triage=writer "
+        "--issuer https://ci.example --audience loom --claim repository=acme/app",
+        "disable": "--name triage",
+        "list": "",
+    }
+    args = parser.parse_args(["bot", command, *options[command].split()])
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()
     # A create or a disable asks first after the revocations, among which it writes a cutoff.

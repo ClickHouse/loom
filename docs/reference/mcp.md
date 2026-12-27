@@ -663,10 +663,11 @@ the session revisions.
   server's failure instead of answered as it would be without it.
   A call acting in no org, or in one the token may not act in (a plane's org, when the
   call names none), resolves nothing and suggests nothing: every name it gives is
-  refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
-  `<repository or namespace>@<branch>`, which a code call, `knowledge.vector_search_set` and
-  `knowledge.vector_search_status` resolve on both transports
-  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
+  refused on the name as given. Over HTTP a namespace is taken as given, but for a
+  branch spelled `<repository or namespace>@<branch>`, which a code call,
+  `knowledge.vector_search_set` and `knowledge.vector_search_status` resolve on both
+  transports (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches
+  it can).
   A repository or a `<repository>@<branch>` spelled in `namespace` is at most 128
   characters, as every namespace a call names is; a call past that sends the namespace
   or the repository's short name.
@@ -1256,7 +1257,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 113,814 | 113.8 | 28,453 |
+| `core`, `full` | 9 | 113,889 | 113.9 | 28,472 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1269,7 +1270,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,104 | 74.1 | 18,526 |
 | `assistant`, `standard` | 38 | 72,287 | 72.3 | 18,071 |
-| `all`, `standard` | 89 | 149,073 | 149.1 | 37,268 |
+| `all`, `standard` | 89 | 149,172 | 149.2 | 37,293 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1283,16 +1284,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
 | `assistant`, `compact` | 38 | 57,757 | 57.8 | 14,439 |
-| `all`, `compact` | 89 | 110,825 | 110.8 | 27,706 |
+| `all`, `compact` | 89 | 110,871 | 110.9 | 27,717 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 707,670 | 707.7 | 176,917 |
+| `all`, `full` | 89 | 708,504 | 708.5 | 177,126 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 171,928 | 171.9 | 42,982 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,027 | 172.0 | 43,006 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 172,963 | 173.0 | 43,240 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,062 | 173.1 | 43,265 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1704,28 +1705,30 @@ arguments."` followed by each field error, every unknown key with the field
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
   `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
-  401, less any `consent_link`: that link goes only to the person the call acts for. For
-  a retryable fault without a specific next step, the message tells the caller when to
-  retry. A check Loom could not make before the handler ran (a grants, cell or namespace
-  directory read that failed, a rate limiter that failed) is a fault whose message starts
-  `<op> did not run`. Its `error.data` carries the HTTP `detail`, `status` (503, or 504
-  for a read past its deadline) and `op`, and no `tool` or `request_id`: no handler ran.
+  401, less any `consent_link`: that link goes only to the person the call acts for, so
+  the `next_step` of a `delegation_required` refusal asks the caller to have that person
+  consent again. For a retryable fault without a specific next step, the message tells
+  the caller when to retry. A check Loom could not make before the handler ran (a grants,
+  cell or namespace directory read that failed, a rate limiter that failed) is a fault
+  whose message starts `<op> did not run`. Its `error.data` carries the HTTP `detail`,
+  `status` (503, or 504 for a read past its deadline) and `op`, and no `tool` or
+  `request_id`: no handler ran.
   For a tool that is no op, `<op>` is `tools/call` or `loom_activate`, or `loom_op` for a
-  `loom_op` call that names no operation it routes. An unexpected fault carries
-  `INTERNAL_ERROR` and a `next` step to share the request ID with a Loom administrator.
-  For an operation that can change state, it also sets `outcome_unknown: true` and asks
-  the caller to verify what was saved before retrying. The server logs the traceback under
-  the request ID. A request's `id` is a string of valid UTF-8 and at most 4,096 bytes as
-  JSON with every non-ASCII character escaped, or an integer of at most 128 bits written
-  without a fraction or an exponent. The string `loom-transport` is the transport's own
-  id: a request must not use it. A request whose `id` is outside this rule runs nothing
-  and answers invalid request `-32600` under the id `loom-transport`, the id a parse error
-  also carries. A batch's answers keep the order of the entries that get one: every entry
-  but an object with no `id` and a `notifications/initialized` or
-  `notifications/cancelled` message that is not refused. A refusal under that id is paired
-  with its request by its position among them. An error names a method, tool, op, org,
-  prompt, resource or protocol version the caller sent only when the name is not empty, is
-  valid UTF-8 and is at most 2,046 bytes (the bound of
+  `loom_op` call that names no operation or a hidden one. An unexpected fault
+  carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
+  Loom administrator. For an operation that can change state, it also sets
+  `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
+  The server logs the traceback under the request ID. A request's `id` is a string of
+  valid UTF-8 and at most 4,096 bytes as JSON with every non-ASCII character escaped, or
+  an integer of at most 128 bits written without a fraction or an exponent. The string
+  `loom-transport` is the transport's own id: a request must not use it. A request whose
+  `id` is outside this rule runs nothing and answers invalid request `-32600` under the
+  id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
+  of the entries that get one: every entry but an object with no `id` and a
+  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
+  refusal under that id is paired with its request by its position among them. An error
+  names a method, tool, op, org, prompt, resource or protocol version the caller sent only
+  when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
   listed is given as `(name not shown)`, or its field is left out: an unknown tool's
   refusal then has no `tool` field and an unsupported protocol version's error no

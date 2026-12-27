@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from operator import itemgetter
 from typing import Any
 
 import pytest
@@ -141,8 +142,10 @@ async def test_an_admin_who_reads_every_namespace_read_closes_the_report(world: 
     assert sorted(world.reached) == sorted([HOME, READ])
     # Every namespace whose erasure deletes the label, and its labeler, fence the copy.
     # The checks run concurrently, so their order is not the behaviour.
-    by_namespace = sorted(world.fenced, key=lambda fenced: fenced[1])
-    assert by_namespace == [(ORG, READ, {LABELER}), (ORG, HOME, {LABELER})]
+    namespace = itemgetter(1)
+    assert sorted(world.fenced, key=namespace) == sorted(
+        [(ORG, HOME, {LABELER}), (ORG, READ, {LABELER})], key=namespace
+    )
     (row,) = world.inserted
     # The label as stored, with its ts, closed now at the next version.
     assert {k: v for k, v in row.items() if k not in ("closed_at", "version")} == {

@@ -825,12 +825,13 @@ bot's writes from them. For a bot:
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
-  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
-  `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
-  it writes; once it has written, its run is marked incomplete and its reply is served.
-- An answer that holds more items than Loom reads to record its namespaces is refused 422
-  `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every resend: ask for fewer items,
-  with a lower limit or a narrower scope.
+  with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
+  included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
+  cause. A call that writes is refused only before it writes; once it has written, its run
+  is marked incomplete and its reply is served.
+- A read's answer, a dry run's included, that holds more items than Loom reads to record
+  its namespaces is refused 422 `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every
+  resend: ask for fewer items, with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 
@@ -866,10 +867,10 @@ enforced`, which it does once every live replica runs migration 408 and so label
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
 working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
-again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
-that release answers `enforced` but stores a working-memory block unlabelled: finish the
-upgrade before relying on the option for working-memory writes, or send a label field
-(`labels: []` for content from outside Loom), which such a replica names in
+again after 30 s. During an upgrade from a release at migration 394 and below 408, a
+replica of that release answers `enforced` but stores a working-memory block unlabelled:
+finish the upgrade before relying on the option for working-memory writes, or send a label
+field (`labels: []` for content from outside Loom), which such a replica names in
 `ignored_args`, so the client raises its not-applied error with the block stored. A
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each

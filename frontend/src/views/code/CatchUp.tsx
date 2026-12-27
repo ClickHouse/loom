@@ -41,7 +41,7 @@ import {
 } from "../../lib/codeWords";
 import { utcDay } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { setViewParam, urlParam } from "../../lib/state";
 import { useRowNav } from "../../lib/useRowNav";
 import { LinkedRuns } from "./LinkedRuns";
@@ -275,7 +275,7 @@ export function CatchUpTab({ id, onOpenPr }: { id: CodeId; onOpenPr: (pr: number
         setRecent(keepRecent(id.namespace, scope));
       } catch (e) {
         if (!live()) return;
-        if (isOpAbsentNotMissing(e)) setAbsent(true);
+        if (isOpAbsent(e)) setAbsent(true);
         else setError(e);
       } finally {
         if (live()) setBusy(false);

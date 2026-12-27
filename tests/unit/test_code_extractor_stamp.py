@@ -55,6 +55,10 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "stamp like lang_go.py: a Go namespace gains the edges by a "
         "targeted backfill over its Go tree, never by a heal"
     ),
+    "go_range_fields.py": (
+        "Go receiver types in range loops use a sibling declaration at ingest. "
+        "As with go_receivers.py, a scoped Go backfill updates existing callers."
+    ),
     "go_implementors.py": (
         "structural interface satisfaction for Go — a lane module outside the "
         "stamp like lang_go.py; a Go namespace gains the inherits edges by a targeted backfill"

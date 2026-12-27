@@ -73,11 +73,13 @@ from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     host,
     live_targets,
 )
+from tests.integration._parked import expire_page, parked_row
 from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
 from tests.integration.test_live_handles import _query, _reader, _source
-from tests.integration.test_parked_pages import _expired, _parked_row
+from tests.integration.test_source_worker_turn_ch import HOME, HOST, _assigned, _claimed, _upload
+from tests.integration.test_source_worker_turn_ch import _post as post_sync
 
 # The most pages a walk follows before the test gives up.
 MAX_PAGES = 40
@@ -1564,9 +1566,6 @@ def _withheld(page: dict[str, Any]) -> int:
 def _source_ledgers(base: str, worker: str, org: str, n: int) -> list[str]:
     """`n` documents the worker of `org`'s source `notes` stores, which a search for QUERY
     ranks in the order written: their addresses."""
-    from tests.integration.test_source_worker_turn_ch import HOME, _claimed, _upload
-    from tests.integration.test_source_worker_turn_ch import _post as post_sync
-
     turn = _claimed(base, worker, org)
     at = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
     uris = []
@@ -1612,8 +1611,6 @@ def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
     8. `loom_op` help names `uri_prefix`, which the search tool does not list, and a search
        that sends it is served with the prefix applied.
     """
-    from tests.integration.test_source_worker_turn_ch import HOME, HOST, _assigned
-
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "journey"
     )
@@ -1694,7 +1691,7 @@ def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
     assert rest == [u for u in dropped if u != excluded] and withheld == 1
 
     # 4. A page past its lifetime: its row at a later version with a past expiry.
-    _expired(ch_client, _parked_row(ch_client, org, HOME, second_page["page"]))
+    expire_page(ch_client, parked_row(ch_client, org, HOME, second_page["page"]))
     expired = agent.mcp(
         "tools/call", {"name": "loom_search", "arguments": second_page}, None, CONTEXT
     )

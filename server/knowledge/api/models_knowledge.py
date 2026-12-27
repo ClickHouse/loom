@@ -229,7 +229,8 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The document's stable identifier in the namespace; `get`, `upsert` and `delete` name
-    # it. A new document is not stored at a `catalog://` address, a catalogue card's.
+    # it. A new document is not stored at a `catalog://` address, a catalogue card's, or at
+    # an `entity:<kind>/<key>` address, an entity record's.
     source_uri: str
     # The document's extracted text; it is split into chunks, and each chunk is embedded.
     # The secret screen reads it, the title and the description, and the original bytes
@@ -3142,7 +3143,8 @@ class KnowledgeIngestInput(BaseModel):
     upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
-    # `catalog://` address, a catalogue card's.
+    # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
+    # entity record's.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the

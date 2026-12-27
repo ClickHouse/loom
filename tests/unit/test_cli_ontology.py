@@ -1923,8 +1923,8 @@ def test_a_register_refused_over_the_seed_inverse_names_both_ways_out(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `set` refused over the inverse a seed relation takes from the seed, which
-    an own verb stores, names no command for either way out its text gives: no `loom
-    ontology` command sends an inverse."""
+    an own verb stores, names no command for either way out its text gives: `set` sends no
+    inverse, so the note names the call that does."""
     server = wired(BLOCKS)
     text = (
         "Not registered: blocks takes the inverse blocked_by from the seed, and blocked_by "
@@ -2229,6 +2229,52 @@ def test_show_says_where_a_seed_relation_comes_from(
     assert "  memory facts: used" in out
     assert "  origin: Loom's seed vocabulary, copied here" in out
     assert "  warning: caused_by and causes ..." in out
+
+
+def test_show_and_list_say_what_links_read_in_place_of_a_shadowed_relation(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the CLI hides that a relation is a decision relation, or that links do
+    not read the namespace's own relation (or a spelling of it) as stored: a decision
+    relation's seed entry with the namespace's copy of its fields, and a namespace
+    relation named as a decision relation's inverse."""
+    copied = _term(
+        "supersedes", "relation_verb", origin="seed", copy_of="seed", reserved=True, shadowed=True
+    )
+    inverse = _term("superseded_by", "relation_verb", shadowed=True)
+    seed = _term("revises", "relation_verb", origin="seed", sha256="absent", reserved=True)
+    wired(BLOCKS, seed, inverse, copied)
+
+    out = _run(capsys, "show", "supersedes")[1].splitlines()
+    assert "  origin: Loom's seed vocabulary, copied here" in out
+    assert (
+        "  decision relation: links under this name are written only by Loom, from decision lineage"
+    ) in out
+    assert (
+        "  not read by links: this namespace's own copy of the relation's fields; register "
+        "the relation under another name, point source profiles and schemas at that name, "
+        "then drop the copy with `follow`"
+    ) in out
+    out = _run(capsys, "show", "superseded_by")[1].splitlines()
+    assert not any(line.startswith("  decision relation:") for line in out)
+    assert (
+        "  not read by links: its name, inverse or an alias spells one of Loom's decision "
+        "relations, which links read in its place; register it under another name or give "
+        "it another inverse or alias"
+    ) in out
+    out = _run(capsys, "show", "revises")[1].splitlines()
+    assert "  origin: Loom's seed vocabulary, not registered in this namespace" in out
+    assert not any(line.startswith("  not read by links:") for line in out)
+    out = _run(capsys, "show", "blocks")[1].splitlines()
+    assert not any(
+        line.startswith(("  decision relation:", "  not read by links:")) for line in out
+    )
+
+    listed = _run(capsys, "list")[1].splitlines()
+    assert listed[-1] == (
+        "Links read a spelling of superseded_by, supersedes as one of Loom's decision "
+        "relations; `show` says what to change."
+    )
 
 
 def test_verbs_prints_the_stored_verbs_no_term_holds(

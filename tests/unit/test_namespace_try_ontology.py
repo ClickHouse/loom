@@ -531,3 +531,77 @@ async def test_a_preview_line_names_the_parent_type_and_the_inverse_a_save_leave
         await _preview(kind="relation_verb", name="billed_to", parent_type="")
     assert misplaced.value.extra["reason"] == "parent_on_kind"
     assert stored.ch.inserted("namespace_ontology") == stored.final()
+
+
+@pytest.fixture
+async def org_term(stored: Ontology, monkeypatch: pytest.MonkeyPatch) -> Ontology:
+    """acme's org layer holds the accepted entity type `customer`, with notes and the
+    alias `client`; eng, a memory namespace, sets nothing of it."""
+    from server.identity.app import namespace_kinds
+
+    async def kinds(_org: str, **_: Any) -> dict[str, str]:
+        return {"eng": "memory"}
+
+    monkeypatch.setattr(namespace_kinds, "kind_map", kinds)
+    customer = _stored(
+        "customer",
+        namespace="_org",
+        kind="entity_type",
+        description="Someone who buys from us.",
+        usage_notes="Say customer, not account.",
+        aliases=["client"],
+    )
+    await stored.ch.insert("loom.namespace_ontology", [customer])
+    return stored
+
+
+async def test_an_org_terms_preview_says_whether_saving_it_follows_or_copies(
+    org_term: Ontology,
+) -> None:
+    """Fails when the line of an org term a namespace follows loses the org's fields, or
+    when the preview says a save that changes a shared field keeps following the org."""
+    added = await _preview(name="customer", aliases=["client", "buyer"])
+    assert added.layer_effect == "follows" and added.preview is not None
+    assert added.preview.line.startswith("customer — Someone who buys from us. Notes: Say ")
+    notes = await _preview(name="customer", usage_notes="Our own notes.")
+    assert notes.layer_effect == "copies"
+    dropped = await _preview(name="customer", aliases=[])
+    assert dropped.layer_effect == "copies"
+    assert org_term.ch.inserted("namespace_ontology") == org_term.final()  # nothing written
+
+
+async def test_the_org_line_reads_the_org_layer_alone_for_its_admin(
+    org_term: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the org line takes the namespace's own fields, refuses as a namespace
+    register would rather than as the org's, or is served to a namespace admin."""
+    from server.auth import authz
+    from server.core.errors import AuthInsufficientError
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def org_admin(_auth: Any, role: Any, *, org: str, namespace: None) -> None:
+        asked.append((role.name, org, namespace))
+
+    monkeypatch.setattr(authz, "check_authorized", org_admin)
+    # eng's own client would block a namespace's alias, never the org's
+    await org_term.ch.insert(
+        "loom.namespace_ontology", [_stored("client", kind="attribute", usage_notes="x")]
+    )
+    out = await _preview(name="customer", layer="org", usage_notes="Buyers.")
+    assert out.preview is not None and out.preview.line == (
+        "customer — Someone who buys from us. Notes: Buyers."
+    )
+    assert asked == [("ORG_ADMIN", "acme", None)]
+    with pytest.raises(ValidationError) as refs:
+        await _preview(name="customer", layer="org", code_refs=["acme/billing:a.py#A"])
+    assert refs.value.extra["reason"] == "org_field_not_allowed"
+
+    # the real check raises a bare PermissionError, which past the gate must answer 403
+    async def namespace_admin(*_: Any, **__: Any) -> None:
+        raise PermissionError("role ORG_ADMIN required")
+
+    monkeypatch.setattr(authz, "check_authorized", namespace_admin)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _preview(name="customer", layer="org")
+    assert refused.value.status_code == 403
