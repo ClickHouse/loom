@@ -651,15 +651,23 @@ test("a 2xx after an outage starts a detached replayer: the earlier write arrive
 test("a usage write answered 200 starts a replayer only when the server recorded it", async () => {
   for (const recorded of [0, 1]) {
     const box = sandbox();
+    const key = "00000000-0000-4000-8000-000000000001";
     const loom = await standIn({ answer: { recorded } });
     try {
-      assert.equal(spoolWrite(box, loom.url), true);
+      assert.equal(spoolWrite(box, loom.url, { key }), true);
       await stop(box, loom.url);
       assert.ok(loom.ofOp("cost.record_turns").length, "the hook posted its usage");
       // A start writes the marker before the hook exits.
       const markers = fs.readdirSync(box.tmp).filter((f) => f.startsWith("loom-write-spool-replayed-"));
       assert.equal(markers.length, recorded, `recorded: ${recorded}`);
-      assert.ok(await until(() => replayers(box).length === 0 && claims(box).length === 0, 10000));
+      if (!recorded) {
+        assert.deepEqual([replayers(box), spoolFiles(box).length], [[], 1]);
+        continue;
+      }
+      // The replayer removes its job file before it claims the spool: the write's
+      // arrival says that it ran.
+      assert.ok(await until(() => loom.seen.some((x) => x.key === key), 10000), "the replayer never posted");
+      assert.ok(await until(() => spoolFiles(box).length === 0 && claims(box).length === 0, 10000));
     } finally {
       await loom.close();
       cleanup(box);
