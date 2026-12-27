@@ -455,6 +455,37 @@ async def test_file_declarations_are_scoped_and_rechecked_after_a_name_repair() 
         )
 
 
+async def test_an_edit_retains_declarations_at_a_verified_revision() -> None:
+    from server.code.app import file_declarations
+    from server.code.app.index.ingest import ingest_file
+
+    org, ns = unique_org("retained-declarations"), "code-declarations"
+    path = "pkg/totals.py"
+    async with _repo() as repo:
+        for head, value in (("a" * 40, 1), (HEAD, 2)):
+            stats = await ingest_file(
+                repo,
+                org,
+                ns,
+                path=path,
+                source=f"def latest():\n    return {value}\n\ndef daily():\n    return 3\n".encode(),
+                commit_sha=head,
+                embedding_model="test",
+                embedder=None,
+            )
+            assert not stats.error and stats.symbols_new == (0 if head == HEAD else 2)
+        await repo.set_state(org, ns, "git_head", HEAD)
+        before = await file_declarations.generation(repo, org, ns)
+        listed, total = await repo.list_files(org, ns, glob_re="^.*$", limit=10)
+        assert total == 1 and listed[0]["indexed_commit"] == HEAD
+        ordinary = (await repo.file_rows_for_paths(org, ns, [path]))[path]
+        assert "content_hash" not in ordinary and "declaration_digest" not in ordinary
+        result = await file_declarations.listing(repo, org, ns, listed, before, include_links=True)
+        assert result is not None and result.head == HEAD and result.linked is None
+        assert [s["name"] for s in result.plain[0]["declarations"]] == ["latest", "daily"]
+        assert "declaration_digest" not in result.plain[0]
+
+
 async def test_file_links_check_chunk_paths_when_symbol_keys_collapse(monkeypatch) -> None:
     import uuid
 

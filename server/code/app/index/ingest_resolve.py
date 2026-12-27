@@ -29,6 +29,7 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.code.domain.extract.lang_java import StaticOwner
     from server.code.domain.extract.lang_typescript_imports import Manifest
     from server.code.domain.extract.py_layouts import Layout
 
@@ -147,6 +148,7 @@ def forget_index_reads() -> None:
         _PY_LAYOUT_CACHE,
         _GO_LISTING_CACHE,
         _GO_MODULE_INDEX_CACHE,
+        _JAVA_METHODS_CACHE,
         _PACKAGE_JSON_CACHE,
         _TSCONFIG_CACHE,
         _WORKSPACE_CACHE,
@@ -528,6 +530,49 @@ async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
     if not blob and blob is not None:
         _EMPTY_VERDICTS.put(at_commit, True)
     return blob.decode("utf-8", "replace") if blob is not None else None
+
+
+_JAVA_METHODS_CACHE: TtlCache[tuple[str, ...], dict[tuple[str, int], str]] = TtlCache(
+    lambda: settings.code_ingest_sibling_text_ttl_s,
+    name="code.java_methods",
+    maxsize=256,
+    weigh=len,
+    maxweight=16_384,
+)
+_JAVA_METHODS_READS: SingleFlight[tuple[str, ...], dict[tuple[str, int], str]] = SingleFlight()
+
+
+async def _java_methods(org: str, ns: str, owner: StaticOwner) -> dict[tuple[str, int], str]:
+    """Read each imported class once at a revision. Only method ids survive the parse."""
+    from server.code.app.index.cpu_gate import off_loop
+    from server.code.domain.extract.lang_java import static_methods
+
+    if _GIT_TEXT_SOURCE.get() is None:
+        return {}
+    path, package, candidates = owner
+    cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
+    key = (*_source_key(org, ns), path, package, str(cap), *candidates)
+    if (cached := _JAVA_METHODS_CACHE.get(key)) is not None:
+        return cached
+
+    async def read() -> dict[tuple[str, int], str]:
+        # The live path cache can predate a sibling's addition or removal. Check
+        # the exact candidate names in one Git batch before reading the indexed owner.
+        present = await _git_blob_paths(set(candidates))
+        if path not in present:
+            return {}
+        if len(present) > 1:
+            _JAVA_METHODS_CACHE.put(key, {})
+            return {}
+        # A reconstructed chunk can omit an overload, so only the exact Git blob counts.
+        text = await _git_text(org, ns, path, cap)
+        if not text:
+            return {}
+        methods = await off_loop(static_methods, path, package, text.encode())
+        _JAVA_METHODS_CACHE.put(key, methods)
+        return methods
+
+    return await _JAVA_METHODS_READS.run(key, read)
 
 
 async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int) -> str:
