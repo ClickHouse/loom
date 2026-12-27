@@ -320,7 +320,12 @@ function BotDetail({
           <dt className="text-text-muted">Client ID URL</dt>
           <dd className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs break-all">{bot.client_id_url}</span>
-            <CopyButton text={bot.client_id_url} label="Copy" ariaLabel={`Copy the client ID URL of ${bot.name}`} />
+            <CopyButton
+              text={bot.client_id_url}
+              label="Copy"
+              ariaLabel={`Copy the client ID URL of ${bot.name}`}
+              className="shrink-0"
+            />
           </dd>
         </>
       )}

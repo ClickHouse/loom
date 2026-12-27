@@ -453,12 +453,15 @@ anything is spent, and its logout and its replay check would find no such grant 
 nothing, leaving the session refreshing on the newer build. So a public client's code
 answers no refresh token until every live process runs that migration
 (`oauth.PUBLIC_REFRESH_MIGRATION`), and the client authorizes again for each token, as
-before. The older build reports a revoked consent's token as `revoked` rather than
-`delegation_required`, and serves a public client a person audience naming another person,
-narrowed to that person's reach as for any bot. `consent_id`, which the newer build writes
-on these grants alone, defaults to '' and is read by no older build. A rollback leaves the
-grants unread: no older build refreshes one, each lapses within 30 days, and the clients
-sign in again ([rolling upgrades](rolling-upgrades.md), rule 941).
+before. A refresh answers 503 `temporarily_unavailable`, spending nothing, whenever an
+older replica serves again, as during a rollback. The older build reports a revoked
+consent's token as `revoked` rather than `delegation_required`, and serves a public client
+a person audience naming another person, narrowed to that person's reach as for any bot.
+`consent_id`, which the newer build writes on these grants alone, defaults to '' and is
+read by no older build. A rollback leaves the grants unread: the newer build stops
+refreshing them once an older replica serves, no older build refreshes one, each lapses
+within 30 days, and the clients sign in again
+([rolling upgrades](rolling-upgrades.md), rule 941).
 
 ## Rejected alternatives
 

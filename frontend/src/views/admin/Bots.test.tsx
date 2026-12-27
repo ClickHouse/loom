@@ -281,7 +281,8 @@ describe("Bots detail", () => {
     const shown = field(region, "Client ID URL");
     expect(shown).toHaveTextContent(url);
     expect(within(shown).queryByRole("link")).toBeNull();
-    expect(within(shown).getByRole("button", { name: "Copy the client ID URL of b1" })).toBeInTheDocument();
+    // Beside the URL in its row: an absolutely placed button would leave the row.
+    expect(within(shown).getByRole("button", { name: "Copy the client ID URL of b1" })).not.toHaveClass("absolute");
     expect(within(await openDetail("b2")).queryByText("Client ID URL", { selector: "dt" })).toBeNull();
     const requested = fetchSpy.mock.calls.map(([input]) => String(input instanceof Request ? input.url : input));
     expect(requested.filter((u) => u.includes("app.example.com"))).toEqual([]);

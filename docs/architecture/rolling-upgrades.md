@@ -23035,19 +23035,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      before anything is spent, and its logout and its replay check would find no grant and
      end nothing, leaving the session refreshing on N. So N's code grant answers a public
      client the access token alone, naming no session, as N-1 does, until
-     `machines.fleet_at` says every live process runs migration 470, and the client
-     authorizes again for each token meanwhile. N refuses a token whose consent was revoked
-     401 `delegation_required` and a public client's read under another person's audience
-     403 `audience_not_permitted`, and adds `client_kind` to `/v1/whoami` on a delegation
-     token; N-1 refuses the first `revoked`, serves the second narrowed to that person's
-     reach, as for any bot, and sends no `client_kind`. `consent_id` defaults to `''`, N
-     writes it on these grants alone, and N-1 never reads it. Under the Postgres authority
+     `instances.fleet_at_cached` says every live process runs migration 470, and the client
+     authorizes again for each token meanwhile. N's refresh of such a grant answers 503
+     `temporarily_unavailable` with `Retry-After: 30`, spending nothing, whenever that
+     check fails again, as while an N-1 replica serves during a rollback. N refuses a
+     token whose consent was revoked 401 `delegation_required` and a public client's read
+     under another person's audience 403 `audience_not_permitted`, and adds `client_kind`
+     to `/v1/whoami` on a delegation token; N-1 refuses the first `revoked`, serves the
+     second narrowed to that person's reach, as for any bot, and sends no `client_kind`.
+     `consent_id` defaults to `''`, N writes it on these grants alone, and N-1 never reads
+     it. Under the Postgres authority
      the one-time copy carries these grants with their consent, and drops ClickHouse's
      `session_refresh` partition alone, so a public client's grants stay there until their
-     TTL; nothing reads them there. A rollback needs no step: N-1 neither reads nor
-     refreshes the grants N wrote, each lapses within 30 days, and the clients authorize
-     again for each token. `tests/unit/test_oauth_public_client_refresh.py` checks the
-     gate, `tests/unit/test_oauth_store_delegation.py` and
+     TTL; nothing reads them there. A rollback needs no step: N stops refreshing these
+     grants once an N-1 replica serves, N-1 neither reads nor refreshes them, each lapses
+     within 30 days, and the clients authorize again for each token.
+     `tests/unit/test_oauth_public_client_refresh.py` checks both gates,
+     `tests/unit/test_oauth_store_delegation.py` and
      `tests/unit/test_revocations_oauth_state_pg.py` the record type and the column on
      either store; the mixed-version gate does not check this rule.
 

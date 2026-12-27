@@ -138,9 +138,9 @@ def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
 _CODE_TTL = 60  # auth code: short-lived, single-use
 # 30d refresh token; each refresh issues a new one.
 _REFRESH_TTL = 30 * 86400  # not a setting: a refresh reads the issue time back as exp minus this
-# schemas/migrations/470_oauth_state_consent.sql: a public client gets a refresh token only
-# once every live process runs it. An older one finds no such token, so its logout and its
-# replay check would leave the session refreshing.
+# schemas/migrations/470_oauth_state_consent.sql: a public client gets and refreshes a
+# refresh token only while every live process runs it. An older one finds no such token, so
+# its logout and its replay check would leave the session refreshing.
 PUBLIC_REFRESH_MIGRATION = 470
 store: OAuthStore = ClickHouseStore()
 
@@ -2433,12 +2433,20 @@ async def _admit_refresh(rid: str, g: Grant) -> None:
     while no value can be sealed: the IdP rotates that token, and neither the next grant nor
     a put-back could keep its successor. A public client's is refused unspent while
     delegation is turned off or not every replica checks delegation tokens
-    (`_delegation_admitted`)."""
+    (`_delegation_admitted`), and while not every replica finds its grant, as during a
+    rollback (`PUBLIC_REFRESH_MIGRATION`): a logout or a replay there would end nothing."""
     from server.auth.login import refuse_unadmitted_org
 
     try:
         if g.get("kind") == "delegation":
             await _delegation_admitted()
+            if not await instances.fleet_at_cached(PUBLIC_REFRESH_MIGRATION):
+                raise OAuthError(
+                    "temporarily_unavailable",
+                    503,
+                    description="a public client refreshes once every replica can end its session",
+                    headers={"Retry-After": "30"},
+                )
         await refuse_unadmitted_org(g["org"])
         if g["upstream_refresh"]:
             require_sealable()

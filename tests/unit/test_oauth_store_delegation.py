@@ -90,15 +90,15 @@ async def test_the_provisioning_census_checks_both_kinds_of_session(
 ) -> None:
     """Fails when a person whose only live credential is a public client's session is left
     out of the check a cell runs before it requires provisioning, on either store."""
-    both = "record_type IN ('session_refresh', 'public_delegation_refresh')"
-    assert both in cell_scim._page_sql("sessions")
+    kinds = ("session_refresh", "public_delegation_refresh")
+    assert all(kind in cell_scim._page_sql("sessions") for kind in kinds)
     sent: list[str] = []
 
-    async def fetch(sql: str, *_: Any) -> list[dict[str, Any]]:
-        sent.append(sql)
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(f"{sql} {args}")  # a type bound as an argument is named too
         return []
 
     monkeypatch.setattr(pg_oauth_store.pg, "fetch", fetch)
     assert await pg_oauth_store.live_sessions(None, 10) == []
     [read] = sent
-    assert both in read
+    assert all(kind in read for kind in kinds)

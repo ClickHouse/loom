@@ -244,20 +244,32 @@ def test_a_refresh_token_refreshes_for_its_own_client_alone(site: Site) -> None:
 
 @pytest.mark.parametrize(
     ("state", "status", "error"),
-    [("off", 400, "unauthorized_client"), ("rolling", 503, "temporarily_unavailable")],
+    [
+        ("off", 400, "unauthorized_client"),
+        ("rolling", 503, "temporarily_unavailable"),
+        ("rolled back", 503, "temporarily_unavailable"),
+    ],
 )
 def test_a_refresh_while_delegation_is_not_served_spends_nothing(
     site: Site, monkeypatch: pytest.MonkeyPatch, state: str, status: int, error: str
 ) -> None:
+    """A rolled-back replica cannot find the grant, so a logout or a replay there would
+    end nothing: fails when the refresh goes on while one serves."""
     client = _client()
     token = _signed_in(client)["refresh_token"]
+    behind = oauth.PUBLIC_REFRESH_MIGRATION
     with monkeypatch.context() as m:
         if state == "off":
             m.setattr(settings, "auth_delegation_enabled", False)
-        else:
+        elif state == "rolling":
             m.setattr(instances, "fleet_at_cached", AsyncMock(return_value=False))
+        else:  # delegation is checked everywhere, the grant is not found everywhere
+            at = AsyncMock(side_effect=lambda migration: migration != behind)
+            m.setattr(instances, "fleet_at_cached", at)
         r = _refresh(client, token)
     assert (r.status_code, r.json()["error"]) == (status, error)
+    if status == 503:
+        assert r.headers["Retry-After"] == "30"
     assert _refresh(client, token).status_code == 200
 
 

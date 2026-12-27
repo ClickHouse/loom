@@ -1310,6 +1310,7 @@ def refusal_now(auth: AuthorizationClaims) -> TokenError | None:
         "parent_subjects": list(auth.parent_subjects),
         "parent_iats": list(auth.parent_iats),
         "creator": auth.creator,
+        "delegation_id": auth.delegation_id,
     }
     org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
     try:
