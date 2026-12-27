@@ -11,11 +11,14 @@
 #     docker compose -p loom-green --env-file .env -f dev/docker-compose.colour.yml up -d --build
 #
 # `redeploy.sh` does this. Two projects (`loom-blue`, `loom-green`) share
-# `.env`, the code mirrors, and one `loom-shared` volume that
-# carries the rate-limit table (keyed by path so both colours draw from one
-# cap during the overlap). The supervisor lease lives in ClickHouse: the new
-# colour takes it when the old one exits. Volumes are named explicitly so
-# both projects resolve the same ones instead of a project-prefixed copy.
+# `.env`, the code mirrors, and one `loom-ratelimit` volume for the rate-limit
+# table. The table is keyed by path, so while the web tier keeps its buckets in
+# it (LOOM_RATELIMIT_SHARED says when), both colours draw from one cap during
+# the overlap. The volume is a tmpfs: every request writes the memory-mapped
+# table, and on a disk filesystem such a write can wait on the journal and
+# stall the event loop. The supervisor lease lives in ClickHouse: the new
+# colour takes it when the old one exits. Volumes are named explicitly so both
+# projects resolve the same ones instead of a project-prefixed copy.
 #
 # Each colour is TWO containers from one image — `loom-<colour>`
 # (the web tier, LOOM_BACKGROUND_WORKERS=off) and `loom-<colour>-workers` (one
@@ -62,7 +65,7 @@ x-colour-common: &colour-common
   networks:
     - loom-net
   volumes:
-    - loom-shared:/app/var/shared
+    - loom-ratelimit:/app/var/ratelimit
     # A missing source would otherwise become a root-owned empty directory.
     - type: bind
       source: ../var/code_repos
@@ -132,7 +135,7 @@ services:
       # This stack ships the sandbox profiles: refuse repository jobs rather
       # than run them unsandboxed if the sandbox cannot run.
       LOOM_CODE_SANDBOX_REQUIRED: "true"
-      LOOM_RATELIMIT_SHARED_PATH: /app/var/shared/ratelimit.buckets
+      LOOM_RATELIMIT_SHARED_PATH: /app/var/ratelimit/ratelimit.buckets
       # The web tier serves requests and nothing else; the
       # workers container beside it holds the lease.
       LOOM_BACKGROUND_WORKERS: "off"
@@ -159,5 +162,17 @@ networks:
     name: loom-net
 
 volumes:
-  loom-shared:
-    name: loom-shared
+  # A tmpfs: it keeps the table while any container of either colour mounts it.
+  # Owned by the image's user (uid/gid 999) and 0700, so the server creates its
+  # 0600 table there and no other account can enter. No `size` option: the
+  # kernel default (half of RAM) is far above the table, which
+  # LOOM_RATELIMIT_SHARED_SLOTS bounds (32 bytes a slot), and a tight cap would
+  # kill whichever process next touched a page once full (SIGBUS). tmpfs uses
+  # memory only for the pages the table touches. Docker keeps a volume's
+  # options once it exists: a change to `o` needs a new name.
+  loom-ratelimit:
+    name: loom-ratelimit
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=999,gid=999,mode=0700"

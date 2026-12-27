@@ -7,24 +7,27 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import importlib
 import json
 import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import RECALL_PINS, automatic_read, automatic_read_sync, recorded
 from llama_index.core.base.base_retriever import BaseRetriever
 from llama_index.core.base.llms.types import ChatMessage
 from llama_index.core.memory import Memory
 from llama_index.core.memory.memory import BaseMemoryBlock
 from llama_index.core.schema import MetadataMode
 from llama_index.core.storage.chat_store.base_db import AsyncDBChatStore, MessageStatus
-from loom import Agent
+from loom import Agent, LoomError, LoomPerItemWarning, per_item
 from loom.integrations.llamaindex import LoomMemoryBlock, LoomRetriever, aflush, flush
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
@@ -113,6 +116,21 @@ def _new_memory(**kw: Any) -> Memory:
     return memory
 
 
+class _Fake(SimpleNamespace):
+    """A fake Loom agent of the fake clients given: they answer its automatic reads."""
+
+    automatic_read = automatic_read
+
+
+def _sync_agent(**clients: Any) -> SyncAgent:
+    """A SyncAgent with no loop or transport behind it, over fake blocking clients."""
+    agent = object.__new__(SyncAgent)
+    for name, client in clients.items():
+        setattr(agent, name, client)
+    agent.automatic_read = functools.partial(automatic_read_sync, agent)  # type: ignore[method-assign]
+    return agent
+
+
 class _FakeKnowledge:
     def __init__(self, hits: list[SearchHit]) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -174,12 +192,13 @@ def test_retriever_nodes_carry_the_chunk_score_and_source() -> None:
     knowledge = _FakeKnowledge(
         [_chunk("doc://refunds", 2, "Annual plans refund pro rata.", 0.91234)]
     )
-    retriever = LoomRetriever(
-        SimpleNamespace(namespace="support", knowledge=knowledge), similarity_top_k=3
-    )
+    retriever = LoomRetriever(_Fake(namespace="support", knowledge=knowledge), similarity_top_k=3)
     nodes = asyncio.run(retriever.aretrieve("refund policy"))
     # namespace_scope is always sent: the server's own default is all_mine
-    assert knowledge.calls == [{"query": "refund policy", "top_k": 3, "namespace_scope": "this"}]
+    # The typed client's body, which always names `tags`.
+    assert knowledge.calls == [
+        {"query": "refund policy", "tags": [], "top_k": 3, "namespace_scope": "this"}
+    ]
     assert len(nodes) == 1
     assert nodes[0].node.get_content() == "Annual plans refund pro rata."
     assert nodes[0].node_id == "support/doc://refunds#2"
@@ -197,7 +216,7 @@ def test_a_fanned_out_hit_is_named_by_its_own_namespace() -> None:
     hit = _chunk("doc://refunds", 0, "text")
     hit = dataclasses.replace(hit, namespace="billing")
     retriever = LoomRetriever(
-        SimpleNamespace(namespace="support", knowledge=_FakeKnowledge([hit])),
+        _Fake(namespace="support", knowledge=_FakeKnowledge([hit])),
         namespace_scope="all_mine",
     )
     (node,) = asyncio.run(retriever.aretrieve("refunds"))
@@ -208,7 +227,7 @@ def test_a_fanned_out_hit_is_named_by_its_own_namespace() -> None:
 def test_retriever_sends_its_filters_and_top_k_wins() -> None:
     knowledge = _FakeKnowledge([])
     retriever = LoomRetriever(
-        SimpleNamespace(namespace="support", knowledge=knowledge),
+        _Fake(namespace="support", knowledge=knowledge),
         tags=["policy"],
         uri_prefix=["doc://handbook/"],
         namespace_scope="all_mine",
@@ -228,23 +247,20 @@ def test_retriever_sends_its_filters_and_top_k_wins() -> None:
 
 
 def test_retrieve_runs_on_a_sync_agent_and_refuses_an_async_one() -> None:
-    agent = object.__new__(SyncAgent)  # no loop or transport behind it
-    agent._agent = SimpleNamespace(namespace="support")  # type: ignore[attr-defined]
-    agent.knowledge = _SyncKnowledge([_chunk("doc://a", 0, "text")])  # type: ignore[assignment]
+    agent = _sync_agent(knowledge=_SyncKnowledge([_chunk("doc://a", 0, "text")]))
+    agent._agent = SimpleNamespace(namespace="support")  # type: ignore[assignment]
     retriever = LoomRetriever(agent)
     assert [n.node_id for n in retriever.retrieve("q")] == ["support/doc://a#0"]
     assert [n.node_id for n in asyncio.run(retriever.aretrieve("q"))] == ["support/doc://a#0"]
     with pytest.raises(TypeError, match="aretrieve"):
-        LoomRetriever(SimpleNamespace(knowledge=_FakeKnowledge([]))).retrieve("q")
+        LoomRetriever(_Fake(knowledge=_FakeKnowledge([]))).retrieve("q")
 
 
 def test_memory_block_reads_with_the_latest_user_message() -> None:
     memory = _FakeMemory(
         [_memory("k1", "Alice prefers aisle seats"), _memory("k2", "Alice is vegetarian")]
     )
-    block = LoomMemoryBlock(
-        agent=SimpleNamespace(memory=memory), top_k=1, tags=["customer"], user_id="alice"
-    )
+    block = LoomMemoryBlock(agent=_Fake(memory=memory), top_k=1, tags=["customer"], user_id="alice")
     text = asyncio.run(
         block.aget(
             [
@@ -257,11 +273,10 @@ def test_memory_block_reads_with_the_latest_user_message() -> None:
     )
     assert memory.searches == [
         {
+            **RECALL_PINS,  # the stored clip whatever the top_k
             "query": "Lisbon, and pick my usual seat",
             "top_k": 1,
             "namespace_scope": "this",
-            "bodies": "full",  # the stored clip whatever the top_k
-            "explain": False,
             "tags": ["customer"],
             "user_id": "alice",
         }
@@ -271,20 +286,18 @@ def test_memory_block_reads_with_the_latest_user_message() -> None:
 
 def test_memory_block_reads_nothing_without_a_user_message_or_when_loom_abstains() -> None:
     memory = _FakeMemory([_memory("k", "weak")], abstain=True)
-    block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    block = LoomMemoryBlock(agent=_Fake(memory=memory))
     assert asyncio.run(block.aget([ChatMessage(role="assistant", content="hi")])) == ""
     assert asyncio.run(block.aget(None)) == ""
     assert memory.searches == []
     assert asyncio.run(block.aget([ChatMessage(role="user", content="seat?")])) == ""
-    loose = LoomMemoryBlock(agent=SimpleNamespace(memory=memory), honour_abstain=False)
+    loose = LoomMemoryBlock(agent=_Fake(memory=memory), honour_abstain=False)
     assert asyncio.run(loose.aget([ChatMessage(role="user", content="seat?")])) == "- weak"
 
 
 def test_memory_block_sends_the_conversation_turns_for_extraction() -> None:
     memory = _FakeMemory()
-    block = LoomMemoryBlock(
-        agent=SimpleNamespace(memory=memory), tags=["customer"], user_id="alice"
-    )
+    block = LoomMemoryBlock(agent=_Fake(memory=memory), tags=["customer"], user_id="alice")
     asyncio.run(
         block.aput(
             [
@@ -310,7 +323,7 @@ def test_memory_block_sends_the_conversation_turns_for_extraction() -> None:
 
 def test_memory_waterfalls_flushed_messages_into_the_block() -> None:
     memory = _FakeMemory([_memory("k1", "Alice prefers aisle seats")])
-    block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    block = LoomMemoryBlock(agent=_Fake(memory=memory))
 
     async def run() -> list[ChatMessage]:
         mem = _new_memory(
@@ -350,9 +363,7 @@ class _SyncMemory(_FakeMemory):
 def test_memory_sync_methods_run_the_block_on_a_sync_agent() -> None:
     """Memory.put / get may run a call on another loop than an Agent's: a SyncAgent serves them."""
     memory = _SyncMemory([_memory("k1", "Alice prefers aisle seats")])
-    agent = object.__new__(SyncAgent)
-    agent.memory = memory  # type: ignore[assignment]
-    block = LoomMemoryBlock(agent=agent, defer=False)
+    block = LoomMemoryBlock(agent=_sync_agent(memory=memory), defer=False)
     mem = _new_memory(
         session_id="s-1",
         token_limit=40,
@@ -382,17 +393,17 @@ def test_without_llama_index_the_import_names_the_extra(monkeypatch: pytest.Monk
 
 class _Wire:
     def __init__(self, reply: dict[str, Any]) -> None:
-        self.posts: list[tuple[str, dict[str, Any]]] = []
-        self._reply = reply
+        self.sent: list[tuple[str, dict[str, Any], httpx.Headers]] = []
+        self.reply = reply
 
-    async def post(self, path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        self.posts.append((path, dict(payload)))
-        return self._reply
+    @property
+    def posts(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(path, body) for path, body, _ in self.sent]
 
 
 def _real_agent(wire: _Wire) -> Agent:
     agent = Agent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = wire.post  # type: ignore[method-assign]
+    recorded(agent.transport, wire.reply, wire.sent)
     return agent
 
 
@@ -405,10 +416,14 @@ def test_the_retriever_posts_knowledge_search_through_the_sdk() -> None:
         "distance": 0.1,
         "similarity": 0.9,
     }
-    wire = _Wire({"results": [chunk], "embedding_model": "m"})
+    left_out = {"field": "include_per_item", "reason": "left_out", "left_out": 2}
+    wire = _Wire({"results": [chunk], "embedding_model": "m", "applied": [left_out]})
     retriever = LoomRetriever(_real_agent(wire), similarity_top_k=2, tags=["policy"])
-    (node,) = asyncio.run(retriever.aretrieve("refunds"))
-    ((path, body),) = wire.posts
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(per_item, "_WARNED", set())
+        with pytest.warns(LoomPerItemWarning, match="LoomRetriever left out 2 documents"):
+            (node,) = asyncio.run(retriever.aretrieve("refunds"))
+    ((path, body, headers),) = wire.sent
     assert path == "/v1/knowledge.search"
     assert {k: body[k] for k in ("query", "top_k", "tags", "namespace_scope")} == {
         "query": "refunds",
@@ -416,7 +431,34 @@ def test_the_retriever_posts_knowledge_search_through_the_sdk() -> None:
         "tags": ["policy"],
         "namespace_scope": "this",
     }
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
     assert node.node_id == "support/doc://refunds#0"
+
+
+def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
+    """A datetime is sent as its ISO text and `order="recent"` with its search mode; an
+    answer that did not filter by `match` raises; a projection raises before anything is
+    sent."""
+    since = datetime(2026, 1, 2, tzinfo=UTC)
+    wire = _Wire({"results": []})
+    kwargs = {"since": since, "order": "recent", "match": "all"}
+    asyncio.run(LoomRetriever(_real_agent(wire), search_kwargs=kwargs).aretrieve("refunds"))
+    ((_, body, _),) = wire.sent
+    assert (body["since"], body["search_mode"], body["match"]) == (
+        since.isoformat(),
+        "lexical",
+        "all",
+    )
+    unfiltered = LoomRetriever(
+        _real_agent(_Wire({"results": [], "ignored_args": ["match"]})), search_kwargs=kwargs
+    )
+    with pytest.raises(LoomError, match="does not filter knowledge.search by match"):
+        asyncio.run(unfiltered.aretrieve("refunds"))
+    projected = LoomRetriever(_real_agent(wire), search_kwargs={"fields": ["content"]})
+    with pytest.raises(ValueError, match="SearchHit cannot hold"):
+        asyncio.run(projected.aretrieve("refunds"))
+    assert len(wire.sent) == 1
 
 
 def test_the_block_posts_memory_search_and_extraction_through_the_sdk() -> None:
@@ -435,13 +477,13 @@ def test_the_block_posts_memory_search_and_extraction_through_the_sdk() -> None:
     )
     (search, extract) = wire.posts
     assert search[0] == "/v1/memory.search"
-    keys = ("query", "top_k", "namespace_scope", "bodies", "explain", "tags", "user_id")
+    # The typed client's wire defaults, whatever the namespace's retrieval defaults.
+    keys = ("query", "top_k", "namespace_scope", "tags", "user_id", *RECALL_PINS)
     assert {k: search[1][k] for k in keys} == {
+        **RECALL_PINS,
         "query": "seat?",
         "top_k": 2,
         "namespace_scope": "this",
-        "bodies": "full",
-        "explain": False,
         "tags": ["customer"],
         "user_id": "alice",
     }
@@ -471,17 +513,15 @@ def test_the_block_leaves_out_rows_below_the_floor_then_caps_at_top_k() -> None:
     weak = dataclasses.replace(_memory("k2", "a weak match"), below_threshold=True)
     hits = [_memory("k1", "Alice prefers aisle seats"), weak, _memory("k3", "Alice is vegetarian")]
     asked = [ChatMessage(role="user", content="seat?")]
-    strict = LoomMemoryBlock(agent=SimpleNamespace(memory=_Overfull(hits)), top_k=2)
+    strict = LoomMemoryBlock(agent=_Fake(memory=_Overfull(hits)), top_k=2)
     assert asyncio.run(strict.aget(asked)) == "- Alice prefers aisle seats\n- Alice is vegetarian"
-    loose = LoomMemoryBlock(
-        agent=SimpleNamespace(memory=_Overfull(hits)), top_k=2, honour_abstain=False
-    )
+    loose = LoomMemoryBlock(agent=_Fake(memory=_Overfull(hits)), top_k=2, honour_abstain=False)
     assert asyncio.run(loose.aget(asked)) == "- Alice prefers aisle seats\n- a weak match"
 
 
 def test_a_synthesizer_sees_the_chunk_and_its_source_not_the_bookkeeping() -> None:
     knowledge = _FakeKnowledge([_chunk("doc://refunds", 2, "Annual plans refund pro rata.")])
-    agent = SimpleNamespace(namespace="support", knowledge=knowledge)
+    agent = _Fake(namespace="support", knowledge=knowledge)
     (node,) = asyncio.run(LoomRetriever(agent).aretrieve("refunds"))
     text = node.node.get_content(metadata_mode=MetadataMode.LLM)
     assert "Annual plans refund pro rata." in text
@@ -500,7 +540,7 @@ def test_a_node_carries_the_stale_signal_and_the_model_reads_its_state_and_note(
         use_guidance=guidance,
     )
     fresh = dataclasses.replace(_chunk("doc://faq", 1, "text"), code_state="fresh")
-    agent = SimpleNamespace(namespace="support", knowledge=_FakeKnowledge([stale, fresh]))
+    agent = _Fake(namespace="support", knowledge=_FakeKnowledge([stale, fresh]))
     first, second = (n.node for n in asyncio.run(LoomRetriever(agent).aretrieve("refunds")))
     assert first.metadata["code_state"] == "changed"
     assert first.metadata["stale_note"] == stale.stale_note
@@ -518,7 +558,7 @@ def test_a_node_carries_the_stale_signal_and_the_model_reads_its_state_and_note(
 
 def test_a_chunk_without_a_section_sends_no_section_line() -> None:
     hit = dataclasses.replace(_chunk("doc://notes", 0, "Plain text."), section="")
-    agent = SimpleNamespace(namespace="support", knowledge=_FakeKnowledge([hit]))
+    agent = _Fake(namespace="support", knowledge=_FakeKnowledge([hit]))
     (node,) = asyncio.run(LoomRetriever(agent).aretrieve("notes"))
     assert "section" not in node.node.metadata
     assert "section" not in node.node.get_content(metadata_mode=MetadataMode.LLM)
@@ -526,7 +566,7 @@ def test_a_chunk_without_a_section_sends_no_section_line() -> None:
 
 def test_flush_sends_what_is_still_in_the_window() -> None:
     memory = _FakeMemory()
-    block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    block = LoomMemoryBlock(agent=_Fake(memory=memory))
 
     async def run() -> None:
         mem = _new_memory(session_id="s-9", memory_blocks=[block])
@@ -559,15 +599,18 @@ def test_a_real_sync_agent_serves_memory_sync_methods_and_retrieve() -> None:
         "similarity": 0.9,
     }
 
-    async def post(path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        posts.append((path, dict(payload)))
+    def respond(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        posts.append((path, json.loads(request.content)))
         if path == "/v1/knowledge.search":
-            return {"results": [chunk], "embedding_model": "m"}
-        return {"results": [hit]}
+            return httpx.Response(200, json={"results": [chunk], "embedding_model": "m"})
+        return httpx.Response(200, json={"results": [hit]})
 
     sync = SyncAgent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
     with sync as sa:
-        sa._agent.transport.post = post  # type: ignore[method-assign]
+        sa.transport._client = httpx.AsyncClient(
+            base_url="http://x", transport=httpx.MockTransport(respond)
+        )
         block = LoomMemoryBlock(agent=sa, defer=False)
         mem = _new_memory(session_id="s-3", memory_blocks=[block])
         mem.put(ChatMessage(role="user", content="seat?"))
@@ -586,7 +629,7 @@ def test_a_real_sync_agent_serves_memory_sync_methods_and_retrieve() -> None:
 
 def test_a_flushed_turn_is_not_sent_again() -> None:
     memory = _FakeMemory()
-    block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    block = LoomMemoryBlock(agent=_Fake(memory=memory))
 
     async def run() -> None:
         mem = _new_memory(
@@ -610,7 +653,7 @@ def test_a_flushed_turn_is_not_sent_again() -> None:
 
 
 def test_flush_on_an_async_agent_says_to_use_aflush() -> None:
-    block = LoomMemoryBlock(agent=SimpleNamespace(memory=_FakeMemory()))
+    block = LoomMemoryBlock(agent=_Fake(memory=_FakeMemory()))
     with pytest.raises(TypeError, match="aflush"):
         flush(_new_memory(session_id="s-7", memory_blocks=[block]))
 
@@ -630,7 +673,7 @@ class _Recorder(BaseMemoryBlock[str]):
 
 def test_flush_hands_the_window_to_every_block_then_empties_it() -> None:
     memory = _FakeMemory()
-    loom_block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    loom_block = LoomMemoryBlock(agent=_Fake(memory=memory))
     other = _Recorder()
 
     async def run() -> list[ChatMessage]:
@@ -675,7 +718,7 @@ def test_a_failed_flush_raises_only_after_every_block_finished() -> None:
 
 def test_a_failed_flush_archives_nothing_and_the_next_one_hands_the_window_over_again() -> None:
     memory = _FakeMemory()
-    loom_block = LoomMemoryBlock(agent=SimpleNamespace(memory=memory))
+    loom_block = LoomMemoryBlock(agent=_Fake(memory=memory))
     failing = _Failing(name="failing")
 
     async def run() -> tuple[int, int]:

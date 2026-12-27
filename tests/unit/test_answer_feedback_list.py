@@ -24,6 +24,7 @@ from server.core import ch, request_work
 from server.core.cursors import encode_bound_cursor
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import honours_read_scope
+from server.memory.app import run_reads
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -308,8 +309,8 @@ async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from
         _label("ada@example.com", "wrong", note=note),
     )
     with request_work.collect_served() as noted:
-        await world.list(include_notes=include_notes)
-    assert noted.namespaces == served
+        listed = await world.list(include_notes=include_notes)
+    assert run_reads.served_names(assistant_feedback_list, HOME, noted, listed) == served
 
 
 async def test_reach_is_read_once_per_namespace_through_the_requests_gate(

@@ -28,11 +28,11 @@ refuses the calls of bots that can write with the fleet gate's one refusal, and 
 cannot be read refuses them as a record that could not be stored. A person's read is then
 served unrecorded and its run unmarked, as an older build serves its own.
 
-Each mirrored document the reply serves, noted by its handler or carried by a served
-shadow row's item set, is an item entry: one row per hold (the family-checked request run
-and the MCP session's run) and one under the reader's writer identity key (`writer_key`),
-which a later write in another run of the same writer finds within
-`labels_token_run_window_s`. Items are recorded once every live replica runs
+Each mirrored document the reply serves, noted by its handler or carried by the item set
+of a served shadow row or task or run line, is an item entry: one row per hold (the
+family-checked request run and the MCP session's run) and one under the reader's writer
+identity key (`writer_key`), which a later write in another run of the same writer finds
+within `labels_token_run_window_s`. Items are recorded once every live replica runs
 `label_scope.PER_ITEM_MIGRATION`, whether or not the call records under a run. A failed
 record of items leaves an `item_incomplete` marker under each of those keys, and when that
 fails too the read is refused for a person as for a bot.
@@ -606,15 +606,17 @@ def _served_none(op: Operation, answer: Any) -> bool:
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
     """Note on `served` what any row of `names` could carry, for a replayed answer whose
     rows' label columns are not kept: each one's target removals, and each set the request
-    reads in its shadow (`label_scope.scope`)."""
+    reads in its shadow (`label_scope.scope`), those it reads on its own rows alone
+    included."""
     targets = sorted({naming.target_of(n) for n in names if n and n != "-"})
     if not targets:
         return
     scope = await label_scope.scope(org, targets)
+    readable = scope.readable_sets
     served.fallback_targets.update(targets)
-    served.fallback_shadows.update(scope.shadows)
+    served.fallback_shadows.update(readable)
     served.fallback_shadows.update(scope.capped)
-    for shadow, ids in scope.shadows.items():
+    for shadow, ids in readable.items():
         served.admitted.setdefault(shadow, set()).update(ids)
     for shadow, entries in label_scope.sql_admitted(scope).items():
         served.capped.setdefault(shadow, set()).update(entries)
@@ -622,10 +624,11 @@ async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
 
 async def _record(rec: Recording, op: Operation, names: set[str], served: Served) -> None:
     """Store `names`, and what the label columns of the rows of `served` add
-    (`label_entries`), as the reads of `rec`'s run keys, and each item served
-    (`items_of`) under the keys its reads go under (`_item_keys`), or a marker of its lost
-    read where Postgres cannot index it (`_indexable`), in one write; a record not stored
-    goes to `_failed`. A call recorded under no run key stores its items alone."""
+    (`label_entries`), as the reads of `rec`'s run keys, and each item served (`items_of`,
+    a served task or run line's included) under the keys its reads go under
+    (`_item_keys`), or a marker of its lost read where Postgres cannot index it
+    (`_indexable`), in one write; a record not stored goes to `_failed`. A call recorded
+    under no run key stores its items alone."""
     p, ident = rec.principal, rec.ident
     names = {naming.target_of(n) for n in (*names, *served.fallback_shadows) if n and n != "-"}
     serves_items = bool(rec.writer) and _may_hold_items(served)
@@ -640,6 +643,10 @@ async def _record(rec: Recording, op: Operation, names: set[str], served: Served
         label_held, item_sets = await label_entries(rec.org, served, namespaces=bool(rec.keys))
         if label_held:
             entries = sorted({*entries, *label_held}, key=lambda e: (e.namespace, e.incarnation))
+        if item_keys and served.item_sets:
+            # A served line's items join the noted documents, which a stored answer keeps
+            # for its replay (`request_work.served_items`): its rows keep no line columns.
+            served.items |= await items_of(rec.org, Served(), served.item_sets)
         items = await items_of(rec.org, served, item_sets) if item_keys else set()
     except namespace_labels.LabelStateUnavailable as e:
         await _failed(rec, op, "label_state", e, item_keys=item_keys)
@@ -710,9 +717,9 @@ def _indexable(
 
 
 def _may_hold_items(served: Served) -> bool:
-    """Whether a reply may have served an item: a noted document, or a shadow row, whose
-    label set may carry an item set."""
-    return bool(served.items or served.label_sets or served.fallback_shadows)
+    """Whether a reply may have served an item: a noted document, a task or run line that
+    carries an item set, or a shadow row, whose label set may carry one."""
+    return bool(served.items or served.item_sets or served.label_sets or served.fallback_shadows)
 
 
 async def _store(rows: list[dict[str, Any]], item_rows: list[dict[str, Any]]) -> None:
@@ -1479,14 +1486,22 @@ DERIVATION_UNKNOWN_TEXT: Final = (
 )
 
 
+async def citable_begin(org: str, run_id: str) -> BeginRow | None:
+    """The run's begin row while a write may cite the run (`cited`): None for a run with
+    none, and for one begun past `run_reads_retention_days`, whose reads are gone. Raises
+    `RunReadsUnavailable`."""
+    b = await family_of_run(org, run_id)
+    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
+    return b if b is not None and to_naive_utc(b.began_at) >= oldest else None
+
+
 async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
     """The record of the run a write cites (`derived_from_run`), with the runs it continues
     and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
     run's lost reads refuse. Raises `DerivationUnknownError`, in one text for every case
     (`DERIVATION_UNKNOWN_TEXT`); `RunReadsUnavailable` when the record cannot be read."""
-    b = await family_of_run(org, run_id)
-    oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
-    if b is None or to_naive_utc(b.began_at) < oldest:
+    b = await citable_begin(org, run_id)
+    if b is None:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     own = b.family == p.family
     if not own and not await companion_of(org, b.family, p.family):

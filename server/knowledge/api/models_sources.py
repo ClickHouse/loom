@@ -4280,8 +4280,13 @@ class KnowledgeSourceDocument(BaseModel):
     source_uri: str
     # The document's title.
     title: str = ""
+    # The class the document's text is read by: `imported` for a mirrored source's
+    # document and for one that stores none or a class Loom does not know, else the class
+    # the document stores. Over MCP the title and the revision stamp of a copied one are
+    # fenced by it.
+    source_class: str = ""
     # The source's own revision stamp of the ingested copy.
-    source_revision: str = ""
+    source_revision: Annotated[str, CONTENT] = ""
     # When the copy was ingested, ISO UTC.
     ingested_at: str = ""
     # The upstream's id of the document, as an exclusion of it would keep it: the id

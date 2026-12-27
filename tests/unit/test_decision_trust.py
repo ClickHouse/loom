@@ -191,6 +191,8 @@ def reads(monkeypatch):
         proposals={},
         proposal_calls=[],
         proposal_error=None,
+        active=[],
+        pending={},
     )
 
     async def edges_of_decisions(org, keys):
@@ -226,26 +228,31 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
-    async def no_records(org, ns, keys):
-        return []
+    async def active_decision_records(org, ns, keys):
+        return [r for r in state.active if r.memory_key in keys]
 
-    async def stored_of(org, ns, keys):
+    async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
         if state.proposal_error:
             raise state.proposal_error
         return {
-            k: [SimpleNamespace(key=key, proposal_id=pid) for pid in ids]
+            key: frozenset(ids)
             for key, ids in state.proposals.items()
-            if key[0] == ns and (k := key[4]) in keys
+            if key[0] == ns and key[4] in keys
         }
+
+    async def pending_of(org, ns, keys):
+        return {k: list(v) for k, v in state.pending.items() if k in keys}
 
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The people read, which `records` scripts: here no decision record is found.
-    monkeypatch.setattr(decision_trust, "active_decision_records", no_records)
+    # The active decision records, which `active` scripts: by default none is found.
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
-    monkeypatch.setattr(decision_trust.decision_proposals, "stored_of", stored_of)
+    monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
+    # The pending proposals the review actions show, which `pending` scripts by memory key.
+    monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
     return state
 
 
@@ -857,7 +864,7 @@ async def test_a_read_that_wants_an_address_looks_up_the_page_s_people_once(
 
     pages: list[list[Any]] = []
 
-    async def served_addresses(org, people):
+    async def served_addresses(org, people, *, timeout_s):
         pages.append(list(people))
         return [PeopleAddresses(owner=f"entity:person/{i}") for i, _ in enumerate(people)]
 
@@ -888,7 +895,7 @@ async def test_a_read_of_every_trust_field_reads_the_people_but_no_address(
     """Fails when a page read of every trust field leaves the people out, or pays for the
     persons' address lookup that only a read naming an address field serves."""
 
-    async def served_addresses(org, people):
+    async def served_addresses(org, people, *, timeout_s):
         raise AssertionError("no address field was asked for")
 
     monkeypatch.setattr(decision_trust, "served_addresses", served_addresses)

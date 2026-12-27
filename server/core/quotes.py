@@ -69,10 +69,19 @@ def quote_held(forms: Iterable[str], folded: str) -> bool:
     return any(form in folded for form in forms)
 
 
+def held_form(quote: str, folded: str) -> str:
+    """`quote` in the form `folded`, a text `fold` gave that holds one of its forms
+    (`quote_held`), holds it: as written when that form stands in it, else the text it
+    encodes (`unescaped`)."""
+    written = fold(quote)
+    return quote if written and written in folded else unescaped(quote)
+
+
 __all__ = [
     "QUOTE_MAX_CHARS",
     "QUOTE_MIN_CHARS",
     "fold",
+    "held_form",
     "quote_forms",
     "quote_held",
     "quote_in",

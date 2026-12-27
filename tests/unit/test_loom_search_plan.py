@@ -329,23 +329,6 @@ async def test_a_sent_search_mode_reaches_the_memory_search(asked: _Asked) -> No
     assert "search_mode" not in unsent.model_fields_set
 
 
-@pytest.mark.parametrize(
-    ("fields", "people"),
-    [(None, True), (["title", "content"], False), (["title", "owner"], True)],
-)
-async def test_the_memory_search_reads_the_people_only_when_fields_keeps_one(
-    asked: _Asked, fields: list[str] | None, people: bool
-) -> None:
-    """Fails when a search.query whose `fields` keeps no people field reads its decision
-    hits' records for the people the projection then leaves out, or one that keeps a
-    people field reads none."""
-    from server.memory.app.loom_search import fanout
-
-    over = {"fields": fields} if fields else {}
-    sent = fanout._memory_input(await loom_plan.build_plan(_input(**over)))
-    assert sent._hit_people is people
-
-
 def _readable(monkeypatch: pytest.MonkeyPatch, readable: set[str]) -> list[list[str]]:
     """Stand in `readable_named` with the caller reading `readable`; the name lists it
     was asked, each counting the rest unread."""

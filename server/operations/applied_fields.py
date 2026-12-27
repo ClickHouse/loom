@@ -97,13 +97,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # nothing that proves a default answer set. A call that sends only
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
-    # and stores nothing. A server that does not keep decision categories treats
+    # and stores nothing. So does a call that sends only the per-item limits, which a
+    # current server echoes. A server that does not keep decision categories treats
     # `decision_categories` alike: it names the field in `ignored_args` beside another
     # setting it writes, and refuses a call that sends only the list with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "bulk_per_item": "bulk_per_item",
         "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
@@ -111,6 +113,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "recall_per_item": "recall_per_item",
         "working_for": "",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
@@ -561,6 +564,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind matches again for a `page` and names it in
     # `ignored_args`: the answer is the first matches again.
     "procedure.match": {"page": ""},
+    # A server a release behind stores the question, and records its answer as a
+    # decision, for every reader, and names `per_item_outcome` in `ignored_args`. It
+    # refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and records nothing; a current one
+    # echoes it.
+    "question.ask": {**_PER_ITEM_FIELDS},
+    "question.answer": {**_PER_ITEM_FIELDS, "dry_run": "dry_run"},
     # A server a release behind lists every run of the namespaces read, as though each
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
@@ -568,6 +577,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
+    # A server a release behind stores a run's lines for every reader and names
+    # `per_item_outcome` in `ignored_args`; so do the task writes that store a line.
+    "run.complete": {**_PER_ITEM_FIELDS},
+    "run.intent": {**_PER_ITEM_FIELDS},
+    "run.progress": {**_PER_ITEM_FIELDS},
     # A window, the entity type and the tag fields, as for memory.search; `include_turns`
     # as for knowledge.search. A server a release behind gives the live sources its own
     # deadline and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
@@ -628,13 +642,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that has no `dry_run` on the op and does not refuse the key stores the
     # assignment a dry run asks it to judge, and answers without `dry_run`.
     "stewardship.assign": {"dry_run": "dry_run"},
+    "task.complete": {**_PER_ITEM_FIELDS},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
     "task.counts": {"question_namespaces": ""},
+    "task.fail": {**_PER_ITEM_FIELDS},
     # A server a release behind answers a task's first events again for `since_seq`, and
     # names it in `ignored_args`.
     "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
+    "task.progress": {**_PER_ITEM_FIELDS},
+    "task.wont_do": {**_PER_ITEM_FIELDS},
     # A server a release behind serves a store switch as a mapping change with no
     # `mapping`, which returns the binding to Loom's views, and names the switch fields in
     # `ignored_args`; one that switches answers the store the binding reads in `store`.
@@ -679,10 +697,11 @@ UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
 
 # The fields of an op with a contract that a server of this release names in
 # `ignored_args` on purpose, for a reason the caller's own request shows, each with that
-# reason. Every SDK checks them like any other contract field: the caller can leave the
-# field out. `tests/unit/test_ignored_args_census.py` holds every contract field that a
-# pinned op's handler module, or a `server.` module it imports, names in `ignored_args` to
-# this table or to `UNCHECKED_CONTRACT_FIELDS`.
+# reason, a field of each entry written `entries[].<name>` as its row writes it. Every SDK
+# checks them like any other field of the row: the caller can leave the field out.
+# `tests/unit/test_ignored_args_census.py` holds every name that a pinned op's handler
+# module, or a `server.` module it imports, names in `ignored_args` and the op's row
+# checks to this table, and every other contract field to `UNCHECKED_CONTRACT_FIELDS`.
 NAMED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {
         "links": (

@@ -227,9 +227,9 @@ server-fault rules read
 First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
 kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
 every 15 minutes with the counts. A shared bucket table that cannot be opened or written
-(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
-`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
-to stop admitting unmetered calls while it is fixed.
+(the host's `ratelimit_shared_path`, the filesystem under it) is the usual cause; fix it,
+or set `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the
+next error) to stop admitting unmetered calls while it is fixed.
 
 ## LoomAfterWriteStepBehind
 
@@ -919,6 +919,46 @@ First steps:
   `/v1/capabilities`.
 - `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
   try in `next_attempt_at`.
+
+## LoomDecisionOwnersInactive
+
+Open decisions have had an owner whose account was deactivated or removed for longer than
+`memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
+`loom.decision.owners_inactive`). An open decision is active, not superseded, rejected,
+conflicted, deleted, expired or past its stated validity, and has no recorded outcome,
+whatever its date. The `decision_cascade` pass counts them over every org of the
+namespace directory it may take, whether their decisions were mined or recorded through
+`decision.record`. The server compares each owner's departure with the live setting, so
+the rule reads no setting. The departure is when the identity provider's SCIM row for the
+person last changed, which a deactivation or a removal does. A repeated deactivation, or a
+later change of a departed person's SCIM user such as a new userName or email list,
+starts the count again. With more than 10,000 deactivated users, one read keeps the most
+recent departures and leaves out those who left longest ago, so the gauge is a floor:
+the pass's `owners_capped_orgs` (`/v1/admin/workers.status`) counts the orgs it is one
+for, and the alert fires only on the decisions of the people the read kept. A pass that
+runs out of time before every org is read counts the orgs it left in
+`owners_unread_orgs`, publishes the count of the orgs it read when above 0, also a floor,
+and the next pass reads on from there. Only a decision whose owner was linked to a person
+counts; an owner stored as a name alone never does. Nothing is lost while the alert fires:
+the decisions keep being served, with their old owner.
+
+First steps:
+
+- The `decision_cascade` worker's log line "open decisions whose owner left past the
+  alert days, by org/namespace", written at each pass that counts any, names each org
+  and namespace that holds them with its count, the 20 with the most first.
+- `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace the
+  log line names lists one entry per person who left, with the person's name as a
+  decision quotes it in `label`, the open decisions in `open_count`, and the oldest one's
+  said time in `waiting_since` and its id in `ref`
+  (`loom worklist --kind decision_owner_inactive`). A writer of the namespace lists the
+  kind.
+- Read the oldest decision with `loom review show REF --namespace NS`, REF the entry's
+  `ref`, and review it with `decision.review`. A decision stops counting once its own row
+  names another owner, as when the writer that recorded it records it again with its new
+  owner through `decision.record`, as the same agent, user and session, or once it is
+  superseded, rejected, deleted, expired or past its stated validity, or its outcome is
+  recorded. The entry then names the next oldest at the next read.
 
 ## LoomCatalogCardProbeFailing
 

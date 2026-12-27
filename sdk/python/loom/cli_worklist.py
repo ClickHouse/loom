@@ -51,8 +51,10 @@ the window with their grades, and its steward with what keeps the steward from a
 and who acts instead. It never prints a value or an id. A row of `evidence_changed`
 prints after its key whether the document it cites changed (`source_changed`) or is gone
 (`source_gone`). Anything else that waits prints its reference first, which is what the
-kind's command takes; then its label when that says more, its state, what it names with
-the agent of a memory, for how long it has waited, and its steward.
+kind's command takes; then its label when that says more, its state or, for a kind that
+counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
+person's open decisions), what it names with the agent of a memory, for how long it has
+waited, and its steward.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -141,6 +143,10 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace {ns}", ""),
+    "decision_owner_inactive": (
+        "review list --kind owner_inactive --namespace {ns}",
+        "it lists the decisions whose owner left, every departed owner's",
+    ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
@@ -477,9 +483,9 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward. A
-    memory that names something of a replaced decision prints its key, its writer and that
-    mark, which says the rest."""
+    says more, its state or its count, what it names, for how long it has waited and
+    its steward. A memory that names something of a replaced decision prints its key, its
+    writer and that mark, which says the rest."""
     if isinstance(named := entry.get("replaced"), Mapping):
         memory = f"{_line(entry.get('target_key') or '-')} [{_writer(entry)}]"
         return f"  {_reference(entry)}  {memory}  {_line(named.get('text') or '-')}"
@@ -493,7 +499,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         _reference(entry),
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
-        # An entity kind's entry counts its open suggestions.
+        # An entity kind's entry counts its open suggestions, a decision kind's its open
+        # decisions.
         f"{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),

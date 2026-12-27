@@ -429,7 +429,8 @@ class LiveCallResult(BaseModel):
     # The call sent a statement the caller wrote instead of an operation.
     generated: bool = False
     # How to fix a refusal: fixed keys per reason, and a `text` sentence for a person. An
-    # ad hoc refusal's `excerpt` holds the target's own table and column names and comments.
+    # ad hoc refusal's `excerpt` holds the target's own table and column names and comments,
+    # and its `proven_queries` statements other askers ran, with their example values.
     rewrite: Annotated[dict[str, Any] | None, CONTENT] = None
     # What identifies the full result, in any format and however much of it is carried.
     receipt: LiveReceipt | None = None

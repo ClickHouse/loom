@@ -94,7 +94,7 @@ from server.memory.app.code_state import (
     wants_dependencies,
     wants_states,
 )
-from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.decision_trust import apply_row_trust, masked_revision, row_trust
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -3013,6 +3013,9 @@ async def handle_memory_get_by_id(
         out.entity_types, out._entity_types_read = {}, True
     elif input.with_entity_types:
         await _read_entity_types(out, input.org, row, op="memory.get_by_id")
+    if omit_value:
+        # A proposed revision's changes and quotes hold the decision's words.
+        out.proposed_revision = masked_revision(out.proposed_revision)
     return out
 
 

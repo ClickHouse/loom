@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 from server.assistant.domain.decision_citations import decision_fields
-from server.assistant.domain.read_values import as_iso, as_mapping, as_text
+from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import KINDS, discussion_kind
 from server.knowledge.domain.sources import json_object
@@ -51,11 +51,6 @@ def _texts(value: object) -> list[str]:
 def _discussion(value: object) -> str:
     """A discussion kind the wire knows; '' for anything else."""
     return value if isinstance(value, str) and value in KINDS else ""
-
-
-def _count(value: object) -> int:
-    """A count of zero or more; 0 for anything else."""
-    return value if type(value) is int and value >= 0 else 0
 
 
 def display_fields(
@@ -99,10 +94,11 @@ def display_fields(
         fields["doc_sets"] = _doc_sets(arguments.get("doc_sets"), result.get("doc_sets"))
     if (cited := decision_fields(reads)) is not None:
         # A decision's citation shows its quote's source title, its link at its offset
-        # and, as its modified date, the decision's said time.
+        # and, as its modified date, the decision's said time. No memory read serves a
+        # title of its own.
         fields |= {
             "decision": cited.fields,
-            "title": cited.fields["source_title"] or fields["title"],
+            "title": cited.fields["source_title"],
             "link": cited.link,
             **_dates(cited.fields["said_at"], created),
         }
@@ -142,7 +138,7 @@ def _doc_sets(applied: object, reported: object) -> list[dict[str, Any]]:
                     if since or until
                     else None
                 ),
-                "documents": _count(report.get("documents")),
+                "documents": as_count(report.get("documents")),
                 "truncated": report.get("truncated") is True,
                 "cut": as_text(as_mapping(report.get("cut")).get("reason")),
             }

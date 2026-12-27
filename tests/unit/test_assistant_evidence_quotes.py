@@ -53,13 +53,16 @@ def test_a_quote_copied_across_a_line_break_of_a_json_result_verifies():
     r"""A tool result reaches the model as JSON, so a line break it copies is `\n`, and a
     backslash `\\`; a backslash that starts no JSON escape is read as written."""
     receipt = _search(_hit("Policy", "Refunds take five business\ndays at C:\\parcels once back."))
-    for quote in (
-        r"Refunds take five business\ndays",
-        r"business\ndays at C:\\parcels",
-        r"days at C:\parcels once back",
+    for quote, held in (
+        (r"Refunds take five business\ndays", "Refunds take five business\ndays"),
+        (r"business\ndays at C:\\parcels", "business\ndays at C:\\parcels"),
+        (r"days at C:\parcels once back", r"days at C:\parcels once back"),
     ):
         cited = f'[doc:guides/refunds.md § Policy | "{quote}"]'
         assert _match(cited, [receipt]).failure is None, quote
+        # The citation carries the quote as the text holds it, never its escapes.
+        (verified,) = citations_of(cited, [receipt])
+        assert (verified.verified, verified.quote) == (True, held), quote
     changed = r"Refunds take six business\ndays"
     assert _match(f'[doc:guides/refunds.md § Policy | "{changed}"]', [receipt]).failure == (
         "quote_not_found"
@@ -72,6 +75,8 @@ def test_a_quote_copied_from_plain_text_keeps_backslashes_that_read_as_json_esca
     receipt = _search(_hit("Policy", r"Returns are logged under C:\new\table every night."))
     quoted = r'[doc:guides/refunds.md § Policy | "logged under C:\new\table every night"]'
     assert _match(quoted, [receipt]).failure is None
+    (verified,) = citations_of(quoted, [receipt])
+    assert verified.quote == r"logged under C:\new\table every night"
     changed = quoted.replace("every", "each")
     assert _match(changed, [receipt]).failure == "quote_not_found"
 
@@ -223,6 +228,12 @@ def test_a_read_of_an_earlier_revision_holds_a_quote_of_its_passages():
     changed = REFUND.replace("five", "six")
     assert _match(f'[doc:guides/refunds.md, revision 2 | "{changed}"]', [receipt]).failure == (
         "quote_not_found"
+    )
+    # A section is returned by a passage under it.
+    found = _match(f'[doc:guides/refunds.md § Policy, revision 2 | "{REFUND}"]', [receipt])
+    assert (found.failure, found.node) == (None, read)
+    assert _match("[doc:guides/refunds.md § Exchanges, revision 2]", [receipt]).failure == (
+        "section_not_returned"
     )
 
 

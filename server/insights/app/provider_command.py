@@ -6,14 +6,20 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from time import monotonic
 
 from server.core import retirement, settings_overrides
 from server.core.background import drain_task_sets, flush_registered_buffers
-from server.core.ch import get_client, set_query_tag
+from server.core.ch import get_client, query_tag, set_query_tag
 from server.core.ch_errors import error_line
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_process import participant_proof, process_identity
-from server.insights.app.provider_barrier import _retire_until, register_process
+from server.insights.app.provider_barrier import (
+    SHUTDOWN_RETIRE_S,
+    _retire_until,
+    register_process,
+    retire_dead_on_host,
+)
 from server.insights.app.provider_runtime import load_active_configuration
 from server.settings import settings
 
@@ -116,6 +122,20 @@ async def _finish_participant() -> None:
         raise first
 
 
+async def _retire_stopped_participants() -> None:
+    """Retire the participants of the processes on this host that stopped without
+    retiring themselves, such as a killed command. Only a later process on the same
+    host and kernel boot can prove one gone, and a server in a container cannot prove a
+    process outside its PID namespace gone, so each command checks after its work."""
+    try:
+        with query_tag("cli.retire_dead_on_host"):
+            await retire_dead_on_host(end=monotonic() + SHUTDOWN_RETIRE_S)
+    except TimeoutError:
+        pass  # the next command goes on with the rows left
+    except Exception as e:  # noqa: BLE001 — the command's own work has finished
+        log.warning("stopped participants on this host not retired: %s", e)
+
+
 @asynccontextmanager
 async def participant_command() -> AsyncIterator[None]:
     """Register all native org/principal work, including commands without models."""
@@ -124,6 +144,7 @@ async def participant_command() -> AsyncIterator[None]:
     try:
         async with retirement.get_gate().admit():
             yield
+            await _retire_stopped_participants()
     except BaseException:  # Keep the body failure while attempting required retirement cleanup.
         with contextlib.suppress(BaseException):
             await _finish_participant()

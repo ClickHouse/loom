@@ -10,7 +10,8 @@ deferred for its identities: what cannot be read is counted and left out, and th
 item's next write stamps it again.
 
 `identify_principal` gives an account the keys of its verified spellings and verified
-aliases: the one place an alias applies, since no participant stores a key from it.
+aliases: the one place an alias applies, since no participant stores a key from it;
+`identify_tie` keys a tie its caller already read.
 
 `addresses` serves each identity one person address, chosen at read among the person
 records the caller can read, so an address never names a record outside the caller's
@@ -195,10 +196,37 @@ async def identify_principal(
     directory cannot be read or the entity key cannot load: a caller that admits by the
     keys refuses."""
     spellings, known = await aliases.verified_tie(org, subject, include_inactive=include_inactive)
+    return await identify_tie(org, spellings, known=known)
+
+
+async def identify_tie(org: str, spellings: Sequence[str], *, known: bool) -> PersonIdentity:
+    """The person keys of a tie `aliases.verified_tie` read: those of its email-shaped
+    spellings, with no basis. `()` when no account holds its subject verified (`known`
+    False). Raises when the entity key cannot load."""
     if not known:
         return PersonIdentity()
     await entity_key.ensure()
     return PersonIdentity(email_keys(org, [s for s in spellings if keyed_hash.contains_contact(s)]))
+
+
+async def identify_principals(
+    org: str, subjects: Collection[str], *, include_inactive: bool = False
+) -> dict[str, PersonIdentity]:
+    """`identify_principal` of each of `subjects` at once: the keys of the subject itself,
+    which `identify_principal` keys too, and of the handle and verified emails of the one
+    account it names by its handle, a verified email or a verified alias
+    (`aliases.verified_ties`). `PersonIdentity()` for a subject no account, or two, hold
+    verified. One directory statement for the whole list, one more when it finds an alias
+    and one for the handles found that were not asked. `include_inactive` keys a
+    deactivated account too. Raises as `identify_principal` does."""
+    ties = await aliases.verified_ties(org, subjects, include_inactive=include_inactive)
+    if ties:
+        await entity_key.ensure()
+    found = dict.fromkeys(subjects, PersonIdentity())
+    for subject, spellings in ties.items():
+        contacts = [s for s in (subject, *spellings) if keyed_hash.contains_contact(s)]
+        found[subject] = PersonIdentity(email_keys(org, contacts))
+    return found
 
 
 async def addresses(
@@ -537,6 +565,8 @@ __all__ = [
     "addresses",
     "identify",
     "identify_principal",
+    "identify_principals",
+    "identify_tie",
     "identities_open",
     "identity_of",
     "keys_of_address",

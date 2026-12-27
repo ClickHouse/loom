@@ -1,7 +1,8 @@
 """The statements on `loom.vector_centroids`, the centroids an `ivf` read routes a query
-by: one generation of a scope written whole, read back whole and looked for, and whole
-generations deleted. The namespace erasure's delete is the erasure's own
-(`server/erasure/store/steps_memory.py`).
+by, for every class that clusters a coded copy (the documents' and memory's builds): one
+generation of a scope written whole, read back whole and looked for, and whole
+generations deleted; and a generation as a read routes by it (`centroids_of`). The
+namespace erasure's delete is the erasure's own (`server/erasure/store/steps_memory.py`).
 
 A generation is never changed once written: reads move to it through the scope's
 `generation` state row. The build and a split delete the generations below the one they
@@ -17,7 +18,7 @@ replica just before is seen.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -27,6 +28,7 @@ from server.core import ch_stream
 from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index import ivf
 
 TABLE: Final = "loom.vector_centroids"
 
@@ -80,6 +82,21 @@ class Generation:
     ids: np.ndarray  # uint32
     matrix: np.ndarray  # float32, one row per id
     rows: dict[int, int]
+
+
+def centroids_of(held: Generation, generation: int, detail: Mapping[str, Any]) -> ivf.Centroids:
+    """A generation as a read routes by it, with what its `generation` row's detail
+    records: the band, the fresh tier's rows, the probes and the codes multiplier."""
+    return ivf.Centroids(
+        generation=generation,
+        matrix=held.matrix,
+        ids=held.ids,
+        sizes={**held.rows, 0: int(detail.get("fresh_rows") or 0)},
+        band=int(detail.get("band") or 0),
+        empty=ivf.empty_ids(held.ids, held.matrix),
+        probes=int(detail.get("probes") or 0),
+        codes_multiplier=int(detail.get("codes_multiplier") or 0),
+    )
 
 
 def _scope(org: str, namespace: str, cls: str, scope: str) -> dict[str, Any]:

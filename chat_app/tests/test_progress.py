@@ -706,7 +706,7 @@ async def test_a_turn_sent_back_to_the_thread_moves_its_progress_message_there(
     assert platform.statuses == [(ThreadRef("channel-1", "m1"), "processing", QUESTION)]
 
 
-async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes_it(
+async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_takes_its_place(
     store: Store,
     platform: MemoryPlatform,
     make_runner: Callable[..., Runner],
@@ -735,14 +735,17 @@ async def test_a_claim_lost_to_a_message_where_the_answer_no_longer_goes_deletes
     assert admitting is not None
     await runner.run_turn(admitting)
     admitted = await turn(store, tid)
-    assert (admitted.delivery, admitted.dm_conversation) == ("asker", "")
+    dm = dm_conversation("member-1")
+    # The stale message is deleted, and the asker's direct conversation shows this pass's,
+    # as when the stale one is found before the post.
+    assert (admitted.delivery, admitted.dm_conversation) == ("asker", dm)
     assert stale[0] in platform.deleted
-    assert shown(platform) == [] and platform.updates == []
-    assert "progress" not in await opened(store, tid)
+    [message] = [p for p in platform.posts if p.metadata.get("part") == "progress"]
+    assert (message.posted.conversation, message.text) == (dm, WORKING)
+    assert (await opened(store, tid))["progress"]["key"] == message.posted.key
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     await runner.run_turn(answering)
-    dm = dm_conversation("member-1")
     assert (await turn(store, tid)).dm_conversation == dm
     # The thread kept the marks and the pointer only the asker sees; every step went to
     # the asker's direct conversation.
@@ -962,6 +965,30 @@ async def test_a_replayed_turn_s_question_ends_with_one_end_mark(
     assert answering is not None
     await runner.run_turn(answering)
     assert ((await turn(store, tid)).state, parts(platform)) == ("posted", ["answer"])
+    await assert_cleared(store, platform, tid, "white_check_mark")
+
+
+async def test_a_replay_whose_start_mark_fails_keeps_the_failed_mark_until_it_ends(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(max_attempts=1)
+    question, events = MessageRef("dm-1", "m1"), fake_loom.events
+    fake_loom.events = events[:8]  # the stream stops after its text, and the turn is dead
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    assert await store.replay(tid)
+    fake_loom.events = events
+    # The start mark meets a rate limit past its retries.
+    platform.fail["mark"] = [PlatformRateLimited(0.01)] * (progress.SETTLE_INLINE_RETRIES + 1)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The question keeps the mark it had while the replay runs.
+    assert platform.marks == [(question, "x")]
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    assert (await turn(store, tid)).state == "posted"
     await assert_cleared(store, platform, tid, "white_check_mark")
 
 

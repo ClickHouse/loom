@@ -1150,9 +1150,10 @@ def test_status_prints_the_person_receipt_and_its_fixed_words(
 def test_the_summary_and_the_receipt_count_the_decisions_kept_with_the_person_removed() -> None:
     """Fails when a kept decision whose earlier versions alone quote the person counts as
     deleted, when the decisions that stay unlinked from the person, or those another writer
-    holds, which stay whatever is asked, go unsaid, when one another writer holds whose
-    current version quotes the person is counted as deleted or as no longer quoting them,
-    or when the receipt and the list leave out the kept decisions the erasure changed."""
+    holds, which stay whatever is asked, go unsaid or are said to go when asked, when one
+    another writer holds whose current version quotes the person is counted as deleted or
+    as no longer quoting them, or when the receipt and the list leave out the kept
+    decisions the erasure changed."""
     from loom import cli_erasure, cli_erasure_saga
 
     def decision(i: int, **extra: Any) -> dict[str, Any]:
@@ -1186,6 +1187,13 @@ def test_the_summary_and_the_receipt_count_the_decisions_kept_with_the_person_re
     assert cli_erasure._summary(block, "recorded")[0].endswith(
         "(kept unless asked to delete them too, the person's words removed from earlier "
         "versions and pending proposals)"
+    )
+    # Every one another writer holds: no option deletes them.
+    block["decisions_naming"] = [decision(3, kept=True), decision(4, kept=True)]
+    assert cli_erasure._summary(block, "recorded")[0].endswith(
+        "2 decisions name the person without quoting them (recorded directly and kept "
+        "whatever is asked, the person's words removed from earlier versions and pending "
+        "proposals)"
     )
     status = {"decisions_purged": 9, "decisions_person_removed": 2}
     assert cli_erasure_saga._speaker_lines(status)[0].endswith(
@@ -1227,6 +1235,12 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
     # recorded on a line of its own.
     recorded = cli_erasure_saga._derived_lines({**status, "outside_left": 1})
     assert recorded[2] == "Derived records in namespaces this erasure could not reach: 1 (left)"
+    # A receipt names the first held documents and counts the rest.
+    many = cli_erasure_saga._derived_lines({**status, "held_derived_total": 1201})
+    assert (
+        many[3]
+        == "Derived documents waiting on legal holds: wiki/wiki://acme/notes, and 1,200 more"
+    )
     assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
 
 

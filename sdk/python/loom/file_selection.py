@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from textwrap import dedent
 from typing import Any
 
+from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
 
@@ -70,6 +71,13 @@ def looks_named(query: str) -> bool:
     return all(p.isidentifier() for p in parts) and (
         len(parts) > 1 or "_" in query or any(c.isupper() for c in query)
     )
+
+
+_PACKAGE = re.compile(r"(?:/\.)?[a-zA-Z_]\w*(?:[.-]\w+)*::[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*")
+
+
+def _is_package_reference(name: str) -> bool:
+    return (name.startswith("/.") or "-" in name) and _PACKAGE.fullmatch(name) is not None
 
 
 def _complete(reply: Mapping[str, Any]) -> bool:
@@ -404,10 +412,53 @@ _WHERE = re.compile(
 )
 
 
+_COUNTED_LOCATIONS = re.compile(
+    # "Which helper can find two files?" asks for the helper. Count an
+    # imperative only at a request boundary or when addressed to the reader.
+    r"(?:(?<!\.)(?<!::)\b(?:(?:which|what)(?:\s+(?:are|is))?|where\s+(?:are|is))"
+    r"|(?:(?:^|[.?!;]\s+)(?:please\s+)?|\b(?:could|can|would)\s+you\s+(?:please\s+)?)"
+    r"(?:show|find|locate|list|name|identify)(?:\s+me)?)\s+"
+    r"(?:(?:the|those|these|exactly)\s+)?"
+    r"(single|one|both|two|three|four|five|[1-9][0-9]*)\s+"
+    r"(?:(?:distinct|separate|source|implementation)\s+)?"
+    r"(files?|paths?|methods?|functions?|definitions?)\b",
+    re.I,
+)
+_LOCATION_COUNTS = {"single": "1", "one": "1", "both": "2", "two": "2", "three": "3"}
+
+
+# "Where are both paths normalized?" asks for the normalization site.
+_WHERE_TARGET = re.compile(
+    r"\s*(?:[.?!]|$|(?:for|that|which|defined|declared|located|implemented)\b)", re.I
+)
+
+
+def _requested_count(query: str) -> tuple[str, str] | None:
+    requested = None
+    for match in _COUNTED_LOCATIONS.finditer(query):
+        if match[0][:5].lower() == "where" and not _WHERE_TARGET.match(query, match.end()):
+            continue
+        if requested is not None:
+            # Separate counts can apply to different parts of the question.
+            return None
+        number, unit = match[1].lower(), match[2].lower()
+        requested = _LOCATION_COUNTS.get(number, number), unit.removesuffix("s")
+    return requested
+
+
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
-    """Hold back a short list when the query asks for more locations."""
-    if len(paths) > 1 and _EXCLUSION.search(query):
+    """Withhold suggestions that conflict with the number of requested locations."""
+    if not paths or (len(paths) > 1 and _EXCLUSION.search(query)):
         return ()
+    # Count only requested results. A decoder reading two files is one operation.
+    if requested := _requested_count(query):
+        expected, unit = requested
+        if unit in ("file", "path"):
+            if str(len(paths)) != expected:
+                return ()
+        elif expected != "1" and len(paths) == 1:
+            # A filename cannot establish that both declarations are in it.
+            return ()
     # Count question phrases so a SQL keyword or Query.where cannot add a question.
     questions = _WHERE.finditer(query)
     for count, _ in enumerate(questions, start=1):
@@ -712,11 +763,91 @@ def _tested_function(query: str, rows: list[Any], files: dict[str, str]) -> tupl
     return ()
 
 
+def _answers_member(query: str, row: Mapping[str, Any]) -> bool:
+    """Only an exact, explicitly scoped question can rely on this single hit."""
+    name, implementation = definition_reference(query)
+    if name == query or (
+        "::" not in name and ("." not in name or (name.islower() and "()" not in query))
+    ):
+        return False
+    scoped = name if "::" in name else name.replace(".", "::")
+    symbol = row["symbol"]
+    if not ("::" + symbol).endswith("::" + scoped):
+        return False
+    if not implementation:
+        return True
+    # A signature on a type can have exactly the requested name. The exact
+    # implementation route answers only for a nested script function.
+    path = row["path"]
+    if (
+        row.get("tier") != "treesitter"
+        or symbol.count("::") < 2
+        or not script_source(path)
+        or symbol.partition("::")[0] != path.rsplit(".", 1)[0].replace("/", ".")
+    ):
+        return False
+    label, _, opening = row["body"].partition("\t")
+    # A clipped opening can end in a parameter list. A complete
+    # declaration must show a body.
+    complete = (
+        len(opening.removesuffix("\n").split("\n")) == row["end_line"] - row["start_line"] + 1
+    )
+    if complete and ("{" not in opening or "}" not in opening):
+        return False
+    leaf = re.escape(scoped.rsplit("::", 1)[-1])
+    return label == str(row["start_line"]) and bool(
+        re.match(
+            rf"^[ \t]*(?:async[ \t]+)?function(?:[ \t]+|[ \t]*\*[ \t]*){leaf}[ \t]*(?=[(<])",
+            opening,
+        )
+    )
+
+
+def _exact_owner(
+    query: str, namespace: str, preview: Mapping[str, Any], files: dict[str, str]
+) -> tuple[str, ...]:
+    """One exact declaration in a complete preview can stand without a second lookup."""
+    rows = preview["results"]
+    work = preview.get("retrieval_work", {})
+    if (
+        preview.get("namespace") not in (None, "", namespace)
+        or preview.get("coverage")
+        or preview.get("note")
+        or preview.get("next_cursor")
+        or preview.get("has_more")
+        or preview.get("cut") is not None
+        or preview.get("ignored_args")
+        or preview.get("set_changed")
+        or preview.get("ambiguous")
+        or preview.get("resolved_by")
+        or preview.get("namespaces_unread_count")
+        or preview["as_of"]["commit"] == "0" * 40
+        or preview.get("not_covered")
+        or not isinstance(work, Mapping)
+        or work.get("preview_omitted")
+        or len(rows) != 1
+        or rows[0].get("via") != "symbol"
+        or rows[0].get("kind") != "symbol"
+    ):
+        return ()
+    row = rows[0]
+    if _is_package_reference(query):
+        return tuple(files) if row["symbol"] == query else ()
+    return tuple(files) if _answers_member(query, row) else ()
+
+
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
     if not files:
         return ()
+    if (
+        preview.get("route") == "symbol_exact"
+        and query.isascii()
+        and len(query) <= 256
+        and (_is_package_reference(query) or _DEFINITION_QUESTION.fullmatch(query))
+    ):
+        return _exact_owner(query, namespace, preview, files)
     rows = preview["results"]
     choices = _choices(query, rows, files)
     if not query.isascii() or len(query) > 256:

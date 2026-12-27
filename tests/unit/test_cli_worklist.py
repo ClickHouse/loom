@@ -81,6 +81,10 @@ READS = {
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace team", ""),
+    "decision_owner_inactive": (
+        "review list --kind owner_inactive --namespace team",
+        "it lists the decisions whose owner left, every departed owner's",
+    ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
         "it lists each duplicate under its canonical, with the ids and the canonical key"
@@ -641,6 +645,35 @@ def test_a_named_kind_that_is_not_a_memory_row_lists_its_entries(
     ]
 
 
+def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the entry of an owner who left prints its state, not its count, or
+    does not lead with the id of the oldest decision `loom review show` reads."""
+    entries = [
+        WorklistEntry(
+            kind="decision_owner_inactive",
+            target_kind="memory",
+            target_key="decision:import-tool",
+            agent="bot",
+            ref="m-1",
+            revision=None,
+            state="open",
+            label="Ann Lee",
+            waiting_since=AT,
+            open_count=3,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_owner_inactive")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_owner_inactive: 1 of 1 listed",
+        "  m-1  Ann Lee  3 open  memory decision:import-tool (agent bot)  waiting 3d",
+        "",
+    ]
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -790,8 +823,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 20
+    # Twenty-one kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 21
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -939,6 +972,7 @@ def test_the_commands_it_prints_parse(
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
+        "decision_owner_inactive": ("review", "list"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

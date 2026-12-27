@@ -12,11 +12,12 @@ assertions tombstones only the class it was given; before the write gate it refu
 `assert_links` does.
 
 A defect these fail on: a read that returns another writer's, another board's or another
-source's rows, a tombstone, or a row of another namespace, that leaves out a row a
-reader's labels would hide, which a deselected board would leave live, that a replica
-behind the writer's last write answers, or that reads past its end's key range; a batch
-that writes as another writer, reads the live rows once per owner, keeps a row under
-label columns its owner no longer carries, or retracts another class's rows."""
+source's rows, a tombstone, or a row of another namespace, that files a row under no
+spelling of its end the caller asked, that leaves out a row a reader's labels would
+hide, which a deselected board would leave live, that a replica behind the writer's last
+write answers, or that reads past its end's key range; a batch that writes as another
+writer, reads the live rows once per owner, keeps a row under label columns its owner no
+longer carries, or retracts another class's rows."""
 
 from __future__ import annotations
 
@@ -126,6 +127,34 @@ async def test_the_read_answers_its_rows_by_end(monkeypatch: pytest.MonkeyPatch)
     assert (end.label_set_id, end.reach_removed) == (9, ("eng#1:legal",))
     assert asked[0]["prefixes"] == (SEVEN,) and asked[0]["authority"] == "strong"
     assert asked[0]["limit"] == item_links_read.OWNED_ENDS_MAX
+
+
+async def test_a_row_is_filed_under_the_callers_spelling_of_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row is filed under its stored end alone: an end asked in another
+    spelling of the same address reads no live link."""
+
+    async def rows(org: str, namespace: str, ends: Any, **kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "end_address": BOARD,
+                "owner_uri": _issue(1),
+                "asserter": SEVEN,
+                "other_address": _issue(1),
+                "authority": "strong",
+                "attributes": {},
+                "asserted_revision": 1,
+            }
+        ]
+
+    monkeypatch.setattr(store, "owned_end_rows", rows)
+    spelled = f" {BOARD} "
+    found = await item_links_read.owned_ends(
+        ORG, NS, [spelled], relation="member_of", direction="in", asserters=SEVEN
+    )
+    assert list(found) == [spelled]
+    assert [end.owner_uri for end in found[spelled]] == [_issue(1)]
 
 
 async def test_the_read_sees_every_replicas_writes() -> None:

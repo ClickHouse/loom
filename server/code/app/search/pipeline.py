@@ -17,6 +17,7 @@ from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
 from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
+from server.code.app.search.shape import symbol_probe
 from server.code.app.search.state import CodeSearchResult, _model_name, _SearchState
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
@@ -74,6 +75,18 @@ class _PageOptions(TypedDict):
     embedder: Any
 
 
+def _resolved_rerank(bodies: str, rerank_endpoint: str) -> str:
+    """`none` for a path search that names no reranker when the default is empty too,
+    resolved before the scans so they can omit source and ranking agrees."""
+    if (
+        bodies == "paths"
+        and not rerank_endpoint
+        and not settings.code_search_rerank_default.strip()
+    ):
+        return "none"
+    return rerank_endpoint
+
+
 async def search(
     repo: CodeRepo,
     org: str,
@@ -92,6 +105,7 @@ async def search(
     delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
     allow_source_pick: bool = False,
+    omit_pick_cause: bool = False,
     page_offset: int = 0,
     embedder: Any = None,
     abstain_threshold: float = 0.30,
@@ -136,10 +150,17 @@ async def search(
     )
     work = {"lexical_queries": 0, "vector_queries": 0, "symbol_queries": 0, "embedding_calls": 0}
     result.retrieval_work = work
-    # Definitions and the cause read the full report. Reranking and preview
-    # delegation need the original question even when the legs search its prose.
+    # Reranking and preview delegation need the original question.
     as_sent, asked = report or query, query
     query = _search_text(query, report, work)
+    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+    by_score = plain and sort_by == "score" and not min_fan_in
+    prioritized = path_prefix or report or extra_terms or kind_prior or track_path
+    unmodified = by_score and connectivity == "off" and not prioritized
+    custom = pr_leg_before or allow_source_pick or vector_model or vector_shortlist
+    defaults = legs in (None, "hybrid") and rerank_endpoint in ("", "none")
+    questions = unmodified and defaults and not custom
+    probe = by_score and not page_offset and query == as_sent
     st = await _route_before_legs(
         repo,
         org,
@@ -150,6 +171,7 @@ async def search(
         result=result,
         work=work,
         legs=legs,
+        probe=symbol_probe(query, questions=questions) if probe else None,
         extra_terms=extra_terms,
         path_prefix=path_prefix,
         pattern_max_files=pattern_max_files,
@@ -164,8 +186,8 @@ async def search(
     # ---- route 2: hybrid ----------------------------------------------------
     if _uses_preview_index(st, bodies, vector_model):
         repo = await preview_index.prepare(repo, org, ns, model)
-    plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
-    preview = bodies == "preview" and sort_by == "score" and not min_fan_in and plain
+    preview = bodies == "preview" and by_score
+    rerank_endpoint = _resolved_rerank(bodies, rerank_endpoint)
     await _gather_legs(
         repo,
         org,
@@ -226,15 +248,7 @@ async def search(
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
             preview=preview and not track_path,
-            allow_source_pick=(
-                allow_source_pick
-                and plain
-                and sort_by == "score"
-                and connectivity == "off"
-                and not (
-                    min_fan_in or path_prefix or report or extra_terms or kind_prior or track_path
-                )
-            ),
+            allow_source_pick=allow_source_pick and unmodified,
         )
         ranked = await _order_window(
             repo,
@@ -258,7 +272,7 @@ async def search(
         section_tokens = await _serve_page(repo, org, ns, st, ranked, **page)
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:
-            await _cause_stage(as_sent, ranked, st)
+            await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)
     _explain_score(
         st,
         fusion_kind=fusion_kind,

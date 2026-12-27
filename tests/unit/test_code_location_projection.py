@@ -88,6 +88,38 @@ async def test_location_scans_keep_the_inputs_of_every_active_ranker(
         assert res.units[0].body == ""
 
 
+@pytest.mark.parametrize("default", ["", "  "])
+async def test_paths_without_a_reranker_keep_the_same_evidence(scans, monkeypatch, default):
+    monkeypatch.setattr("server.settings.settings.code_search_rerank_default", default)
+    full, lexical, vector = await scans(bodies="paths", rerank="", track_path="src/app.py")
+    assert not lexical and not vector
+    lean, lexical, vector = await scans(bodies="paths", rerank="")
+    assert lexical and vector
+    assert lean.units == full.units
+    assert lean.units[0].via == "both"
+    assert lean.tokens_returned == full.tokens_returned
+    assert lean.score_explanation == full.score_explanation
+    assert lean.calibration_explanation == full.calibration_explanation
+
+
+@pytest.mark.parametrize(("default", "rerank"), [("builtin:local", ""), ("", "builtin:local")])
+async def test_paths_keep_source_for_the_active_reranker(scans, monkeypatch, default, rerank):
+    seen = []
+
+    async def rank(endpoint, query, units, **kwargs):
+        seen.extend(u.body for u in units)
+        return units, len(units)
+
+    monkeypatch.setattr("server.settings.settings.code_search_rerank_default", default)
+    monkeypatch.setattr("server.settings.settings.code_search_rerank_kinds", "any")
+    monkeypatch.setattr("server.code.app.search.rerank.reads_llm_free", lambda: False)
+    monkeypatch.setattr("server.code.app.search.rerank._rerank_units", rank)
+    res, lexical, vector = await scans(bodies="paths", rerank=rerank)
+    assert not lexical and not vector
+    assert seen == ["def write(): pass"]
+    assert res.units[0].body == ""
+
+
 @pytest.mark.parametrize(
     "request_fields",
     [

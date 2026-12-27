@@ -9,7 +9,8 @@ Ops:
 Scopes (`ScopeType`): `user_id` (one user across the org's namespaces),
 `namespace` (one namespace), `namespace_list` (several, one saga), `session` (one
 session's raw turns in one namespace) and `speaker` (one person's words in the meetings
-and chats of some namespaces, from a speaker preview).
+and chats of some namespaces, and the decisions and derived rows that quote them, from a
+speaker preview).
 """
 
 from __future__ import annotations
@@ -218,8 +219,9 @@ class WaitingOnHold(BaseModel):
 
 
 class HeldDerived(BaseModel):
-    # A document built from the person's items that the erasure erases whole once the
-    # legal hold that keeps it is released.
+    # A document built from the person's items that the erasure erases once the legal hold
+    # that keeps it is released: whole while its head is the revision judged, else only
+    # the revisions up to that one.
     namespace: str
     source_uri: str
 
@@ -565,8 +567,12 @@ class ErasureStatusOutput(BaseModel):
     # None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
-    # administer, until the hold is released.
+    # administer, until the hold is released: the first 500, in (namespace, source_uri)
+    # order, with no cursor.
     held_derived: list[HeldDerived] | None = None
+    # Every such document, listed or not: the CLI and the dashboard print how many
+    # held_derived does not list.
+    held_derived_total: int | None = None
     # A `speaker` erasure's rows its requester added from the identifier search (None
     # for other scopes): the first 500 it kept that you read, in (namespace, key) order,
     # with no cursor.

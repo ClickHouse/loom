@@ -51,7 +51,7 @@ from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
-from server.memory.domain import record_constraints
+from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
@@ -1350,7 +1350,10 @@ async def restamp_records(
     over a write that landed before that statement. ClickHouse holds no lock of the key,
     so a writer that takes none, such as `decision.record`, can still land inside the
     statement, as it can between two writes of its own; a caller that sets a status
-    serialises its writes of the key."""
+    serialises its writes of the key. `conflict_keys` matches the decision schema's ref
+    fields, so a call of another schema with it is refused (ValueError)."""
+    if conflict_keys is not None and schema != decision_schema.SCHEMA_NAME:
+        raise ValueError(f"conflict_keys rewrites decision records, not {schema!r} ones")
     if not changes:
         return 0
     _schema_id, field_defs, field_map, _link = await _active_schema(org, namespace, schema)
@@ -1587,23 +1590,25 @@ async def _heads_by_ids(
             states_sql = label_scope.fill(_ANONYMOUS_FIELD_STATES, label, params)
             for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
-            rows = sorted([*rows, *anonymous], key=lambda r: r["updated_at"], reverse=True)
+            # The read names no schema column: each record is of the schema it was read by.
+            named = [{**r, "schema_name": schema_name} for r in anonymous]
+            rows = sorted([*rows, *named], key=lambda r: r["updated_at"], reverse=True)
     return [_record_out(r, states) for r in rows]
 
 
 def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) -> MemoryRecordRow:
-    """A record as its reads serve it, named by the class it stores (`fenced_class`: a
-    record written before records stored one is copied), with a decision's maker as every
-    decision read serves it (`served_record`). A row whose read names no schema (a record
-    with no key, which no decision is) is served as stored."""
+    """A record as its reads serve it, named by its schema and by the class it stores
+    (`fenced_class`: a record written before records stored one is copied), with a
+    decision's maker as every decision read serves it (`served_record`)."""
     try:
         record = json.loads(str(row.get("record_json") or "{}"))
     except json.JSONDecodeError:
         record = {}
-    rid = str(row["rid"])
-    record, held = served_record(str(row.get("schema_name") or ""), record, states.get(rid, {}))
+    rid, schema = str(row["rid"]), str(row.get("schema_name") or "")
+    record, held = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
+        schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,

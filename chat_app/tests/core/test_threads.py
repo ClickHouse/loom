@@ -404,6 +404,7 @@ async def test_an_answer_delivered_to_the_asker_starts_with_the_question_and_a_f
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
+    capsys: pytest.CaptureFixture[str],
     history_messages: int,
 ) -> None:
     private(platform)
@@ -432,6 +433,7 @@ async def test_an_answer_delivered_to_the_asker_starts_with_the_question_and_a_f
         text="And on holidays?",
         posted_at=at(60),
     )
+    capsys.readouterr()  # the first question's lines
     await both_passes(store, runner)
     assert (await turn(store, tid)).state == "posted"
     *history, question = fake_loom.messages[-1]
@@ -442,6 +444,8 @@ async def test_an_answer_delivered_to_the_asker_starts_with_the_question_and_a_f
     ]
     # Both always count among the history's messages; the answer is kept first.
     assert history == lead[-history_messages:]
+    [used] = logged(capsys, "history_used")
+    assert (used["turn_id"], used["read"]) == (tid, len(lead[-history_messages:]))
 
 
 @pytest.mark.parametrize("failing", ["count_since", "permalink"])

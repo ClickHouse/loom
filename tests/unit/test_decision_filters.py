@@ -360,6 +360,20 @@ def test_a_list_at_another_time_refuses_the_filters() -> None:
         past_time_list.asked(body)
 
 
+@pytest.mark.parametrize("field", ["owner", "decision_maker"])
+def test_an_empty_person_filter_at_another_time_is_refused(field: str) -> None:
+    """Fails when a list at another time takes an empty person filter as unsent: the list
+    is narrowed to decisions (`decisions_only` counts the filter as sent) and the filter
+    is then ignored, where today's list refuses the same value."""
+    from server.core.errors import PastTimeUnsupportedError
+    from server.memory.app import past_time_list
+
+    body = MemoryListInput(org=ORG, namespace=NS, agent="*", as_of=SINCE, **{field: ""})
+    assert app_filters.asked(body)
+    with pytest.raises(PastTimeUnsupportedError, match=field):
+        past_time_list.asked(body)
+
+
 @pytest.fixture
 def list_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     from server.memory import store as memory_repo
@@ -710,18 +724,12 @@ async def test_with_no_filter_nothing_is_judged(precedents: SimpleNamespace) -> 
 
 
 @pytest.mark.asyncio
-async def test_the_precedents_search_reads_no_people_fields(precedents: SimpleNamespace) -> None:
-    """The precedents read its decisions' records itself, so its search leaves the people
-    fields out of the hits' trust read."""
-    await _precedents(precedents)
-    assert precedents.searches[0]._hit_people is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("people", [True, False])
-async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
-    monkeypatch: pytest.MonkeyPatch, people: bool
+async def test_the_hit_trust_read_wants_the_people_fields(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a search leaves the people fields out of its hits' trust read: their
+    records read also finds the active records a mined decision's edges speak by, so
+    without it that read runs after the edge read instead of beside it."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.api.models_trust import PEOPLE_SERVED
     from server.memory.app.search import guidance
@@ -734,7 +742,6 @@ async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
 
     monkeypatch.setattr(guidance, "trust_fields", trust_fields)
     body = MemorySearchInput(org=ORG, namespace=NS, query="q")
-    body._hit_people = people
     hit = _MemorySearchHit(
         memory_key="decision:a",
         memory_type="decision",
@@ -746,7 +753,7 @@ async def test_the_hit_trust_read_wants_the_people_fields_unless_told_not_to(
     await guidance._hit_trust(body, [hit], set(), 1.0, parked=False)
     [want] = wanted
     assert "origin" in want
-    assert want.isdisjoint(PEOPLE_SERVED) is not people
+    assert want >= set(PEOPLE_SERVED) & set(_MemorySearchHit.model_fields)
 
 
 # ------------------------------------------------------------------ the origin's own statement

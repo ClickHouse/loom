@@ -10,7 +10,7 @@ section, the quotes the model cited and what happened to the row since. This pag
 explains the edges, who writes them, how the extractor and the lineage worker read them,
 when a decision stands behind a person rather than its document, how a decision whose
 document is gone reads, how an erasure reaches the quotes, and how a decision's version
-and digests are read.
+and digests are read, and how its history is served.
 
 | Term               | Meaning                                                                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -38,8 +38,9 @@ versions, `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `st
 ([versions and scopes](#versions-and-scopes)). A re-mine's rewrite writes `said_at`,
 `speaker`, `speaker_keys` and `scope` once every live server keeps one record per mined
 decision, and keeps the stored ones before then. It keeps the stored `record_ids` and
-`stance`, which only a placement or a version write's pin sets, except over an earlier
-incarnation's edge, whose versions and stance are of a row that is gone.
+`stance`, which only a placement sets, on its own edge and on each edge of its target that
+names no version, pinned first, except over an earlier incarnation's edge, whose versions
+and stance are of a row that is gone.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -291,12 +292,12 @@ versions they support: the active record comes from the people read, or from the
 from one statement per namespace beside one on `loom.decision_proposals`. A read of them that fails leaves those
 decisions' edges out and names `decision_trust: edges_unread`, as a failed edge read does. The flags on the decision's
 text come from the edge that stated it (stance `states` or `changes`), ranked the same way, and the flags on the quote
-from the edge that speaks, whose quote is served. The block holds that edge's first quote,
-the speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only
-when that document's facts were read and the caller reads its namespace, so a hit never names a document its caller
-cannot read, and a copy the namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With
-the facts read, a check flag on a later recording file names the file count ("0:05 into recording 2 of 2") to a reader
-of the document, as `memory.get` does, and only the file number to a reader of the decision alone.
+from the edge that speaks, whose quote is served. The block holds that edge's first quote, the speaker, time, offset and
+link `quote_out` serves, and the quoted document's title and address. It is served only when that document's facts were
+read and the caller reads its namespace, so a hit never names a document its caller cannot read, and a copy the
+namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check
+flag on a later recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as
+`memory.get` does, and only the file number to a reader of the decision alone.
 
 The reads run under the guidance step's bound. Past it, the hit is served without `quote` and `degraded` names
 `decision_trust: item_facts_unread`, or `decision_trust: quoted_facts_unread` when the bound ran out, or the read
@@ -324,10 +325,10 @@ filters (`server/memory/domain/decision_filters.py`):
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the
   edges' condition leaves out those whose one version is a proposal of the namespaces read. `recorded` keeps decisions
-  with no such edge: those `decision.record` wrote, and mined ones whose sources are all gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags. The row's key
-  is held in `identity()`, so the edges filter the rows without going to the primary index: ClickHouse prepares a
-  subquery's set for the index at a cost that grows faster than the set, and an origin's edges can be most of a
-  namespace's decisions.
+  with no such edge: those `decision.record` wrote, and mined ones whose sources are all gone. No origin tag is written:
+  a tags-only write is a new memory version of every decision it tags. The row's key is held in `identity()`, so the
+  edges filter the rows without going to the primary index: ClickHouse prepares a subquery's set for the index at a cost
+  that grows faster than the set, and an origin's edges can be most of a namespace's decisions.
 - **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
   `since` is refused (`DATE_RANGE_EMPTY`).
 
@@ -359,6 +360,97 @@ on the memory projection.
 A server a release behind ignores the filters: `decision.precedents` answers with every decision and `memory.list`
 with every row its other filters keep, and each names the filters in `ignored_args`; the SDKs raise their not-applied
 error.
+
+## Owners who left
+
+An open decision whose owner's account was deactivated or removed waits for a new owner
+(`server/memory/app/decision_owners.py`). The people who left are the users the
+identity provider deactivated or removed over SCIM (`scim.inactive`: the cell's users,
+and under the Postgres authority the org's own too). They are read once per SCIM scope at
+a time, a read every org of the scope shares (under ClickHouse alone, every org), and kept
+for `runtime_overrides_refresh_seconds` from when the read started; a read that fails is
+never kept. Each one's person keys in an org are the keys of the email itself and of the
+handle and verified emails of the one account it names, deactivated or not
+(`person_identity.identify_principals`), so a decision whose write keyed its owner by that
+email holds one of them; an email two accounts hold verified keys nobody, since the person
+may be either. One directory statement resolves 1,000 people, and each statement's keys
+are kept for an hour once it is read, so a refresh resolves only the people who left
+since, and a statement that fails leaves the ones before it kept. The kept keys are
+bounded (`memory.departed_keys`, five orgs' whole directory reads by default): past the
+bound, the least recently used are resolved again at their org's next refresh, and
+`process_cache_entries` raises it. An owner is matched by the keys its
+`decision:owner:<key>` tags hold, never by a name. A decision is open while its row is
+active and inside its time (not deleted, superseded, rejected, conflicted, expired or past
+its stated validity, `valid_to`) and carries no `decision:outcome-known` tag, whatever its
+date and whether a person confirmed it: `open_owned_sql()` in
+`server/memory/store/decision_owners.py`, the one predicate of an open decision an owner
+holds. Every review kind reads active decisions alone, so the review queue's
+`owner_inactive` rows are the decisions counted here; a conflicted one counts once
+settling its conflict leaves it active.
+
+- **The worklist kind `decision_owner_inactive`** lists, to a writer of the namespace,
+  one entry per person and namespace: the count in `open_count`, the oldest decision's
+  said time in `waiting_since` (its `valid_at`, else its write time), that decision's
+  key, writer agent and id in `target_key`, `agent` and `ref`, and in `label` the
+  owner's name as that decision's own active record quotes it, the record of its writer,
+  since a record of the same key from another writer may name another owner. One
+  statement per namespace counts the decisions by person: each row's owner tags are
+  joined to the bound (tag, person) pairs, each list bound in as many parameters as one
+  form field takes, so a decision tagged with two of a person's keys counts once and a
+  directory of many people who left fails no read. The decisions are read under the
+  caller's label condition, so each caller's call reads the kind on its own, and the
+  rows of the namespace's derived shadow the condition lets in count in the namespace's
+  entry. The kind's `total` is the number of entries, a floor (`capped`) when the
+  directory holds more deactivated people than one read takes (10,000). A directory read
+  that fails makes the kind unavailable: no answer claims that an owner left, or that
+  none did.
+- **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
+  pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
+  changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
+  live), which a deactivation or a removal does. A repeated deactivation, or a later
+  change of a departed person's SCIM user such as a new userName or email list, starts
+  the count again. It counts every org of the namespace directory the pass may take (one
+  that is not suspended or being deleted), read once a pass, whether its decisions were
+  mined or recorded through `decision.record`. Only the tags of the people who left that
+  long ago are bound. It carries no namespace or org label, by the metrics' cardinality
+  rule: the pass logs each org and namespace that holds such decisions with its count,
+  the 20 with the most first, and the worklist names them too. Like every org-wide read,
+  it reads no derived shadow, so it counts each namespace's own rows. No org's count
+  starts past 95% of the pass's deadline, so a pass whose ring stopped at its 80% share
+  still counts them, and each pass starts at the org after the last one the pass before
+  read (the cursor's `owners_after`), so every org is read in turn. A pass past 95% of
+  its deadline before every org is read counts the orgs it left in the pass's
+  `owners_unread_orgs` and publishes the sum of the orgs it read when that is above 0, a
+  floor, as the alert asks only whether any decision waits; a sum of 0 would claim the
+  orgs left hold none, so it publishes nothing. A read that fails is noted on the pass
+  and publishes nothing. The gauge goes quiet an hour after the last count published. A
+  directory read past the 10,000 people it takes keeps the most recent departures and so
+  leaves out those who left longest ago. That size lasts and no operator clears it, so it
+  is not noted, which would fail every pass: the gauge adds the org's count as a floor,
+  and the pass's `owners_capped_orgs` counts such orgs. `LoomDecisionOwnersInactive`
+  fires when the gauge stays above 0 for an hour.
+
+A writer reviews each decision with `decision.review`, which reads it by the entry's
+`ref` (`loom review show`). A decision stops counting once its own row's newest version
+names another owner, as a correction of its `owner` writes, or as the writer that
+recorded it writes when it records it again, as the same agent, user and session, with
+its new owner, or once it is no longer open. A decision of the same key another writer
+records is a row of its own and leaves the row it restates counted. Only a linked owner
+counts: an owner stored as a name alone carries no people tag
+([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
+departure counts its decision. A correction keys the owner it sets as `decision.record`
+keys a sent owner (`decision_people_resolve.identify_sent`), so a linked new owner's tag
+replaces the former one's. A caller takes part in a decision's item when one of their
+verified spellings is among the emails the item recorded, or one of the person keys of
+those spellings among the keys its participants carry (the turn map's `person_keys`) or
+the speaking edge's `speaker_keys`, so a participant the item names by a linked upstream
+id alone takes part too. One uncached read of the caller's verified tie gives both
+(`decision_trust.caller_ids`, keyed by `person_identity.identify_tie`). `participant_mine`
+matches a caller by the items they took part in, the decisions they confirmed, and the
+decisions whose `decision:owner:` or `decision:maker:` tag holds one of those keys,
+whatever the field's basis: a `self` decision maker carries a person's keys only when that
+person recorded the decision or the server proved they made it, and either way they
+decided it.
 
 ## The cascade
 
@@ -1186,7 +1278,8 @@ keyed person's address as the reader's own reach resolves it
 (`person_identity.addresses`, through `decision_people_resolve.served_addresses`), in one
 lookup for the page that makes no read when no person of the page holds keys; a failed
 lookup serves no address and notes `decision_people: person_unread`. The answer of
-`decision.record` also names, in `people.unlinked`, the persons stored as a name alone.
+`decision.record` also names, in `people.unlinked`, the persons stored as a name alone,
+except a `self` decision maker: the writer, which no sent address links.
 
 The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
 the decision or writes anything, once the decision's fields pass the blacklist. It reads
@@ -1212,7 +1305,7 @@ cannot be checked, leaves the evidence unread, so a reference the caller can rea
 never dropped unsaid.
 
 The row writer of every decision write (`_write_decision`, behind `decision.record`,
-`decision.outcome` and a `decision.review` correction) drops every tag under the two
+`decision.outcome` and a `decision.review` correction or accept) drops every tag under the two
 people prefixes that its caller passes, in any case, adds the people tags of the record
 it writes, and writes them as the row's owner of those prefixes
 (`record_kinds.state_writer`), so they replace the stored row's. Once every live server
@@ -1279,6 +1372,28 @@ only some versions (a quote naming no version supports its edge's versions, or t
 active record on an edge that names none) and, on an edge left with no quote or supporting
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
+
+A writer settles a key's pending proposal with `decision.review`
+(`server/memory/app/decision_review.py`), under the decision's review lease, and only
+while every live server runs the lineage migration. An `accept` names the proposal and the
+`content_sha256` of the head the caller read, and is refused `proposed_revision_stale`
+unless the proposal's `base_record_id` is still the active record. It names the base
+version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
+the proposed record as the next version under the writer's identity through
+`rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
+people fields `reviewed`, records a `correct` review naming the fields it changed, and
+turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
+mined text, and the reviewer's act lives in the review record and the audit row, which
+name the proposal and which an erasure of the reviewer reaches. A correction stores each
+people field it sends as `reviewed`, an owner or decision maker keyed as the person it
+names verifiably (`decision_people_resolve.identify_sent`), and turns those it leaves that
+are stored `field` or `asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
+under the review lease (`RecordChange.read_version`), and names those fields in its review
+record's `fields`; a record another rewrite changed since the read is left as it stands.
+The same person's confirm sent again writes no record and restamps what the first left,
+as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 
@@ -1350,7 +1465,8 @@ content author cannot be read. Before anything is written, each edge of the targ
 names no version is pinned to the current version it supports (`pin_edges`): the document
 that stated the decision then reads as one of several sources, and keeps supporting what
 it said. An edge or row moved since the lease's read makes the placement read the target
-again once, then defer.
+again once, then defer. An edge placed on a current version marked `source_gone` takes the
+mark off it: the version has a live source again.
 
 The current version is the one said latest among the held versions, ingest time breaking
 a tie, and the versions' intervals tile by said time: a version's `valid_to` is the next
@@ -1444,11 +1560,11 @@ that for a version they strip.
 | Version                                                                                 | Action                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A person stands behind it, and it lost its last live source or its author               | `keep_source_gone`: it stays, marked `source_gone` once no live source is left, without the people fields its removed author's source gave it (basis `stated` or `field`) |
-| A person stands behind it otherwise                                                     | `keep`                                                                                                                                                                    |
+| A person stands behind it otherwise                                                     | `keep`, its `source_gone` mark taken off while a live source supports it                                                                                                  |
 | Not live, and a removed source supported it, or a privacy removal found no source of it | `purge`                                                                                                                                                                   |
 | Not live, its documents gone with no privacy cause                                      | `retire`: its record is tombstoned and the history keeps it                                                                                                               |
 | Live, its author removed                                                                | `rederive`: purged as `purge` is, since its words came from the removed source                                                                                            |
-| Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them                                                                                                        |
+| Live, only restating or folded sources removed                                          | `keep`: its text and people fields stay, since none came from them, and its `source_gone` mark goes                                                                       |
 
 The current version is the one said latest among those that stay, write time breaking a
 tie, never the one written last. With none left the decision goes whole: `delete` under
@@ -1462,14 +1578,20 @@ person stands behind unless a provider's terms took its source. When the row wou
 to the version left while a lock refuses its change of value, nothing is written: a
 privacy removal sends the decision whole to the delete, which no lock holds back, and
 any other removal waits until the lock lapses without keeping the namespace behind: the
-key's live edge at the gone document brings it back at the namespace's next sweep. Then:
+key's live edge at the gone document brings it back at the namespace's next sweep. When
+the plan makes another version active while an own edge names no version (one written
+before versions were tagged, which supports whichever version is active), that edge is
+first pinned to the active version, as a placement pins it, and the key is planned again
+at the next pass: a replay after the settle would read it as a source of the new one.
+Then:
 
 1. The records of the versions that stay and change are restamped
    (`records.restamp_records`): an emptied people field in the erasure form, which
    deletes the record's lower rows and the conflict rows holding an emptied person
    (every conflict row naming the record when an emptied field holds a value no person
    key reaches: a due date, or a person or group named without keys), and the
-   `source_gone` mark alone by an insert, so that record's history stays.
+   `source_gone` mark alone, set or taken off, by an insert, so that record's history
+   stays.
 2. The versions are settled (`decision_current.retire_versions`): a retired version is
    tombstoned, and each purged one is held until its purge with an empty interval (its
    `valid_to` at its own start), superseded when it was active, so `memory.record.query`
@@ -1596,6 +1718,10 @@ the decision's next lineage event, which sends the whole set again.
   the write failed) for its next call. It then sends, with `erase`, the set of each
   decision whose `restates` or `revises` link names a purged one, without that link; a
   holder's set that is not sent is logged, and its link names a key no read resolves.
+- **`decision.outcome` and a reviewer's correction or accept** send the set of a mined
+  decision once they wrote its new version, after the review lease the review held is
+  released, so the version's `supersedes` link is in place. A set not sent is logged and
+  waits for the decision's next lineage event.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`: the versions marks and migration 462) and runs the link
@@ -1660,6 +1786,68 @@ state the same decision sees its own decision alone, and neither the other's quo
 the link between them. A decision whose rows live in a mirror resolves nothing, so a link
 that names one is left out with no count. When the decisions cannot be read, their links
 are dropped and `degraded` names `knowledge: decisions_unread`.
+
+## A decision's history
+
+`memory.history` of a decision key answers the decision's versions beside the page's rows
+(`server/memory/app/decision_history.py`), on the first page of its whole history only (no
+`cursor`, `since` or `until`: the versions are ordered by said time, which a period of
+record time does not bound), read with the consistency the page's rows were read with.
+The versions come from `decision_versions_read.versions`, one decision for each writer
+holding an active record of the key, oldest said first, and a decision is served only when
+the newest row the page lists of its writer is a decision row: the head check, the erasure
+fence, the retention window and the caller's history scope already decided which rows the
+page lists, so a key whose rows they hide answers no version either. Of several writers'
+decisions at one key, the history serves the one whose writer's row the page lists first,
+the newest. A failed read of the versions serves the rows without them and is named
+`decision_history: versions_unread`. A delete closes only a key's active record, so a key
+deleted and written again still holds the closed records of its earlier lives, and its
+current life has a new memory id: only the records written since its current life began
+(the head's `created_at`, which the guard reads with the head and every version of that
+life carries) are its versions, so a life a delete ended, or the retention window removed,
+lists none, and the versions are named under the memory id of the writer's newest row, the
+current life's.
+
+A version's statement is the text its memory row stores: `memory_value` of the version's
+whole record, so a version an outcome wrote carries its `Realized:` clause, in the form,
+decided or proposed, that the content hash of its newest memory version has. The stage is
+on the row's tag, not the record, so a version that holds no memory version takes the
+stage of the decision's live row. Each statement goes through the page's two other checks:
+the refusal probe the rows take (`past_time.refused_texts`: each text its own probe, all
+matched at once by `refusal_store.refused_each`, one batch under Postgres and a few
+statements under ClickHouse however many texts match), and the key's anonymized marker,
+under which a version whose memory versions are all at or below the anonymized one, or
+that holds none and was written before it, serves no statement.
+
+`changed_by` is the actor of the version's first memory version, which the version read
+takes with each memory version's content hash. A version that holds none is a closed
+record an extractor wrote under one of several actors (`EXTRACTOR_ACTORS`), and the record
+stores no actor, so its `changed_by` is empty. `memory_versions` names the
+memory versions as decimal strings, each a row's `version_text`. Each version's sources
+are its edges, a folded one left out, ordered by said time. The documents they cite go
+through one readability and facts read (`decision_trust.cited_documents`): a source in a
+namespace the caller does not read serves no title, address or link. A failed facts read
+of a namespace leaves its sources their address and chat link, with no title or document
+link, and is named `decision_trust: item_facts_unread`; a failed read of the namespaces
+the caller reads serves no title, address or link for any source, and is named
+`decision_history: source_reach_unread`. The speaker, said time and offset are the edge's
+own copy and follow the decision; a version a person erasure scrubbed serves no speaker.
+
+A decision row with a `high` version is audited as its rows are: every served statement
+adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each
+memory version that holds it and that the page's rows did not already name, and one by
+record id (`version_id`) for a version that holds no memory version. A version whose
+statement is withheld adds none. Each subject carries the label of the decision's row the
+page lists (`audit_label.subject_field`), as the subjects of the page's rows do, so the
+audit row is listed only to a reader that row's label admits.
+
+Past a reply budget the transport cuts the page's oldest rows first, then the decision's
+newest versions (`memory.history`'s reply shape), so a small budget keeps the versions
+over the rows, and a first version too long alone is clipped in its `statement`. `limit`
+bounds the rows, not the versions. The cut's continuation and `next_cursor` read on below
+the last row kept (`curation.history_resume`); a cut that kept no row reads the rows from
+the newest, whose first is the decision's current text, since a page with a cursor lists
+no versions.
 
 ## Storage and rolling upgrades
 
