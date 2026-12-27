@@ -939,7 +939,9 @@ async def _land_plain_clickhouse(
 
 async def _insert_stub(stub: dict[str, Any], ch: Any) -> None:
     """Insert the stub of a row's search document. Never raises: the row is stored, and a
-    search serves the value it replaced until its document is in."""
+    search serves the value it replaced until its document is in, or, when the process stops
+    before its step, until the key is written again or `memory.reindex` runs with `force`:
+    the embedding worker's orphan scans pass over a key that holds a document."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 

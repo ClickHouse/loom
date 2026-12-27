@@ -1,6 +1,6 @@
-"""memory.set of an ordinary new memory under ClickHouse alone answers once its row is
-stored; its vector, its search document and its conflict verdict follow the answer
-(`server/memory/app/set_after_answer.py`)."""
+"""memory.set of an ordinary memory under ClickHouse alone, a new key or a key's next value,
+answers once its row is stored; its vector, its search document and its conflict verdict
+follow the answer (`server/memory/app/set_after_answer.py`)."""
 
 from __future__ import annotations
 
@@ -1428,6 +1428,38 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_frees_its_s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["finds_a_later_writes_stub", "fails"])
+async def test_a_failed_step_with_no_stub_of_its_content_to_free_queues_the_row(
+    monkeypatch, read: str
+) -> None:
+    """Fails when a failed step frees a held stub of other content, a later write's whose
+    step still runs, or when a failed read of the key's documents leaves the row with
+    neither its stub freed nor a place in the queue."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    _stored_documents(monkeypatch, ch)
+
+    async def embed(*_: Any, **__: Any) -> None:
+        stub = _documents(ch)[-1]
+        later = {**stub, "content_sha256": "f" * 64, "version": stub["version"] + 1}
+        ch.inserts.append(("loom.memory_embeddings", [later]))
+        raise ProviderUnavailableError("the embedder did not answer")
+
+    async def unread(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("the read of the key's documents failed")
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", embed)
+    if read == "fails":
+        monkeypatch.setattr(memory_repo, "live_embedding_rows_for_key", unread)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    held = _documents(ch)
+    assert queued == [[out.memory_id]]
+    assert len(held) == 2 and all(d["embed_retry_at"] is not None for d in held)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ends", ["failed", "cancelled"])
 async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
     monkeypatch, ends: str
@@ -1488,7 +1520,8 @@ async def test_a_keys_next_value_whose_every_document_is_dropped_frees_its_stubs
     out = await write_mod.handle_memory_set(_new())
     await _steps_ran()
     copy, freed = _documents(ch)[-2:]
-    assert queued == [] and copy["version"] == out.version + 30
+    [row] = ch.heads.values()
+    assert queued == [] and out.version < copy["version"] == row["version"]
     assert freed["embed_retry_at"] is None and copy["embed_retry_at"] is not None
     assert (freed["version"], freed["status"], freed["verified"]) == (
         copy["version"] + 1,

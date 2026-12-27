@@ -263,14 +263,13 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
 
 
 async def _leave_to_worker(w: _SetWrite, ch: Any) -> None:
-    """Leave the row, which the step may have stored no document for, to the embedding
-    worker: the key's stubs of its content that are still held, as stored (a lock or a label
-    copies one, hold and all), written again at read + 1 with no hold, or, with none, the
-    row queued (`embed_queue.queue_written`), which writes nothing over a document of its
-    content. Never raises: a held stub is filled once its hold ends."""
+    """Hand the row to the embedding worker when the step stored no document for it. A held
+    stub of the row's content, the write's own or a copy another op made of it, is written
+    again one version up with no hold; with none, the row is queued, which writes nothing
+    over a document of its content. Never raises."""
     row = w.memory_row
     try:
-        with sequential_reads():  # the stub this write stored
+        with sequential_reads():  # the newest copy of the stub, whichever op wrote it
             stored = await memory_repo.live_embedding_rows_for_key(
                 ch,
                 org=row["org"],
@@ -280,13 +279,11 @@ async def _leave_to_worker(w: _SetWrite, ch: Any) -> None:
                 session_id=row["session_id"],
                 memory_key=row["memory_key"],
             )
-        held = [r for r in stored if _held_stub_of(r, row)]
-        if held:
+        if held := [r for r in stored if _held_stub_of(r, row)]:
             await reemit_rows(held, {"embed_retry_at": None}, ch=ch)
             return
-    except Exception as e:  # noqa: BLE001 — the row is stored; its held stub is filled later
-        log.warning("memory.set %s: its stub keeps its hold: %s", w.memory_id, error_summary(e))
-        return
+    except Exception as e:  # noqa: BLE001 — the queue below still runs
+        log.warning("memory.set %s: its stub was not freed: %s", w.memory_id, error_summary(e))
     await embed_queue.queue_written([row], ch=ch)
 
 

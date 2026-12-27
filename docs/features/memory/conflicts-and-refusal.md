@@ -257,8 +257,10 @@ its document with no vector, so until its document is stored a search serves nei
 of the key rather than the replaced one; a restatement that changes nothing a search reads
 leaves the replaced document serving. When the stub cannot be stored the write still
 answers, names `memory.set: replaced_value_served` in `degraded`, and the replaced value
-serves until the document is stored. The blacklist, the erased-content, review-rule,
-protection and required-suite refusals and a pinned key still answer on the request.
+serves until the document is stored, or, when the process stops before its step, until the
+key is written again or `memory.reindex` runs with `force`. The blacklist, the
+erased-content, review-rule, protection and required-suite refusals and a pinned key still
+answer on the request.
 
 Who waits:
 
@@ -325,10 +327,12 @@ the rows that restate the value it replaced; a later write close to it is judged
 After a hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes
 it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default);
 until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
-live value holds its stub from the worker for as long, so the worker does not embed the row
-beside its step, and a step that fails or is cancelled ends the hold. A failed step records
-a `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
-(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
+live value whose stub was not stored is the exception: the worker does not take it, and its
+replaced value serves as above. A write over a key's live value holds its stub from the
+worker for as long, so the worker does not embed the row beside its step, and a step that
+fails or is cancelled ends the hold. A failed step records a `set.verdict` drop
+(`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
+drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
