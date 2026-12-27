@@ -5078,9 +5078,9 @@ settings:
   # [live]
   # knowledge_facet_count_max_values: 50
 
-  # The distinct access lists of mirrored items one facet count checks, 64 to 20,000;
-  # the items of the rest are left out, and coverage names leg `facet_counts` partial.
-  # [live]
+  # The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the
+  # largest that admit the reader; the items of the other lists that admit the reader
+  # are left out, and coverage names leg `facet_counts` partial. [live]
   # knowledge_facet_count_access_lists_max: 1000
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve

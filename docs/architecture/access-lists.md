@@ -211,12 +211,14 @@ in the check search makes before it reads a hit's text and the one a listing mak
 it sends a page, so a source that turns the switch off during a request hides the copy
 there too. No count moves with a copy it leaves out: a hidden copy is not counted
 `acl_stale`, and an access set whose copies it hides does not admit the reader to a
-catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
-document) asks only the read check, so a reader who holds the link still opens the
-document. A source profile's dry run (`knowledge.source.update` with `dry_run`) draws
-copies its caller did not name, so it keeps a mirrored copy of its sample under the same
-filter, once, at the check that admits the copy: the proof it retains renews the read
-check before the answer is sent, not this filter.
+catalogue card's counts or to a search's facet counts, whose access-list bound counts
+only the sets that admit the reader (`ReadPlan.admits`). A read by address
+(`knowledge.get` and every read that names its document) asks only the read check, so a
+reader who holds the link still opens the document. A source profile's dry run
+(`knowledge.source.update` with `dry_run`) draws copies its caller did not name, so it
+keeps a mirrored copy of its sample under the same filter, once, at the check that admits
+the copy: the proof it retains renews the read check before the answer is sent, not this
+filter.
 
 A namespace administrator turns this off for one source with `discover_org_wide`
 (`knowledge.source.add`, `knowledge.source.update` sent alone, or
