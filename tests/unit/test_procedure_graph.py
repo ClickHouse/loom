@@ -21,7 +21,7 @@ from server.memory.domain.procedure_graph import (
     evolve_graph,
     is_template_ready,
     live_steps,
-    merge_run,
+    merge_runs,
     normalize_graph,
     steps_to_graph,
 )
@@ -162,13 +162,27 @@ def test_topo_order_total_on_cycle():
     assert sorted(live_steps(g)) == ["a", "b", "c"]
 
 
-# --- merge_run -------------------------------------------------------------
+def test_topo_order_of_a_few_hundred_nodes_lists_the_first_node_ready_first():
+    """The linear view lists the nodes in the order they became ready, the first ready
+    first, and the nodes a cycle holds last, in the graph's order: a hundred sinks with
+    two sources each, beside a cycle of two. Fails when the order takes the node that
+    became ready last before the ones ready earlier."""
+    ids = ["x", "y", *(f"{part}{i}" for i in range(100) for part in "abc")]
+    edges = [GraphEdge(src="x", dst="y"), GraphEdge(src="y", dst="x")]
+    for i in range(100):
+        edges += [GraphEdge(src=f"a{i}", dst=f"c{i}"), GraphEdge(src=f"b{i}", dst=f"c{i}")]
+    g = ProcedureGraph(nodes=[GraphNode(id=i, text=i) for i in ids], edges=edges)
+    sources = [f"{part}{i}" for i in range(100) for part in "ab"]
+    assert live_steps(g) == [*sources, *(f"c{i}" for i in range(100)), "x", "y"]
 
 
-def test_merge_run_increments_node_and_edge_stats():
+# --- merge_runs ------------------------------------------------------------
+
+
+def test_merge_runs_increments_node_and_edge_stats():
     g = _linear(3)
     stats, runs = RunStats(), []
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n3"], ok=True))
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n3"], ok=True)])
     by_id = {n.id: n for n in g.nodes}
     assert by_id["n1"].stats.runs == 1 and by_id["n1"].stats.ok == 1
     assert by_id["n2"].stats.fail == 0
@@ -178,85 +192,193 @@ def test_merge_run_increments_node_and_edge_stats():
     assert len(runs) == 1
 
 
-def test_merge_run_failure_counts_fail_not_ok():
+def test_merge_runs_failure_counts_fail_not_ok():
     g = _linear(2)
-    g, stats, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n2"], ok=False))
+    g, stats, _ = merge_runs(g, RunStats(), [], [RunTrace(path=["n1", "n2"], ok=False)])
     by_id = {n.id: n for n in g.nodes}
     assert by_id["n1"].stats.fail == 1 and by_id["n1"].stats.ok == 0
     assert stats.ok == 0 and stats.total == 1
 
 
-def test_merge_run_keeps_a_count_at_the_largest_the_reads_serve():
+def test_merge_runs_keeps_a_count_at_the_largest_the_reads_serve():
     """A node whose counts are the largest a write accepts keeps them over one more run,
     so the graph a fold stores is one `check_counts` passes. Fails when the fold adds past
     the bound, which stores a graph every read then refuses."""
     g = _linear(2)
     g.nodes[0].stats.runs = g.nodes[0].stats.ok = g.nodes[1].stats.fail = COUNT_MAX
     for ok in (True, False):
-        g, _, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n2"], ok=ok))
+        g, _, _ = merge_runs(g, RunStats(), [], [RunTrace(path=["n1", "n2"], ok=ok)])
     by_id = {n.id: n.stats for n in g.nodes}
     assert (by_id["n1"].runs, by_id["n1"].ok, by_id["n1"].fail) == (COUNT_MAX, COUNT_MAX, 1)
     assert (by_id["n2"].runs, by_id["n2"].ok, by_id["n2"].fail) == (2, 1, COUNT_MAX)
     check_counts(g)
 
 
-def test_merge_run_keeps_the_run_counts_at_the_largest_the_reads_serve():
+def test_merge_runs_keeps_the_run_counts_at_the_largest_the_reads_serve():
     """The `total` and `ok` a fold answers stay at the largest count the reads serve, as a
     node's do. Fails when the fold adds past the bound: the counts a write then stores are
     read as 0."""
     most = RunStats(total=COUNT_MAX, ok=COUNT_MAX)
-    _, stats, _ = merge_run(_linear(2), most, [], RunTrace(path=["n1", "n2"], ok=True))
+    _, stats, _ = merge_runs(_linear(2), most, [], [RunTrace(path=["n1", "n2"], ok=True)])
     assert (stats.total, stats.ok) == (COUNT_MAX, COUNT_MAX)
-    _, stats, _ = merge_run(
-        _linear(2), RunStats(total=7, ok=3), [], RunTrace(path=["n1"], ok=False)
+    _, stats, _ = merge_runs(
+        _linear(2), RunStats(total=7, ok=3), [], [RunTrace(path=["n1"], ok=False)]
     )
     assert (stats.total, stats.ok) == (8, 3)
 
 
-def test_merge_run_adds_no_edge_to_a_graph_that_holds_the_most_a_write_accepts():
+def test_merge_runs_adds_no_edge_to_a_graph_that_holds_the_most_a_write_accepts():
     """A graph of `MAX_EDGES` edges gains none from a run that shows a transition it does
     not have, and the run still counts on its nodes and on the edges it has. One edge
-    short of the bound, the transition is added."""
+    short of the bound, the transition is added, and the next run of the same fold that
+    shows another adds none: the bound holds inside a fold of several runs."""
     hub = [GraphNode(id="hub"), *(GraphNode(id=f"n{i}") for i in range(MAX_EDGES + 1))]
     full = ProcedureGraph(
         nodes=hub, edges=[GraphEdge(src="hub", dst=f"n{i}") for i in range(MAX_EDGES)]
     )
     shown = RunTrace(path=["hub", "n0", "n1"], ok=True)
-    g, stats, _ = merge_run(full, RunStats(), [], shown)
+    g, stats, _ = merge_runs(full, RunStats(), [], [shown])
     edges = {(e.src, e.dst): e for e in g.edges}
     assert len(edges) == MAX_EDGES and ("n0", "n1") not in edges
     assert edges[("hub", "n0")].weight == edges[("hub", "n0")].ok_weight == 1.0
     assert [n.stats.runs for n in g.nodes[:3]] == [1, 1, 1] and stats.total == 1
     short = ProcedureGraph(nodes=hub, edges=full.edges[:-1])
-    g, _, _ = merge_run(short, RunStats(), [], shown)
+    after = RunTrace(path=["n1", "n2", "hub", "n0", "n1"], ok=False)
+    g, stats, _ = merge_runs(short, RunStats(), [], [shown, after])
     assert len(g.edges) == MAX_EDGES and g.edges[-1].src == "n0" and g.edges[-1].dst == "n1"
+    assert (g.edges[-1].weight, g.edges[-1].ok_weight, g.edges[-1].fail_weight) == (2.0, 1.0, 1.0)
+    assert [n.stats.runs for n in g.nodes[:4]] == [2, 2, 3, 1] and stats.total == 2
 
 
-def test_merge_run_creates_unmodelled_transition_edge():
+def test_merge_runs_creates_unmodelled_transition_edge():
     # Agent jumped n1 -> n3 directly; that transition isn't in the linear graph.
     g = _linear(3)
-    g, _, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n3"], ok=True))
+    g, _, _ = merge_runs(g, RunStats(), [], [RunTrace(path=["n1", "n3"], ok=True)])
     e = {(x.src, x.dst): x for x in g.edges}
     assert ("n1", "n3") in e and e[("n1", "n3")].weight == 1.0
 
 
-def test_merge_run_ignores_unknown_node_ids():
+def test_merge_runs_ignores_unknown_node_ids():
     g = _linear(2)
-    g, stats, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "ghost"], ok=True))
+    g, stats, _ = merge_runs(g, RunStats(), [], [RunTrace(path=["n1", "ghost"], ok=True)])
     by_id = {n.id: n for n in g.nodes}
     assert by_id["n1"].stats.runs == 1
     assert all(n.stats.runs <= 1 for n in g.nodes)
     assert stats.total == 1
 
 
-def test_merge_run_bounds_trace_log():
+def test_merge_runs_bounds_trace_log():
     from server.memory.domain.procedure_graph import MAX_RUNS_KEPT
 
     g, stats, runs = _linear(2), RunStats(), []
     for _ in range(MAX_RUNS_KEPT + 10):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
     assert len(runs) == MAX_RUNS_KEPT
     assert stats.total == MAX_RUNS_KEPT + 10  # aggregate survives truncation
+    # One fold of more runs than the log keeps: the last ones, after the ones it held.
+    more = [RunTrace(path=["n1"], ts=str(i)) for i in range(MAX_RUNS_KEPT + 3)]
+    _, stats, kept = merge_runs(g, stats, runs[-2:], more)
+    assert [r.ts for r in kept] == [str(i) for i in range(3, MAX_RUNS_KEPT + 3)]
+    assert stats.total == 2 * MAX_RUNS_KEPT + 13
+    _, _, kept = merge_runs(g, stats, runs[-2:], more[:4])
+    assert [r.ts for r in kept] == ["", "", "0", "1", "2", "3"]
+
+
+def test_merge_runs_counts_each_run_of_a_list_in_turn_on_one_copy_of_the_graph():
+    """One fold of six runs gives what six folds of one run each give: every visit
+    counted on its node up to the largest count, every transition on its edge, the two
+    transitions the graph lacked added in the order the runs showed them, an id the graph
+    lacks and a step taken twice in a row left out of the transitions, and a run with no
+    path counted in the totals alone. The graph it was handed is left as it was."""
+    graph = ProcedureGraph.model_validate(
+        {
+            "nodes": [
+                {"id": "s", "text": "start", "stats": {"runs": 8, "ok": 4, "fail": 4}},
+                {"id": "t", "kind": "action", "tool": "run_tests", "stats": {"runs": 4, "fail": 4}},
+                {"id": "x", "text": "skip"},
+                {"id": "d", "text": "done", "stats": {"runs": COUNT_MAX, "ok": COUNT_MAX}},
+            ],
+            "edges": [
+                {"src": "s", "dst": "t", "weight": 4, "fail_weight": 4},
+                {"src": "t", "dst": "d", "weight": 4, "fail_weight": 4, "guidance": "wait"},
+                {"src": "s", "dst": "x"},
+                {"src": "x", "dst": "d", "kind": "branch"},
+            ],
+        }
+    )
+    handed = graph.model_dump()
+    log = [RunTrace(path=["s"], ts="a"), RunTrace(path=["d"], ok=False, ts="b")]
+    traces = [
+        RunTrace(path=["s", "t", "d"], ok=True, ts="1"),
+        RunTrace(path=["s", "x", "d"], ok=False, note="skipped", ts="2"),
+        RunTrace(path=["s", "ghost", "t", "t", "d"], ok=True, ts="3"),
+        RunTrace(path=["d", "s", "x", "t"], ok=False, ts="4"),
+        RunTrace(path=[], ok=True, ts="5"),
+        RunTrace(path=["x", "t", "d"], ok=True, ts="6", steps=3, duration_ms=9, tokens=2),
+    ]
+    g, stats, runs = merge_runs(graph, RunStats(total=8, ok=4), log, traces)
+    assert [(n.id, n.stats.runs, n.stats.ok, n.stats.fail) for n in g.nodes] == [
+        ("s", 12, 6, 6),
+        ("t", 9, 4, 5),
+        ("x", 3, 1, 2),
+        ("d", COUNT_MAX, COUNT_MAX, 2),
+    ]
+    assert [(e.src, e.dst, e.kind, e.weight, e.ok_weight, e.fail_weight) for e in g.edges] == [
+        ("s", "t", "dep", 5.0, 1.0, 4.0),
+        ("t", "d", "dep", 7.0, 3.0, 4.0),
+        ("s", "x", "dep", 2.0, 0.0, 2.0),
+        ("x", "d", "branch", 1.0, 0.0, 1.0),
+        ("d", "s", "dep", 1.0, 0.0, 1.0),
+        ("x", "t", "dep", 2.0, 1.0, 1.0),
+    ]
+    assert [(n.text, n.kind, n.tool) for n in g.nodes] == [
+        ("start", "step", ""),
+        ("", "action", "run_tests"),
+        ("skip", "step", ""),
+        ("done", "step", ""),
+    ]
+    assert [e.guidance for e in g.edges] == ["", "wait", "", "", "", ""]
+    assert (stats.total, stats.ok) == (14, 8)
+    assert runs == [*log, *traces]
+    assert graph.model_dump() == handed
+    one_by_one = (graph, RunStats(total=8, ok=4), log)
+    for trace in traces:
+        one_by_one = merge_runs(*one_by_one, [trace])
+    assert one_by_one == (g, stats, runs)
+
+
+def test_merge_runs_counts_an_id_a_stored_graph_holds_twice_on_its_last_holder():
+    """A stored graph can hold a node id twice, which a write through the procedure ops
+    refuses, or a transition twice, which such a write stores. A fold of several runs
+    counts each on the last node of the id and the last edge of the transition, as a fold
+    of one run does: it serves that node at each place the id held and keeps the
+    transition once."""
+    graph = ProcedureGraph.model_validate(
+        {
+            "nodes": [
+                {"id": "a", "text": "first"},
+                {"id": "b"},
+                {"id": "a", "text": "second", "stats": {"runs": 2}},
+            ],
+            "edges": [
+                {"src": "a", "dst": "b", "weight": 1},
+                {"src": "b", "dst": "a"},
+                {"src": "a", "dst": "b", "weight": 5, "guidance": "second"},
+            ],
+        }
+    )
+    traces = [RunTrace(path=["a", "b", "a"]), RunTrace(path=["b", "a"], ok=False)]
+    g, stats, _ = merge_runs(graph, RunStats(), [], traces)
+    assert [(n.id, n.text, n.stats.runs, n.stats.ok, n.stats.fail) for n in g.nodes] == [
+        ("a", "second", 5, 2, 1),
+        ("b", "", 2, 1, 1),
+        ("a", "second", 5, 2, 1),
+    ]
+    assert [(e.src, e.dst, e.weight, e.ok_weight, e.fail_weight, e.guidance) for e in g.edges] == [
+        ("a", "b", 6.0, 1.0, 0.0, "second"),
+        ("b", "a", 2.0, 1.0, 1.0, ""),
+    ]
+    assert (stats.total, stats.ok) == (2, 1)
 
 
 # --- dominant_path ---------------------------------------------------------
@@ -275,8 +397,8 @@ def test_dominant_path_follows_reinforcement():
     )
     stats, runs = RunStats(), []
     for _ in range(3):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n3", "n4"], ok=True))
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n4"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n3", "n4"], ok=True)])
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n4"], ok=True)])
     assert dominant_path(g) == ["n1", "n3", "n4"]
 
 
@@ -293,7 +415,7 @@ def test_dominant_path_terminates_on_cycle():
 
 def test_evolve_noop_below_min_runs():
     g = _linear(3)
-    g, stats, _ = merge_run(g, RunStats(), [], RunTrace(path=["n1", "n2"], ok=True))
+    g, stats, _ = merge_runs(g, RunStats(), [], [RunTrace(path=["n1", "n2"], ok=True)])
     evolved, changed = evolve_graph(g, stats, min_runs=3)
     assert changed is False
     assert all(not n.dead_end for n in evolved.nodes)
@@ -304,7 +426,7 @@ def test_evolve_flags_dead_end_step():
     g = _linear(3)
     stats, runs = RunStats(), []
     for _ in range(3):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
     evolved, changed = evolve_graph(g, stats, min_runs=3)
     assert changed is True
     dead = {n.id for n in evolved.nodes if n.dead_end}
@@ -316,11 +438,11 @@ def test_evolve_unflags_when_node_later_used():
     g = _linear(3)
     stats, runs = RunStats(), []
     for _ in range(3):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
     g, _ = evolve_graph(g, stats, min_runs=3)
     assert any(n.dead_end for n in g.nodes)
     # n3 now gets exercised; re-evolve should clear the flag.
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n3"], ok=True))
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n3"], ok=True)])
     evolved, changed = evolve_graph(g, stats, min_runs=3)
     assert changed is True
     assert all(not n.dead_end for n in evolved.nodes)
@@ -333,7 +455,7 @@ def test_template_not_ready_below_min_ok():
     g = _linear(2)
     stats, runs = RunStats(), []
     for _ in range(3):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
     assert is_template_ready(g, stats, min_ok_runs=5) is False
 
 
@@ -341,7 +463,7 @@ def test_template_ready_when_stable_and_successful():
     g = _linear(2)
     stats, runs = RunStats(), []
     for _ in range(6):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
     assert is_template_ready(g, stats, min_ok_runs=5) is True
 
 
@@ -349,7 +471,7 @@ def test_template_not_ready_when_low_success_rate():
     g = _linear(2)
     stats, runs = RunStats(), []
     for i in range(10):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=(i % 2 == 0)))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=(i % 2 == 0))])
     # 5 ok / 10 total = 0.5 < 0.8 default
     assert is_template_ready(g, stats, min_ok_runs=5) is False
 
@@ -357,11 +479,11 @@ def test_template_not_ready_when_low_success_rate():
 # --- outcome contrast ---------------------------------------
 
 
-def test_merge_run_splits_edge_weight_by_outcome():
+def test_merge_runs_splits_edge_weight_by_outcome():
     g = _linear(2)
     stats, runs = RunStats(), []
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=True))
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2"], ok=False))
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=True)])
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2"], ok=False)])
     e = {(x.src, x.dst): x for x in g.edges}[("n1", "n2")]
     assert (e.weight, e.ok_weight, e.fail_weight) == (2.0, 1.0, 1.0)
 
@@ -381,8 +503,8 @@ def test_dominant_path_prefers_successful_over_most_traversed():
     )
     stats, runs = RunStats(), []
     for _ in range(5):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n4"], ok=False))
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n3", "n4"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n4"], ok=False)])
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n3", "n4"], ok=True)])
     assert dominant_path(g) == ["n1", "n3", "n4"]
 
 
@@ -412,8 +534,8 @@ def test_evolve_flags_fail_prone_node_and_transition_by_contrast():
     )
     stats, runs = RunStats(), []
     for _ in range(4):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n4"], ok=True))
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n3", "n4"], ok=False))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n4"], ok=True)])
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n3", "n4"], ok=False)])
     evolved, changed = evolve_graph(g, stats, min_runs=3)
     assert changed is True
     prone_nodes = {n.id for n in evolved.nodes if n.fail_prone}
@@ -430,7 +552,7 @@ def test_evolve_does_not_flag_when_everything_fails_equally():
     g = _linear(3)
     stats, runs = RunStats(), []
     for _ in range(4):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["n1", "n2", "n3"], ok=False))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["n1", "n2", "n3"], ok=False)])
     evolved, _ = evolve_graph(g, stats, min_runs=3)
     assert not any(n.fail_prone for n in evolved.nodes)
     assert not any(e.fail_prone for e in evolved.edges)
@@ -449,13 +571,13 @@ def test_evolve_requires_min_contrast_runs_before_flagging():
     )
     stats, runs = RunStats(), []
     for _ in range(10):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "b"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "b"], ok=True)])
     # c fails, but on fewer than MIN_CONTRAST_RUNS traversals -> no flag yet.
     for _ in range(MIN_CONTRAST_RUNS - 1):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "c"], ok=False))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "c"], ok=False)])
     evolved, _ = evolve_graph(g, stats, min_runs=3)
     assert not any(n.fail_prone for n in evolved.nodes)
-    g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "c"], ok=False))
+    g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "c"], ok=False)])
     evolved, _ = evolve_graph(g, stats, min_runs=3)
     assert {n.id for n in evolved.nodes if n.fail_prone} == {"c"}
 
@@ -471,12 +593,12 @@ def test_evolve_unflags_fail_prone_when_node_recovers():
     )
     stats, runs = RunStats(), []
     for _ in range(4):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "b"], ok=True))
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "c"], ok=False))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "b"], ok=True)])
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "c"], ok=False)])
     g, _ = evolve_graph(g, stats, min_runs=3)
     assert any(n.fail_prone for n in g.nodes)
     for _ in range(12):
-        g, stats, runs = merge_run(g, stats, runs, RunTrace(path=["a", "c"], ok=True))
+        g, stats, runs = merge_runs(g, stats, runs, [RunTrace(path=["a", "c"], ok=True)])
     evolved, changed = evolve_graph(g, stats, min_runs=3)
     assert changed is True
     assert not any(n.fail_prone for n in evolved.nodes)
@@ -612,12 +734,15 @@ def _cfo_graph() -> ProcedureGraph:
     )
     stats, runs = RunStats(), []
     for _ in range(4):
-        g, stats, runs = merge_run(
-            g, stats, runs, RunTrace(path=["start", "cash", "forecast", "raise", "close"], ok=True)
+        g, stats, runs = merge_runs(
+            g,
+            stats,
+            runs,
+            [RunTrace(path=["start", "cash", "forecast", "raise", "close"], ok=True)],
         )
     for _ in range(3):
-        g, stats, runs = merge_run(
-            g, stats, runs, RunTrace(path=["start", "cash", "forecast", "pass"], ok=False)
+        g, stats, runs = merge_runs(
+            g, stats, runs, [RunTrace(path=["start", "cash", "forecast", "pass"], ok=False)]
         )
     g, _ = evolve_graph(g, stats, min_runs=3)
     return g
@@ -772,7 +897,7 @@ def test_graph_digest_ignores_statistics_and_flags_but_not_topology_or_attribute
     from server.memory.domain.procedure_graph import graph_digest
 
     a = steps_to_graph(["x", "y"])
-    b, _, _ = merge_run(a, RunStats(), [], RunTrace(path=["n1", "n2"], ok=False))
+    b, _, _ = merge_runs(a, RunStats(), [], [RunTrace(path=["n1", "n2"], ok=False)])
     b, _ = evolve_graph(b, RunStats(total=3, ok=0), min_runs=1)
     assert graph_digest(a) == graph_digest(b)  # stats + flags differ, topology same
     c = ProcedureGraph(nodes=a.nodes, edges=[a.edges[0].model_copy(update={"guidance": "hurry"})])
@@ -787,7 +912,9 @@ def test_carry_stats_moves_evidence_onto_unchanged_ids_only():
     old = steps_to_graph(["a", "b", "c"])
     stats, runs = RunStats(), []
     for _ in range(3):
-        old, stats, runs = merge_run(old, stats, runs, RunTrace(path=["n1", "n2", "n3"], ok=True))
+        old, stats, runs = merge_runs(
+            old, stats, runs, [RunTrace(path=["n1", "n2", "n3"], ok=True)]
+        )
     old, _ = evolve_graph(old, RunStats(total=3, ok=0), min_runs=1)  # sets flags we must drop
     new = ProcedureGraph(
         nodes=[

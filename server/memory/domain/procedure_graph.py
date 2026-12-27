@@ -18,6 +18,7 @@ memory row's `value.graph` — no schema migration.
 
 from __future__ import annotations
 
+from collections import deque
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -273,11 +274,11 @@ def _topo_order(graph: ProcedureGraph) -> list[str]:
             adj[e.src].append(e.dst)
             indeg[e.dst] += 1
     # Preserve insertion order among ready nodes (stable, deterministic).
-    ready = [i for i in node_ids if indeg[i] == 0]
+    ready = deque(i for i in node_ids if indeg[i] == 0)
     out: list[str] = []
     seen: set[str] = set()
     while ready:
-        cur = ready.pop(0)
+        cur = ready.popleft()
         if cur in seen:
             continue
         seen.add(cur)
@@ -293,13 +294,10 @@ def _topo_order(graph: ProcedureGraph) -> list[str]:
     return out
 
 
-def merge_run(
-    graph: ProcedureGraph,
-    stats: RunStats,
-    runs: list[RunTrace],
-    trace: RunTrace,
-) -> tuple[ProcedureGraph, RunStats, list[RunTrace]]:
-    """Fold one reported execution into the graph's node/edge statistics.
+def _count_run(
+    nodes: dict[str, GraphNode], edges: dict[tuple[str, str], GraphEdge], trace: RunTrace
+) -> None:
+    """Count one reported execution on `nodes` and `edges`, in place.
 
     - Each visited node: runs += 1, and ok/fail += 1 per the run outcome, up to
       `COUNT_MAX`: a count stays one the reads serve.
@@ -309,17 +307,12 @@ def merge_run(
       runs (an edge that doesn't yet exist is created as a `dep` edge — the
       agent demonstrated a transition the authored graph didn't have). A graph
       that holds `MAX_EDGES` edges gains none: the run counts on the edges it has.
-    - Aggregate run_stats advance, up to `COUNT_MAX` as a node's counts do; the
-      bounded trace log keeps the last N.
 
     Node ids on the path that don't exist in the graph are ignored (an agent
-    may report a transient step loom doesn't model). Pure: returns new objects.
-    """
-    nodes = {n.id: n.model_copy(deep=True) for n in graph.nodes}
-    edges = {(e.src, e.dst): e.model_copy(deep=True) for e in graph.edges}
-
-    visited = [nid for nid in trace.path if nid in nodes]
-    for nid in visited:
+    may report a transient step loom doesn't model)."""
+    for nid in trace.path:
+        if nid not in nodes:
+            continue
         st = nodes[nid].stats
         st.runs = min(COUNT_MAX, st.runs + 1)
         if trace.ok:
@@ -341,15 +334,34 @@ def merge_run(
         else:
             edge.fail_weight += 1.0
 
+
+def merge_runs(
+    graph: ProcedureGraph,
+    stats: RunStats,
+    runs: list[RunTrace],
+    traces: list[RunTrace],
+) -> tuple[ProcedureGraph, RunStats, list[RunTrace]]:
+    """Fold reported executions, oldest first, into the graph's node/edge statistics.
+
+    The nodes and edges are copied once, whatever the number of `traces`, and each
+    trace counts on that copy in turn (`_count_run`): a fold costs the size of the
+    graph and the length of the paths, not the size of the graph for every run.
+    Aggregate run_stats advance by one per trace, up to `COUNT_MAX` as a node's
+    counts do; the bounded trace log keeps the last `MAX_RUNS_KEPT`. Pure: returns
+    new objects.
+    """
+    nodes = {n.id: n.model_copy(deep=True) for n in graph.nodes}
+    edges = {(e.src, e.dst): e.model_copy(deep=True) for e in graph.edges}
+    total, ok = stats.total, stats.ok
+    for trace in traces:
+        _count_run(nodes, edges, trace)
+        total = min(COUNT_MAX, total + 1)
+        ok = min(COUNT_MAX, ok + int(trace.ok))
     new_graph = ProcedureGraph(
         nodes=[nodes[n.id] for n in graph.nodes],
         edges=list(edges.values()),
     )
-    new_stats = RunStats(
-        total=min(COUNT_MAX, stats.total + 1), ok=min(COUNT_MAX, stats.ok + int(trace.ok))
-    )
-    new_runs = [*runs, trace][-MAX_RUNS_KEPT:]
-    return new_graph, new_stats, new_runs
+    return new_graph, RunStats(total=total, ok=ok), [*runs, *traces][-MAX_RUNS_KEPT:]
 
 
 def find_node(graph: ProcedureGraph, at: str) -> GraphNode | None:
@@ -394,7 +406,7 @@ def localize(
     entry ids, `MAX_NODES` ids of the proven path, and `MAX_EDGES` transitions
     over all the layers, the layer that reaches the bound cut there. That bounds
     the `exits` and the rendered text with them, and cuts nothing of a graph
-    within those bounds, which `merge_run` keeps a graph a write accepted in."""
+    within those bounds, which `merge_runs` keeps a graph a write accepted in."""
     hops = max(1, min(int(hops), 4))
     nodes = {n.id: n for n in graph.nodes}
     active = find_node(graph, at or "")
@@ -966,7 +978,7 @@ __all__ = [
     "normalize_graph",
     "check_counts",
     "steps_to_graph",
-    "merge_run",
+    "merge_runs",
     "dominant_path",
     "evolve_graph",
     "live_steps",
