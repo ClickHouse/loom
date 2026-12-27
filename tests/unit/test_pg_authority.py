@@ -3316,13 +3316,16 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
         )
 
 
-def test_a_page_parked_under_clickhouse_carries_revision_without_chunk_identity() -> None:
+def test_a_page_parked_under_clickhouse_carries_revision_and_chunk_identity() -> None:
+    """A passage's identity is parked under either authority: a later page keeps the row's
+    review off a hit that holds one, since a check of the row's digest cannot attest the
+    passage."""
     from server.memory.app.search_pages import parked_row
 
     hit = _hit("k1")
     hit._row_version, hit._row_chunk = 42, ("a", "u", 3, "sha")
     parked = parked_row(hit)
-    assert "row_chunk" not in parked
+    assert parked["row_chunk"] == ["a", "u", 3, "sha"]
     assert parked["row_version"] == 42
     # The row's identity is kept: a later page tells a shared definition by it.
     assert "row_identity" in parked
