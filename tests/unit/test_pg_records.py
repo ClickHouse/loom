@@ -424,6 +424,7 @@ async def test_a_finding_s_record_read_answers_each_storable_keys_head_its_reade
                 "input_namespaces": None,
                 "reach_removed": labels.get(str(r["record_id"])),
                 "label_set_id": None,
+                "derived_from_run": None,
             }
             for r in newest.values()
         ]
