@@ -358,14 +358,14 @@ _CONTRACT: dict[str, RuleContract] = {
         "contract_violation",
         2,
         exceptions=(
-            "High-sensitivity rows are never embedded and are not checked; a row whose last "
-            "version is younger than embed_grace_seconds is the worker's normal lag and is not "
-            "counted."
+            "High-sensitivity rows are never embedded and are not checked; a row whose "
+            "updated_at is younger than embed_grace_seconds is the worker's normal lag and is "
+            "not counted."
         ),
         uncertainty=(
             "With the embedding worker stopped or backlogged, every new row ages into this "
-            "check. Age is from the row's last version, so a lock or status change on a "
-            "stalled row restarts it."
+            "check. Age is from the row's updated_at, so a write that sets it on a stalled row, "
+            "such as a lock, restarts it."
         ),
     ),
     "conflicted_aging": RuleContract(

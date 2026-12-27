@@ -283,10 +283,10 @@ def test_divergent_status_joins_on_the_full_identity_and_names_the_reconcile() -
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_unembedded_ages_a_row_from_its_last_version() -> None:
+async def test_unembedded_ages_a_row_from_its_updated_at() -> None:
     """A key's next value answered `pending` keeps the key's `created_at` and holds a stub
     with no vector over its old document until its step lands one. The check passes it over;
-    a key whose stub has waited past the grace since its last version is reported."""
+    a key whose stub has waited past the grace since its `updated_at` is reported."""
     hour_ago = "now() - INTERVAL 1 HOUR"
     memory = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "

@@ -23325,9 +23325,10 @@ in ClickHouse as before.
      retry time, a failed or cancelled step's included, then fills it from the row's value
      as it fills any stub, with no verdict. N-1's `namespace.validate` ages its `unembedded`
      check from a row's first write, so while both serve it reports a key whose stub is held
-     as an error; N ages it from the row's last version. No stored row changes shape, so a
-     rollback needs no step. `tests/unit/test_memory_set_after_answer.py` checks N's side;
-     the mixed-version gate does not check this rule.
+     as an error; N ages it from the row's `updated_at`, which the revision sets. No stored
+     row changes shape, so a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
