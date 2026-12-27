@@ -1,6 +1,8 @@
 """procedure.fork: read-authorised on the source the way
 memory.cross_promote is, evidence reset on the copy, lineage kept, and refused out of a
-namespace with a default label. A copy into another namespace than its source's stores a
+namespace with a default label. The answer names the original to its caller, who read
+it; the copy's stored value, which every reader of its namespace is served, names no org,
+namespace or key of the original. A copy into another namespace than its source's stores a
 copy's class (`imported`, or `external` for a source read by it), and one inside a
 namespace the class its source's row is read by where a request may declare it. The
 answer names the class the copy stores where the fork declares one."""
@@ -160,6 +162,42 @@ def test_fork_copies_topology_resets_evidence_and_keeps_lineage(
     assert (e["weight"], e["ok_weight"], e["fail_weight"]) == (0.0, 0.0, 0.0)
     assert e["guidance"] == "always test" and e["pitfalls"] == "never skip"  # attributes travel
     assert rec["grant_lookups"] == []  # token claim was enough; no grants query
+
+
+@pytest.mark.parametrize("from_org", ["", "o"])
+def test_a_fork_s_stored_value_names_no_place_of_the_original(
+    monkeypatch: pytest.MonkeyPatch, from_org: str
+) -> None:
+    """Fails when the value a fork stores, which every memory read of its namespace
+    serves, holds the org, the namespace or the key of the original, or when the answer
+    to the fork's caller, who read the original, loses one of them."""
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library")))
+    out = asyncio.run(
+        handle_procedure_fork(
+            ProcedureForkInput(
+                org="o",
+                namespace="team",
+                from_namespace="library",
+                from_org=from_org,
+                memory_key="procedure_ship_it",
+                new_name="Release Flow (team)",
+                reason="adopt the platform release flow",
+            )
+        )
+    )
+    place = {"org": "o", "namespace": "library", "memory_key": "procedure_ship_it"}
+    assert {k: out.forked_from[k] for k in place} == place
+    stored = rec["sets"][0].value
+    kept = stored["forked_from"]
+    # What the copy keeps of its lineage: the original's shape and record, and who
+    # adopted it, why and when.
+    assert kept == {k: v for k, v in out.forked_from.items() if k not in place}
+    assert sorted(kept) == ["by", "digest", "reason", "revision", "run_stats", "template", "ts"]
+    assert (kept["by"], kept["reason"]) == ("alice", "adopt the platform release flow")
+    assert "library" not in repr(stored) and "procedure_ship_it" not in repr(stored)
 
 
 def test_fork_new_name_rekeys_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:

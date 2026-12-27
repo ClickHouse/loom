@@ -95,6 +95,7 @@ def caller_audit_subject(
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
     withhold_items: bool = False,
+    org: str = "",
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
     tail return it: without the labels of the rows it names (`audit_label.without_labels`;
@@ -103,9 +104,10 @@ def caller_audit_subject(
     for a subject that leaves the server in a file no per-item check reads, an erasure's
     failure reason cut by `shown_reason`, a copy's subject by who reads its source, a
     label settings change's by which namespaces of its default label the caller reads, a
-    document move's and a declassification's by which of the namespaces it names the
-    caller reads, a repository group edit's and a trunk access change's by which of the
-    namespaces it names `code.repos` lists to the caller, any other subject as stored.
+    document move's, a declassification's, a restore's and a procedure fork's by which of
+    the namespaces it names the caller reads, a repository group edit's and a trunk
+    access change's by which of the namespaces it names `code.repos` lists to the caller,
+    any other subject as stored. `org` is the org of the row.
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -122,9 +124,16 @@ def caller_audit_subject(
     other end, and a declassification's the label namespaces it dropped, only when they
     are in `readable_names`: the one name is blank otherwise, and the list keeps the
     names the caller reads and counts the others, as a label settings change's does
-    (`scoped_naming_subject`). A group edit's subject, and a trunk access change's, names
-    only the namespaces in `listed_namespaces` and counts the others
-    (`scoped_audit_subject`). Each default withholds."""
+    (`scoped_naming_subject`). A restore's subject names the namespace its snapshot was
+    taken from, and a procedure fork's the namespace of the original, by the same rule
+    when that namespace is of `org`; one of another org is blank, with the org, for every
+    caller. The subject of a sign-in, an account link, a password link or a token mint
+    lists the namespaces the account or the token holds: it keeps those in
+    `readable_names`, which for these rows are the ones the caller's read of the whole
+    org shows, and counts the others (`audit_naming.Naming.org_read`). A group edit's
+    subject, and a trunk access change's, names only the namespaces in
+    `listed_namespaces` and counts the others (`scoped_audit_subject`). Each default
+    withholds."""
     subject = without_labels(subject)
     if withhold_items:
         subject = without_items(subject)
@@ -135,7 +144,7 @@ def caller_audit_subject(
     if event_type == LABEL_SETTINGS_EVENT:
         return scoped_label_subject(subject, readable_names)
     if event_type in NAMING_EVENTS:
-        return scoped_naming_subject(event_type, subject, readable_names)
+        return scoped_naming_subject(event_type, subject, readable_names, org)
     field = _REASON_FIELDS.get(event_type)
     if field is None:
         return subject

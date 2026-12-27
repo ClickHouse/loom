@@ -24464,6 +24464,258 @@ def test_a_declassification_s_audit_row_names_only_the_dropped_namespaces_its_re
     assert rows("audit.list", alone.json()) == [none]
 
 
+def test_a_restore_names_where_its_snapshot_was_taken_only_to_a_reader_of_that_namespace(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A restore is audited under its target by two `namespace.restore` rows: the one the
+    restore writes for what it stored, which names where the snapshot was taken
+    (`source_org`, `source_namespace`), and the op's own, which keeps the snapshot's id
+    and counts and names no namespace but the target. A viewer and an admin of the target
+    who do not read the source get the first with `source_namespace` blank: by
+    `audit.list`, `erasure.export` and the audit tail of `namespace.snapshot` alike, with
+    the source's name nowhere in an answer, the description of the namespace the restore
+    made included. The control: the org admin, who reads both, gets the row as stored
+    from each of the three, and lists no `namespace.restore` row outside the target."""
+    event = "namespace.restore"
+    org, tag = unique_org("restore-audit"), uuid.uuid4().hex[:6]
+    src, dst = f"board-{tag}", f"team-{tag}"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    body = {"org": org, "namespace": src, "owner_email": boss_subject}
+    r = _post(control_plane_url, boss, "namespace.register", body)
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    kept = {"org": org, "namespace": src, "agent": "clerk", "memory_key": "minutes"}
+    r = _past_own_pace(control_plane_url, boss, "memory.set", {**kept, "value": "Quorum is five."})
+    assert r.status_code == 200, r.text[:300]
+    taken: list[httpx.Response] = []
+
+    def snapshot_holds_it() -> bool:
+        call = {"org": org, "namespace": src, "include_audit_tail_n": 0}
+        taken.append(_past_own_pace(control_plane_url, boss, "namespace.snapshot", call))
+        return taken[-1].status_code == 200 and taken[-1].json()["memory_count"] >= 1
+
+    wait_until(snapshot_holds_it, max_wait=30, interval=0.5, description="a snapshot of the row")
+    payload = taken[-1].json()
+    restore = {"org": org, "target_namespace": dst, "payload": payload}
+    restored = _past_own_pace(control_plane_url, boss, event, restore)
+    assert restored.status_code == 200 and restored.json()["restored"] is True, restored.text[:300]
+    acl_change_adopted()
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": dst, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": dst,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": dst},
+    }
+
+    def rows(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the restore's rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        listed = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in listed if r["event_type"] == event]
+
+    def answered(op: str, token: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds both rows, which land after the restore answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            return got[-1].status_code == 200 and len(rows(op, got[-1].json())) == 2
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads them by {op}")
+        return got[-1]
+
+    def split(op: str, answer: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(the row of what the restore stored, the op's own row)."""
+        [stored] = [s for s in rows(op, answer) if "counts" in s]
+        [own] = [s for s in rows(op, answer) if "counts" not in s]
+        return stored, own
+
+    lacking = {
+        "viewer": person(f"val-{tag}@example.com", [dst], "viewer"),
+        "admin": person(f"ana-{tag}@example.com", [dst], "admin"),
+    }
+    for op in bodies:
+        # The positive control: the restore is audited, with where the snapshot was taken.
+        stored, own = split(op, answered(op, boss, "the org admin").json())
+        assert (stored["source_org"], stored["source_namespace"]) == (org, src), (op, stored)
+        assert stored["snapshot_id"] == payload["snapshot_id"], (op, stored)
+        # The op's own row names the target alone, to every reader.
+        assert own["target_namespace"] == dst and src not in json.dumps(own), (op, own)
+        assert own["payload"]["snapshot_id"] == payload["snapshot_id"], (op, own)
+        # `audit.list` admits a viewer of the target; an export and a snapshot are its admin's.
+        for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+            r = answered(op, lacking[who], f"the {who} of the target")
+            assert src not in r.text, (op, who, r.text[:300])
+            assert split(op, r.json()) == ({**stored, "source_namespace": ""}, own), (op, who)
+    # The namespace the restore made says it was restored, and not from where.
+    made = _past_own_pace(
+        control_plane_url, lacking["viewer"], "namespace.get", {"org": org, "namespace": dst}
+    )
+    assert made.status_code == 200 and made.json()["found"] is True, made.text[:300]
+    assert made.json()["description"] == "Restored from a snapshot", made.text[:300]
+    assert src not in made.text, made.text[:300]
+    # Every row of the restore is filed under its target: the org admin's read of the whole
+    # org lists none under another namespace.
+    whole = _past_own_pace(
+        control_plane_url, boss, "audit.list", {"org": org, "event_type": event, "limit": 50}
+    )
+    assert whole.status_code == 200, whole.text[:300]
+    assert [row["namespace"] for row in whole.json()["rows"]] == [dst, dst], whole.text[:600]
+
+
+def test_a_forked_procedure_names_its_original_s_namespace_only_to_a_reader_of_it(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A fork copies a procedure of one namespace into another. The copy's stored value,
+    which every memory read of the target serves, keeps the original's revision and
+    digest and not its org, namespace or key; the fork's answer carries them for its
+    caller, who read the original. The fork's audit row and ledger row are filed under
+    the target and keep the original's namespace (`from_namespace`): a viewer and an
+    admin of the target who do not read the original get it blank, by `audit.list`,
+    `erasure.export` and the audit tail of `namespace.snapshot`, with the ledger row's
+    digest of the call's arguments blank beside it and the original's namespace nowhere
+    in an answer. The control: the org admin, who reads both, gets the rows as stored."""
+    event = "procedure.fork"
+    org, tag = unique_org("fork-audit"), uuid.uuid4().hex[:6]
+    lib, team_ns = f"library-{tag}", f"squad-{tag}"
+    boss_subject = f"boss-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    for namespace in (lib, team_ns):
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        r = _post(control_plane_url, boss, "namespace.register", body)
+        assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    proven = {
+        "org": org,
+        "namespace": lib,
+        "name": f"rollout {tag}",
+        "situation": "A service is ready to ship.",
+        "steps": ["Build the image.", "Shift the traffic."],
+    }
+    added = _past_own_pace(control_plane_url, boss, "procedure.add", proven)
+    assert added.status_code == 200, added.text[:300]
+    key = added.json()["memory_key"]
+    sent = {
+        "org": org,
+        "namespace": team_ns,
+        "from_namespace": lib,
+        "memory_key": key,
+        "reason": "adopted",
+    }
+    forked: list[httpx.Response] = []
+
+    def copied() -> bool:
+        # The original is read after its write lands.
+        forked.append(_past_own_pace(control_plane_url, boss, event, sent))
+        return forked[-1].status_code == 200
+
+    wait_until(copied, max_wait=30, interval=0.5, description="the fork reads the original")
+    lineage = forked[-1].json()["forked_from"]
+    # The caller read the original: its answer says where it is.
+    assert (lineage["org"], lineage["namespace"], lineage["memory_key"]) == (org, lib, key)
+    copy_key = forked[-1].json()["memory_key"]
+
+    lacking = {
+        "viewer": person(f"val-{tag}@example.com", [team_ns], "viewer"),
+        "admin": person(f"ana-{tag}@example.com", [team_ns], "admin"),
+    }
+    held: list[httpx.Response] = []
+
+    def served() -> bool:
+        call = {"org": org, "namespace": team_ns, "memory_key": copy_key}
+        held.append(_past_own_pace(control_plane_url, lacking["viewer"], "memory.get", call))
+        return held[-1].status_code == 200 and held[-1].json().get("found") is True
+
+    wait_until(served, max_wait=30, interval=0.5, description="the copy is served")
+    assert lib not in held[-1].text, held[-1].text[:600]
+    value = held[-1].json()["value"]
+    kept = (json.loads(value) if isinstance(value, str) else value)["forked_from"]
+    assert not {"org", "namespace", "memory_key"} & set(kept), kept
+    assert (kept["revision"], kept["digest"]) == (lineage["revision"], lineage["digest"]), kept
+
+    bodies = {
+        "audit.list": {"org": org, "namespace": team_ns, "event_type": event, "limit": 10},
+        "erasure.export": {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": team_ns,
+            "requester": "ops@example.com",
+        },
+        "namespace.snapshot": {"org": org, "namespace": team_ns},
+    }
+
+    def rows(op: str, answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The subjects of the fork's audit rows in `op`'s answer."""
+        if op == "erasure.export":
+            answer = answer["audit_log"]
+        listed = answer["audit_tail" if op == "namespace.snapshot" else "rows"]
+        field = "subject_json" if op == "namespace.snapshot" else "subject"
+        return [json.loads(r[field]) for r in listed if r["event_type"] == event]
+
+    def ledger(answer: dict[str, Any]) -> list[dict[str, Any]]:
+        """The arguments of the fork's ledger rows in an export."""
+        return [r["args"] for r in answer["agent_events"]["rows"] if r["operation"] == event]
+
+    def answered(op: str, token: str, who: str) -> httpx.Response:
+        """`op`'s 200 to `token` that holds the fork's rows, which land after it answers."""
+        got: list[httpx.Response] = []
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, op, bodies[op]))
+            if got[-1].status_code != 200 or len(rows(op, got[-1].json())) != 1:
+                return False
+            return op != "erasure.export" or len(ledger(got[-1].json())) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} reads it by {op}")
+        return got[-1]
+
+    for op in bodies:
+        # The positive control: the fork is audited, with the namespace of the original.
+        whole = answered(op, boss, "the org admin")
+        [stored] = rows(op, whole.json())
+        assert (stored["from_namespace"], stored["memory_key"]) == (lib, key), (op, stored)
+        if op == "erasure.export":
+            [args] = ledger(whole.json())
+            assert args["from_namespace"] == lib and args["_sha256"], (op, args)
+        # `audit.list` admits a viewer of the target; an export and a snapshot are its admin's.
+        for who in ("viewer", "admin") if op == "audit.list" else ("admin",):
+            r = answered(op, lacking[who], f"the {who} of the target")
+            assert lib not in r.text, (op, who, r.text[:600])
+            assert rows(op, r.json()) == [{**stored, "from_namespace": ""}], (op, who)
+            if op == "erasure.export":
+                [cut] = ledger(r.json())
+                assert (cut["from_namespace"], cut["_sha256"]) == ("", ""), (op, cut)
+                assert cut["memory_key"] == key, (op, cut)
+
+
 @pytest.mark.usefixtures("unhurried")
 @pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
 async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(

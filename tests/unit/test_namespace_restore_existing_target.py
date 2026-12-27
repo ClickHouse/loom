@@ -274,6 +274,51 @@ async def test_an_admin_restores_into_an_unregistered_target_in_use(wire, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("taken_in", [ORG, "rival"])
+async def test_a_restore_names_where_its_snapshot_was_taken_only_in_its_scoped_row(
+    wire, monkeypatch, taken_in: str
+) -> None:
+    """A payload says where it was taken, and its caller sends it. Fails when the
+    namespace row a restore creates, which every member of the target reads, names that
+    org or namespace, or when the restore's audit row keeps them in fields its readers
+    do not scope."""
+    from server.erasure.domain.failure_reason import caller_audit_subject
+    from server.observability import audit as _audit
+
+    install, _grants = wire
+    ch = install(None, "kim@x", Role.WRITER)
+    recorded: list[dict[str, Any]] = []
+
+    async def _record(**row: Any) -> str:
+        recorded.append(row)
+        return ""
+
+    monkeypatch.setattr(_audit, "emit_strict", _record)
+    inp = _restore_input()
+    payload = inp.payload.model_copy(update={"org": taken_in})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.restored
+    [created] = ch.rows_for("loom.namespaces")
+    assert (created["namespace"], created["owner_email"]) == (NS, "kim@x")
+    assert created["description"] == "Restored from a snapshot"
+    [row] = recorded
+    assert (row["event_type"], row["org"], row["namespace"]) == ("namespace.restore", ORG, NS)
+    subject = row["subject"]
+    assert (subject["source_org"], subject["source_namespace"]) == (taken_in, "elsewhere")
+    stored = json.dumps(subject)
+    reads = frozenset({"elsewhere"})
+    whole = caller_audit_subject(row["event_type"], stored, readable_names=reads, org=ORG)
+    # Only a reader of the source in the target's own org gets the row as stored.
+    assert (whole == stored) is (taken_in == ORG)
+    for answered in (whole, caller_audit_subject(row["event_type"], stored, org=ORG)):
+        if answered != stored:
+            assert "elsewhere" not in answered and "rival" not in answered
+            assert json.loads(answered)["counts"] == subject["counts"]
+
+
+@pytest.mark.asyncio
 async def test_a_restore_refuses_an_unregistered_target_in_use(wire, monkeypatch) -> None:
     install, _grants = wire
     _in_use(monkeypatch)

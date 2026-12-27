@@ -401,6 +401,12 @@ candidate does. Field lists:
 - **A path must name real node ids** of the stored graph.
 - **The graph keeps the last 50 traces**; aggregate run statistics survive truncation.
 - **Forked procedures start without evidence.**
+- **A fork's copy does not say where its original is.** The copy's value keeps in
+  `forked_from` the original's revision, digest, template flag and run statistics, who
+  forked it, why and when, and not its org, namespace or key: every read of the copy serves
+  the value. The fork's answer carries all three for its caller, who read the original, and
+  the fork's audit row names the original's namespace only to a reader of it ([reading the
+  trail](../observability/audit.md#reading-the-trail)).
 - **A fork into another namespace is read as copied text.** Its row stores `imported`, or
   `external` for a source read as `external`, whatever class the source's row stores; a
   fork inside one namespace keeps a `derived`, `imported` or `external` class its source

@@ -227,9 +227,11 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     when the caller's label scope admits its label (`audit_label.served`), a copy's source
     name, and a copy rule run's source counts, only to a caller who reads that source, the
     namespaces of a changed default label, the namespace at the other end of a document
-    move and the namespaces a declassification dropped only to one who reads them, and a
-    repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to."""
+    move, the namespaces a declassification dropped, the namespace a restored snapshot
+    was taken from and the namespace of a forked procedure's original only to one who
+    reads them, the namespaces an account's or a token's row lists as held only as the
+    caller's read of the whole org shows them, and a repository group edit's members, or
+    a trunk access change's branches, only to one `code.repos` lists them to."""
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
@@ -240,7 +242,11 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
             **{
                 **r.model_dump(),
                 "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_names=readable, listed_namespaces=listed
+                    r.event_type,
+                    r.subject,
+                    readable_names=readable,
+                    listed_namespaces=listed,
+                    org=org,
                 ),
             }
         )

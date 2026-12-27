@@ -365,3 +365,43 @@ def test_an_answered_subject_keeps_as_stored_the_field_names_and_the_unchanged_v
 
     expected = kept if isinstance(kept, str) else "\n".join(kept)
     assert kept_as_stored(text(stored), text(answered)) == expected
+
+
+async def test_a_procedure_forks_ledger_row_names_the_original_only_to_a_reader_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure fork's ledger row is filed under the fork's namespace and keeps the
+    original's in `from_namespace`, with its org in `from_org` when the call names one.
+    Fails when the row tells a caller who does not read the original its namespace, when
+    a namespace of another org is answered or checked in the caller's own, or when a row
+    answered with a name blank keeps the digest that covers it."""
+    checks = _Checks(monkeypatch, {"notes"}, set())
+    digest = "0f" * 8
+
+    def fork(source: str, **more: str) -> dict[str, Any]:
+        args = {"from_namespace": source, "memory_key": "procedure:deploy", "_sha256": digest}
+        return {"operation": "procedure.fork", "args": {**args, **more}}
+
+    # The caller reads `notes` of its own org, and a rival org has a `notes` too.
+    away = fork("notes", from_org="rival")
+    assert (
+        await copy_rule_audit.readable_names("acme", [], op="erasure.export", ledger_rows=[away])
+        == frozenset()
+    )
+    assert checks.asked == []
+    rows = [fork("notes"), fork("hidden"), fork("notes", from_org="acme"), away]
+    readable = await copy_rule_audit.readable_names(
+        "acme", [], op="erasure.export", ledger_rows=rows
+    )
+    assert readable == frozenset({"notes"}) and checks.asked == ["hidden", "notes"]
+    answered = [copy_rule_audit.scoped_ledger_row(row, readable, "acme") for row in rows]
+    blank = {"from_namespace": "", "memory_key": "procedure:deploy", "_sha256": ""}
+    assert [row["args"] for row in answered] == [
+        rows[0]["args"],
+        blank,
+        rows[2]["args"],
+        {**blank, "from_org": ""},
+    ]
+    # A reader that states no org is answered a row that names one as another org's.
+    assert copy_rule_audit.scoped_ledger_row(rows[2], readable)["args"] == {**blank, "from_org": ""}
+    assert copy_rule_audit.scoped_ledger_row(rows[0], readable) == rows[0]

@@ -6,32 +6,43 @@ The audit row of `memory.copy_rule.run` is written in the destination namespace 
 counts memories of the rule's source namespace, and it, the rows of
 `memory.copy_rule.set`, `memory.copy_to` and `memory.cross_promote`, and the ledger
 rows of those calls (`loom.agent_events.args`, which keeps a run's answer as
-`out_from_namespace`) name that source, as a `skill.fork` ledger row names the
-original's namespace. A reader gets the counts and the name only with the viewer role
-on the source (`caller_audit_subject`, `scoped_ledger_row`, which take this module's
-answer). The audit row of a label settings change names the namespaces of the default
-label it changed, and a reader gets each name by the same check
+`out_from_namespace`) name that source, as a `skill.fork` and a `procedure.fork` ledger
+row name the original's namespace. A reader gets the counts and the name only with the
+viewer role on the source (`caller_audit_subject`, `scoped_ledger_row`, which take this
+module's answer). The audit row of a label settings change names the namespaces of the
+default label it changed, and a reader gets each name by the same check
 (`server/identity/domain/label_settings_audit.py`), as it gets the namespace at the
-other end of a document move and the label namespaces a declassification dropped
-(`server/memory/domain/audit_naming.py`).
+other end of a document move, the label namespaces a declassification dropped, the
+namespace a restored snapshot was taken from and the namespace of a forked procedure's
+original (`server/memory/domain/audit_naming.py`). The check is made in the org of the
+rows: a namespace of another org is answered to no reader and costs no check. The
+namespaces an account or a token holds, which the row of a sign-in, an account link, a
+password link or a token mint lists, are answered by the caller's read of the whole org
+in place of a check of each: one row can list every namespace of the org.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from server.auth.context import admitted, resolve_org_scope
+from server.core.errors import LoomServerError
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.domain.label_settings_audit import label_namespaces
 from server.memory.domain.audit_naming import other_namespaces
 from server.memory.domain.copy_rules import (
     LEDGER_SOURCE_EVENTS,
     LEDGER_SOURCE_FIELDS,
+    LEDGER_SOURCE_ORG,
     SOURCE_NAMING_EVENTS,
     unnamed_source,
 )
 from server.observability.event_args import DIGEST_KEY
+
+log = logging.getLogger(__name__)
 
 
 def _audit_source(event_type: str, subject: str) -> str:
@@ -46,22 +57,35 @@ def _audit_source(event_type: str, subject: str) -> str:
     return source if isinstance(source, str) else ""
 
 
-def audit_names(event_type: str, subject: str) -> set[str]:
-    """The namespaces an audit row names that its reader is told only when it reads
-    them: a copy's source, the namespaces of the default label a label settings change
-    holds before and after (`label_namespaces`), and the namespace at the other end of a
-    document move or the label namespaces a declassification dropped
-    (`other_namespaces`); none for any other row."""
+def audit_names(event_type: str, subject: str, org: str = "") -> set[str]:
+    """The namespaces of `org` an audit row of it names that its reader is told only when
+    it reads them: a copy's source, the namespaces of the default label a label settings
+    change holds before and after (`label_namespaces`), and the namespace at the other
+    end of a document move, the label namespaces a declassification dropped, the
+    namespace a restored snapshot was taken from or the namespace of a forked
+    procedure's original (`other_namespaces`); none for any other row."""
     return {
         _audit_source(event_type, subject),
         *label_namespaces(event_type, subject),
-        *other_namespaces(event_type, subject),
+        *other_namespaces(event_type, subject, org),
     } - {""}
 
 
-def _ledger_sources(row: Mapping[str, Any]) -> list[str]:
+def _source_elsewhere(row: Mapping[str, Any], org: str) -> bool:
+    """Whether the ledger row of `org` names a source of another org: a copy's or a
+    fork's whose arguments hold one in `LEDGER_SOURCE_ORG` that is not `org`."""
     args = row.get("args")
     if row.get("operation") not in LEDGER_SOURCE_EVENTS or not isinstance(args, Mapping):
+        return False
+    return args.get(LEDGER_SOURCE_ORG) not in ("", None, org)
+
+
+def _ledger_sources(row: Mapping[str, Any], org: str = "") -> list[str]:
+    """The sources of `org` the ledger row names; none for a source of another org."""
+    args = row.get("args")
+    if row.get("operation") not in LEDGER_SOURCE_EVENTS or not isinstance(args, Mapping):
+        return []
+    if _source_elsewhere(row, org):
         return []
     named = (args.get(name) for name in LEDGER_SOURCE_FIELDS)
     return [source for source in named if isinstance(source, str) and source]
@@ -74,32 +98,77 @@ async def readable_names(
     op: str,
     ledger_rows: Iterable[Mapping[str, Any]] = (),
 ) -> frozenset[str]:
-    """The namespaces the caller reads among those the audit rows of `rows` name
-    (`audit_names`: a copy's source, a label settings change's label namespaces, a
-    document move's other end, a declassification's dropped namespaces) and the sources
-    the copy ledger rows of `ledger_rows` name. `rows` are `(event_type, subject)` pairs
-    and `ledger_rows` agent_events rows of one read that `op` answers from.
+    """The namespaces of `org` the caller reads among those the audit rows of `rows`
+    name (`audit_names`: a copy's source, a label settings change's label namespaces, a
+    document move's other end, a declassification's dropped namespaces, a restored
+    snapshot's source, a forked procedure's original) and the sources the copy and fork
+    ledger rows of `ledger_rows` name. `rows` are `(event_type, subject)` pairs and
+    `ledger_rows` agent_events rows of one read that `op` answers from, all of `org`.
 
     Each distinct name takes one viewer check (`named_namespaces`), and a namespace the
     caller reads leaves the restricted-access audit row such a read leaves. A check
     that cannot be made leaves its namespace out, so its name and counts are withheld.
-    Rows of other events cost no check."""
+    Rows of other events, and a name of another org, cost no check. The namespaces an
+    account's or a token's row lists as held are answered by the caller's read of the
+    whole org instead (`held_names_shown`), one read for the rows given."""
+    rows = list(rows)
     named = [
-        *(name for event_type, subject in rows for name in audit_names(event_type, subject)),
-        *(source for row in ledger_rows for source in _ledger_sources(row)),
+        *(name for event, subject in rows for name in audit_names(event, subject, org)),
+        *(source for row in ledger_rows for source in _ledger_sources(row, org)),
     ]
-    return await named_namespaces(org, named, op=op, transport="op")
+    readable = await named_namespaces(org, named, op=op, transport="op")
+    return readable | await held_names_shown(org, rows, op=op)
 
 
-def scoped_ledger_row(row: dict[str, Any], readable: frozenset[str]) -> dict[str, Any]:
-    """An agent_events row as a caller reads it: a copy's names its source in its
-    arguments and its answer only when the source is in `readable` (`readable_names`).
-    The digest of the call's arguments (`DIGEST_KEY`) covers the source the call named,
-    so it is blank beside a blank `from_namespace`, as `audit.list` blanks a row's hash
-    beside a subject it cut; an answer's `out_from_namespace` is in no digest."""
-    if set(_ledger_sources(row)) <= readable:
+async def held_names_shown(org: str, rows: Iterable[tuple[str, str]], *, op: str) -> frozenset[str]:
+    """The namespaces the audit rows of `rows` list as held by an account or a token
+    (`other_namespaces` with `org_read`) that the caller's read of the whole org shows:
+    the scope of an `audit.list` that names no namespace (`resolve_org_scope`), which
+    lists each of those namespaces' rows to the caller under its name. A caller who reads
+    the org whole is shown all but the restricted namespaces and the repositories it does
+    not read, the namespaces whose default label the request does not hold and the
+    collections it cannot read; any other caller the namespaces its token or grants
+    reach. `rows` are `(event_type, subject)` pairs of one answer of `op` in `org`.
+
+    One read of the scope and one statement that reads no table, whatever the count of
+    names, and neither for rows that list none. A scope that cannot be read shows none
+    and marks the request, so the names are withheld and the answer still goes out."""
+    from server.auth.fail_closed import note_answered_unverified
+
+    held = {
+        name
+        for event, subject in rows
+        for name in other_namespaces(event, subject, org, org_read=True)
+    }
+    if not held:
+        return frozenset()
+    try:
+        return frozenset(await admitted(await resolve_org_scope(org), sorted(held)))
+    except LoomServerError as e:
+        note_answered_unverified()
+        log.warning(
+            "%s: the caller's read of the org could not be resolved (%s); the namespaces "
+            "an account or a token holds are withheld",
+            op,
+            type(e).__name__,
+        )
+        return frozenset()
+
+
+def scoped_ledger_row(
+    row: dict[str, Any], readable: frozenset[str], org: str = ""
+) -> dict[str, Any]:
+    """An agent_events row of `org` as a caller reads it: a copy's or a fork's names its
+    source in its arguments and its answer only when the source is in `readable`
+    (`readable_names`), and a source of another org, with that org, to no caller. The
+    digest of the call's arguments (`DIGEST_KEY`) covers the source the call named, so it
+    is blank beside a blank `from_namespace`, as `audit.list` blanks a row's hash beside
+    a subject it cut; an answer's `out_from_namespace` is in no digest."""
+    elsewhere = _source_elsewhere(row, org)
+    if not elsewhere and set(_ledger_sources(row, org)) <= readable:
         return row
-    args = unnamed_source(row["args"], LEDGER_SOURCE_FIELDS)
-    if row["args"].get("from_namespace") and DIGEST_KEY in args:
+    names = (*LEDGER_SOURCE_FIELDS, LEDGER_SOURCE_ORG) if elsewhere else LEDGER_SOURCE_FIELDS
+    args = unnamed_source(row["args"], names)
+    if (elsewhere or row["args"].get("from_namespace")) and DIGEST_KEY in args:
         args[DIGEST_KEY] = ""
     return {**row, "args": args}

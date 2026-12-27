@@ -129,6 +129,8 @@ from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.identity.app.namespace_snapshot import (
     handle_namespace_restore,
     handle_namespace_snapshot,
+    restore_audit_namespace,
+    restore_audit_subject,
 )
 from server.identity.app.namespace_summary import handle_namespace_summary
 from server.identity.app.namespace_tune import handle_namespace_tune
@@ -335,6 +337,8 @@ namespace_restore = Operation(
     # new name, an existing one for its admin only.
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=restore_audit_subject,
+    audit_namespace=restore_audit_namespace,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )

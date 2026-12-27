@@ -24299,6 +24299,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
      not check this rule.
 
+983. **A restore's, a procedure fork's and an account's or a token's audit row names a
+     namespace only to a caller who reads it, and a forked procedure's value does not say
+     where its original is** (no migration; the `forked_from` of a forked procedure's
+     value, the description of a namespace a restore creates, and the namespace and
+     subject of the op's own `namespace.restore` audit row): N's `procedure.fork` stores
+     `forked_from` without the original's `org`, `namespace` and `memory_key`, which its
+     answer still carries; N-1 stores all three, and a copy N-1 wrote keeps them in its
+     value and in every version of it, which a memory read of either build serves as
+     stored. No read of either build parses the stored `forked_from`, so each serves the
+     other's copies. N describes a namespace its restore creates as
+     `Restored from a snapshot`; N-1 names the snapshot's org and namespace there, and a
+     description N-1 wrote stays until an admin changes it. N files the op's own
+     `namespace.restore` row under the target, without the payload's `org` and
+     `source_namespace`; N-1 files it under `-` with both, where a read of the org's own
+     rows by either build answers it as stored. Both builds write the same row of what a
+     restore stored, the same `procedure.fork` audit and ledger rows and the same account
+     and token rows. For a row of either build, N's `audit.list`, `erasure.export` and
+     snapshot audit tail answer a restore's `source_namespace` and a fork's
+     `from_namespace` only to a caller who reads the namespace, and a namespace of another
+     org blank, with its org; in the
+     `namespaces` of an `auth.sso_signin`, `auth.sso_linked`, `auth.password_link_made`,
+     `auth.password_set`, `auth.platform_admin_minted` or `token.minted` row, and in the
+     `ns_roles` of the last, they answer only the namespaces the caller's read of the org
+     shows and count the others (`namespaces_hidden`, `ns_roles_hidden`). N's export
+     answers the `from_namespace` of a `procedure.fork` ledger row, and the `_sha256`
+     beside it, blank to a caller who does not read the original, as rule 972 says of a
+     copy's. N-1 answers each as stored, so while both builds serve, and after a rollback,
+     a caller gets the names from an N-1 replica and not from an N one, and N's
+     `audit.list` answers no `row_hash` beside a row it cut. A rollback leaves no row N-1
+     cannot read
+     ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+     `tests/unit/test_audit_naming.py`, `tests/unit/test_copy_rule_audit_projection.py`,
+     `tests/unit/test_procedure_fork.py`, `tests/unit/test_audit_input_subject.py` and
+     `tests/unit/test_namespace_restore_existing_target.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

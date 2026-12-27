@@ -296,9 +296,12 @@ namespace the call addresses, whose admin may read none of them, and the audit r
 call names them only to a reader of them ([reading the trail](#reading-the-trail)). A
 copy's ledger row keeps its source in `from_namespace`, which `erasure.export` answers
 blank to a caller who does not read the source; beside a blank `from_namespace` it answers
-`_sha256` as `''`, since the digest covers the name. A move's or a declassification's row
-an earlier build wrote keeps a digest that covers the names, until ledger retention
-removes it ([rule 979](../../architecture/rolling-upgrades.md#the-rules)).
+`_sha256` as `''`, since the digest covers the name. A `procedure.fork` row keeps the
+original's namespace there and is answered the same way, and one that names an original of
+another org (`from_org`) answers the namespace, the org and the digest blank to every
+caller. A move's or a declassification's row an earlier build wrote keeps a digest that
+covers the names, until ledger retention removes it
+([rule 979](../../architecture/rolling-upgrades.md#the-rules)).
 
 ## The row
 
@@ -342,7 +345,8 @@ from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, a copy's
 source, a label change's namespaces, a repository group's members, a trunk access
-change's branches, a document move's other end, a declassification's dropped namespaces)
+change's branches, a document move's other end, a declassification's dropped namespaces,
+a restore's or a procedure fork's source, the namespaces an account or a token holds)
 answers `row_hash` as `''`. A row returned as stored, or without its labels alone,
 answers the hash the row stores. `erasure.export`, `namespace.snapshot` and an evidence
 pack answer no `row_hash`.
@@ -607,6 +611,23 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page whose rows the caller is served none of still carries the next page's cursor.
+
+A `namespace.restore` row that names where its snapshot was taken (`source_org`,
+`source_namespace`) and a `procedure.fork` row, which names the namespace of the original
+(`from_namespace`), answer that namespace only to a caller who reads it and blank to any
+other. A namespace of another org than the row's is blank for every caller, and so is the
+field that names that org (`source_org`, `from_org`)
+([snapshots](../memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore),
+[procedures](../memory/procedures-and-learnings.md#limits)). The row of a sign-in, an
+account link, a password link or a token mint (`auth.sso_signin`, `auth.sso_linked`,
+`auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+`token.minted`) lists in `namespaces` the namespaces the account or the token holds. A
+caller is answered the ones its read of the org shows, which are the namespaces whose rows
+an `audit.list` that names no namespace answers it, in stored order, with the others
+counted in `namespaces_hidden`; a minted token's `ns_roles` keeps the same namespaces and
+counts the others in `ns_roles_hidden`. A `*` in the list names no namespace and stays.
+`erasure.export` and the audit tail of `namespace.snapshot` answer these rows the same
+way.
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |
