@@ -1712,7 +1712,7 @@ async def test_a_found_citations_discussion_is_masked_under_the_item_that_stores
 
     monkeypatch.setattr(citations, "check_citations", checked)
     monkeypatch.setattr(discussion_hits, "attach_discussion", attached)
-    # One citation for each answer: the op takes citations or a draft, never neither.
+    # The op pairs each answer with its citation, and refuses a request with no citation or draft.
     cited = [
         Citation(ref=CitationRef(key=key), quote="Call with Jane Doe") for key in ("t/1", "t/2")
     ]
