@@ -208,14 +208,23 @@ caller's per-item check admits, within each collection's `recall_per_item` limit
 other value throws a `LoomError` of category `input` when
 the client is built. A knowledge reader whose answer left out per-item documents the
 caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
-per reader class, or logs a warning where there is no `process`. A store or session whose
-save the answer kept in another namespace, or under another user, than it reads emits a
-process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
-or logs one
+per reader class, or logs a warning where there is no `process`. The LangGraph store and
+the OpenAI Agents session read back at `true` a row kept for the token's person under any
+user. A store or session emits a process warning of type `LoomKeptWriteWarning`
+(`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
+logs one: in another namespace, or under another user than it reads under, below `true`
+for the LangGraph store and the OpenAI Agents session, and at every setting for the
+Strands store and `Session`'s `resume()`, which recall under a named user, and for
+Mastra, which reads only its resource's user
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
 A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
 the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
-it with `keptMessage(writer, kept)`.
+it with `keptMessage(writer, kept)`. Pass `userId` for a store whose reads are scoped to
+that user, and for one that reads back through `memory.get`, `memory.list` or
+`memory.bulk_get` under that user below `true`. At `true` an automatic read of those ops
+reads the token's own kept rows whatever user it names, on a server of the SDK's release
+or later. An older server reads them only under the person's user, and against it such a
+store at `true` neither reads such a save back under another user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -361,7 +370,11 @@ server), the `quote` a doc, memory or live citation ends with
 ([quotes](../architecture/assistant.md#quotes)), and `decision`, a `CitationDecision`
 for a citation of a decision
 ([decision citations](../architecture/assistant.md#decision-citations); null for any
-other citation and from an older server)), and its `support` (`AssistantSupport`:
+other citation and from an older server)), its `decisionHistory`, one `DecisionHistory`
+per decision it cites two or more versions of, each `HistoryVersion` naming its
+`citation`'s 1-based number
+([decision answers](../architecture/assistant.md#decision-answers-and-change-histories);
+`[]` from an older server), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL

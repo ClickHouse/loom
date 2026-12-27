@@ -843,17 +843,23 @@ def _relabelled(record: DerivationRecord, e: Entry) -> bool:
     )
 
 
+def other_label(r: LiveRow, item: ItemRef) -> bool:
+    """Whether the link row `r` was written under other label columns than `item` carries,
+    its head's."""
+    return (r.label_set_id, tuple(r.reach_removed)) != (
+        item.label_set_id,
+        tuple(item.reach_removed),
+    )
+
+
 def _links_relabelled(
     owned: Mapping[OwnedKey, LiveRow], item: ItemRef, asserters: AsserterClass
 ) -> bool:
     """Whether a live link of `asserters` the owner holds was written under other label
     columns than `item` carries, its head's: how a write that keeps no record finds an
     owner whose head took other label columns since."""
-    label = (item.label_set_id, tuple(item.reach_removed))
     return any(
-        not r.removed
-        and owns(r.asserter, asserters)
-        and (r.label_set_id, tuple(r.reach_removed)) != label
+        not r.removed and owns(r.asserter, asserters) and other_label(r, item)
         for r in owned.values()
     )
 
@@ -1092,13 +1098,18 @@ async def assert_exact(
     retract: Collection[OwnedKey] = (),
     *,
     writer: Writer,
+    relabel: bool = False,
 ) -> WriteCounts:
     """Write `assertions` and tombstone the `retract` keys of `item`, touching no other
-    row: the form of `assert_links` for a declarer that owns single keys rather than an
-    asserter class, such as one person's confirmation beside another person's. Each
-    assertion is checked as `assert_links` checks it; the per-item cap does not apply, as
-    each key is one person's on a link the owner holds already. The caller serialises
-    writes of the owner. Raises as `assert_links` does."""
+    row unless `relabel`: the form of `assert_links` for a declarer that owns single keys
+    rather than an asserter class, such as one person's confirmation beside another
+    person's. Each assertion is checked as `assert_links` checks it; the per-item cap does
+    not apply, as each key is one person's on a link the owner holds already. With
+    `relabel`, every other row of `item`, tombstones too, written under other label
+    columns than `item` carries is written again at a new version with them, keeping its
+    writer and payload, and counted nowhere: an equal assertion writes nothing, so a row
+    would otherwise keep the label columns of the head that last changed it. The caller
+    serialises writes of the owner. Raises as `assert_links` does."""
     if not await links_open():
         raise not_ready()
     asserters = tuple(sorted({a.asserter for a in assertions} | {k.asserter for k in retract}))
@@ -1131,6 +1142,21 @@ async def assert_exact(
         entry = Entry(item, writer, links=tuple(assertions))
         owner = Owned(entry, links, AliasDiff(), written, None)
         await _write(Plan(item.org, item.namespace, (owner,), now, now_ns), records=None)
+        if relabel:
+            done = {w.key for w in links.inserts} | {t.key for t in links.tombstones}
+            label = item.label_columns()
+            # one owner's rows: one statement, as `statements` packs a whole owner
+            again = [
+                {
+                    **store.owned_row(item.org, item.namespace, item.owner_uri, r),
+                    **label,
+                    "version": passing(now_ns, r.version),
+                }
+                for k, r in live.items()
+                if k not in done and other_label(r, item)
+            ]
+            if again:
+                await store.insert_links(again)
     return written
 
 
@@ -2734,7 +2760,12 @@ async def _relabel_rows(org: str, namespace: str, uri: str, label: Mapping[str, 
     # Last, as a derive writes its record after its rows.
     if record is not None and (record.label_set_id, tuple(record.reach_removed)) != wanted:
         await store.relabel_record(
-            org, namespace, uri, label_set_id=wanted[0], reach_removed=wanted[1], now_ns=now_ns
+            org,
+            namespace,
+            uri,
+            label_set_id=cols["label_set_id"],
+            reach_removed=cols["reach_removed"],
+            now_ns=now_ns,
         )
 
 

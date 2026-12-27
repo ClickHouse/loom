@@ -1102,9 +1102,24 @@ def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
     def refusal(org: str, subject: str = "ida") -> str:
         return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
 
-    assert refusal("-") == "org '-' names no tenant, so a revocation there would refuse no token"
+    assert refusal("-") == "org '-' names no one org: pass the subject's org"
     assert "knows no org 'heldco'" in refusal("heldco")
     assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
+
+
+def test_a_blank_or_star_org_refuses_a_subject_of_one_org(store: _Store) -> None:
+    """A blank or `*` org stores a person's revocation under the key of every org
+    (`revocation.subject_key`). Fails when either answers a person's subject as known, so a
+    caller that skips its own name check revokes the person in every org. An `sa:` name and
+    an end user's key keep their own key whatever the org, so neither is refused."""
+    from server.auth import subject_revocation
+
+    def refusal(org: str, subject: str) -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
+
+    for org in ("", "*"):
+        assert "names no one org" in refusal(org, "ida"), org
+        assert refusal(org, "sa:ci-0a1b2c") == refusal(org, "acme/user:u-1") == "", org
 
 
 def test_an_org_the_directory_holds_with_no_namespace_is_known_with_no_router(

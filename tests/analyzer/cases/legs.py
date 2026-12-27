@@ -1345,6 +1345,14 @@ async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
     await served.served_sums(ORG, [NS], since, ch=ch)
 
 
+async def _item_lost_at(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest lost-read marker of a writer identity key, which a write's hold waits
+    out."""
+    from server.memory.store import run_reads
+
+    await run_reads.item_lost_at(ORG, "wid:tok:jti-1", datetime(2026, 1, 1))
+
+
 async def _sharing_agents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Flow summary's per-agent read with the pack sizes."""
     from server.identity.app.me_routes import (
@@ -1899,6 +1907,7 @@ def cases() -> list[Case]:
             ),
         ),
         Case("served.sums", "server.memory.store.served", _served_sums, {}),
+        Case("run_reads.item_lost_at", "server.memory.store.run_reads", _item_lost_at, {}),
         Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
             "scope_ended.runs",

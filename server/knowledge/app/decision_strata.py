@@ -529,10 +529,9 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
     documents of the namespace's mining sources that one of its links names and no set
     holds yet. A document's links are read at every key a link names it by, as every link
     read keys it (`item_links_read.with_keys`: its address, its stored forms and the
-    addresses its aliases name), under the authority rule every link read takes
-    (`item_links_read.every_row_terms`, every row a read serves); they and the documents
-    they name are read under the caller's label condition (`store.linked_addresses`,
-    `store.documents_at`)."""
+    addresses its aliases name), under the rows the one authority rule keeps with `all`
+    (`item_links_read.every_row_terms`); they and the documents they name are read under
+    the caller's label condition (`store.linked_addresses`, `store.documents_at`)."""
     refs = await item_links_read.with_keys(
         out.org,
         [

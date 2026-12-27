@@ -22,12 +22,17 @@ _SUPPLIED = re.compile(
 )
 _IDENTITY = {"same", "exact", "original", "specific", "concrete", "precise"}
 _VALUE = r"(unknown|any|number|string|boolean)"
+_INFERRED = re.compile(
+    r"(?:How|Why) does TypeScript (?:know|infer|determine) ([a-z]+(?: [a-z]+){1,5}) "
+    r"I get back from ([A-Z]\w*) when I use its default (?:call )?signature"
+)
 _TRACE = re.compile(
-    rf"(?:[Ff]ollow|[Tt]race) (?:([A-Z]\w*)'s|its|the) {_DEFAULT} (?:back )?to (?:the|its) "
-    r"(?:declaration|definition)\b"
+    r"(?:[Ff]ollow|[Tt]race|(?P<explain>[Ss]how (?:me )?how)) "
+    rf"(?:(?P<name>[A-Z]\w*)'s|its|the) {_DEFAULT} "
+    r"(?(explain)leads )(?:back )?to (?:the|its) (?:declaration|definition)\b"
 )
 _EXTRA = re.compile(
-    r" (?:that|which) (?:accepts|allows|supports|permits) "
+    r" (?:(?:that|which) (?:accepts|allows|supports|permits)|allowing|permitting) "
     r"(?:extra|additional|arbitrary|other) (properties|fields|keys) "
 )
 
@@ -133,12 +138,18 @@ def _binding(trace: Sentence, signature: Sentence | None) -> DefaultRequest | No
         return None
     # A default without a signature has to supply its own owner.
     if signature is None:
-        return DefaultRequest(link[1], "", value) if link[1] else None
-    roles = _PRESERVES.split(signature.text, maxsplit=1)
-    if len(roles) != 2:
-        return None
-    name, argument = _signature(roles[0]), _argument(roles[1])
-    if not name or not argument or link[1] and name != link[1]:
+        return DefaultRequest(link["name"], "", value) if link["name"] else None
+    if inferred := _INFERRED.fullmatch(signature.text):
+        # A request for a returned value alone cannot establish type identity.
+        if "type" not in inferred[1].split() or _SUPPLIED.search(inferred[1]):
+            return None
+        name, argument = inferred[2], _argument(inferred[1])
+    else:
+        roles = _PRESERVES.split(signature.text, maxsplit=1)
+        if len(roles) != 2:
+            return None
+        name, argument = _signature(roles[0]), _argument(roles[1])
+    if not name or not argument or link["name"] and name != link["name"]:
         return None
     return DefaultRequest(name, argument, value)
 
@@ -291,7 +302,9 @@ def read_interfaces(
             continue
         call = _CALL.fullmatch(body)
         argument = b""
-        if call and call[2] == param and call[1] != param:
+        # An explicit this parameter describes the receiver, even when
+        # there are also ordinary arguments in a rest parameter.
+        if call and call[2] == param and call[1] != param and call[3] != "this":
             argument = sha256(call[3].encode()).digest()
         found[name] = Interface(path, base or "", target, argument, b"")
     return found

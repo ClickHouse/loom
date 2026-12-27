@@ -16,14 +16,19 @@ so once per process (`warn_left_out`, `LoomPerItemWarning`).
 A framework store, session or chat memory reads back its own scope as an automatic read: a
 row there that carries per-item content, one its token kept or labelled, comes back only
 at `True`, when the token's per-item check admits its documents. A save that drew on
-per-item content can be kept in another namespace, or under another user, than the store
-reads, as the write's answer says (`withheld.kept_in`); the store never reads such a row
-back, so it warns of it
-(`warn_kept`, `LoomKeptWriteWarning`). The warning names the first line outside the SDK
-that led to the save, the application's or the framework's that called the store, and the
-default warnings filter shows it once per message and line. A `SyncAgent` call runs on the
-agent's loop thread, whose stack holds no line of the application's, so the thread that
-waits on the call raises the call's kept warnings once it returns (`_KeptWarningsHere`).
+per-item content can be kept for the caller's person, filed under that person's user, as
+the write's answer says (`withheld.kept_in`). A `memory.get`, `memory.list` or
+`memory.bulk_get` the client makes on its own at `True` reads the caller's own kept rows
+of the namespace back whatever user it names; below `True` it takes none filed under
+another user (`read_back_user`). A row kept in another namespace than the store reads, or
+under another user than a reader of one user reads (`memory.get` and the rest below
+`True`, or a recall through `memory.search` or `context.pack` under a named user), is
+never read back, so the writer warns of it (`warn_kept`, `LoomKeptWriteWarning`). The
+warning names the first line outside the SDK that led to the save, the application's or
+the framework's that called the store, and the default warnings filter shows it once per
+message and line. A `SyncAgent` call runs on the agent's loop thread, whose stack holds no
+line of the application's, so the thread that waits on the call raises the call's kept
+warnings once it returns (`_KeptWarningsHere`).
 """
 
 from __future__ import annotations
@@ -62,8 +67,8 @@ class LoomPerItemWarning(UserWarning):
 
 
 class LoomKeptWriteWarning(UserWarning):
-    """A store's save was kept in another namespace, or under another user, than the store
-    reads, so it does not read the save back."""
+    """A store's save was kept where the store does not read it back: in another namespace,
+    or under another user than the store reads."""
 
 
 def as_setting(value: object) -> AutomaticPerItem | None:
@@ -137,8 +142,9 @@ def kept_elsewhere(
 ) -> list[Mapping[str, Any]]:
     """The `withheld` of each row a write's answer kept where its writer does not read it
     back: its `withheld.kept_in` names another namespace than `namespace` or, for a writer
-    whose reads are scoped to `user_id`, another user. The answer itself for a write of one
-    row, each row of its `written` for a write of many."""
+    whose reads are scoped to `user_id`, another user. A writer that reads back through
+    `memory.get`, `memory.list` or `memory.bulk_get` passes `read_back_user`'s user. The
+    answer itself for a write of one row, each row of its `written` for a write of many."""
     kept: list[Mapping[str, Any]] = []
     for row in (answer, *(answer.get("written") or ())):
         withheld = row.get("withheld") if isinstance(row, Mapping) else None
@@ -151,6 +157,15 @@ def kept_elsewhere(
         ):
             kept.append(withheld)
     return kept
+
+
+def read_back_user(setting: AutomaticPerItem, user_id: str) -> str | None:
+    """The user a writer that reads its rows back through `memory.get`, `memory.list` or
+    `memory.bulk_get` under `user_id` passes to `kept_elsewhere` and `warn_kept`, given the
+    client's `automatic_per_item`: none at `True`, where those reads serve the token's own
+    kept rows whatever user they name; `user_id` below it, where they take none filed under
+    another user."""
+    return None if setting is True else user_id
 
 
 def kept_message(writer: str, kept: list[Mapping[str, Any]]) -> str:
@@ -181,9 +196,10 @@ def warn_kept(
     writer: object, answer: Mapping[str, Any], namespace: str, user_id: str | None = None
 ) -> None:
     """Warn when `answer` kept rows of `writer`'s save where it does not read them back:
-    outside `namespace` or, for a writer whose reads are scoped to `user_id`, under another
-    user (`kept_message`). The warning names the first line outside the SDK that led to the
-    save; in a call a `_KeptWarningsHere` block waits on, the block's thread raises it."""
+    outside `namespace` or, for a writer whose reads are scoped to `user_id`
+    (`kept_elsewhere`), under another user (`kept_message`). The warning names the first
+    line outside the SDK that led to the save; in a call a `_KeptWarningsHere` block waits
+    on, the block's thread raises it."""
     kept = kept_elsewhere(answer, namespace, user_id)
     if not kept:
         return

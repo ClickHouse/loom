@@ -160,6 +160,13 @@ judge a version `loom reconcile` sent again by the copy sent first until a merge
 two. A restamp copies the label columns of the version it rewrites, so it publishes a
 version this build did not label with the defaults it carries.
 
+Under the ClickHouse authority a record carries its label columns itself, and a record
+write at a key stores the removals of its writer's memory row there on the record and its
+field rows, so a read that leaves the row out leaves the record out too. A decision's
+write and the requirement, hypothesis and experiment ops pass those of the row they wrote;
+`memory.record.write`, which writes no row, reads them from the row, deleted or not
+(`records._writer_removals`).
+
 The head-state hash leaves the columns out, so it reads the same on builds with and
 without them. A namespace snapshot and an instance export carry a memory's entries and
 removals ([Snapshots, restores and transfers](#snapshots-restores-and-transfers)). The
@@ -785,14 +792,18 @@ The other labelled tables follow the same placement:
   serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
   condition admits the row, so a record whose writer's row is hidden reads as headless,
   as one whose row is gone. A record write reads that row whatever its label
-  (`held_writer_heads`).
+  (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
+  own rows alone, never their shadows': a finding links only from the version its
+  namespace holds. The record write's own read of that version takes the plain filter
+  (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
+  the finding's link and retracts the stale confirmations.
 - A Postgres record head holds no label column. Its record is a typed copy of its
   writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
-  `writer_records`, `heads_of_pairs`, and `heads_by_ids` for a record query) leave out a
-  head whose writer's `memory_current` head carries an entry the request does not hold,
-  and a record history or a record query at a past time serves nothing of a record whose
-  head is left out that way (`hidden_heads`). A write reads every head
-  (`live_writer_head`).
+  `writer_records`, `heads_of_pairs`, `scoped_heads`, and `heads_by_ids` for a record
+  query) leave out a head whose writer's `memory_current` head carries an entry the
+  request does not hold, and a record history or a record query at a past time serves
+  nothing of a record whose head is left out that way (`hidden_heads`). A write reads
+  every head (`live_writer_head`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -1449,10 +1460,14 @@ carry its head's label:
   takes them from the item's record, since the item-keyed facet copy holds none. An owner
   whose head took other label columns since its record was written writes its links and
   facet values again, and a board listing writes again a member link whose owner's label
-  columns changed. A link target check (`link_target_checks`) carries the removals of its
-  one link row with `label_set_id = 0`, and in `holder_removed` those of the rows that
-  hold its target, which decide per reader whether the link resolves and never hide the
-  row ([links](links.md#target-checks)). These eight tables are the `carries_removals`
+  columns changed. A finding's links, which a typed record owns, copy the removals of the
+  record version the namespace itself holds with `label_set_id = 0`, the agent's link and
+  a person's confirmation alike: a record write and a confirmation write again each row of
+  the finding that carries others ([links](links.md#resolution-and-visibility)). A link
+  target check (`link_target_checks`) carries the removals of its one link row with
+  `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
+  which decide per reader whether the link resolves and never hide the row
+  ([links](links.md#target-checks)). These eight tables are the `carries_removals`
   tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
@@ -2074,8 +2089,17 @@ their text is published to readers no check ran for.
 A content read that serves a mirrored document records it as an item read
 (`request_work.note_served_item`, which `read_receipts.note_document` calls for a document
 of a mirror), and so does a served shadow row whose label set carries items: the record
-takes that set's items as the read loaded them. A read that only counts or checks an item
-records nothing.
+takes that set's items as the read loaded them. A copy a search hit or a stack entry
+serves under its original's namespace and address is recorded at the mirror row that
+stores it. `source_documents.get` records the copy it reads for `knowledge.get`,
+`knowledge.outline` and `knowledge.synthesize`. The record may hold more than the reply
+serves, never less: a search records each copy it ranked for its page before the page is
+cut, and `source_documents.get` the copy it read before its caller's own checks, so a
+write after the read can be kept for a copy the answer left out. A read that only counts
+or checks an item records nothing: a write's label and a report's target read a copy
+through `source_documents.get` with `serves=False`, which notes neither the copy nor its
+mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
+copy's or a namespace's, so a write after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key
@@ -2180,15 +2204,17 @@ the shutdown drain (`run_reads.unrecorded_until`, read from `instances.read_belo
 every 30 seconds, and only for a write whose records hold a mirror read). Two holds
 follow, each answered 503 `derivation_pending` with nothing stored:
 
-- A run's hold lasts as long as the run's record. A run key of the run's or the cited
-  run's record lost item reads, or the run read a mirror whose items its record may lack:
-  one with no item entry of that mirror under the same run, or one first read by that
-  time, whatever entries the run recorded since. An item read in another run, or under
-  the writer identity key alone, does not cover the read, since a read records its items
-  under the run that holds its read rows, and an entry recorded later says nothing of
-  the documents an earlier read served. No resend passes: the refusal is not
-  `retryable`, sends no `Retry-After`, is classed `configuration`, and its `next_step`
-  says to write from a new run that neither continues nor cites such a run.
+- A run's hold lasts as long as the run's record. A run key of the run's, the cited run's
+  or the MCP session's run's record lost item reads, or the run read a mirror whose items
+  its record may lack: one with no item entry of that mirror under the same run, or one
+  first read by that time, whatever entries the run recorded since. An item read in
+  another run, or under the writer identity key alone, does not cover the read, since a
+  read records its items under the run that holds its read rows, and an entry recorded
+  later says nothing of the documents an earlier read served. No resend passes: the
+  refusal is not `retryable`, sends no `Retry-After`, is classed `configuration`, and its
+  `next_step` says to write from a new run that neither continues nor cites such a run,
+  and from a new MCP session when the MCP session's own run lost them, since every run of
+  that session reads it.
 - The writer identity's hold lasts until the reads leave `labels_token_run_window_s`.
   Its key lost item reads within the window, or a bot's token run read a mirror first by
   that time while the time is within the window. A token run records its items under its
@@ -2199,11 +2225,12 @@ follow, each answered 503 `derivation_pending` with nothing stored:
   of it the window holds, and once the time has left the window every read within it
   did, so a token run's mirror read then holds nothing and only the item entries within
   the window attribute the write. A new run does not pass it sooner: the refusal stays
-  `retryable`, its `Retry-After` is the seconds until that time leaves the window, or the
-  whole window for a lost read, whose marker's time is not read, and its `next_step`
-  says so. After an upgrade from a build below `PER_ITEM_MIGRATION`, a bot whose token
-  run read a mirror before the last such process stopped is held on each content write
-  for up to the window and the margin after that process's last beat.
+  `retryable`, and its `next_step` says so. Its `Retry-After` is the seconds until that
+  time leaves the window, or for a lost read until the key's newest marker leaves it; it
+  is the whole window when that marker's time cannot be read. After an upgrade from a
+  build below `PER_ITEM_MIGRATION`, a bot whose token run read a mirror before the last
+  such process stopped is held on each content write for up to the window and the margin
+  after that process's last beat.
 
 A beat that cannot be read holds the write 503 `derivation_pending`, retryable after 5
 seconds. While some live process records no item entries (`run_reads.items_recorded`) no
@@ -2993,11 +3020,11 @@ entry that lapsed). It rewrites the three tables a labelled write stores rows in
 `memory`, `working_memory` and `documents`. A record's versions in `memory_records` carry
 the label of its writer's memory row (every version a write, a close or `loom reconcile`
 publishes under the Postgres authority, where a restamp keeps the label of the version it
-rewrites; a decision's removals in both modes), and the declassification rewrites the row
-alone: under the Postgres authority it rewrites `memory_current`, so a read of the
-record's head, which judges the head by that row, serves the record, while
-`memory.record.query` and `memory.record.history` leave its published versions out until
-the record is written again or a `loom reconcile` over its key sends its head again with
+rewrites; under the ClickHouse authority that row's removals, on every record a write
+stores at a key), and the declassification rewrites the row alone: under the Postgres
+authority it rewrites `memory_current`, so a read of the record's head, which judges the
+head by that row, serves the record, while `memory.record.query` and
+`memory.record.history` leave its published versions out until the record is written again or a `loom reconcile` over its key sends its head again with
 the row's label. The record stays hidden, never served sooner than its row. The other
 labelled tables keep the label columns of the head they are built from, so no selection
 finds a labelled row there (`server/memory/store/declassify.py`, `NOT_REWRITTEN`). A row
@@ -3048,8 +3075,10 @@ selection was read, or a document another write holds at that moment, is left as
 so `declassified` counts fewer rows than `count` and the next dry run shows it. A row
 counts as rewritten once its new version is stored. A memory row's version under the other
 name that fails to retire is logged and left, and the confirm goes on: reads resolve the
-two names by the version served. A moved memory row whose embedding fails to queue stops
-the confirm, counted as rewritten; a document the move refuses for any reason but another
+two names by the version served. A later confirm that selects such a version, older than
+the key's live one under the other name, retires it as the write over it would have and
+counts it as not rewritten. A moved memory row whose embedding fails to queue stops the
+confirm, counted as rewritten; a document the move refuses for any reason but another
 write holding it stops the confirm with nothing of it changed. A failed relabel of a row's
 vectors or chunks, or of the rows a document owns, is logged and leaves them under the old
 label, which serves fewer readers. The confirm writes one `governance.declassified` audit

@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import sentences
 from loom.file_rust import _code, _may_exit, _steps, ok_value
 from loom.file_selection import _locations
 from loom.file_stage_links import ModuleLoader, _Module, _parser, _text, rust_package
@@ -23,46 +24,124 @@ class _Request(NamedTuple):
     questions: tuple[str, ...]
 
 
-_DIRECT = re.compile(
-    r"where does (?:the )?parser (?:validate|check) (?:the |an? )?([a-z]+) suffix "
-    r"(?:but |and )(?:omit|exclude|drop) it from (?:the )?(?:returned|resulting) ([a-z]+)"
+_LOCATION = re.compile(
+    r"^(?:where (?:(?:does|is|are) )?|(?:which|what) (?:function|method|code|line) )"
 )
-_INPUT = re.compile(
-    r"(?:an? |the )?([a-z]+) (parses (?:successfully )?)?with (?:an? |the )?([a-z]+) suffix"
-    r"( parses(?: successfully)?)?"
+_OWNER = r"(?:(?:the|an?|my|our) )?(?:returned |resulting )?([a-z]+)"
+_SUFFIX = r"(?:(?:(?:the|that|an?) )?(?:valid )?(?:([a-z]+) )?suffix|it)"
+_RESULT = ("result", "value", "object")
+_ACCEPTS = re.compile(
+    rf"{_OWNER} (parses (?:(?:successfully|correctly|fine) )?)?with {_SUFFIX}"
+    r"( parses(?: (?:successfully|correctly|fine))?)?"
 )
-_OUTPUT = re.compile(
-    r"(?:the )?(?:returned |resulting )?([a-z]+)(?: i get back)? (?:lacks|has no|does not include) "
-    r"([a-z]+) ([a-z]+)"
+_ABSENT = re.compile(
+    rf"{_OWNER}(?: i get back)? (?:lacks|has no|(?:doesn't|does not) "
+    r"(?:include|contain|have|retain)) ([a-z]+) ([a-z]+)"
 )
+_VALIDATES = re.compile(
+    r"^(?:(?:check|validate)s?|verify|verifies) | (?:checked|validated|verified)$"
+)
+_OMITS = re.compile(
+    r"^(?:omit|exclude|drop|leave)s? |^before (?:dropping|omitting|excluding) |"
+    r"(?:^| )(?:omitted|excluded|dropped|left) "
+)
+_JOIN = re.compile(r",? (?:but|and) | (?=before |without (?:saving|storing|keeping) )")
+
+
+def _reported(text: str) -> tuple[str, str, str] | None:
+    """Bind the parsed input or a missing output field to its owner."""
+    if absent := _ABSENT.fullmatch(text):
+        return absent[1], absent[2], absent[3]
+    if parsed := _ACCEPTS.fullmatch(text):
+        if bool(parsed[2]) != bool(parsed[4]) and parsed[3]:
+            return parsed[1], parsed[3], ""
+    if parse := re.fullmatch(rf"i (?:can )?parse {_OWNER} with {_SUFFIX}", text):
+        if parse[2]:
+            return parse[1], parse[2], ""
+    if accepts := re.fullmatch(rf"(?:the )?parser accepts {_SUFFIX} on {_OWNER}", text):
+        if accepts[1]:
+            return accepts[2], accepts[1], ""
+    return None
+
+
+def _omission(text: str) -> tuple[str, str] | None:
+    """A parser can drop an input, or construct the result without that input."""
+    if builds := re.fullmatch(
+        rf"{_OWNER} (?:built|assembled|constructed|created) without {_SUFFIX}", text
+    ):
+        return builds[1], builds[2] or ""
+    if builds := re.fullmatch(
+        rf"(?:build|assemble|construct|create)s? {_OWNER} without {_SUFFIX}", text
+    ):
+        return builds[1], builds[2] or ""
+    if missing := re.fullmatch(rf"without (?:saving|storing|keeping) {_SUFFIX} in {_OWNER}", text):
+        return missing[2], missing[1] or ""
+    if not (verb := _OMITS.search(text)):
+        return None
+    # Passive ellipsis shares the subject of the preceding validation.
+    subject = text[: verb.start()]
+    target = text[verb.end() :]
+    if " out of " in target:
+        if not verb[0].strip().startswith("leave"):
+            return None
+        target = target.replace(" out of ", " from ")
+    if subject:
+        target = subject + " " + target
+    elif target.startswith("from ") and verb[0].strip().endswith("ed"):
+        target = "it " + target
+    if result := re.fullmatch(rf"{_SUFFIX} from {_OWNER}", target):
+        return result[2], result[1] or ""
+    return None
 
 
 def _request(query: str) -> _Request | None:
-    if len(query) > 256 or not re.fullmatch(r"[a-zA-Z ,\.]+\??", query):
+    if len(query) > 256 or not re.search(r"\bsuffix\b", query, re.I):
         return None
-    text = query.lower().removesuffix("?")
-    if direct := _DIRECT.fullmatch(text):
-        return _Request(direct[2], direct[1], "", (text,))
-    report, dot, ask = text.partition(". ")
-    before, but, after = report.replace(", but ", " but ").partition(" but ")
-    left = _INPUT.fullmatch(before)
-    right = _OUTPUT.fullmatch(after)
-    if not (dot and but and left and right and bool(left[2]) != bool(left[4])):
+    owners: set[str] = set()
+    values: set[str] = set()
+    asked: dict[str, str] = {}
+    description = ""
+    for part in sentences(query):
+        if not re.fullmatch(r"[A-Za-z ,']+", part.action) or re.search(
+            r"[A-Za-z][A-Z]", part.action
+        ):
+            return None
+        text = part.action.lower()
+        if not _LOCATION.match(text):
+            if part.asked:
+                return None
+            for report in re.split(",? (?:but|yet|whereas) ", text):
+                if not (observed := _reported(report)):
+                    return None
+                owner, value, detail = observed
+                if detail and description:
+                    return None
+                if not detail or owner not in _RESULT:
+                    owners.add(owner)
+                values.add(value)
+                description = detail or description
+            continue
+        for clause in _JOIN.split(text):
+            action = _LOCATION.sub("", clause.removeprefix("then ")).removeprefix("the parser ")
+            if (verb := _VALIDATES.search(action)) and (
+                checked := re.fullmatch(_SUFFIX, action[: verb.start()] + action[verb.end() :])
+            ):
+                role, value = "check", checked[1] or ""
+            elif omitted := _omission(action):
+                role = "omit"
+                owner, value = omitted
+                if owner not in _RESULT:
+                    owners.add(owner)
+            else:
+                return None
+            if role in asked or clause.startswith(("then ", "before ")) and "check" not in asked:
+                return None
+            asked[role] = clause
+            if value:
+                values.add(value)
+    if len(asked) != 2 or len(owners) != 1 or len(values) != 1:
         return None
-    owner, value = left[1], left[3]
-    if owner != right[1] or value != right[2]:
-        return None
-    check, join, build = ask.replace(", and ", " and ").partition(" and ")
-    if (
-        not join
-        or not re.fullmatch(r"where is the suffix (?:checked|validated)", check)
-        or not re.fullmatch(
-            rf"where is the (?:result|{owner}) (?:built|assembled|constructed|created) without it",
-            build,
-        )
-    ):
-        return None
-    return _Request(owner, value, right[3], (check, build))
+    return _Request(owners.pop(), values.pop(), description, tuple(asked.values()))
 
 
 def can_omit(catalog: FileCatalog, query: str) -> bool:

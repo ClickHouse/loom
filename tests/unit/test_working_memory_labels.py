@@ -352,6 +352,21 @@ async def test_an_append_that_widens_the_label_stores_the_union_set_first(
     assert out.input_namespaces == ["r1", "r2"]
 
 
+async def test_a_label_of_the_entries_of_a_head_that_carries_items_is_a_new_set() -> None:
+    """Fails when a stored label of the entries alone of a head whose set carries items
+    counts as stored with the head: the head's set id names its items too, so the label
+    state may lack that set, and the row would name a set no read resolves."""
+    head = {
+        **_row(SHADOW, 5, "secret", entries=R1),
+        "label_set_id": label_scope.label_identity(R1, 9),
+    }
+    assert wm._new_set(_label(*R1), _label(), head)
+    # The head's own set and the write's own label were stored before the write.
+    with_items = dataclasses.replace(_label(*R1), item_set_id=9)
+    assert not wm._new_set(with_items, _label(), head)
+    assert not wm._new_set(_label(*R1), _label(*R1), head)
+
+
 async def test_an_append_that_widens_the_label_past_the_limit_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -208,6 +208,7 @@
               "owner_basis": "stated",
               "owner_resolved": true,
               "version": "x",
+              "state": "current",
               "line": "x"
             }
           }
@@ -379,6 +380,21 @@
           "question": "Which deploys do you mean?",
           "recommended": 0
         },
+        "decision_history": [
+          {
+            "versions": [
+              {
+                "citation": 1,
+                "memory_key": "x",
+                "namespace": "x",
+                "version": "x",
+                "said_at": "x",
+                "state": "current",
+                "line": "x"
+              }
+            ]
+          }
+        ],
         "completion": {
           "cost_usd": 1.0,
           "cost_status": "reported",
@@ -3953,6 +3969,7 @@
               "turn_id": 1,
               "speaker": "x",
               "author_kind": "person",
+              "turn_kind": "message",
               "offset_start_ms": 1,
               "offset_end_ms": 1,
               "recording_file": 1,
@@ -4851,6 +4868,7 @@
                   "turn_id": 1,
                   "speaker": "x",
                   "author_kind": "person",
+                  "turn_kind": "message",
                   "offset_start_ms": 1,
                   "offset_end_ms": 1,
                   "recording_file": 1,
@@ -8134,6 +8152,7 @@
                     "turn_id": 1,
                     "speaker": "x",
                     "author_kind": "person",
+                    "turn_kind": "message",
                     "offset_start_ms": 1,
                     "offset_end_ms": 1,
                     "recording_file": 1,
@@ -8363,6 +8382,7 @@
                     "turn_id": 1,
                     "speaker": "x",
                     "author_kind": "person",
+                    "turn_kind": "message",
                     "offset_start_ms": 1,
                     "offset_end_ms": 1,
                     "recording_file": 1,

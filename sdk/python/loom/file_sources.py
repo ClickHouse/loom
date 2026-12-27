@@ -23,13 +23,14 @@ from loom.file_defaults import Interface, default_paths, default_request, read_i
 from loom.file_delegation import Evidence, delegated_error, error_operations
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
+from loom.file_intent import command_text, sentences
 from loom.file_limits import limit_checks
 from loom.file_links import Link
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_options import OptionProof, can_follow, option_paths, option_routes
 from loom.file_ordering import OrderSite, order_operands, order_request
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
-from loom.file_scopes import LocalFunction, leading_error
+from loom.file_scopes import LocalFunction, error_message, leading_error
 from loom.file_selection import (
     _DEFINITION_REQUEST,
     _EXCLUSION,
@@ -233,30 +234,98 @@ def _parts(query: str) -> tuple[list[tuple[bytes, ...]], set[bytes]]:
     return parts, modifiers
 
 
+class _Repeated(NamedTuple):
+    name: str
+    action: tuple[bytes, ...]
+    success: set[bytes]
+    failure: set[bytes]
+
+
+# The success and failure share an action. Bind the two contexts before
+# splitting the question into passages so neither becomes a separate task.
+_WHERE_CHECK = re.compile(
+    r"[Ww]here (?:in (\w+) is (.+) (?:checked|enforced)"
+    r"|is (.+) in (\w+)|does (\w+) (?:check|enforce|guard) (.+))"
+)
+_CONTEXT = r"(?:in|during|while) (?:an? |the )?([a-z]+)"
+
+
+_DIRECT_ACTION = r"([a-z]+) (?:an? |the )?([a-z]+(?: [a-z]+){0,3}?)"
+
+
+def _verb_object(verb: str, obj: str) -> tuple[bytes, ...]:
+    # Intervening prepositions can reverse which object is acted on.
+    words = [verb, *obj.split()]
+    action = tuple(_terms(" ".join(words)))
+    return action if _COMMON.isdisjoint(words) and len(action) == len(words) else ()
+
+
+def _repeated_action(query: str) -> _Repeated | None:
+    report, sep, check = query.rstrip("?.").partition(". ")
+    if not sep or not (ask := _WHERE_CHECK.fullmatch(check)):
+        return None
+    if not _REFERENCE.fullmatch(ask[2] or ask[3] or ask[6]):
+        return None
+    sides = _CONTRAST.split(report)
+    if len(sides) != 2:
+        return None
+    good = re.fullmatch(
+        rf"(?:I|[Ww]e) can {_DIRECT_ACTION}(?: directly)? {_CONTEXT},?",
+        sides[0].rstrip(),
+    )
+    bad = re.fullmatch(
+        rf"doing (?:that|so|the same) {_CONTEXT} (?:throws|raises an error)", sides[1].lstrip()
+    )
+    if not good or not bad:
+        return None
+    action = _verb_object(good[1], good[2])
+    success, failure = set(_terms(good[3])), set(_terms(bad[1]))
+    if (
+        len(action) < 2
+        or not success
+        or not failure
+        or success == failure
+        or not (success | failure).isdisjoint(action)
+    ):
+        return None
+    return _Repeated(ask[1] or ask[4] or ask[5], action, success, failure)
+
+
 class _SourceQuery(NamedTuple):
     parts: list[tuple[bytes, ...]]
     modifiers: set[bytes]
     terms: list[bytes]
     anchor: str
     prose: str
+    repeated: _Repeated | None
 
 
-def _source_query(query: str) -> _SourceQuery | None:
+def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     """Check the single-file question before reading any source."""
     if len(query) > 256 or not query.isprintable() or not _question(query):
         return None
     parts, modifiers = _parts(query)
+    repeated = _repeated_action(query) if catalog._locals and catalog._contracts else None
+    if repeated and not (
+        any(d.name == repeated.name for d in catalog._contracts)
+        and any(item.qualified.endswith("::" + repeated.name) for item in catalog._locals or ())
+    ):
+        repeated = None
+    if repeated:
+        parts = [tuple(_terms(query))]
     terms = sorted({term for part in parts for term in part})
     anchors = set(_ordered_anchors(query))
     # Exempt only the grammatical occurrence. A later "when I is set" still counts.
     prose = _PRONOUN.sub(lambda m: m[0][:-1] + "i", _ARTICLE.sub("a", query))
+    if repeated and prose.startswith("I "):
+        prose = "i" + prose[1:]
     anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
     if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
         return None
     anchor = next(iter(anchors), "")
     if anchor and len(set(terms).difference(_terms(anchor))) < 2:
         return None
-    return _SourceQuery(parts, modifiers, terms, anchor, prose)
+    return _SourceQuery(parts, modifiers, terms, anchor, prose, repeated)
 
 
 def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
@@ -270,7 +339,7 @@ def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
     return left, right
 
 
-_LIMIT_ACTION = r"(?:hit|reach|exceed|trigger|throw)"
+_LIMIT_ACTION = r"(?:hit|reach|exceed|trigger|trip|throw)"
 _LIMIT_NAME = r"(?P<name>[a-z][a-zA-Z]+)"
 _BOUND = r"(?P<limit>[a-z ]+?)"
 _LIMIT = re.compile(
@@ -279,23 +348,33 @@ _LIMIT = re.compile(
 )
 _TRIGGER = re.compile(
     rf"(?:[Hh]ow|[Ww]hy) (?:can|does|would) (?P<detail>[a-z ]+?) (?:still )?"
-    rf"{_LIMIT_ACTION} {_BOUND} (?:in|inside) {_LIMIT_NAME}"
+    rf"{_LIMIT_ACTION} {_BOUND} (?:in|inside|during) {_LIMIT_NAME}"
 )
 _TRIGGERED = re.compile(
     rf"(?:[Hh]ow|[Ww]hy) (?:is|was) {_BOUND} (?:triggered|reached|exceeded) by "
-    rf"(?P<detail>[a-z ]+?) (?:in|inside) {_LIMIT_NAME}"
+    rf"(?P<detail>[a-z ]+?) (?:in|inside|during) {_LIMIT_NAME}"
 )
-_LIMIT_TRACE = re.compile(
-    r"[?.] (?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails)$"
+_LIMIT_TRACE = re.compile(r"(?:[Tt]race|[Ff]ollow) (?:what happens )?([a-z ,]+) (?:throws|fails)")
+# Keep the object of a step and every qualifier. Only the temporal
+# introduction and the act of receiving the input are incidental.
+_OBSERVES = re.compile(
+    r"\b(?:from the (?:point|moment)(?: that)?|when) it (?:encounters|receives|sees) "
 )
 
 
 def _limit_roles(query: str) -> tuple[str, str, str, str] | None:
-    if len(query) > 256:
+    parts = sentences(query)
+    if len(parts) not in (1, 2):
         return None
-    text = query[:-1] if query.endswith(("?", ".")) else query
-    direction = _LIMIT_TRACE.search(text)
-    request, trace = (text[: direction.start()], direction[1]) if direction else (text, "")
+    request, trace = parts[0].text, ""
+    if len(parts) == 2:
+        for step, cause_part in (parts, parts[::-1]):
+            if direction := _LIMIT_TRACE.fullmatch(step.action):
+                request = cause_part.text
+                trace = _OBSERVES.sub("from ", direction[1], count=1)
+                break
+        else:
+            return None
     # "Follow" introduces the trace only at a sentence boundary. The same
     # word in an operand still signals a second request.
     if _SKIP.intersection(re.findall("[a-z]+", (request + " " + trace).lower())):
@@ -391,25 +470,48 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     argument = _limit_argument(detail, trace, bound) if trace else ()
     if trace and not argument:
         return None
+    if event := _OBSERVES.search(query):
+        if not argument or _OBSERVES.search(query, event.end()):
+            return None
+        obj = re.match(r"(?:an? |the )?([a-z ]+?) (?:while|to) ", query[event.end() :])
+        if not obj:
+            return None
+        words = tuple(_terms(obj[1], keep_common=True))
+        # A trace can abbreviate the checked input. Other descriptions
+        # may depend on a conversion that the local catalog cannot prove.
+        if not words or words != argument[-len(words) :]:
+            return None
     return _Limit(name, path, bound, argument, context)
+
+
+def _order_keys(operands: tuple[str, ...] | set[str]) -> Iterator[bytes]:
+    """Directions need exact keys. An unqualified operand can name a word in a field."""
+    for name in operands:
+        if ":" in name:
+            yield _digest(name)
+        else:
+            yield from _terms(name, keep_common=True)
 
 
 def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, ...]] | None:
     if catalog._orders and len(query) <= 256 and (request := order_request(query, catalog._orders)):
-        return request if _question(query) else None
+        # The verified comparison is the method being requested.
+        prose = re.sub(r"\b(which|what) (?:method|function)\b", r"\1", query, flags=re.I)
+        return request if _question(prose.replace("? ", ". ")) else None
     return None
 
 
 def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
     if (
         len(query) > 256
-        or " before " not in query
+        or "before " not in query.lower()
         or not (request := slice_request(query))
         or _ordered_anchors(query)
-        or not _question(query.replace(" before testing ", " before matching "))
     ):
         return None
     value, part, prefix = request
+    if _REQUEST.search(prefix) or not _question(" ".join((value, part, prefix))):
+        return None
     primary, *contrast = _CONTRAST.split(prefix)
     if len(contrast) > 1:
         return None
@@ -418,7 +520,7 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     return bool(_locations(query, paths[:1])) and (
-        _source_query(query) is not None
+        _source_query(query, catalog) is not None
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (walk_request(query) is not None and any(p.endswith(".go") for p in paths))
@@ -545,6 +647,41 @@ def _guard_candidates(catalog: FileCatalog) -> dict[str, list[tuple[str, LocalFu
     return pending
 
 
+class _ErrorEvidence(NamedTuple):
+    path: str
+    terms: frozenset[bytes]
+    events: frozenset[bytes]
+    action: tuple[bytes, ...]
+
+    def supports(self, repeat: _Repeated) -> bool:
+        return repeat.failure <= self.events and self.action == repeat.action
+
+
+def _error_terms(path: str, name: str, guard: str, message: str) -> _ErrorEvidence:
+    # Advice in later sentences may mention a permitted alternative.
+    first = re.split(r"\.(?:\s|$)", error_message(message), maxsplit=1)[0].strip()
+    clause = re.fullmatch(
+        r"(?i:(?:you )?(?:cannot|may not|must not|can not)) (.+?) "
+        r"(?:while|when|in|during) (?:the |an? )?([a-z]+)(?: is (?:executing|running|active))?",
+        first,
+    )
+    action: tuple[bytes, ...] = ()
+    if clause:
+        if direct := re.fullmatch(_DIRECT_ACTION, clause[1]):
+            action = _verb_object(direct[1], direct[2])
+        elif call := re.fullmatch(r"call ([a-z]+)\.((?:read|get)[A-Z]\w*)\(\)", clause[1]):
+            # A prohibited call names a read only for the named accessor
+            # on this receiver. Other calls must not imply that operation.
+            if call[2] == name:
+                action = _verb_object("read", call[1])
+    return _ErrorEvidence(
+        path,
+        frozenset(_terms(guard + " " + message)),
+        frozenset(_terms(clause[2])) if clause else frozenset(),
+        action,
+    )
+
+
 _FAILURE_SITE = re.compile(
     r"(?:^|[.] +)where +does +(\w+) +"
     r"(throw|raise|check|enforce|guard)\b([^?]*)\??$",
@@ -616,7 +753,7 @@ def source_catalog(
     python_only = all(p.endswith(".py") for p in paths)
     pending = _guard_candidates(catalog)
     interfaces: dict[str, Interface] = {}
-    errors: dict[str, tuple[str, frozenset[bytes]]] = {}
+    errors: dict[str, _ErrorEvidence] = {}
     sites: dict[str, list[OrderSite]] = defaultdict(list)
     for site in catalog._orders:
         sites[site.path].append(site)
@@ -631,7 +768,7 @@ def source_catalog(
         interfaces.update(read_interfaces(catalog, module.path, source, names[module.path]))
         if module.path in sites:
             for site, operands in order_operands(source, sites[module.path]):
-                orders[site] = frozenset(_terms(operands))
+                orders[site] = frozenset(_order_keys(operands))
         verified[module.path] = source
         if module.path.endswith(".go"):
             scripts[module.path] = source
@@ -640,8 +777,8 @@ def source_catalog(
         if module.path in pending:
             lines = source.split("\n")
             for name, item in pending[module.path]:
-                if text := leading_error(lines, item, name):
-                    errors[name] = (module.path, frozenset(_terms(text)))
+                if cause := leading_error(lines, item, name):
+                    errors[name] = _error_terms(module.path, name, *cause)
         total += doc.length
         frequency.update(doc.positions.keys())
         if len(frequency) > _VOCABULARY:
@@ -835,7 +972,7 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_local(query, self._paths, self._catalog):
+        if paths or not _can_use_local(command_text(query), self._paths, self._catalog):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -843,6 +980,7 @@ class DeferredSources:
     async def _preview_pair(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
+        query = command_text(query)
         request = _pair_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
@@ -865,7 +1003,7 @@ class SourceCatalog:
     _average: float = field(repr=False)
     _owners: Mapping[tuple[bytes, ...], frozenset[str]] = field(repr=False)
 
-    _errors: Mapping[str, tuple[str, frozenset[bytes]]] = field(repr=False)
+    _errors: Mapping[str, _ErrorEvidence] = field(repr=False)
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
@@ -952,9 +1090,19 @@ class SourceCatalog:
         """Require a specific failure and a decisive passage containing the name."""
         anchor = request.anchor
         evidence = self._errors.get(anchor)
-        if not evidence or evidence[0] != best.doc.path or best.lead != _LEAD:
+        if not evidence or evidence.path != best.doc.path or best.lead != _LEAD:
             return False
         question = request.prose
+        if repeat := request.repeated:
+            return (
+                repeat.name == anchor
+                and not _DEFINITION.search(question)
+                and evidence.supports(repeat)
+                and repeat.success <= best.doc.positions.keys()
+                and repeat.success.isdisjoint(evidence.terms)
+                and len((set(repeat.action) | repeat.failure) - set(_terms(anchor))) >= 2
+                and all(best.passage > _LEAD * r.passage for r in rivals)
+            )
         match = _FAILURE_SITE.search(question)
         if (
             not match
@@ -966,7 +1114,7 @@ class SourceCatalog:
         ):
             return False
         # The actor and the fact that an error exists do not identify its cause.
-        context = evidence[1]
+        context = evidence.terms
         name = set(_terms(anchor))
         if not match.start():
             terms = set(_terms(_FAILURE.sub("", match[3])))
@@ -1126,6 +1274,7 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Confirm a live pair without introducing any file outside the preview."""
+        query = command_text(query)
         request = _pair_request(self.catalog, query, org, namespace, preview)
         return self._confirm_pair(query, request) if request else ()
 
@@ -1162,6 +1311,7 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
+        query = command_text(query)
         if (
             self._overflows
             and (selection := overflow_paths(query, self._overflows, _digest)) is not None
@@ -1206,7 +1356,7 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
-        if request := _source_query(query):
+        if request := _source_query(query, self.catalog):
             paths = self._single(query, request)
         # A comment cannot break a tie between two Go walks. Keep other languages' answers.
         if (
@@ -1221,16 +1371,14 @@ class SourceCatalog:
             return paths
         if order := _ordering(query, self.catalog):
             site, operands = order
-            if site in self._orders and all(
-                self._orders[site].intersection(_terms(operand)) for operand in operands
-            ):
+            if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):
                 return _locations(query, (site.path,))
         if self._validators:
             return validation_paths(self.catalog, query, self._validators)
         return stage_paths(query, self._stages, _digest)
 
     def _single(self, query: str, request: _SourceQuery) -> tuple[str, ...]:
-        parts, modifiers, terms, anchor, prose = request
+        parts, modifiers, terms, anchor, prose, repeated = request
         literal = _digest("@" + anchor) if anchor else b""
         span = max(1, len(tuple(_terms(anchor)))) if anchor else 0
         adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
@@ -1244,6 +1392,8 @@ class SourceCatalog:
         if not best.supported or not modifiers.issubset(best.doc.positions):
             return ()
         guarded = self._error_location(request, best, rivals)
+        if repeated and not guarded:
+            return ()
         # Only direct guard evidence can explain a failure described in other words.
         if not guarded and any(w in self._weights and w not in best.doc.positions for w in terms):
             return ()

@@ -676,8 +676,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
@@ -846,7 +849,7 @@ release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
-([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
 of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
 `loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
 server does not know, the check covers only the server each read reaches, and a cluster
