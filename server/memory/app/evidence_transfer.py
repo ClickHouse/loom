@@ -6,9 +6,12 @@ link layout: per chunk, or compact per session), `loom.session_summaries` or
 the namespace is refused. A chunk, a digest or a typed link follows the rows it names: one
 of a row the caller does not read is left out, and so is a chunk's link to such a row
 (`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
-leaves out (`link_ends.unserved_ends`). A page reads on past the items it leaves out until
+leaves out (`link_ends.judged_ends`). A page reads on past the items it leaves out until
 it holds `limit` items or the listing ends, and its cursor names the last item it serves
-(`filled_pages.filled`), so nothing in a page tells of an item left out.
+(`filled_pages.filled`), so nothing in a page tells of an item left out. The run's record
+takes what a page serves: each chunk with its row's label columns, a digest as a row of
+the namespace, and a typed link as a row of the namespace beside the rows read at its
+ends (`judged_ends`), whose writer may have drawn its explanation from them.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's

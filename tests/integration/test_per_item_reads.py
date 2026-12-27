@@ -15,13 +15,7 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration.fixtures.access import release_build
-
-
-def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
-    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
-    assert len(found) <= 1, found
-    return found[0] if found else None
+from tests.integration.per_item_entry import per_item_entry
 
 
 async def test_a_pack_leaves_a_mirrored_passage_out_unless_asked_and_a_search_serves_it() -> None:
@@ -80,7 +74,7 @@ async def test_a_pack_leaves_a_mirrored_passage_out_unless_asked_and_a_search_se
             # Unasked, the pack serves no mirrored passage and counts the one X may read.
             unasked = await pack(x)
             assert secret not in unasked["rendered"]
-            assert _per_item(unasked) == {
+            assert per_item_entry(unasked) == {
                 "field": "include_per_item",
                 "requested": None,
                 "served": {"items": "none", "rows": "none"},
@@ -91,15 +85,15 @@ async def test_a_pack_leaves_a_mirrored_passage_out_unless_asked_and_a_search_se
             # Y's answer reads the same, with nothing Y may read left out.
             unseen = await pack(y)
             assert secret not in unseen["rendered"]
-            assert _per_item(unseen) == {**_per_item(unasked), "left_out": 0}
+            assert per_item_entry(unseen) == {**per_item_entry(unasked), "left_out": 0}
 
             # Asked, the pack serves the passage to X under the copy's list, and not to Y.
             # A recall read that asks still counts, with nothing left out.
             asked = await pack(x, include_per_item=True)
             assert secret in asked["rendered"]
             admitted = {"items": "admitted", "rows": "admitted"}
-            assert _per_item(asked) == {
-                **_per_item(unasked),
+            assert per_item_entry(asked) == {
+                **per_item_entry(unasked),
                 "requested": True,
                 "served": admitted,
                 "left_out": 0,
@@ -111,13 +105,13 @@ async def test_a_pack_leaves_a_mirrored_passage_out_unless_asked_and_a_search_se
             earlier = {"items": "admitted", "rows": "own"}
             for headers, entry in (
                 ({"X-Loom-SDK": release_build("loom-py")}, None),
-                (None, {**_per_item(unasked), "served": earlier, "left_out": 0}),
+                (None, {**per_item_entry(unasked), "served": earlier, "left_out": 0}),
             ):
                 found = await call(
                     x, "knowledge.search", headers, query=secret, namespace_scope="this"
                 )
                 assert secret in [hit["content"] for hit in found["results"]]
-                assert _per_item(found) == entry
+                assert per_item_entry(found) == entry
     finally:
         try:
             await ch.disconnect()
