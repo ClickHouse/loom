@@ -1,7 +1,7 @@
 """Side effects of a committed write, written beside the response.
 
 A point write's own rows (`loom.memory` + `loom.memory_embeddings`) are the read-your-write
-contract and stay awaited, except the search document of an ordinary new memory, written
+contract and stay awaited, except the search document of an ordinary `memory.set`, written
 after the answer (`set_after_answer`). What the write *projects* — the entity graph rows of
 `memory.set`, the BM25 statistics of a late row — is fail-open, repaired by a worker or a
 reindex when it is lost, and read by nothing on the write's own path, so it runs after the

@@ -84,6 +84,7 @@ from server.memory.app.set_commit import (
     supersede_same_key,
 )
 from server.memory.domain import memory_stage
+from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.sensitivity import receipt_hash
@@ -270,6 +271,8 @@ async def _leave_to_worker(w: _SetWrite, ch: Any, model: str) -> None:
     if stub is None:
         await embed_queue.queue_written([w.memory_row], ch=ch)
         return
+    # Above the held stub, so the worker's read of each key's newest stub finds it free.
+    stub["version"] += 1
     try:
         await memory_repo.insert_embedding_rows([stub], ch=ch)
     except Exception as e:  # noqa: BLE001 — the row is stored; its held stub is filled later
@@ -286,12 +289,13 @@ async def judge_after_answer(
     stored = "updated" if w.had_existing_row else "created"
     outcome = stored
     owed = True  # the row's search document, until it is written or owed no more
+    documents: list[dict[str, Any]] = []  # the step's own, as each insert returns
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
         cfg = await cfg_task
-        head, marked, owed = await _write_search_document(w, ch, cfg)
+        head, marked, owed = await _write_search_document(w, ch, cfg, documents)
         if head is None or head["status"] not in SERVED_STATUSES:
             return
         # When its value was written, as its peers are dated (`written_before`): a key's
@@ -300,20 +304,21 @@ async def judge_after_answer(
         _, result = await conflict_check(w, cfg_task, inserted=(written_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
             judged = str(head["content_sha256"])
-            outcome = await _land_verdict(w, ch, cfg, result, judged=judged) or stored
+            landed = await _land_verdict(w, ch, cfg, result, judged=judged)
+            outcome = landed or stored
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
+        if not landed and result.verdict in ("duplicate", "merge", "rejected"):
+            # A verdict that did not land leaves a claim of its own, as a clear one does.
+            result = ConflictResult(verdict="clear", peers=[])
         await restates.after_set(w, result, cfg)
     except asyncio.CancelledError:
         record_drop(input.org, input.namespace, "set.verdict", "cancelled", item=input.memory_key)
         raise
     except Exception as e:  # noqa: BLE001 — the row is stored; see the module docstring
         log.warning(
-            "memory.set %s: its step after the answer failed; %s: %s",
-            w.memory_id,
-            "it is queued for the embedding worker" if owed else "its search document is in",
-            error_summary(e),
+            "memory.set %s: its step after the answer failed: %s", w.memory_id, error_summary(e)
         )
         record_drop(input.org, input.namespace, "set.verdict", "step_failed", item=input.memory_key)
     finally:
@@ -327,7 +332,7 @@ async def judge_after_answer(
             session_id=input.session_id,
             run_id=input.run_id,
         )
-        if owed:
+        if owed and not documents:
             await _leave_to_worker(w, ch, embedder.model_name)
         if not counted:
             count_write(outcome)
@@ -513,7 +518,7 @@ async def _stored(w: _SetWrite, memory_id: str) -> MemoryRow | None:
 
 
 async def _write_search_document(
-    w: _SetWrite, ch: Any, cfg: Any
+    w: _SetWrite, ch: Any, cfg: Any, written: list[dict[str, Any]]
 ) -> tuple[dict[str, Any] | None, bool, bool]:
     """The row's search document, with the conflict resolver's mark when another session
     holds the key (`same_key_mark`); its BM25 statistics after it. The row is read again
@@ -521,8 +526,9 @@ async def _write_search_document(
     and the insert drops a document whose row changed its status or content
     (`refusals.publication`), so a newer version writes the document again
     (`_DOCUMENT_WRITES_MAX` times at most). A later op finds the document. One whose row
-    was deleted meanwhile is retired. Returns the row as last read (`_document_head`),
-    whether the document carries the mark, and whether the row is still owed one."""
+    was deleted meanwhile is retired. `written` holds the last insert's rows as soon as it
+    returns. Returns the row as last read (`_document_head`), whether the document carries
+    the mark, and whether the row is still owed one."""
     head = await _document_head(w, ch)
     if head is None:
         return None, False, False
@@ -533,7 +539,6 @@ async def _write_search_document(
         memory_row=head,
         policy=cfg.policy,
     )
-    written: list[dict[str, Any]] = []
     for _ in range(_DOCUMENT_WRITES_MAX):
         document = memory_repo.search_document_row(
             head,
@@ -549,7 +554,8 @@ async def _write_search_document(
             table="loom.memory_embeddings",
             embedding_dim=w.embedder.dim,
         ):
-            written = await memory_repo.insert_embedding_rows([document], ch=ch) or written
+            if inserted := await memory_repo.insert_embedding_rows([document], ch=ch):
+                written[:] = inserted
         head = await _document_head(w, ch)
         if head is None:
             await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch, sequential=True)

@@ -255,7 +255,9 @@ chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verd
 `memory.get` by key reads it at once. A write over a key's live value also stores a stub of
 its document with no vector, so until its document is stored a search serves neither value
 of the key rather than the replaced one; a restatement that changes nothing a search reads
-leaves the replaced document serving. The blacklist, the erased-content, review-rule,
+leaves the replaced document serving. When the stub cannot be stored the write still
+answers, names `memory.set: replaced_value_served` in `degraded`, and the replaced value
+serves until the document is stored. The blacklist, the erased-content, review-rule,
 protection and required-suite refusals and a pinned key still answer on the request.
 
 Who waits:
@@ -301,13 +303,13 @@ a refinement retired;
 lists it, and `memory.restore` brings it back. When the canonical row was itself marked a
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
-the row as it is. A write over a key's live value then judges the value it replaced ([a
-replaced value's restatements](#a-replaced-values-restatements)), and its entity projection,
-which ends the edges the replaced value gave the graph, runs beside the answer; a walk of
-the graph on any process waits for it. A conflict, a close pinned row or a duplicate the
-step lands leaves a hash-only `memory.set.verdict` audit row, and a refinement leaves
-`memory.auto_supersede` for the rows it retires and `memory.auto_supersede_refused` for a
-peer of higher standing it leaves live ([audit](../observability/audit.md)).
+the row as it is. A write over a key's live value then flags the rows that restate the value
+it replaced ([a replaced value's restatements](#a-replaced-values-restatements)), and its
+entity projection, which ends the edges the replaced value gave the graph, runs beside the
+answer; a walk of the graph on any process waits for it. A conflict, a close pinned row or a
+duplicate the step lands leaves a hash-only `memory.set.verdict` audit row, and a refinement
+leaves `memory.auto_supersede` for the rows it retires and `memory.auto_supersede_refused`
+for a peer of higher standing it leaves live ([audit](../observability/audit.md)).
 
 The search document follows the row as it is when the document is stored: an attestation, an
 amended field, a lock or a status that another call wrote meanwhile is on it. A row that
@@ -324,8 +326,8 @@ After a hard stop, or while ClickHouse is down, nothing queues the row, so the w
 it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default);
 until then `memory.get` reads it and `memory.search` does not find it. A write over a key's
 live value holds its stub from the worker for as long, so the worker does not embed the row
-beside its step, and a step that fails ends the hold. A step that fails records a
-`set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
+beside its step, and a step that fails or is cancelled ends the hold. A failed step records
+a `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
 (`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
@@ -333,13 +335,15 @@ writes that both answer before their verdict, on any Loom process, the later is 
 against the earlier once the earlier's search document is stored, which its write does right
 after its embed, and the earlier is never judged against the later. A row counts as stored
 when its value was written, so a revision of a key is later than a row written before it,
-however long ago its key was first written. When the earlier's embed ends after the later's
-check, neither flags the other, as with two writes sent at once, and `memory.consolidate`
-finds the pair as it finds other near-duplicates ([duplicates](#duplicates)). A write that
-waits for its verdict is judged against the search documents stored when its check runs,
-those of later writes that answered first included. A write never retires the row that
-retired its own since its check, nor is marked a duplicate of a row marked a duplicate of
-it, so two writes that each refine or duplicate the other leave one of them served.
+however long ago its key was first written. A lock, a label, a demotion or a reopen dates a
+row too, so a row one of them touched in a later second than the write, before its check, is
+left out of that check. When the earlier's embed ends after the later's check, neither flags
+the other, as with two writes sent at once, and `memory.consolidate` finds the pair as it
+finds other near-duplicates ([duplicates](#duplicates)). A write that waits for its verdict
+is judged against the search documents stored when its check runs, those of later writes
+that answered first included. A write never retires the row that retired its own since its
+check, nor is marked a duplicate of a row marked a duplicate of it, so two writes that each
+refine or duplicate the other leave one of them served.
 
 ### Namespace conflict policy
 

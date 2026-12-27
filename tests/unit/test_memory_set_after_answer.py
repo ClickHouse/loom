@@ -1385,8 +1385,9 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_frees_its_s
     monkeypatch, ends: str
 ) -> None:
     """Fails when a step that ends before its document leaves the stub held: no search would
-    serve the key until the hold ends. The stub is written again as it was, at the row's
-    version and due; a queue of the row would find the held stub and write nothing."""
+    serve the key until the hold ends. The stub is written again, due, one version above the
+    held one, where the worker's read of each key's newest stub finds it; a queue of the row
+    would find the held stub and write nothing."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
@@ -1405,9 +1406,66 @@ async def test_a_keys_next_value_whose_step_ends_before_its_document_frees_its_s
     [_, (_, [held]), (table, [freed])] = ch.inserts
     assert table == "loom.memory_embeddings"
     assert held["embed_retry_at"] is not None and freed["embed_retry_at"] is None
-    assert freed["version"] == out.version
+    assert (held["version"], freed["version"]) == (out.version, out.version + 1)
     for column in ("content_sha256", "content_excerpt", "embedding_model", "embedding_dim"):
         assert freed[column] == held[column]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["failed", "cancelled"])
+async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a step that stops after its document is in, at its read of the row after
+    the insert, frees the stub over the document: no search would serve the key until the
+    worker embedded it again."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    document_head = set_after_answer._document_head
+    reads: list[Any] = []
+
+    async def stops_after_the_insert(w: Any, ch: Any) -> Any:
+        reads.append(w)
+        if len(reads) == 1:
+            return await document_head(w, ch)
+        if ends == "failed":
+            raise RuntimeError("the read of the row failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_document_head", stops_after_the_insert)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await after_write.drain(timeout_s=0.2 if ends == "cancelled" else 2.0)
+    assert queued == [] and len(reads) == 2
+    [_, _, (_, [document])] = ch.inserts
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_duplicate_verdict_does_not_land_probes_its_restaters(
+    monkeypatch,
+) -> None:
+    """Fails when a verdict that did not land skips the restate probe of the replaced value:
+    the row, whose canonical row went since the check, stays a claim of its own, and its
+    probe runs as after a clear verdict."""
+    _wire(
+        monkeypatch,
+        ConflictResult(verdict="duplicate", peers=[_peer()], duplicate_of_id=_PEER_ID),
+    )
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    async def canonical_gone(*_: Any, **__: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(set_after_answer, "_land_duplicate", canonical_gone)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert probed == [(head.value, "clear")]
 
 
 @pytest.mark.asyncio
