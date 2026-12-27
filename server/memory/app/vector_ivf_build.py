@@ -59,7 +59,8 @@ none writes back a row it deleted.
 An hourly sweep deletes the copy rows, centroids and `generation` rows of every
 namespace whose `method` row no longer says `ivf`, once no write and no read still takes
 the row it replaced, inside the pass's budget: the next pass goes on with a sweep the
-budget cut, and a namespace whose delete failed waits for the next sweep. Nothing runs
+budget cut from the namespace it stopped at, and one with no budget left reads nothing.
+A namespace whose delete failed waits for the next sweep. Nothing runs
 while a process below the copies' migration is live (`vector_copy.MEMORY_COPY_MIGRATION`),
 or with every index turned off for the deployment.
 """
@@ -159,8 +160,10 @@ class Kind:
 FACTS: Final = Kind(MEMORY_INDEX, copy_repo.FACTS, "", ("value", "key"))
 CHUNKS: Final = Kind(MEMORY_CHUNK_INDEX, copy_repo.CHUNKS, CHUNK_SCOPE, ("value",))
 
-# When this process last swept each copy (`time.monotonic()`).
+# When this process last swept each copy through (`time.monotonic()`), and where a
+# sweep the pass's budget cut goes on from: the last (org, namespace) it went past.
 _swept: dict[str, float] = {}
+_sweep_after: dict[str, tuple[str, str]] = {}
 
 
 @dataclass
@@ -548,7 +551,7 @@ async def move_rows(
         )
         if not rows:
             return True
-        keys = [copy_repo.key_of(kind.copy, r) for r in rows]
+        keys = [kind.copy.key_of(r) for r in rows]
         held = await copy_repo.held_in_range(
             kind.copy, t.org, t.namespace, model=env.model, ids=ids, keys=keys
         )
@@ -681,7 +684,7 @@ async def _recall(
             scope=str(key[0]) if kind is FACTS else "",
         )
         own = key[1:5] if kind is FACTS else key[:3]
-        found = [k for k in (copy_repo.candidate_key(kind.copy, r) for r in rows) if k != own]
+        found = [k for k in (kind.copy.candidate_key(r) for r in rows) if k != own]
         top = set(found[: vi.RECALL_NEIGHBOURS])
         hits[leg] += len(top & set(exact))
         wanted[leg] += len(exact)
@@ -866,24 +869,33 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
 
 
 async def sweep(
-    kind: Kind, states: Sequence[IndexState], *, deadline: float
-) -> tuple[Counter[str], bool]:
+    kind: Kind,
+    states: Sequence[IndexState],
+    *,
+    deadline: float,
+    after: tuple[str, str] = copy_repo.FIRST_NAMESPACE,
+) -> tuple[Counter[str], tuple[str, str] | None]:
     """Delete the copy rows, the centroids and the `generation` row of every namespace
-    holding copy rows whose `method` row no longer says `ivf`, once every write and
-    every read that took the row it replaced has ended, until `deadline`
+    after `after` holding copy rows whose `method` row no longer says `ivf`, once every
+    write and every read that took the row it replaced has ended, until `deadline`
     (`time.monotonic()`), the pass's budget. The namespaces cleared (`swept`) and those
-    whose delete failed (`errors`), each left for the next sweep, and whether it went
-    through every namespace before the deadline."""
+    whose delete failed (`errors`), each left for the next sweep, and where a sweep the
+    deadline cut goes on from: the last namespace it went past, None once it went
+    through every one. Past the deadline already it reads nothing."""
+    outcome: Counter[str] = Counter()
+    if time.monotonic() > deadline:
+        return outcome, after
     hold_ms = max(build.whole_after_ms(), build.unread_after_ms())
     by_ns = {(s.org, s.namespace): s for s in states}
-    outcome: Counter[str] = Counter()
-    for org, namespace in await copy_repo.namespaces(kind.copy):
+    for org, namespace in await copy_repo.namespaces(kind.copy, after=after):
         state = by_ns.get((org, namespace))
         if state is not None and (state.method == vi.IVF or state.method_age_ms < hold_ms):
+            after = (org, namespace)
             continue
         pass_context.check_stop()
         if time.monotonic() > deadline:
-            return outcome, False
+            return outcome, after
+        after = (org, namespace)
         try:
             await _clear(kind, org, namespace, stated=state is not None)
         except Exception as e:  # noqa: BLE001 — one namespace's sweep must not stop the pass
@@ -898,7 +910,7 @@ async def sweep(
             outcome["errors"] += 1
         else:
             outcome["swept"] += 1
-    return outcome, True
+    return outcome, None
 
 
 async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
@@ -941,12 +953,19 @@ async def run_once(kind: Kind, after: build.AfterPass) -> dict[str, int]:
     if below_live:
         return {f"{_OUTCOME}waiting": len(asked)} if asked else {}
     if due:
-        swept, walked = await sweep(
-            kind, after.states, deadline=after.started + build.PASS_BUDGET_SECONDS
+        table = kind.copy.table
+        swept, cut = await sweep(
+            kind,
+            after.states,
+            deadline=after.started + build.PASS_BUDGET_SECONDS,
+            after=_sweep_after.get(table, copy_repo.FIRST_NAMESPACE),
         )
         outcome.update({f"{_OUTCOME}{k}": n for k, n in swept.items()})
-        if walked:  # else the next pass goes on with it
-            _swept[kind.copy.table] = time.monotonic()
+        if cut is None:
+            _swept[table] = time.monotonic()
+            _sweep_after.pop(table, None)
+        else:  # the next pass goes on from there
+            _sweep_after[table] = cut
     scopes = [s for s in asked if org_registry.takes_work(s.org, after.refused)]
     if not scopes:
         return dict(outcome)

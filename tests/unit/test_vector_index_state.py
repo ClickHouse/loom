@@ -1163,6 +1163,9 @@ async def test_the_document_callers_of_the_org_state_read_its_three_columns(
     assert got[2] == dict.fromkeys("abcdef", False) | {"b": True}
     # a purge request is written for a namespace with a method row
     assert got[3] == dict.fromkeys("abcdef", False) | dict.fromkeys("abcf", True)
+    # with every index turned off, for the `ivf` one alone, whose coded copies take rows
+    monkeypatch.setattr(index_state, "switched_off", lambda: True)
+    assert (await answers(narrow))[3] == dict.fromkeys("abcdef", False) | {"f": True}
 
 
 def test_only_the_memory_indexes_read_the_build_targets() -> None:

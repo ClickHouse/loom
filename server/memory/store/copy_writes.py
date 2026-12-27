@@ -25,7 +25,8 @@ async def ivf_namespaces(rows: Iterable[Mapping[str, Any]]) -> frozenset[tuple[s
     org whose state cannot be read takes none: the build's audit copies what a write
     left out. The copies take no room in the vector index cache, so they are written
     with every index turned off for the deployment too, which no read of them serves
-    meanwhile."""
+    meanwhile, and a removal writes the purge request of such a namespace then too
+    (`index_state.request_purge`)."""
     pairs = {(str(r["org"]), str(r["namespace"])) for r in rows}
     orgs = sorted({org for org, _namespace in pairs})
     found = await asyncio.gather(*(index_state.slot_values(MEMORY_INDEX, org) for org in orgs))

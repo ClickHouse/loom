@@ -1100,7 +1100,7 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     dead = [key[1:6]] if facts else [key]
     for wait in (True, False):
         await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead, wait=wait)
-    await C.namespaces(copy)
+    await C.namespaces(copy, after=C.FIRST_NAMESPACE)
     await C.delete_namespace(copy, ORG, NS)
 
 

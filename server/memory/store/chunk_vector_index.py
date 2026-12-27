@@ -60,7 +60,8 @@ _KEY_TYPE = "Tuple(String, UInt32, String, UInt32)"
 _CURSOR = "(session_id, chunk_index, toString(content_sha256))"
 _CURSOR_TYPE = "Tuple(String, UInt32, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
-_RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
+# A batch's range of the walk, which the chunk copy's back-fill walks too (`vector_copy`).
+RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # A chunk row the index serves: no tombstone, of the build's model; and one it takes a row
 # of, whose vector has the build's width too.
 _SERVABLE = "tombstoned_at IS NULL AND embedding_model = {model:String}"
@@ -83,8 +84,8 @@ def _missing_rows(table: str) -> str:
     """The rows of a range's servable chunks that `table` lacks: one read of the source
     under FINAL, one row per chunk, and one set of the rows `table` holds."""
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE} "
-        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
+        f"FROM {_SOURCE} AND {RANGE} AND {_INDEXABLE} "
+        f"AND ({_ROW}) NOT IN (SELECT {_ROW} FROM {table} WHERE {_OF_INDEX} AND {RANGE})"
     )
 
 
@@ -116,7 +117,7 @@ def _counts(span: str) -> str:
 
 
 # A walk's count of one batch of the cursor, and of every cursor past the last.
-COUNTS, COUNTS_TAIL = _counts(_RANGE), _counts(_AFTER)
+COUNTS, COUNTS_TAIL = _counts(RANGE), _counts(_AFTER)
 
 
 def _partition_ids(table: str) -> str:
@@ -318,7 +319,7 @@ async def write_index_rows(
 # --- The index build ---
 
 
-def _cursor(raw: str) -> tuple[str, int, str]:
+def parse_cursor(raw: str) -> tuple[str, int, str]:
     """A walk's cursor as the statements bind it; the start for ''."""
     if not raw:
         return ("", 0, "")
@@ -331,7 +332,7 @@ async def batch_end(
 ) -> tuple[str, bool]:
     """The cursor a batch of about `rows` chunk rows after `after` ends at, and whether
     it is the namespace's last. ('', True) when no row follows `after`."""
-    params = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params = {"org": org, "ns": namespace, "model": model, "after": parse_cursor(after)}
     return await index_store.batch_end(BATCH_END, params, rows, ch)
 
 
@@ -343,8 +344,8 @@ def _range_params(
         "ns": namespace,
         "model": model,
         "dim": dim,
-        "after": _cursor(after),
-        "upto": _cursor(upto),
+        "after": parse_cursor(after),
+        "upto": parse_cursor(upto),
     }
 
 
@@ -400,9 +401,14 @@ async def counts(
     """The index rows of the cursors after `after` up to `upto`, or of every cursor
     after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
     rows among them (`dead`). None expires (`expired` is 0)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": parse_cursor(after),
+    }
     if upto is not None:
-        params["upto"] = _cursor(upto)
+        params["upto"] = parse_cursor(upto)
     return await index_store.walk_counts(COUNTS_TAIL if upto is None else COUNTS, params, ch)
 
 

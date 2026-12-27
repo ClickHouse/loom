@@ -43,7 +43,8 @@ With the vector index memory budget at 0 every index is turned off for the deplo
 every org reads as having no indexed namespace (`budget.switched_off`), no build runs,
 and a write's index targets (`indexed_namespaces`, `index_targets`) send no statement.
 A memory write still reads the org's cached state (`slot_values`) to find its `ivf`
-scopes, whose coded copies keep taking rows.
+scopes, whose coded copies keep taking rows, and a removal still writes the purge
+request of such a scope.
 
 Under the Postgres authority the state of a spec that says `state_in_postgres` (the
 document index's) is Postgres's alone: each function here sends `pg_state`'s statement
@@ -1201,20 +1202,26 @@ async def request_reset_every_clustered(
 
 
 async def _has_method(spec: IndexSpec, org: str, namespace: str) -> bool:
-    """Whether a purge request of the namespace is written: the index is on for the
-    deployment and the org's state gives the namespace a `method` row or a graph that is
-    asked for (`indexed_namespaces`), or cannot be read. Any other namespace has no
-    writer copying a row into an index, and a set or the build's discovery that later
-    asks for its graph first writes a reset and a `queued` build row, whose build drops
-    the partitions once every writer reads them."""
-    if switched_off():
-        return False
+    """Whether a purge request of the namespace is written: the org's state gives the
+    namespace a `method` row or a graph that is asked for (`indexed_namespaces`), or
+    cannot be read. Any other namespace has no writer copying a row into an index, and a
+    set or the build's discovery that later asks for its graph first writes a reset and
+    a `queued` build row, whose build drops the partitions once every writer reads them.
+    With every index turned off for the deployment only a `method` row that says `ivf`
+    counts: memory's coded copies take that namespace's rows whatever the budget, and
+    only its build, once the budget returns, deletes what they hold of removed rows,
+    while every graph build drops its partitions."""
     state = await _state(spec, org)
-    return (
-        state is None
-        or namespace in state.indexed
-        or any(r.get("namespace") == namespace and r.get("slot") == METHOD for r in state.rows)
-    )
+    if state is None:
+        return True
+    methods = [
+        r.get("value")
+        for r in state.rows
+        if r.get("namespace") == namespace and r.get("slot") == METHOD
+    ]
+    if switched_off():
+        return IVF in methods
+    return bool(methods) or namespace in state.indexed
 
 
 async def request_restore_reset(spec: IndexSpec, *, actor: str) -> None:
@@ -1230,11 +1237,12 @@ async def request_purge(
     spec: IndexSpec, org: str, namespace: str, *, actor: str, ch: _CHClient | None = None
 ) -> None:
     """Ask for the namespace's index to be built again at its next audit: a writer
-    deleted source rows whose vector copies the index still holds. Nothing while the
-    index is turned off for the deployment: the build then drops every partition. Nor
-    for a namespace the org's state gives no `method` row and no graph asked for: no
-    writer copies a row into it (`_has_method`). An unreadable state writes the
-    request. A failed write raises, so the caller's delete is not answered as done."""
+    deleted source rows whose vector copies the index still holds. Nothing for a
+    namespace the org's state gives no `method` row and no graph asked for: no writer
+    copies a row into it; nor, while the index is turned off for the deployment, for one
+    whose method is not `ivf`: the build then drops every partition (`_has_method`). An
+    unreadable state writes the request. A failed write raises, so the caller's delete
+    is not answered as done."""
     if not await _has_method(spec, org, namespace):
         return
     await _write_purge(spec, org, namespace, actor=actor, ch=ch)

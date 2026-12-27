@@ -23,7 +23,7 @@ synchronous, so the next read of the build no longer finds the rows it named.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -32,6 +32,7 @@ import numpy as np
 from server.core import ch_stream
 from server.core.ch import CHClient, get_client, statement_timeout
 from server.core.datetimes import as_aware_utc
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index.domain import FILL_SECONDS, SOURCE_SETTINGS
@@ -55,9 +56,12 @@ _SAMPLE_ROW: Final = (("cid", "<u4"), ("v", ch_stream.VECTOR))
 
 
 class Copy(NamedTuple):
-    """One copy's statements, which the build sends the same way for both."""
+    """One copy's statements, which the build sends the same way for both, and how its
+    rows read back."""
 
     table: str
+    # Whether its statements name a scope (`{scope}`) and a leg: `memory_ivf`'s.
+    scoped: bool
     # A row's key as statements compare it, and as they return it (`key_of`).
     key: str
     key_select: str
@@ -90,6 +94,17 @@ class Copy(NamedTuple):
     delete_dead: str
     # The delete of the namespace's rows of every model.
     delete_namespace: str
+    # A row's key as `key` compares it, from a statement's row; what a candidate read
+    # proposes of a row; a dead row's key as `dead_keys` returns it, and a key below
+    # every one.
+    key_of: Callable[[Mapping[str, Any]], tuple[Any, ...]]
+    candidate_key: Callable[[Mapping[str, Any]], tuple[Any, ...]]
+    dead_key: Callable[[Mapping[str, Any]], tuple[Any, ...]]
+    first_dead: tuple[Any, ...]
+    # The back-fill's walk of the base table, as its index's build walks it: a cursor as
+    # the statements bind it (the start for ''), and the cursor a batch ends at.
+    parse_cursor: Callable[[str], tuple[Any, ...]]
+    walk_end: Callable[..., Awaitable[tuple[str, bool]]]
 
 
 def _settings(values: Mapping[str, Any]) -> str:
@@ -108,16 +123,16 @@ _FACT_KEY_SELECT = (
 _FACT_KEY_TYPE = "Tuple(String, String, String, String, String, UInt64, String)"
 # The servable heads of the model whose value vector is of its row's width: the row
 # predicate (`vector_index.servable`), as the index's fill reads it.
-_FACT_HEADS = f"{fact_index._SERVABLE} AND embedding_dim > 0 AND length(embedding) = embedding_dim"
+_FACT_HEADS = f"{fact_index.SERVABLE} AND embedding_dim > 0 AND length(embedding) = embedding_dim"
 _KEY_OF_WIDTH = (
     "memory_key_embedding_dim = embedding_dim AND length(memory_key_embedding) = embedding_dim"
 )
 _FACT_MISSING_ROWS = (
     "FROM loom.memory_embeddings FINAL ARRAY JOIN "
     f"arrayFilter(l -> l = 'value' OR ({_KEY_OF_WIDTH}), ['value', 'key']) AS leg_name "
-    f"WHERE {_OF_SOURCE} AND {fact_index._RANGE} AND {_FACT_HEADS} "
+    f"WHERE {_OF_SOURCE} AND {fact_index.RANGE} AND {_FACT_HEADS} "
     f"AND ({_VERSION}, leg_name) NOT IN ("
-    f"SELECT {_FACT_KEY} FROM {COPY_TABLE} WHERE {_OF_COPY} AND {fact_index._RANGE})"
+    f"SELECT {_FACT_KEY} FROM {COPY_TABLE} WHERE {_OF_COPY} AND {fact_index.RANGE})"
 )
 _FACT_PLAIN = ", ".join(c for c in (*COPIED_COLUMNS, *STAMP_COLUMNS) if c != "embedding")
 _FACT_COLUMNS = (
@@ -154,15 +169,40 @@ FACT_SCOPE_ROWS: Final = (
 )
 _FACT_LIVE = (
     f"SELECT {_VERSION} FROM loom.memory_embeddings FINAL "
-    f"WHERE {_OF_SOURCE} AND {fact_index._SERVABLE}"
+    f"WHERE {_OF_SOURCE} AND {fact_index.SERVABLE}"
 )
 _FACT_DEAD = f"({_VERSION}) NOT IN ({_FACT_LIVE})"
 # A dead row's key within its scope.
 _FACT_DEAD_KEY = "agent, user_id, session_id, memory_key, version"
 _FACT_HASH = f"cityHash64({_FACT_KEY}, {{seed:UInt64}})"
 
+
+def _fact_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A `memory_ivf` row's key (`_FACT_KEY`), from its columns or its `key_select`."""
+    return (
+        str(row.get("scope_name", row.get("scope"))),
+        str(row["agent"]),
+        str(row["user_id"]),
+        str(row["session_id"]),
+        str(row["memory_key"]),
+        int(row["version"]),
+        str(row.get("leg_name", row.get("leg"))),
+    )
+
+
+def _memory_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What a `memory_ivf` candidate read proposes: a memory key."""
+    return (str(row["agent"]), str(row["user_id"]), str(row["session_id"]), str(row["memory_key"]))
+
+
+def _fact_dead_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A dead `memory_ivf` row's key within its scope (`_FACT_DEAD_KEY`)."""
+    return (*_memory_key(row), int(row["version"]))
+
+
 FACTS: Final = Copy(
     table=COPY_TABLE,
+    scoped=True,
     key=_FACT_KEY,
     key_select=_FACT_KEY_SELECT,
     key_type=_FACT_KEY_TYPE,
@@ -228,6 +268,13 @@ FACTS: Final = Copy(
     delete_namespace=(
         f"DELETE FROM {COPY_TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     ),
+    key_of=_fact_key,
+    candidate_key=_memory_key,
+    dead_key=_fact_dead_key,
+    # below every key: no memory key is empty
+    first_dead=("", "", "", "", 0),
+    parse_cursor=fact_index.parse_cursor,
+    walk_end=fact_index.batch_end,
 )
 
 
@@ -244,9 +291,9 @@ _CHUNK_HEADS = (
     "AND length(embedding) = embedding_dim"
 )
 _CHUNK_MISSING_ROWS = (
-    f"FROM loom.memory_chunks FINAL WHERE {_OF_SOURCE} AND {chunk_vector_index._RANGE} "
+    f"FROM loom.memory_chunks FINAL WHERE {_OF_SOURCE} AND {chunk_vector_index.RANGE} "
     f"AND {_CHUNK_HEADS} AND ({_ROW}) NOT IN ("
-    f"SELECT {_ROW} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND {chunk_vector_index._RANGE})"
+    f"SELECT {_ROW} FROM {CHUNK_COPY_TABLE} WHERE {_OF_COPY} AND {chunk_vector_index.RANGE})"
 )
 _CHUNK_PLAIN = ", ".join(CHUNK_COPIED)
 _CHUNK_COLUMNS = (
@@ -282,8 +329,28 @@ _CHUNK_LIVE = (
 _CHUNK_DEAD = f"({_ROW}) NOT IN ({_CHUNK_LIVE})"
 _CHUNK_HASH = f"cityHash64({_CHUNK_KEY}, {{seed:UInt64}})"
 
+
+def _chunk_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A `memory_chunk_ivf` row's key (`_CHUNK_KEY`), from its columns or its
+    `key_select`. The driver hands the FixedString hash back as bytes, and `created_at`
+    as naive UTC, whatever the process's zone."""
+    created = row.get("version", row.get("created_at"))
+    version = (
+        int(as_aware_utc(created).timestamp()) if isinstance(created, datetime) else int(created)
+    )
+    sha = hash_text(row.get("sha", row.get("content_sha256")))
+    return (str(row["session_id"]), int(row["chunk_index"]), sha, version)
+
+
+def _chunk(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What a `memory_chunk_ivf` candidate read proposes: a chunk (session, index,
+    hash)."""
+    return (str(row["session_id"]), int(row["chunk_index"]), str(row["sha"]))
+
+
 CHUNKS: Final = Copy(
     table=CHUNK_COPY_TABLE,
+    scoped=False,
     key=_CHUNK_KEY,
     key_select=_CHUNK_KEY_SELECT,
     key_type=_CHUNK_KEY_TYPE,
@@ -352,6 +419,13 @@ CHUNKS: Final = Copy(
     delete_namespace=(
         f"DELETE FROM {CHUNK_COPY_TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     ),
+    key_of=_chunk_key,
+    candidate_key=_chunk,
+    dead_key=_chunk_key,
+    # below every key: no content hash is empty
+    first_dead=("", 0, "", 0),
+    parse_cursor=chunk_vector_index.parse_cursor,
+    walk_end=chunk_vector_index.batch_end,
 )
 
 
@@ -384,19 +458,14 @@ async def candidates(
     params["c"] = count
     if cids is not None:
         params["cids"] = [int(c) for c in cids]
-    quantized = False if exact else None
-    if copy is FACTS:
+    if copy.scoped:
         params["scope"] = scope
-        fragment = vector_search_settings(
-            limit=count, table="loom.memory_ivf", fetch_multiplier=multiplier, quantized=quantized
-        )
-    else:
-        fragment = vector_search_settings(
-            limit=count,
-            table="loom.memory_chunk_ivf",
-            fetch_multiplier=multiplier,
-            quantized=quantized,
-        )
+    fragment = vector_search_settings(
+        limit=count,
+        table=copy.table,
+        fetch_multiplier=multiplier,
+        quantized=False if exact else None,
+    )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(
             f"{sql} {fragment}".rstrip(), params=params
@@ -441,29 +510,21 @@ def _ns(org: str, namespace: str, model: str) -> dict[str, Any]:
     return {"org": org, "ns": namespace, "model": model}
 
 
-def _cursor(copy: Copy, raw: str) -> tuple[Any, ...]:
-    """A back-fill's cursor as the statements bind it, as its index's build binds it;
-    the start for ''."""
-    return fact_index._cursor(raw) if copy is FACTS else chunk_vector_index._cursor(raw)
-
-
 async def batch_end(
     copy: Copy, org: str, namespace: str, *, model: str, after: str, rows: int
 ) -> tuple[str, bool]:
     """The cursor a back-fill batch of about `rows` base rows after `after` ends at, and
     whether it is the namespace's last: the base table's walk, as its index's build
     walks it."""
-    if copy is FACTS:
-        return await fact_index.batch_end(org, namespace, model=model, after=after, rows=rows)
-    return await chunk_vector_index.batch_end(org, namespace, model=model, after=after, rows=rows)
+    return await copy.walk_end(org, namespace, model=model, after=after, rows=rows)
 
 
 async def missing(
     copy: Copy, org: str, namespace: str, *, model: str, after: str, upto: str
 ) -> int:
     """The copy rows a range of the base table's servable heads lacks."""
-    params = {**_ns(org, namespace, model), "after": _cursor(copy, after)}
-    params["upto"] = _cursor(copy, upto)
+    params = {**_ns(org, namespace, model), "after": copy.parse_cursor(after)}
+    params["upto"] = copy.parse_cursor(upto)
     return await index_store.source_count(copy.missing, params, None)
 
 
@@ -472,8 +533,8 @@ async def fill(
 ) -> None:
     """Copy at most `rows` of those rows into the fresh tier, inside ClickHouse: no
     vector passes through the process."""
-    params = {**_ns(org, namespace, model), "after": _cursor(copy, after), "rows": rows}
-    params["upto"] = _cursor(copy, upto)
+    params = {**_ns(org, namespace, model), "after": copy.parse_cursor(after), "rows": rows}
+    params["upto"] = copy.parse_cursor(upto)
     await index_store.fill(copy.fill, params, None)
 
 
@@ -544,27 +605,6 @@ async def rewrite_rows(
         )
 
 
-def key_of(copy: Copy, row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """A copy row's key as `Copy.key` compares it."""
-    if copy is FACTS:
-        return (
-            str(row.get("scope_name", row.get("scope"))),
-            str(row["agent"]),
-            str(row["user_id"]),
-            str(row["session_id"]),
-            str(row["memory_key"]),
-            int(row["version"]),
-            str(row.get("leg_name", row.get("leg"))),
-        )
-    sha = row.get("sha", row.get("content_sha256"))
-    created = row.get("version", row.get("created_at"))
-    # A `created_at` read back is naive UTC, whatever the process's zone.
-    version = (
-        int(as_aware_utc(created).timestamp()) if isinstance(created, datetime) else int(created)
-    )
-    return (str(row["session_id"]), int(row["chunk_index"]), str(sha), version)
-
-
 async def held_in_range(
     copy: Copy,
     org: str,
@@ -581,14 +621,14 @@ async def held_in_range(
         return set()
     params = {**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "keys": list(keys)}
     rows = await (ch or _default_client()).query_all(copy.held_in_range, params=params)
-    return {key_of(copy, r) for r in rows}
+    return {copy.key_of(r) for r in rows}
 
 
 def moved_row(copy: Copy, row: Mapping[str, Any], cid: int) -> dict[str, Any]:
     """A copy row inserted again under the cluster `cid`: every other column its own."""
     out = {k: v for k, v in row.items() if k not in ("cid", "part_key")}
     out["cid"] = cid
-    if copy is FACTS:
+    if copy.scoped:
         out["scope"] = str(row["scope"])
         out["leg"] = str(row["leg"])
     return out
@@ -634,13 +674,13 @@ async def recall_sample(
     """Up to `vectors` stored vectors of the leg `leg` a recall check searches for, live
     rows picked by their key's hash under `seed`, each with its key."""
     params = {**_ns(org, namespace, model), "n": vectors, "seed": seed, "dim": dim}
-    if copy is FACTS:
+    if copy.scoped:
         params["leg"] = leg
     with statement_timeout(FILL_SECONDS):
         rows = await (ch or _default_client()).query_all(
             copy.recall_sample, params=params, settings={**_BUILD_READ, **SOURCE_SETTINGS}
         )
-    return [(key_of(copy, r), [float(x) for x in r["v"]]) for r in rows]
+    return [(copy.key_of(r), [float(x) for x in r["v"]]) for r in rows]
 
 
 async def exact_neighbours(
@@ -659,7 +699,7 @@ async def exact_neighbours(
     reference. For `memory_ivf` the rows of its scope, both legs, as a search reads."""
     params: dict[str, Any] = {**_ns(org, namespace, model), "q": list(vector), "k": count}
     params["c"] = count * 4
-    if copy is FACTS:
+    if copy.scoped:
         scope, agent, user_id, session_id, memory_key = of[:5]
         params.update(
             scope=scope,
@@ -674,20 +714,7 @@ async def exact_neighbours(
         rows = await (ch or _default_client()).query_all(
             copy.exact_neighbours, params=params, settings=_BUILD_READ
         )
-    return [candidate_key(copy, r) for r in rows]
-
-
-def candidate_key(copy: Copy, row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """What a candidate read proposes: a memory key (agent, user, session, key), or a
-    chunk (session, index, hash)."""
-    if copy is FACTS:
-        return (
-            str(row["agent"]),
-            str(row["user_id"]),
-            str(row["session_id"]),
-            str(row["memory_key"]),
-        )
-    return (str(row["session_id"]), int(row["chunk_index"]), str(row["sha"]))
+    return [copy.candidate_key(r) for r in rows]
 
 
 async def counts(copy: Copy, org: str, namespace: str, *, model: str) -> dict[str, int]:
@@ -713,27 +740,14 @@ async def dead_keys(
     """Up to `DEAD_BATCH_KEYS` keys of the scope's dead rows in key order, after the key
     `after` (from the first with None): for `memory_ivf` (agent, user, session, key,
     version) of the scope, for `memory_chunk_ivf` its chunk key."""
-    if after is None:  # below every key: no memory key and no content hash is empty
-        after = ("", "", "", "", 0) if copy is FACTS else ("", 0, "", 0)
-    params = {**_ns(org, namespace, model), "after": after}
-    if copy is FACTS:
+    params = {**_ns(org, namespace, model), "after": copy.first_dead if after is None else after}
+    if copy.scoped:
         params["scope"] = scope
     with statement_timeout(FILL_SECONDS):
         rows = await _default_client().query_all(
             copy.dead_keys, params=params, settings=_BUILD_READ
         )
-    if copy is FACTS:
-        return [
-            (
-                str(r["agent"]),
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["memory_key"]),
-                int(r["version"]),
-            )
-            for r in rows
-        ]
-    return [key_of(copy, r) for r in rows]
+    return [copy.dead_key(r) for r in rows]
 
 
 async def delete_dead(
@@ -751,7 +765,7 @@ async def delete_dead(
     if not keys:
         return
     params = {**_ns(org, namespace, model), "dead": list(keys)}
-    if copy is FACTS:
+    if copy.scoped:
         params["scope"] = scope
     sql = copy.delete_dead if wait else f"{copy.delete_dead} {_settings(_UNSYNCED)}"
     with statement_timeout(FILL_SECONDS):
@@ -765,13 +779,19 @@ async def delete_namespace(copy: Copy, org: str, namespace: str) -> None:
         await _default_client().execute(copy.delete_namespace, params={"org": org, "ns": namespace})
 
 
-async def namespaces(copy: Copy) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the copy, in order: one read of the
-    table's key prefix."""
+# Below every (org, namespace): no org is empty.
+FIRST_NAMESPACE: Final = ("", "")
+
+
+async def namespaces(copy: Copy, *, after: tuple[str, str]) -> list[tuple[str, str]]:
+    """Every (org, namespace) after `after` that holds a row of the copy, in order: one
+    read of the table's key prefix from there."""
     with statement_timeout(FILL_SECONDS):
         rows = await _default_client().query_all(
-            f"SELECT org, namespace FROM {copy.table} GROUP BY org, namespace "
-            "ORDER BY org, namespace",
+            f"SELECT org, namespace FROM {copy.table} "
+            "WHERE (org, namespace) > ({org:String}, {ns:String}) "
+            "GROUP BY org, namespace ORDER BY org, namespace",
+            params={"org": after[0], "ns": after[1]},
             settings=_BUILD_READ,
         )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]

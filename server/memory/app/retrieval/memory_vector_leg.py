@@ -749,25 +749,17 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
         return _CHUNK_SCAN
     if (q.org, q.namespace, CHUNK_SCOPE) in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
-    count = _chunk_count(limit)
+    count = await _chunk_narrowed_count(
+        q,
+        limit,
+        ch,
+        rows=chunk_repo.index_rows_count,
+        kept=chunk_repo.kept_count,
+        scope=CHUNK_SCOPE,
+        span="ch.query.memory_chunk_vector_counts",
+    )
     if count is None:
         return _CHUNK_SCAN
-    terms, params = _chunk_identity(q)
-    if terms:
-        try:
-            share = await _spanned(
-                "ch.query.memory_chunk_vector_counts", _chunk_share(q, terms, params, ch)
-            )
-        except CountFailed:
-            return _CHUNK_SCAN
-        if share is not None and share < settings.vector_filter_postfilter_min_share:
-            return _CHUNK_SCAN
-        if share is None or share < 1.0:
-            count, _ = vi.postfilter_count(
-                count,
-                settings.vector_filter_fetch_multiplier,
-                settings.vector_index_candidate_ceiling,
-            )
     if vi.rescored_by(verified.states[q.namespace].rescored_rows(), count) >= (
         vi.RESCORING_BOUND_ROWS
     ):
@@ -775,37 +767,75 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
     return await _chunk_graph(q, count)
 
 
+async def _chunk_narrowed_count(
+    q: SearchQuery,
+    limit: int,
+    ch: _CHClient,
+    *,
+    rows: Callable[..., Awaitable[int]],
+    kept: Callable[..., Awaitable[int]],
+    scope: str,
+    span: str,
+) -> int | None:
+    """The candidates a read of the namespace's chunks for a stage 1 of `limit` rows
+    asks for (`_chunk_count`), raised for the postfilter when the request's identity
+    terms (`_chunk_identity`) may keep less than every row; None, the scan, when `limit`
+    passes the ceiling, the terms keep less than `vector_filter_postfilter_min_share` of
+    the rows, or a count failed. `rows` counts the namespace's rows of the graph or the
+    copy and `kept` those the terms keep, as `chunk_vector_index.index_rows_count` and
+    `kept_count` do, each answer kept under `scope`."""
+    count = _chunk_count(limit)
+    if count is None:
+        return None
+    terms, params = _chunk_identity(q)
+    if not terms:
+        return count
+    try:
+        share = await _spanned(
+            span, _chunk_share(q, terms, params, ch, rows=rows, kept=kept, scope=scope)
+        )
+    except CountFailed:
+        return None
+    if share is not None and share < settings.vector_filter_postfilter_min_share:
+        return None
+    if share is None or share < 1.0:
+        count, _ = vi.postfilter_count(
+            count,
+            settings.vector_filter_fetch_multiplier,
+            settings.vector_index_candidate_ceiling,
+        )
+    return count
+
+
 async def _chunk_share(
-    q: SearchQuery, terms: list[str], params: dict[str, Any], ch: _CHClient, *, copy: bool = False
+    q: SearchQuery,
+    terms: list[str],
+    params: dict[str, Any],
+    ch: _CHClient,
+    *,
+    rows: Callable[..., Awaitable[int]],
+    kept: Callable[..., Awaitable[int]],
+    scope: str,
 ) -> float | None:
-    """The share of the namespace's chunk index rows that the identity `terms` keep: a
-    count under them over the partition's rows, each kept `FILTER_SHARE_SECONDS` and sent
-    once at a time as the fact leg's are. None when a count passed its time limit.
-    Raises `CountFailed` when a count failed, or the partition holds no row."""
-    model = q.embedding_model
-    scope = f"{IVF_SCOPE}{CHUNK_SCOPE}" if copy else CHUNK_SCOPE
+    """The share of the namespace's chunk rows (`rows`) that the identity `terms` keep
+    (`kept`), each count kept `FILTER_SHARE_SECONDS` under `scope` and sent once at a
+    time as the fact leg's are. None when a count passed its time limit. Raises
+    `CountFailed` when a count failed, or the namespace holds no row."""
+    org, namespace, model = q.org, q.namespace, q.embedding_model
 
     def total(_names: str, _bound: dict[str, Any]) -> Awaitable[int]:
-        if copy:
-            return copy_repo.chunk_rows(q.org, q.namespace, model=model, ch=ch)
-        return chunk_repo.index_rows_count(q.org, q.namespace, model=model, ch=ch)
+        return rows(org, namespace, model=model, ch=ch)
 
-    def kept(_names: str, bound: dict[str, Any]) -> Awaitable[int]:
-        if copy:
-            return copy_repo.chunk_kept(
-                q.org, q.namespace, model=model, terms=terms, params=bound, ch=ch
-            )
-        return chunk_repo.kept_count(
-            q.org, q.namespace, model=model, terms=terms, params=bound, ch=ch
-        )
+    def kept_by(_names: str, bound: dict[str, Any]) -> Awaitable[int]:
+        return kept(org, namespace, model=model, terms=terms, params=bound, ch=ch)
 
-    rows, kept_rows = await gather_or_cancel(
+    total_rows, kept_rows = await gather_or_cancel(
         _counted(_rows, q, [], params, total, scope=scope),
-        _counted(_kept, q, terms, params, kept, scope=scope),
+        _counted(_kept, q, terms, params, kept_by, scope=scope),
     )
-    if rows == 0:
+    if total_rows == 0:
         raise CountFailed
-    return None if rows is None or kept_rows is None else kept_rows / rows
+    return None if total_rows is None or kept_rows is None else kept_rows / total_rows
 
 
 async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
@@ -851,26 +881,17 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
     skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{CHUNK_SCOPE}")
     if skip_key in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
-    count = _chunk_count(limit)
+    count = await _chunk_narrowed_count(
+        q,
+        limit,
+        ch,
+        rows=copy_repo.chunk_rows,
+        kept=copy_repo.chunk_kept,
+        scope=f"{IVF_SCOPE}{CHUNK_SCOPE}",
+        span="ch.query.memory_chunk_ivf_counts",
+    )
     if count is None:
         return _CHUNK_SCAN
-    terms, params = _chunk_identity(q)
-    if terms:
-        try:
-            share = await _spanned(
-                "ch.query.memory_chunk_ivf_counts",
-                _chunk_share(q, terms, params, ch, copy=True),
-            )
-        except CountFailed:
-            return _CHUNK_SCAN
-        if share is not None and share < settings.vector_filter_postfilter_min_share:
-            return _CHUNK_SCAN
-        if share is None or share < 1.0:
-            count, _ = vi.postfilter_count(
-                count,
-                settings.vector_filter_fetch_multiplier,
-                settings.vector_index_candidate_ceiling,
-            )
     try:
         cids, multiplier, _clamped = await _probes(MEMORY_CHUNK_INDEX, q, CHUNK_SCOPE)
         rows = await _spanned(

@@ -2773,7 +2773,11 @@ What differs is below.
 taking or freeing one moves every row the namespace holds, and the memory build's
 rewrite moves rows between clusters inside their partition only. The candidate read
 names the sort key's prefix, so a read of a large namespace touches the granules of its
-probed clusters alone either way.
+probed clusters alone either way. Writes pay for the shared partition: a part holds the
+rows of every namespace in its partition, so the build's rewrite deletes, its dead-row
+deletes and an erasure's delete of one namespace rewrite the row mask of parts that
+hold other namespaces' rows too, and merges merge those namespaces together. A large
+namespace's rewrite costs in proportion to the parts it touches, not to its own rows.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds every namespace's
 rows; a memory copy holds those of the namespaces whose memory `method` row says `ivf`.
@@ -2835,7 +2839,9 @@ passes from a cursor the build row keeps
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
-  chunk index's `purge` row after their delete, as for the graphs. The `ivf` build that
+  chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
+  namespace with every index turned off too, since its copies keep taking rows at a
+  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
   reads one newer than its start empties its `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows before it trains, and reads scan the base table until it is `ready` again. It
@@ -2843,7 +2849,8 @@ passes from a cursor the build row keeps
   since the memory build has no re-centre of single clusters.
 - The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
   namespace whose method has left `ivf`, once no write and no read takes the row it
-  replaced.
+  replaced. It walks the copy's namespaces in order inside the pass's budget, and a
+  sweep the budget cut goes on at the next pass from the namespace it stopped at.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.

@@ -86,19 +86,18 @@ _NAMED_KEY = "scope_name, agent, user_id, session_id, memory_key, version, leg_n
 _CURSOR = "(toString(scope), agent, user_id, session_id, memory_key)"
 _CURSOR_TYPE = "Tuple(String, String, String, String, String)"
 _AFTER = f"{_CURSOR} > {{after:{_CURSOR_TYPE}}}"
-_RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
+# A batch's range of the walk, which the memory copy's back-fill walks too (`vector_copy`).
+RANGE = f"{_AFTER} AND {_CURSOR} <= {{upto:{_CURSOR_TYPE}}}"
 # The row predicate's fixed terms (`vector_index.servable`), then the model and width
-# the build names.
-_SERVABLE = (
+# the build names; the memory copy's heads take the same terms.
+SERVABLE = (
     "tombstoned_at IS NULL AND "
     + served_status_sql()
     + " AND memory_type NOT IN ("
     + ", ".join(f"'{t}'" for t in excluded_from_unfiltered_search())
     + ") AND embedding_model = {model:String}"
 )
-_INDEXABLE = (
-    f"{_SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
-)
+_INDEXABLE = f"{SERVABLE} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
 # Each leg's vector column, and the heads that take a row of it: a key row only beside a
 # value row, for a key vector of the build's width.
 _VECTOR: Final[Mapping[Leg, str]] = {"value": "embedding", "key": "memory_key_embedding"}
@@ -128,9 +127,9 @@ def _missing_rows(table: str, expiring: bool) -> str:
     return (
         "FROM loom.memory_embeddings FINAL ARRAY JOIN "
         f"arrayFilter(l -> l = 'value' OR ({_KEY_WIDTH}), ['value', 'key']) AS leg_name "
-        f"WHERE {_OF_SOURCE} AND {_RANGE} AND {_INDEXABLE}{unexpired} "
+        f"WHERE {_OF_SOURCE} AND {RANGE} AND {_INDEXABLE}{unexpired} "
         f"AND ({_VERSION}, leg_name) NOT IN ("
-        f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
+        f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {RANGE})"
     )
 
 
@@ -166,7 +165,7 @@ def _counts(span: str, expiring: bool) -> str:
     are two), their dead rows: those whose version is not the servable head of its key,
     and with `expiring` the rows `{grace}` seconds past their expiry, the time a TTL
     merge may take to remove them, which are never dead (`COUNT_NAMES`)."""
-    dead = f"({_VERSION}) NOT IN (SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {_SERVABLE})"
+    dead = f"({_VERSION}) NOT IN (SELECT {_VERSION} FROM {_SOURCE} AND {span} AND {SERVABLE})"
     return (
         f"SELECT count() AS n, uniqExact({_KEY}) AS keys, {count_columns(dead, expiring)} "
         f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
@@ -178,7 +177,7 @@ def _counts(span: str, expiring: bool) -> str:
 # are gone lie there. By whether the range has an end and whether the namespace's rows
 # expire.
 _COUNTS: Final = {
-    (tail, expiring): _counts(_AFTER if tail else _RANGE, expiring)
+    (tail, expiring): _counts(_AFTER if tail else RANGE, expiring)
     for tail in (False, True)
     for expiring in (False, True)
 }
@@ -470,7 +469,7 @@ async def key_leg() -> bool:
 # --- The index build ---
 
 
-def _cursor(raw: str) -> tuple[str, str, str, str, str]:
+def parse_cursor(raw: str) -> tuple[str, str, str, str, str]:
     """A walk's cursor as the statements bind it; the start for ''."""
     if not raw:
         return ("", "", "", "", "")
@@ -483,7 +482,7 @@ async def batch_end(
 ) -> tuple[str, bool]:
     """The cursor a batch of about `rows` source rows after `after` ends at, and whether
     it is the namespace's last. ('', True) when no row follows `after`."""
-    params = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params = {"org": org, "ns": namespace, "model": model, "after": parse_cursor(after)}
     return await index_store.batch_end(BATCH_END, params, rows, ch)
 
 
@@ -495,8 +494,8 @@ def _range_params(
         "ns": namespace,
         "model": model,
         "dim": dim,
-        "after": _cursor(after),
-        "upto": _cursor(upto),
+        "after": parse_cursor(after),
+        "upto": parse_cursor(upto),
         **expiry_params(days),
     }
 
@@ -561,11 +560,11 @@ async def counts(
         "org": org,
         "ns": namespace,
         "model": model,
-        "after": _cursor(after),
+        "after": parse_cursor(after),
         **expiry_params(days, grace_s),
     }
     if upto is not None:
-        params["upto"] = _cursor(upto)
+        params["upto"] = parse_cursor(upto)
     return await index_store.walk_counts(_COUNTS[upto is None, days > 0], params, ch)
 
 
@@ -764,7 +763,7 @@ async def kept_count(
     `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the sort key leads with those
     columns, so a count stopped part way would hold the rows of the agents and users
     that sort first."""
-    where = " AND ".join([_SERVABLE, "embedding_dim > 0", *terms])
+    where = " AND ".join([SERVABLE, "embedding_dim > 0", *terms])
     sql = (
         "SELECT count() AS n FROM loom.memory_embeddings AS e FINAL "
         f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "

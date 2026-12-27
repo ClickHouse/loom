@@ -12,7 +12,9 @@ batch's insert and its delete; a generation served below the recall floor, or wh
 failed check that does not raise the multiplier before the probes, or widens the probes
 past the clamp; a purge that leaves a generation serving or its centroids stored; a
 ready copy's fresh tier left out of its clusters; and a sweep that stops at the first
-namespace whose delete fails, runs past the pass's budget, or costs the pass its turns.
+namespace whose delete fails, runs past the pass's budget, reads the copy with no budget
+left, begins again from the first namespace after the budget cut it, or costs the pass
+its turns.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import json
 import random
 import time
 from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -64,7 +67,7 @@ def _row(group: int, i: int, leg: str, cid: int) -> dict[str, Any]:
 
 
 def _key(row: dict[str, Any]) -> tuple[Any, ...]:
-    return store.key_of(store.FACTS, row)
+    return store.FACTS.key_of(row)
 
 
 def _memory_key(row: dict[str, Any]) -> tuple[str, str, str, str]:
@@ -372,17 +375,24 @@ class _Sweep:
     """Three namespaces whose memory copy holds rows: one still `ivf`, one whose method
     row left it long ago, and one with no state row."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, failing: str = "") -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, failing: str = "", spends: str = ""
+    ) -> None:
         self.deleted: list[str] = []
         self.emptied: list[str] = []
+        self.reads: list[tuple[str, str]] = []
+        # Whether the pass's budget is spent: once the namespace `spends` is cleared.
+        self.spent = False
 
-        async def namespaces(copy: Any) -> list[tuple[str, str]]:
-            return [(ORG, "kept"), (ORG, "left"), (ORG, "unstated")]
+        async def namespaces(copy: Any, *, after: tuple[str, str]) -> list[tuple[str, str]]:
+            self.reads.append(after)
+            return [n for n in [(ORG, "kept"), (ORG, "left"), (ORG, "unstated")] if n > after]
 
         async def delete_namespace(copy: Any, org: str, ns: str) -> None:
             if ns == failing:
                 raise RuntimeError("refused")
             self.deleted.append(ns)
+            self.spent = ns == spends
 
         async def delete_other_generations(org: str, ns: str, *args: Any, **kw: Any) -> None:
             pass
@@ -412,19 +422,40 @@ async def test_the_sweep_clears_the_namespaces_that_left_ivf_past_one_whose_dele
     sweep = _Sweep(monkeypatch, failing="left")
     later = time.monotonic() + 60
 
-    outcome, walked = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
-    assert (dict(outcome), walked) == ({"errors": 1, "swept": 1}, True)
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    assert (dict(outcome), cut) == ({"errors": 1, "swept": 1}, None)
     assert sweep.deleted == ["unstated"] and sweep.emptied == []
 
     sweep = _Sweep(monkeypatch)
-    outcome, walked = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
-    assert (dict(outcome), walked) == ({"swept": 2}, True)
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    assert (dict(outcome), cut) == ({"swept": 2}, None)
     assert sweep.deleted == ["left", "unstated"] and sweep.emptied == ["left"]
 
     sweep = _Sweep(monkeypatch)
     spent = time.monotonic() - 1
-    outcome, walked = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=spent)
-    assert (dict(outcome), walked) == ({}, False) and sweep.deleted == []
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=spent)
+    assert (dict(outcome), cut) == ({}, store.FIRST_NAMESPACE)
+    assert sweep.deleted == [] and sweep.reads == []
+
+
+async def test_a_sweep_the_budget_cut_goes_on_from_the_namespace_it_stopped_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sweep = _Sweep(monkeypatch, spends="left")
+    later = time.monotonic() + 60
+    monkeypatch.setattr(
+        ivf_build, "time", SimpleNamespace(monotonic=lambda: later + 1 if sweep.spent else 0.0)
+    )
+
+    outcome, cut = await ivf_build.sweep(ivf_build.FACTS, sweep.states(), deadline=later)
+    assert (dict(outcome), cut) == ({"swept": 1}, (ORG, "left"))
+    sweep.spent = False
+    outcome, cut = await ivf_build.sweep(
+        ivf_build.FACTS, sweep.states(), deadline=later, after=(ORG, "left")
+    )
+    assert (dict(outcome), cut) == ({"swept": 1}, None)
+    assert sweep.deleted == ["left", "unstated"] and sweep.emptied == ["left"]
+    assert sweep.reads == [store.FIRST_NAMESPACE, (ORG, "left")]
 
 
 async def test_a_failed_sweep_costs_no_turn_and_one_the_budget_cut_goes_on_next_pass(
@@ -450,6 +481,7 @@ async def test_a_failed_sweep_costs_no_turn_and_one_the_budget_cut_goes_on_next_
     monkeypatch.setattr(instances, "read_below", read_below)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     monkeypatch.setattr(ivf_build, "_swept", {})
+    monkeypatch.setattr(ivf_build, "_sweep_after", {})
 
     after = build.AfterPass(_Sweep.states(), time.monotonic(), [], flights)
     outcome = await ivf_build.run_once(ivf_build.FACTS, after)
@@ -462,3 +494,4 @@ async def test_a_failed_sweep_costs_no_turn_and_one_the_budget_cut_goes_on_next_
     )
     await ivf_build.run_once(ivf_build.FACTS, spent)
     assert store.FACTS.table not in ivf_build._swept
+    assert ivf_build._sweep_after == {store.FACTS.table: store.FIRST_NAMESPACE}

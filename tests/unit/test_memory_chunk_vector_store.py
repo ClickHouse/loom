@@ -86,9 +86,9 @@ def _all() -> dict[str, str]:
 
 
 def _params(after: str, upto: str | None = None) -> dict[str, Any]:
-    out: dict[str, Any] = {**SPAN, "after": repo._cursor(after)}
+    out: dict[str, Any] = {**SPAN, "after": repo.parse_cursor(after)}
     if upto is not None:
-        out["upto"] = repo._cursor(upto)
+        out["upto"] = repo.parse_cursor(upto)
     return out
 
 
@@ -135,10 +135,10 @@ def test_a_walk_moves_along_the_cursor_and_counts_dead_rows(tmp_path: Path) -> N
     for index in (0, 1, 2):
         ch.row("s", index)
     ch.row("s", 2, sha="b", axis=3)  # a second chunk at one place
-    end = ch.run(repo.BATCH_END, org="o", ns="n", model="m", after=repo._cursor(""), n=2)[0]
+    end = ch.run(repo.BATCH_END, org="o", ns="n", model="m", after=repo.parse_cursor(""), n=2)[0]
     assert end["upto"] == ["s", 1, _sha("a")] and int(end["n"]) == 2
     tail = ch.run(
-        repo.BATCH_END, org="o", ns="n", model="m", after=repo._cursor(_cursor("s", 1)), n=9
+        repo.BATCH_END, org="o", ns="n", model="m", after=repo.parse_cursor(_cursor("s", 1)), n=9
     )[0]
     assert tail["upto"] == ["s", 2, _sha("b")] and int(tail["n"]) == 2
     ch.run(repo.FILL, **_params("", _all()["upto"]), rows=9)
