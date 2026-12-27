@@ -12,7 +12,7 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
-from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intent import _COMMAND, Sentence, inline_names, sentences, source_command
 from loom.file_intervals import names_boundary
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
@@ -146,7 +146,11 @@ class FileCatalog:
         if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
             return ()
         paths = self.source_paths
-        return paths if paths and can_use_sources(command_text(query), paths, self) else ()
+        return (
+            paths
+            if paths and can_use_sources(source_command(query, self._owners), paths, self)
+            else ()
+        )
 
     def with_sources(
         self, sources: Mapping[str, str], *, expected_commit: str
@@ -253,6 +257,9 @@ class FileCatalog:
             or not query.isprintable()
         ):
             return ()
+        # Interpret the same names here and in source checks. Otherwise an
+        # input or return type in inline code can pass for a requested file.
+        query = inline_names(query, self._owners)
         name, implementation = definition_reference(query)
         if (exact := self._definition(name, implementation)) is not None:
             return exact

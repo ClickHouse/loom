@@ -24159,7 +24159,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_procedure_graph.py` and `tests/unit/test_correction_plan.py` check
      N's side; the mixed-version gate does not check this rule.
 
-978. **A user erasure selects by the spellings the directory ties to the user that name
+978. **Under ClickHouse alone, a `memory.set` over a key's live value answers before its
+     verdict** (no migration; no wire change). N stores such a write's row, then a stub of
+     its search document, with no vector, at the row's version and with a retry time past
+     the step, and answers `conflict_verdict` `pending`. The step after the answer embeds
+     the row, stores its document over the stub, judges it and runs the restate probe of the
+     value it replaced, and the revision's graph work runs beside the answer. N-1 embeds and
+     judges the write before its insert and answers its verdict. While both serve, a near
+     duplicate or a close write against a pinned row is stored and flagged when it reaches
+     N, and answered or refused when it reaches N-1. Either build's search ranks no document
+     without a vector, so until the step's document is in neither serves the key, the
+     replaced value included. Either build's embedding worker leaves the stub until its
+     retry time, a failed or cancelled step's included, then fills it from the row's value
+     as it fills any stub, with no verdict. N-1's `namespace.validate` ages its `unembedded`
+     check from a row's first write, so while both serve it reports a key whose stub is held
+     as an error; N ages it from the row's `updated_at`, which the revision sets. No stored
+     row changes shape, so a rollback needs no step.
+     `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+979. **A user erasure selects by the spellings the directory ties to the user that name
      no other account, read by the build that runs each step** (no migration; nothing
      stored changes form): N's user steps that select by a spelling, its census, a
      replay, `loom erasure-re-verify`, the hold reads and the receipts of

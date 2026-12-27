@@ -77,7 +77,6 @@ from server.core.datetimes import to_naive_utc
 from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     ChecksRequiredError,
@@ -222,13 +221,12 @@ _RETRY_MAX_S = 3600  # not a setting: a longer outage is the attempts' to ride o
 # (`outcome_unknown`) stops the run as an uncertain insert does, and the next one
 # settles it; one that committed nothing (a lock timeout under an erasure) retries.
 _TRANSIENT = (
-    *BACKEND_NOT_NOW,
+    *pg.STORE_NOT_NOW,
     EmbedTimeoutError,
     ProviderUnavailableError,
     EmbedderKeyMissing,
     EmbedderExtraMissing,
     ExtractorUnavailable,
-    PostgresUnavailableError,
     HoldsUnreadableError,
 )
 # How long a deleted or cancelled job's transcription runs on: its job is read again this
@@ -2125,7 +2123,7 @@ async def _watched[T](job: dict[str, Any], call: Awaitable[T]) -> tuple[T, dict[
                 if tick % HEARTBEAT_TICKS == 0:
                     job = await _save(job)
                 misses = 0
-            except app_media.STORE_ERRORS:
+            except pg.STORE_NOT_NOW:
                 misses += 1
                 if misses >= WATCH_MISSES:
                     raise

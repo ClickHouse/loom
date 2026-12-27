@@ -19,7 +19,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
-from loom.file_behaviors import Behavior, BranchIndex, behavior_paths, behavior_request, branches
+from loom.file_behaviors import (
+    Behavior,
+    BranchIndex,
+    _available,
+    behavior_paths,
+    behavior_request,
+    branches,
+)
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_construction import (
@@ -37,7 +44,7 @@ from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallba
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, command_text, sentences
+from loom.file_intent import _COMMAND, Sentence, sentences, source_command
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -46,6 +53,7 @@ from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
 from loom.file_ordering import OrderSite, observed_tie, order_operands, order_request, reports_tie
+from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
 from loom.file_query_values import query_request, query_sites
@@ -756,6 +764,7 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
         or absence_request(catalog, query) is not None
+        or (overload_request(catalog, query) is not None and _available(catalog) is not None)
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (all(p.endswith(".py") for p in paths) and interval_request(catalog, query) is not None)
@@ -1288,7 +1297,9 @@ class DeferredSources:
         if not query or len(query) > 256:
             return ()
         paths = self._catalog.shortlist(query, expected_commit=expected_commit)
-        if paths or not _can_use_local(command_text(query), self._paths, self._catalog):
+        if paths or not _can_use_local(
+            source_command(query, self._catalog._owners), self._paths, self._catalog
+        ):
             return paths
         local = self._load().result().unwrap()
         return local.shortlist(query, expected_commit=expected_commit) if local else ()
@@ -1296,7 +1307,7 @@ class DeferredSources:
     async def _check_preview(
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
-        query = command_text(query)
+        query = source_command(query, self._catalog._owners)
         request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
@@ -1607,7 +1618,7 @@ class SourceCatalog:
         self, query: str, org: str, namespace: str, preview: Mapping[str, Any]
     ) -> tuple[str, ...]:
         """Only suggest files from this live preview."""
-        query = command_text(query)
+        query = source_command(query, self.catalog._owners)
         request = _preview_request(self.catalog, query, org, namespace, preview)
         return self._confirm_request(query, request) if request else ()
 
@@ -1646,7 +1657,7 @@ class SourceCatalog:
         paths = self.catalog.shortlist(query, expected_commit=expected_commit)
         if paths:
             return paths
-        query = command_text(query)
+        query = source_command(query, self.catalog._owners)
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()
@@ -1683,6 +1694,12 @@ class SourceCatalog:
             return _locations(query, trace.paths(self._traces, _digest))
         if fallback := fallback_paths(self.catalog, query, self._fallbacks, _digest):
             return fallback
+        if (
+            self._branches.overloads
+            and (request := overload_request(self.catalog, query))
+            and request in self._branches.overloads
+        ):
+            return _locations(query, (request[0],))
         if self._branches.defaults and (absent := absence_request(self.catalog, query)):
             chosen = self._branches.defaults.get(absent)
             return _locations(query, (chosen,)) if chosen else ()

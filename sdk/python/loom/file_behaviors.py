@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_intent import _COMMAND, sentences
+from loom.file_overloads import overload_key
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -287,6 +288,7 @@ class BranchIndex(NamedTuple):
     preview: tuple[Branch, ...]
     defaults: Mapping[bytes, str]
     after_reset: frozenset[tuple[str, bytes, bytes, bytes]] = frozenset()
+    overloads: frozenset[tuple[str, bytes]] = frozenset()
 
 
 def branches(
@@ -315,9 +317,10 @@ def branches(
 
     result: list[Branch] = []
     callbacks: set[tuple[str, bytes, bytes, bytes]] = set()
+    overloads: set[tuple[str, bytes]] = set()
     eligible = {path for path, *_ in targets}
     for path, text in sources.items():
-        # The branch, default and snapshot checks each require an if statement.
+        # Every check below requires an if statement.
         # This filter can only rule out a match. The syntax tree still decides.
         if path not in eligible or "if" not in text:
             continue
@@ -335,7 +338,11 @@ def branches(
                     defaults[key] = "" if key in defaults else path
             if site := _branch(path, fn, label, words):
                 result.append(site)
-            if path.endswith(".ts") and (snapshot := shared_snapshot(fn)):
+            if not path.endswith(".ts"):
+                continue
+            if overload := overload_key(fn, label):
+                overloads.add((path, overload))
+            if snapshot := shared_snapshot(fn):
                 result.append(
                     _Snapshot(path, words(label), words(snapshot.collection), words(snapshot.event))
                 )
@@ -343,7 +350,9 @@ def branches(
                     callbacks.add(
                         (path, digest(label), digest(snapshot.reset), digest(snapshot.callback))
                     )
-    return BranchIndex(tuple(result), MappingProxyType(defaults), frozenset(callbacks))
+    return BranchIndex(
+        tuple(result), MappingProxyType(defaults), frozenset(callbacks), frozenset(overloads)
+    )
 
 
 def _supports(site: Branch, request: Behavior) -> bool:

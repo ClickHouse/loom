@@ -404,3 +404,54 @@ def test_an_explicit_property_must_agree_with_the_measured_boundary(source, chan
     ):
         assert local
         assert not local.shortlist(question, expected_commit=bounds._COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("query", "plain"),
+    [
+        ("Trace `readItem` from here.", "Trace readItem from here."),
+        ("Where is `read_item`?", "Where is read_item?"),
+        ("Please trace `HTTPWriter`, then `readItem`.", "trace HTTPWriter, then readItem."),
+        ("I’m using `readItem` now.", "I’m using readItem now."),
+        ("`readItem` does not call `read_item`", "readItem does not call read_item"),
+    ],
+)
+def test_known_identifiers_keep_case_and_modifiers_in_source_questions(query, plain):
+    from loom.file_intent import source_command
+
+    assert source_command(query, {"readItem", "read_item", "HTTPWriter"}) == plain
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use `readItem` alongside `readIt`.",
+        "Use `ReadItem`.",
+        "Where is `version`?",
+        "Where is `Version`?",
+        "Find `readItem()`.",
+        "Use `readItem.first`.",
+        "Use `readItem`.first.",
+        "Use `readItem`(a).",
+        "Find `readItem`-specific logic.",
+        "Write `readItem` + other.",
+        "Use `readItem or read_item`.",
+        "Find `12`.",
+        "Use `readItem.",
+        "Use ``readItem``.",
+        "Use ```readItem```.",
+        "Use a`readItem`.",
+        "Use `readItem`s.",
+        r"Use \`readItem`.",
+        'Find "text `readItem` today".',
+        "Find 'text `readItem` today'.",
+        "Use `readItem` to match 'read_item'.",
+        "Use `readItem` here.\nDo it.",
+        "Use `readItem` to read π.",
+        "Use `readItem` " + "a" * 243,
+    ],
+)
+def test_literals_expressions_and_unverified_spans_are_intact(text):
+    from loom.file_intent import source_command
+
+    assert source_command(text, {"readItem", "read_item", "Version", "version", "12"}) == text

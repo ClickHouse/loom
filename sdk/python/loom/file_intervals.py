@@ -269,7 +269,12 @@ def _plain_fields(module: ast.Module, name: str, fields: set[str], assigned: Cou
     for stmt in reversed(module.body):
         match stmt:
             case ast.ClassDef() if stmt.name == name:
-                if stmt.keywords or stmt.decorator_list or _bindings(stmt).keys() & protected:
+                writes = _bindings(stmt)
+                # An annotation without a value does not install a descriptor.
+                for member in stmt.body:
+                    if isinstance(member, ast.AnnAssign) and member.value is None:
+                        writes[_name(member.target)] -= 1
+                if stmt.keywords or stmt.decorator_list or any(writes[key] for key in protected):
                     return False
                 if not stmt.bases:
                     return True

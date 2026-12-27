@@ -24,7 +24,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity
+from server.transport._common import http_exception_note, ledger_identity, log_server_refusal
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -614,9 +614,10 @@ def _handler_failed(
     (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
     LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
     detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
-    under its code. An unexpected exception is
-    logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail
+    under its code; a 5xx LoomServerError also writes its `op.refused` line, as over HTTP
+    (`log_server_refusal`). An unexpected exception is logged with its traceback and returns
+    guidance tied to the request id."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
@@ -639,7 +640,9 @@ def _handler_failed(
             refused = render_nexts(refused, _REFUSAL_NEXT, listing)
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+    elif isinstance(e, LoomServerError) and e.status_code >= 500:
+        log_server_refusal(log, op.name, rl_ns, request_id, e, elapsed_ms)
+    elif failure is not None:  # a 401, or a handler's HTTPException that names a code
         log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.
