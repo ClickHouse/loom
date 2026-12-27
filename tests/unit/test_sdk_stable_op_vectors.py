@@ -124,24 +124,42 @@ def test_the_file_holds_every_pinned_op_of_the_sdk() -> None:
     assert ops == {name: spec.contract for name, spec in OPS.items() if spec.contract}
 
 
-@pytest.mark.parametrize("vector", _ops(), ids=lambda vector: str(vector["op"]))
-def test_the_requests_send_every_field_of_each_nested_model(vector: dict[str, Any]) -> None:
-    """A nested model's every field reaches the SDKs in some request, so a typed SDK that
-    drops one fails its round trip."""
+def _nested(vector: dict[str, Any]) -> dict[str, Any]:
+    """The models the op's input holds, by name, as its JSON schema defines them."""
+    return dict(OPERATIONS_BY_NAME[vector["op"]].input_model.model_json_schema().get("$defs", {}))
+
+
+def _sent(vector: dict[str, Any]) -> set[tuple[str, str]]:
+    """(model, field) for each field some request of the op sets."""
     model = OPERATIONS_BY_NAME[vector["op"]].input_model
-    defs = model.model_json_schema().get("$defs", {})
-    nested = {
-        (name, field)
-        for name, node in defs.items()
-        if name not in UNION_ONLY
-        for field in node.get("properties", ())
-    }
-    sent = {
+    return {
         pair
         for request in vector["requests"]
         for pair in _set_fields(model.model_validate({**vector["identity"], **request["body"]}))
     }
-    assert sorted(nested - sent) == []
+
+
+@pytest.mark.parametrize("vector", _ops(), ids=lambda vector: str(vector["op"]))
+def test_the_requests_send_every_field_of_each_nested_model(vector: dict[str, Any]) -> None:
+    """A nested model's every field reaches the SDKs in some request, so a typed SDK that
+    drops one fails its round trip."""
+    nested = {
+        (name, field)
+        for name, node in _nested(vector).items()
+        if name not in UNION_ONLY
+        for field in node.get("properties", ())
+    }
+    assert sorted(nested - _sent(vector)) == []
+
+
+def test_each_union_only_model_is_reached_and_never_sent() -> None:
+    """A name `UNION_ONLY` exempts is a model some pinned input holds and no request sets
+    a field of, so a renamed model, or one the generator starts sending, leaves the
+    exemption instead of hiding another model of that name."""
+    reached = {name for vector in _ops() for name in _nested(vector)}
+    sent = {model for vector in _ops() for model, _ in _sent(vector)}
+    assert sorted(UNION_ONLY - reached) == []
+    assert sorted(UNION_ONLY & sent) == []
 
 
 @pytest.mark.parametrize("vector", _ops(), ids=lambda vector: str(vector["op"]))

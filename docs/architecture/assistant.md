@@ -519,9 +519,10 @@ every read the answer made that holds the cited version
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
   (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
-  `memory.get` row names them. Each comes from the read that names them most fully: the
-  first with the reader's address of them, else the first with their basis, which a
-  `memory.get` projected to some `fields` leaves out.
+  `memory.get` row names them. Every read holds the cited version, so each field comes
+  from its own read of those naming the person: the name from the first, the basis from
+  the first that has one, which a `memory.get` projected to some `fields` leaves out, and
+  resolved when any has the reader's address of the person.
 - `version`: the memory version, as a decimal string.
 - `line`: the one line every client shows.
 
@@ -2758,10 +2759,17 @@ effort only when the answer asks for one ([reasoning effort](#reasoning-effort))
 
 Bounds cover total time, model steps, tool count, context bytes, tool result size,
 answer size, per-turn output tokens, total tokens and model cost. Each model turn
-reserves an upper estimate before sending. A failed request with incomplete usage
-retains the reservation as an estimate, not fabricated tokens; its ledger arguments
-mark `out_cost_estimated` and `out_model_usage_status`. Reported usage is charged once,
-including failures after usage arrived.
+reserves an upper estimate before sending: its request's UTF-8 bytes, each counted as a
+token, at the highest rate Loom books its input at, plus its whole output cap. On a
+route that marks the prompt prefix ([prompt caching](#prompt-caching)) the marker on the
+last message can write the whole request, so that rate is the cache-write rate of the
+lifetime the marker asks for; on any other route, and with caching off, Loom books no
+write and books a cache read for less, so it is the input rate. The reservation bounds
+what the ledger books, not what a provider that caches a prefix by itself bills. A
+failed request with incomplete usage retains the reservation as an estimate, not
+fabricated tokens; its ledger arguments mark `out_cost_estimated` and
+`out_model_usage_status`. Reported usage is charged once, including failures after usage
+arrived.
 
 Host context and model-selected tools share the answer's remaining cost allowance.
 The shared model HTTP sender reserves a priced upper bound before every provider
@@ -2824,8 +2832,14 @@ prompt caching, fails its answers with `provider_refused` and runs with
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within
 the hour the cached rate. A model that Loom has learned refuses the lifetime is sent
-none. The answer loop never re-sends a refused request, so a `1h` that a model refuses
-fails its answers with `provider_refused` until the setting goes back to `5m`.
+none. Each model turn reads its marker from both settings once, when the turn is made,
+except in a correction, which reads one when its first room is checked and keeps it for
+each of its turns and room checks. A turn's cost reservation prices that marker, the
+first turn's prefix gate below keeps the prefix for its lifetime, and its request
+carries it, so a live change of either applies from the next turn outside a correction,
+and a correction turn admitted at one rate is not refused at another. The answer loop
+never re-sends a refused request, so a `1h` that a model refuses fails its answers with
+`provider_refused` until the setting goes back to `5m`.
 
 A provider can read a prefix only once the response that wrote it has begun. So within
 one process, the first answer on a prefix (`prefix_digest` over the route and model, the

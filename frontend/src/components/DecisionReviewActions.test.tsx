@@ -348,7 +348,7 @@ describe("DecisionReviewActions", () => {
     vi.mocked(readDecision).mockResolvedValue(RECORD);
     vi.mocked(reviewDecision).mockResolvedValue({
       ...result(false),
-      people: { owner: "carl@acme.com", owner_basis: "reviewed", decision_maker: "Ana", unlinked: [] },
+      stored_people: { owner: "carl@acme.com", owner_basis: "reviewed", decision_maker: "Ana", unlinked: [] },
     });
     show({ review_actions: ["confirm", "correct"] }, "recorded");
     await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
