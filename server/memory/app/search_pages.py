@@ -875,7 +875,10 @@ async def read_page(
                     return None
                 prior = len(original.get("first_page_scope") or []) + offset
             else:
-                if original.get("op") != op or "history" not in original:
+                # Either kind of decision history can record a skip on a shortened reply.
+                if original.get("op") != op or (
+                    "history" not in original and "ranked_tail" not in original
+                ):
                     return None
                 prior = min(offset, len(original.get("refs") or []))
             if max(omitted) >= prior:

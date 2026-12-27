@@ -1075,6 +1075,15 @@ async def test_the_ranked_page_follows_a_decision_cut_from_the_reply(
         )
     assert HTTP_MEASURE.whole(fitted.payload) <= limit
     assert [h["memory_key"] for h in fitted.payload["memory"]["results"]] == ["first"]
+    # The ranked continuation is deferred. A short reply need only fit the visible one.
+    tight = HTTP_MEASURE.whole(fitted.payload) + 120
+    assert tight < HTTP_MEASURE.whole(payload)
+    with bind_budget(ReplyBudget(tight, "call")):
+        fitted = await fit_answer(
+            search, out, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
+        )
+    assert HTTP_MEASURE.whole(fitted.payload) <= tight
+    assert [h["memory_key"] for h in fitted.payload["memory"]["results"]] == ["first"]
     if skipped:
         world.heads["new"].update(version=2, tags=[HERE, SESSION])
     reply = await handle_search(
@@ -1088,6 +1097,170 @@ async def test_the_ranked_page_follows_a_decision_cut_from_the_reply(
     args = {"org": "o", **section["cut"]["next"]["arguments"]}
     page = await handle_search(SearchInput.model_validate(args))
     assert [h.memory_key for h in page._memory_hits] == (["spare"] if skipped else ["spare", "old"])
+
+
+def _independent_decisions(world: SimpleNamespace, spare: SearchHit) -> list[SearchHit]:
+    others = []
+    for i in range(10):
+        name = f"spare{i}"
+        world.heads[name] = {}
+        others.append(
+            replace(
+                spare,
+                memory_key=name,
+                distance=0.15 + i / 1000,
+                rank_score=0.85 - i / 1000,
+                content_sha256=name,
+                content_excerpt=f"An independent decision {i}",
+            )
+        )
+    return others
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize(
+    ("hidden", "unavailable"), [("spare0", False), ("new", False), ("spare0", True)]
+)
+async def test_a_second_reply_cut_keeps_the_pending_ranked_page(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    hidden: str,
+    unavailable: bool,
+) -> None:
+    """The earlier decision is on the ranked page. Its replacement is on the last reply."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 4)
+    first, new, spare, old = world.hits_by_ns["ns"]
+    others = _independent_decisions(world, spare)
+    new = replace(new, rank_score=0.8435, distance=0.1565)
+    world.hits_by_ns["ns"] = [first, *others[:7], new, *others[7:], old]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=9,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert [h.memory_key for h in out._memory_hits] == [
+        "first",
+        *[h.memory_key for h in others[:7]],
+        "new",
+    ]
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=2000))
+    more = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=1, dropped=8
+    )
+    assert more
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=None))
+    world.heads[hidden].update(version=2, tags=[HERE, SESSION])
+    request = SearchInput.model_validate(more.arguments)
+    page = await handle_search(request)
+    shown = [h.memory_key for h in page._memory_hits]
+    assert len(shown) == 7 and hidden not in shown
+    if unavailable:
+        from unittest.mock import AsyncMock
+
+        from server.core.read_envelope import ReplyBudget, bind_budget
+        from server.memory.api.ops_loom_search import search
+        from server.transport.reply_budget import CUT_NEXT_DROPPED, HTTP_MEASURE, fit_answer
+
+        monkeypatch.setattr(
+            search_pages, "store_page", AsyncMock(side_effect=OSError("unavailable"))
+        )
+        payload = page.model_dump(mode="json")
+        assert payload["memory"]["cut"]["next"]
+        with bind_budget(ReplyBudget(HTTP_MEASURE.whole(payload) - 64, "call")):
+            fitted = await fit_answer(
+                search, page, payload, input_obj=request, auth=None, measure=HTTP_MEASURE
+            )
+        assert 0 < len(fitted.payload["memory"]["results"]) < len(shown)
+        assert not fitted.payload["cut"].get("next")
+        assert f"search.query: {CUT_NEXT_DROPPED} (OSError)" in fitted.payload["degraded"]
+        assert "cut" not in fitted.payload["memory"]
+        return
+    more = await parked.park(
+        op="search.query", auth=None, input=request, result=page, kept=3, dropped=4
+    )
+    assert more
+    last = await handle_search(SearchInput.model_validate(more.arguments))
+    assert [h.memory_key for h in last._memory_hits] == shown[3:]
+    world.heads[hidden].update(version=3, tags=[HERE])
+    args = {"org": "o", **last.model_dump()["memory"]["cut"]["next"]["arguments"]}
+    ranked = await handle_search(SearchInput.model_validate(args))
+    expected = [h.memory_key for h in others[7:]]
+    if hidden != "new":
+        expected.append("old")
+    assert [h.memory_key for h in ranked._memory_hits] == expected
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_fitting_a_reply_that_skipped_a_decision_writes_only_its_final_continuation(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    unavailable: bool,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.ops_loom_search import search
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+    from server.transport.reply_budget import CUT_NEXT_DROPPED, HTTP_MEASURE, fit_answer
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 4)
+    first, new, spare, old = world.hits_by_ns["ns"]
+    others = _independent_decisions(world, spare)
+    world.hits_by_ns["ns"] = [first, new, *others, old]
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query="AccountSweep",
+        top_k=13,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert len(out._memory_hits) == 13
+    monkeypatch.setattr(parked, "current_budget", lambda: SimpleNamespace(chars=2000))
+    more = await parked.park(
+        op="search.query", auth=None, input=asked, result=out, kept=1, dropped=12
+    )
+    assert more
+    world.heads["new"].update(version=2, tags=[HERE, SESSION])
+    request = SearchInput.model_validate(more.arguments)
+    page = await handle_search(request)
+    payload = page.model_dump(mode="json")
+    results = payload["memory"]["results"]
+    assert len(results) == 7
+    store = AsyncMock(wraps=search_pages.store_page)
+    if unavailable:
+        store.side_effect = OSError("unavailable")
+    monkeypatch.setattr(search_pages, "store_page", store)
+    limit = HTTP_MEASURE.whole(payload) + 1000
+    with bind_budget(ReplyBudget(limit, "call")):
+        fitted = await fit_answer(
+            search, page, payload, input_obj=request, auth=None, measure=HTTP_MEASURE
+        )
+    assert fitted.payload["memory"]["results"] == results
+    assert store.await_count == 1
+    if unavailable:
+        assert not fitted.payload["cut"].get("next")
+        assert f"search.query: {CUT_NEXT_DROPPED} (OSError)" in fitted.payload["degraded"]
+    else:
+        assert fitted.payload["cut"]["next"]["arguments"]["page"]
 
 
 @pytest.mark.usefixtures("pages")
@@ -1108,20 +1281,7 @@ async def test_a_skipped_decision_cannot_qualify_a_later_reply(
     monkeypatch.setattr(parked, "get_client", search_pages.get_client)
     _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", 4)
     first, new, spare, old = world.hits_by_ns["ns"]
-    others = []
-    for i in range(10):
-        name = f"spare{i}"
-        world.heads[name] = {}
-        others.append(
-            replace(
-                spare,
-                memory_key=name,
-                distance=0.15 + i / 1000,
-                rank_score=0.85 - i / 1000,
-                content_sha256=name,
-                content_excerpt=f"An independent decision {i}",
-            )
-        )
+    others = _independent_decisions(world, spare)
     world.hits_by_ns["ns"] = [first, new, *others, old]
     asked = SearchInput(
         org="o",

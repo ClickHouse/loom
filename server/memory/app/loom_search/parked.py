@@ -562,6 +562,18 @@ def _next(op: str, input: Asked, handle: str) -> NextCall:
     return NextCall(op=op, arguments={"page": handle, **arguments})
 
 
+def search_page_template(input: BaseModel, result: Any) -> NextCall | None:
+    """The ranked search arguments stay in the saved page. Measure only what the next call sends."""
+    if not isinstance(input, SearchInput) or not isinstance(result, SearchOutput):
+        return None
+    page = result._parked_page
+    if not result._ranked_history and not page:
+        return None
+    offset = max([*page[1], page[2] or 0]) if page else 0
+    handle = search_pages.make_handle(search_pages.page_blob_key(""), offset)
+    return _next("search.query", input, handle)
+
+
 async def park(
     *, op: str, auth: AuthInfo | None, input: Asked, result: Any, kept: int, dropped: int
 ) -> NextCall | None:
@@ -638,21 +650,19 @@ async def park(
     return _next(op, input, await _store(auth, input, blob))
 
 
-def defer_ranked_cut(
-    result: Any, kept: Mapping[str, tuple[int, int, int]], continues: bool
-) -> bool:
+def defer_ranked_cut(result: Any, payload: Mapping[str, Any], continues: bool) -> bool:
     """A dropped decision must be served or skipped before the ranked tail can use it."""
     if not isinstance(result, SearchOutput) or not (result.memory or {}).get("cut"):
         return False
+    memory = payload.get("memory") or {}
+    prefix = memory.get("results", memory.get("rows"))
     if result._parked_page is not None:
-        return continues
-    if result._ranked_history is None:
-        return False
-    prefix = kept.get("memory.results") or kept.get("memory.rows")
-    if prefix is None:
+        # A failed store leaves no next call. Its dropped decisions were still unseen.
+        return continues or (prefix is not None and len(prefix) < len(result._memory_hits))
+    if result._ranked_history is None or prefix is None:
         return False
     positions = result._ranked_history.positions
-    return any(id(hit) in positions for hit in result._memory_hits[prefix[1] :])
+    return any(id(hit) in positions for hit in result._memory_hits[len(prefix) :])
 
 
 def _continue_memory(blob: dict[str, Any], query: str, filters: PageFilters) -> None:
