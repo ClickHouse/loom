@@ -765,6 +765,8 @@ def test_an_ambiguous_list_item_stays_open():
         ("Does it delete the lease clock", ()),
         ("Is the lease clock deleted.", ()),
         ("Can it reset the lease clock", ()),
+        ("Can it get the lease clock?", ()),
+        ("Does it use the lease clock", ()),
         ("Does it update the lease clock", ("src/jobs.py",)),
         ("Does it update the lease clock?", ("src/jobs.py",)),
         ("Where is the lease clock updated?", ("src/jobs.py",)),
@@ -784,6 +786,22 @@ def test_a_report_cannot_supply_the_only_evidence_for_a_location(question, expec
     ):
         assert local
         assert local.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.parametrize("opening", ["Please can it", "Please could it", "Can you"])
+def test_a_polite_question_before_a_report_still_requires_evidence_for_its_action(opening):
+    sources = {
+        "src/jobs.py": "def tick(): return scheduler.update(lease, clock)\n",
+        "src/idle.py": "def idle(): pass\n",
+    }
+    local = _catalog(sources).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    query = f"{opening} delete the lease clock. The scheduler updates the lease clock."
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    assert not local.shortlist(query.replace("delete", "get"), expected_commit=_COMMIT)
+    assert local.shortlist(query.replace("delete", "update"), expected_commit=_COMMIT) == (
+        "src/jobs.py",
+    )
 
 
 @pytest.mark.parametrize(

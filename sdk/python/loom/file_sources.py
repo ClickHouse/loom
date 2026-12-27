@@ -69,6 +69,7 @@ _Spelling = tuple[tuple[bytes, ...], bytes | None]
 _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
+_MIN_SOURCE_TERMS = 3
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _IDENTIFIER = re.compile(r"\w+")
 _SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]|[a-zA-Z][0-9]|^[A-Z]+$")
@@ -211,12 +212,16 @@ def _question(query: str) -> bool:
     )
 
 
+def _yes_no(part: Sentence) -> bool:
+    return bool(_YES_NO.match(part.text) or _YES_NO.match(part.action))
+
+
 def _request_terms(part: Sentence) -> set[bytes]:
     action = part.action
     if command := _COMMAND.match(action):
         # The file need not say "show" to support a declaration request.
         return set(_terms(action[command.end() :]))
-    if part.asked or _REQUEST.search(action) or _YES_NO.match(part.text):
+    if part.asked or _REQUEST.search(action) or _yes_no(part):
         return set(_terms(action))
     return set()
 
@@ -243,6 +248,10 @@ def _clauses(query: str) -> tuple[list[str], set[bytes]]:
             # Two words from the report can meet the clause minimum on their own.
             other = {w for s in parts if s is not part for w in _terms(s.text)}
             if len(terms & other) >= 2:
+                # In "Does it get the lease clock?" only the object is indexed.
+                # A report cannot supply the missing term for that question.
+                if len(terms) < _MIN_SOURCE_TERMS and _yes_no(part):
+                    return [], set()
                 required.update(terms)
     return clauses, required
 
@@ -391,7 +400,12 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
         report, _, check = prose.partition(". ")
         prose = report[:1].lower() + report[1:] + ". " + check[:1].lower() + check[1:]
     anchors.update(word for word in _IDENTIFIER.findall(prose) if _SPELLED.search(word))
-    if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
+    if (
+        len(terms) < _MIN_SOURCE_TERMS
+        or not all(parts)
+        or len(parts) > _MAX_PARTS
+        or len(anchors) > 1
+    ):
         return None
     anchor = next(iter(anchors), "")
     if anchor and len(set(terms).difference(_terms(anchor))) < 2:
