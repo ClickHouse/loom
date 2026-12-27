@@ -62,7 +62,7 @@ from datetime import timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import audit_label, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -94,6 +94,7 @@ from server.memory.app.set_commit import (
     _SetWrite,
     _store_label_state,
     _stored_status,
+    _whole_seconds,
     conflict_check,
     count_write,
     restates_open_idea,
@@ -108,7 +109,12 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
+from server.memory.store.rows import (
+    MemoryRow,
+    attested_flag,
+    build_memory_version_row,
+    identity_key,
+)
 from server.observability import audit, cost_accumulator, degradations
 from server.observability.otel import traced
 from server.settings import settings
@@ -271,15 +277,14 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
     kept. The stub waits `orphan_vector_reconcile_grace_seconds` for the embedding worker,
     which leaves it to the step and fills it once the hold ends, when the step failed or was
     lost. `model`: the embedder's, which the step's document takes. None over a deleted
-    head, one with no document, or for a write that only reinforces the head, whose document
-    serves the same text and columns, with its earlier reinforcement count, until the step's
-    document is in."""
+    head, one with no document, or for a write whose head's document serves it
+    (`_head_document_serves`)."""
     head = w.head
     if (
         head is None
         or head.tombstoned_at is not None
         or not is_embedded(head.memory_type, head.sensitivity)
-        or (_only_reinforces(w) and w.existing is head)
+        or _head_document_serves(w)
     ):
         return None
     input = w.input
@@ -297,6 +302,25 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
     grace = timedelta(seconds=settings.orphan_vector_reconcile_grace_seconds)
     stub["embed_retry_at"] = utc_now() + grace
     return stub
+
+
+def _head_document_serves(w: _SetWrite) -> bool:
+    """Whether the head's search document serves a write that only reinforces the head
+    (`_only_reinforces`): every other column a document copies from its row is unchanged
+    too, its entities, attestation and label columns among them. Its reinforcement count and
+    time keep their earlier values until the step's document is in and, after a step that
+    fails or is cancelled, until the key is written again."""
+    row, head = w.memory_row, w.existing
+    labels = label_scope.DEPENDENT_COLUMNS
+    return (
+        _only_reinforces(w)
+        and head is w.head
+        and str(row.get("run_id") or "-") == str(head.run_id or "-")
+        and sorted(row.get("entities") or []) == sorted(head.entities or [])
+        and _whole_seconds(row.get("invalid_at")) == _whole_seconds(head.invalid_at)
+        and attested_flag(row) == attested_flag(head.model_dump())
+        and label_scope.carried(row, labels) == label_scope.carried(head, labels)
+    )
 
 
 async def judge_after_answer(
@@ -337,9 +361,13 @@ async def judge_after_answer(
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
-        if landed != "duplicate" and result.verdict in ("duplicate", "merge", "rejected"):
-            # Unless the row became a duplicate, it is a claim of its own, as after a clear
-            # verdict: a close pinned row's flag leaves it served.
+        # Unless the row became a duplicate, it is a claim of its own, as after a clear
+        # verdict: a close pinned row's flag leaves it served, and a conflict that flagged
+        # nothing flagged none of its peers either.
+        unmarked = result.verdict == "conflict" and not landed
+        if unmarked or (
+            landed != "duplicate" and result.verdict in ("duplicate", "merge", "rejected")
+        ):
             result = ConflictResult(verdict="clear", peers=[])
         await restates.after_set(w, result, cfg)
     except asyncio.CancelledError:

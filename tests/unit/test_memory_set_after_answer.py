@@ -222,8 +222,8 @@ async def test_a_new_key_answers_pending_once_its_row_is_stored(monkeypatch) -> 
         ["src/deploy.py"],
     )
     [check] = calls.check
-    created_s = calendar.timegm(row["created_at"].utctimetuple())
-    assert check["inserted"] == (created_s, out.version)
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version)
 
 
 @pytest.mark.asyncio
@@ -1307,6 +1307,19 @@ def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
     assert not set_after_answer.answers_before_verdict(write)
 
 
+def test_under_postgres_a_keys_next_value_waits_for_its_verdict(monkeypatch) -> None:
+    """Fails when a write over a live head answers before its verdict under Postgres, where
+    only a new key answers at its commit; a deleted head counts as none."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    write = _write()
+    write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
+    write.existing = NS(memory_type="semantic")
+    write.head = _existing_row()
+    assert not set_after_answer.answers_before_verdict(write)
+    write.head = _existing_row().model_copy(update={"tombstoned_at": _NOW})
+    assert set_after_answer.answers_before_verdict(write)
+
+
 @pytest.mark.asyncio
 async def test_a_write_to_a_deleted_key_answers_before_its_verdict(monkeypatch) -> None:
     """Fails when the deleted head a write goes above counts as a live row of its key, or
@@ -1586,6 +1599,31 @@ async def test_a_keys_next_value_whose_duplicate_verdict_does_not_land_probes_it
 
 
 @pytest.mark.asyncio
+async def test_a_keys_next_value_whose_conflict_flags_nothing_probes_as_clear(
+    monkeypatch,
+) -> None:
+    """Fails when a conflict verdict that flagged neither the row nor its peers reaches the
+    restate probe as a conflict: the row, which changed since the check, is a claim of its
+    own, and its probe runs as after a clear verdict."""
+    _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    async def row_changed(**_: Any) -> str:
+        return "moved"
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(cf, "mark_peers_conflicted", row_changed)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert outcomes == ["updated"] and probed == [(head.value, "clear")]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("landed", [True, False], ids=["flagged", "row_changed"])
 async def test_a_keys_next_value_close_to_a_pinned_row_probes_its_restaters(
     monkeypatch, landed: bool
@@ -1666,6 +1704,50 @@ def test_a_stub_covers_the_head_under_the_rows_name_whoever_may_read_it() -> Non
         assert set_after_answer._document_stub(write, "model") is None
 
 
+_TUESDAY = "Deploys happen on Tuesday"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"entities": ["Edda Brandt"]},
+        {"invalid_at": _NOW},
+        {"run_id": "run-2"},
+        {"verified_by": "service:ci", "verified_sha256": sha256_value(_TUESDAY)},
+        {"label_set_id": 7},
+    ],
+    ids=["unchanged", "entities", "invalid_at", "run_id", "attestation", "label_set"],
+)
+def test_a_restatement_keeps_the_heads_document_only_if_every_column_it_copies_is_kept(
+    change: dict[str, Any],
+) -> None:
+    """Fails when a restatement that changes a column the head's document copies (its
+    entities, invalidation, run, attestation or label set) leaves that document serving the
+    old column until the step, or when a pure restatement stores a stub over a document that
+    already serves it."""
+    head = _existing_row().model_copy(
+        update={
+            "memory_key": "release_day",
+            "value": json.dumps(_TUESDAY),
+            "content_sha256": sha256_value(_TUESDAY),
+        }
+    )
+    row = build_memory_version_row(
+        head, version=head.version + 2, reinforcement_count=head.reinforcement_count + 1, **change
+    )
+    write = NS(
+        head=head,
+        existing=head,
+        restated=True,
+        input=_new(value=_TUESDAY),
+        serialized_value=row["value"],
+        memory_row=row,
+    )
+    stub = set_after_answer._document_stub(write, "model")
+    assert (stub is None) == (not change)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replaced", ["by_a_restatement", "with_no_document"])
 async def test_a_keys_next_value_leaves_a_document_with_nothing_to_replace(
@@ -1695,20 +1777,21 @@ async def test_a_keys_next_value_leaves_a_document_with_nothing_to_replace(
 @pytest.mark.asyncio
 async def test_a_keys_next_value_projects_its_graph_beside_the_answer(monkeypatch) -> None:
     """Fails when a write over a live key waits for its entity projection, which closes the
-    edges of the value it replaced, projects it as a first write's, or answers before the
-    projection is in flight for a graph walk on any process."""
+    edges of the value it replaced, projects it as a first write's or as one that waits for
+    a Postgres publication, or answers before the projection is in flight for a graph walk
+    on any process."""
     from server.memory.app import graph_write_marks, set_commit
 
     _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _live_head(monkeypatch)
     release = asyncio.Event()
-    projected: list[bool] = []
+    projected: list[tuple[bool, bool]] = []
     tracked: list[asyncio.Task[Any]] = []
 
-    def project(_input: Any, *, revised: bool, **_: Any) -> list[Any]:
+    def project(_input: Any, *, revised: bool, answered_at_commit: bool, **_: Any) -> list[Any]:
         async def projection() -> None:
             await release.wait()
-            projected.append(revised)
+            projected.append((revised, answered_at_commit))
 
         return [projection()]
 
@@ -1724,7 +1807,7 @@ async def test_a_keys_next_value_projects_its_graph_beside_the_answer(monkeypatc
     assert not task.done()
     release.set()
     await _steps_ran()
-    assert projected == [True] and task.done()
+    assert projected == [(True, False)] and task.done()
 
 
 @pytest.mark.asyncio
@@ -1924,8 +2007,8 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     # A commit beside it on this process measures the row by the step's vector.
     assert pg_admission._local_vector(row) == document["embedding"]
     [check] = calls.check
-    created_s = calendar.timegm(row["created_at"].utctimetuple())
-    assert check["inserted"] == (created_s, out.version) and check["candidate_rows"] is None
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
 
 
 @pytest.mark.asyncio

@@ -739,7 +739,7 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
                     memory_id=w.memory_id,
                     content_sha256=w.new_sha,
                     revised=True,
-                    answered_at_commit=True,
+                    answered_at_commit=_answers_at_commit(w),
                 )
             )
         await _relations_and_follow(w, ch)

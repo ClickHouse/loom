@@ -103,6 +103,26 @@ async def test_no_search_serves_the_value_a_keys_next_value_replaced(
     assert (stored["value"], stored["version"]) == (NEXT, written["version"])
 
 
+@pytest.mark.skipif(
+    not pg.enabled(), reason="under ClickHouse alone a key's next value answers first"
+)
+@pytest.mark.asyncio
+async def test_under_postgres_a_keys_next_value_answers_its_verdict(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A revision under the Postgres authority waits for its verdict, and a search serves
+    the new value, and not the one it replaced, when it answers."""
+    async with _agent(control_plane_url, mint_test_token) as a:
+        await a.memory.set("style", FIRST, memory_type="semantic")
+        await _searchable(a, "style")
+        written = await a.memory.set("style", NEXT, memory_type="semantic")
+        hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
+        stored = await a.memory.get("style")
+    served = [h.content_excerpt for h in hits if h.memory_key == "style"]
+    assert written["conflict_verdict"] == "clear" and served == [NEXT]
+    assert (stored["value"], stored["version"]) == (NEXT, written["version"])
+
+
 # What names one write and not the other: its row, its namespace and when it landed.
 _OWN = {"memory_id", "namespace", "version", "version_text", "created_at", "updated_at", "valid_at"}
 

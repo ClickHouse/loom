@@ -255,12 +255,13 @@ authority once it is committed: `conflict_verdict` is `pending`, `peers` and `ne
 empty, and the row has no search document yet. `memory.get` by key reads it at once. A write
 over a key's live value also stores a stub of its document with no vector, so until its
 document is stored a search serves neither value of the key rather than the replaced one; a
-restatement of the same text whose other columns are unchanged leaves the replaced document
-serving, with its earlier reinforcement count, until the step's document is in. When the
-stub cannot be stored the write still answers, names `memory.set: replaced_value_served` in
-`degraded`, and the replaced value serves until the document is stored (after a hard stop,
-see below). The blacklist, the erased-content, review-rule, protection and required-suite
-refusals and a pinned key still answer on the request.
+restatement of the same text that changes no column its document copies leaves the replaced
+document serving, with its earlier reinforcement count and time, until the step's document
+is in, or, after a step that fails, until the key is written again. When the stub cannot be
+stored the write still answers, names `memory.set: replaced_value_served` in `degraded`, and
+the replaced value serves until the document is stored (after a hard stop, see below). The
+blacklist, the erased-content, review-rule, protection and required-suite refusals and a
+pinned key still answer on the request.
 
 Who waits:
 
