@@ -160,8 +160,8 @@ def test_unverified_index_rows_cannot_establish_ownership(name):
     assert not _check(_TEXTS, compiler=name)
 
 
-def test_inline_storage_uses_matching_guards_before_copy_and_release():
-    source = (
+def _conditional_storage():
+    return (
         _STORAGE.replace(
             "impl Chunk {", "impl Chunk { fn is_inline(&self) -> bool { self.used == 0 }"
         )
@@ -173,14 +173,131 @@ def test_inline_storage_uses_matching_guards_before_copy_and_release():
         .replace("used: self.used }\n    }", "used: self.used }\n        }\n    }")
         .replace("fn drop(&mut self) {", "fn drop(&mut self) { if self.is_inline() { return; }")
     )
+
+
+def test_inline_storage_uses_matching_guards_before_copy_and_release():
+    source = _conditional_storage()
     query = _REQUEST.replace("queue label", "large queue label")
     assert _check(_TEXTS | {_POOL: source}, query) == (_POOL,)
     for old, new in [
         ("if self.is_inline() { return;", "if self.is_empty() { return;"),
         ("self.used == 0", "true"),
+        ("self.used == 0", "self.unknown == 0"),
+        ("self.used == 0", "self.used == 0 || true"),
+        ("self.used == 0", "self.used > 0"),
     ]:
         assert not _check(_TEXTS | {_POOL: source.replace(old, new)}, query)
     assert not _check(_TEXTS, query)
+
+
+@pytest.mark.parametrize(
+    "predicate,expected",
+    [
+        ("self.used & INLINE_BIT != 0", (_POOL,)),
+        ("self.used & Self::INLINE_BIT != 0", (_POOL,)),
+        ("self.used & Chunk::INLINE_BIT != 0", (_POOL,)),
+        ("self.used & 1 != 0", (_POOL,)),
+        ("(self.used & 0x80_usize) != (0)", (_POOL,)),
+        ("self.used & 0b0001 != 0", (_POOL,)),
+        ("self.used & 0 != 0", ()),
+        ("self.used & 0x0_usize != 0", ()),
+        ("self.used & 0b000 != 0", ()),
+        ("self.used & self.used != 0", ()),
+        ("(self.used) == self.used", ()),
+        ("self.used & INLINE_BIT == INLINE_BIT", (_POOL,)),
+        ("self.used == self.used", ()),
+        ("self.used <= (self.used)", ()),
+        ("self.used & INLINE_BIT == self.used & INLINE_BIT", ()),
+        ("self.used != 0", ()),
+        ("self.used & INLINE_BIT != 1", ()),
+        ("self.used | INLINE_BIT != 0", ()),
+        ("self.unknown & INLINE_BIT != 0", ()),
+    ],
+)
+def test_inline_comparisons_distinguish_a_storage_tag_from_a_constant_result(predicate, expected):
+    source = "const INLINE_BIT: usize = 1 << (usize::BITS - 1);\n" + _conditional_storage()
+    source = source.replace("impl Chunk {", "impl Chunk { const INLINE_BIT: usize = 128;")
+    query = _REQUEST.replace("queue label", "large queue label")
+    assert _check(_TEXTS | {_POOL: source.replace("self.used == 0", predicate)}, query) == expected
+
+
+_REPORT = "We're profiling a clone of a QueueTitle value. "
+_ASK = "Which method performs the allocation and the byte copy when the string cannot fit inline?"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT + _ASK,
+        "I’m measuring the cost of cloning a queue label. What file handles allocation and copying of bytes for non-inline text?",
+        "Cloning a large QueueTitle. Which function allocates storage and copies the contents?",
+        "When cloning a queue title, which file handles the allocation and byte copy for data that's too large to fit inline?",
+    ],
+)
+def test_a_report_can_supply_the_receiver_of_the_allocation_and_copy(query):
+    texts = _TEXTS | {_POOL: _conditional_storage()}
+    assert _check(texts, query) == (_POOL,)
+    assert not _check(_TEXTS, query)
+    assert not _catalog(_TEXTS).source_paths_for(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("QueueTitle", "UserTitle"),
+        ("QueueTitle", "other::QueueTitle"),
+        ("QueueTitle", "short QueueTitle"),
+        ("a clone", "not a clone"),
+        ("allocation", "deallocation"),
+        ("the byte copy", "the pointer copy"),
+        ("cannot fit", "fits"),
+        ("cannot fit", "can fit"),
+        ("cannot fit", "sometimes fits"),
+        ("inline?", "inline or on the stack?"),
+        ("inline?", "inline? Where is the cache?"),
+    ],
+)
+def test_a_conflicting_clone_report_or_request_cannot_trigger_a_read(old, new):
+    query = (_REPORT + _ASK).replace(old, new)
+    texts = _TEXTS | {_POOL: _conditional_storage()}
+    assert not _catalog(texts).source_paths_for(query, expected_commit=_HEAD)
+    assert not _check(texts, query)
+
+
+def test_a_named_text_condition_needs_the_text_wrapper_and_a_matching_guard():
+    source = _conditional_storage()
+    texts = _TEXTS | {_POOL: source}
+    assert not _check(
+        texts | {"src/lib.rs": _ROOT.replace("storage.as_str", "other.as_str")}, _REPORT + _ASK
+    )
+    assert not _check(texts | {_POOL: source.replace("is_inline", "is_not_inline")}, _REPORT + _ASK)
+
+
+def test_an_unrelated_struct_without_a_text_view_does_not_trigger_a_read():
+    texts = _TEXTS | {_POOL: _conditional_storage(), "src/lib.rs": _ROOT + "pub struct Header;"}
+    query = _REPORT.replace("QueueTitle", "Header") + _ASK
+    catalog = _catalog(texts)
+    lazy = catalog.defer_sources(lambda *_: pytest.fail("unexpected read"), expected_commit=_HEAD)
+    assert lazy and not lazy.shortlist(query, expected_commit=_HEAD)
+    assert not catalog.source_paths_for(query, expected_commit=_HEAD)
+
+
+def test_a_compound_guard_must_call_the_inline_predicate_on_the_receiver():
+    source = _conditional_storage().replace("if self.is_inline()", "if self.is_empty_or_inline()")
+    source += """
+impl Chunk {
+    fn is_empty(&self) -> bool { self.used == 0 }
+    fn is_empty_or_inline(&self) -> bool { self.is_empty() || self.is_inline() }
+}
+"""
+    assert _check(_TEXTS | {_POOL: source}, _REPORT + _ASK) == (_POOL,)
+    for other in (
+        "self.is_empty()",
+        "self.is_empty() || !self.is_inline()",
+        "self.is_inline() && false",
+    ):
+        changed = source.replace("self.is_empty() || self.is_inline()", other)
+        assert not _check(_TEXTS | {_POOL: changed}, _REPORT + _ASK)
 
 
 def test_ambiguous_receivers_or_wrappers_cannot_settle_an_ownership_question():

@@ -19,7 +19,7 @@ from loom.file_endpoints import (
     _walk,
 )
 from loom.file_fallbacks import _body, _name
-from loom.file_intent import location_request, sentences
+from loom.file_intent import location_request, paired_locations, sentences
 from loom.file_selection import _OTHER_INTENT, _locations, _spelling
 
 if TYPE_CHECKING:
@@ -70,10 +70,60 @@ def _character(word: str) -> str:
     return _CHARACTERS.get(name, "")
 
 
+_ACCESSOR = r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)\(\)"
+_WRITE = r"(add|set)\((0|[1-9]\d{0,9}), *null\)"
+_RESULT = r" (?:throws|fails)"
+_CHAIN = re.compile(r"(?:Calling )?" + _ACCESSOR + r"\." + _WRITE + _RESULT)
+_RECEIVER = re.compile(
+    r"(?:Calling )?"
+    + _WRITE
+    + r" (?:on|through) (?:the )?(?:list|view)(?: (?:I|we) got)? from "
+    + _ACCESSOR
+    + _RESULT
+)
+_CREATION = re.compile(
+    r"where (?:is )?(?:the )?(?:live |backed )?list view "
+    r"(?:is )?(?:created|built|constructed|returned)"
+)
+_REJECTION = re.compile(
+    r"where (?:does )?indexed (insertion|replacement) (?:rejects?|refuses?) (?:java )?null"
+)
+
+
+def _view_call(catalog: FileCatalog, query: str) -> str:
+    """Match the named getter and the checked argument of the indexed overload."""
+    if not (pair := paired_locations(query)) or not _CREATION.fullmatch(pair.first.lower()):
+        return ""
+    if not (effect := _REJECTION.fullmatch(pair.second.lower())):
+        return ""
+    if chain := _CHAIN.fullmatch(pair.report):
+        owner, getter, op, index = chain.groups()
+    elif call := _RECEIVER.fullmatch(pair.report):
+        op, index, owner, getter = call.groups()
+    else:
+        return ""
+    if int(index) > 2**31 - 1 or op != ("add" if effect[1] == "insertion" else "set"):
+        return ""
+    name = f"{owner}.{getter}"
+    rows = catalog._matches(name)
+    if (
+        len(rows) != 1
+        or not (cls := _type(catalog, owner))
+        or rows[0].path != cls.path
+        or rows[0].qualified != f"{cls.qualified}.{getter}"
+        or rows[0].kind != "function"
+        or rows[0].tier != "treesitter"
+    ):
+        return ""
+    return f"{name}().{op}(int,null)"
+
+
 def _request(catalog: FileCatalog, query: str) -> tuple[str, str, int] | None:
     if len(query) > 256 or _OTHER_INTENT.search(query):
         return None
     if "list view" in query.lower():
+        if key := _view_call(catalog, query):
+            return key, "", 2
         parts = sentences(query)
         if len(parts) != 2 or parts[0].asked or not (event := _VIEW.fullmatch(parts[0].text)):
             return None
@@ -377,10 +427,9 @@ def _view(
         return
     for op in ("add", "set"):
         if checked := _guarded(catalog, unit, op, store[1], generic):
-            yield (
-                f"{caller.owner.name}.{op}:{checked}",
-                Construction((caller.owner.path, unit.owner.path)),
-            )
+            site = Construction((caller.owner.path, unit.owner.path))
+            yield f"{caller.owner.name}.{op}:{checked}", site
+            yield f"{caller.owner.name}.{_name(method)}().{op}(int,null)", site
 
 
 _MATCH = re.compile(r'\(!(\w+)\.matches\("\[((?:\\[rnt]|[ .,;:/_]){1,12})\][*+]"\)\)')

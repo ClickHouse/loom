@@ -136,7 +136,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
+| `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit or a tier stop, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `truncated` | `bool` | True when the answer was shortened. |
 | `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |

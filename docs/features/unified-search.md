@@ -72,7 +72,7 @@ absent) and is not listed in `coverage`. `live` is asked for by its own argument
 | State         | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `searched`    | The section answered; `hits` counts the hits it serves.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. The live leg when some of its sources served hits and others did not; each source's own leg says why.                                                                                                                                                                                                                                                        |
+| `partial`     | A namespace limit left readable namespaces unread, named in `namespaces`: `fanout_limit` for the fan-out (below), or `scope_ceiling` on the memory leg. On the memory leg, `tier_stop` when a scoped token's vector search of the question ended at a tier, before the namespaces it names ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)). The live leg when some of its sources served hits and others did not; each source's own leg says why.                                     |
 | `cut_off`     | `deadline` when the search's deadline cancelled the section, or a live source's leg missed the live deadline; `timeout` when its own bound did, such as the tracker search's.                                                                                                                                                                                                                                                                                                                                        |
 | `unavailable` | The section failed, or a live source failed or its hits failed their check before the answer; `reason` is the error code, such as `BACKEND_UNAVAILABLE` or `INTERNAL_ERROR`, or the live source's reason.                                                                                                                                                                                                                                                                                                            |
 | `skipped`     | The section cannot answer the request: `filtered_out` under `reviewed_only`, `entity_type` or a literal filter the section cannot apply ([literal filters](#literal-filters)), `identity` for conversations and the tracker under a token scoped below the namespace, `no_query` for conversations without words or a `contains`, `not_permitted` for live sources the caller may not search, `not_configured` for live sources when the caller has none connected and reads no live source with a search operation. |
@@ -538,7 +538,12 @@ sections with hits, then a clause for anything held back. The count line counts 
 search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
 time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
 namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
-`at least N more`.
+`at least N more`. A
+`The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
+the same way, the namespaces that vector search ended before at a tier of a scoped token's order
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
+`tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names the memory section lists in
+`namespaces_searched`. The other names of that leg are on the `Not read` line.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -667,12 +672,6 @@ may read none of the names, nothing is read, every section is skipped with reaso
 `filtered_out` and the answer is not `complete`. A next page keeps the readable names
 alone. The MCP tool's schema does not name the field; a time field beside it is
 refused.
-
-The memory section's vector search of the question reads its names one at a time and
-stops at the first whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`: it
-does not read a later name, so a better match there is returned only by a leg that reads
-every name
-([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
 
 With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
 `runbooks` and `oncall` but not `restricted` sends:
