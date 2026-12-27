@@ -572,25 +572,21 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     name, implementation = definition_reference(query)
     if name != query:
         return implementation
-    # The requested interface may itself be named Implementation, or a clause
-    # can describe who implements it. Check the request, not just the word.
+    # A clause about the implementation can qualify the requested declaration.
+    if re.search(r"\b(?:defin(?:e[ds]?|ition)|declar(?:e[ds]?|ation))\b", query, re.I):
+        return False
+    if re.match(r"(?:which|what) (?:file |class |function )?implements\b", query, re.I):
+        return True
+    if re.fullmatch(r"where (?:is|are) .+ implemented[.?]?", query, re.I):
+        return True
+    # An interface can itself be named Implementation.
     leaf = row["symbol"].rsplit("::", 1)[-1]
-    if query.rstrip(".?").split()[-1:] == [leaf]:
-        return False
-    if re.search(r"\b(?:declared|defined)[.?]?$", query, re.I):
-        return False
-    if re.search(r"\b(?:implemented|implementation)[.?]?$", query, re.I) or re.match(
-        r"(?:which|what) (?:file |class |function )?implements\b", query, re.I
-    ):
+    if leaf.isidentifier() and re.search(rf"\b{re.escape(leaf)} (?i:implementation)[.?]?$", query):
         return True
     return (
         not named
         and len(query.split()) > 2
-        and not re.search(
-            r"\b(?:interface|type|alias|defin(?:e[ds]?|ition)|declar(?:e[ds]?|ation))\b",
-            query,
-            re.I,
-        )
+        and not re.search(r"\b(?:interface|type|alias)\b", query, re.I)
     )
 
 

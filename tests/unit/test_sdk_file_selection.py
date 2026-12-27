@@ -245,6 +245,15 @@ async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(open
             "export interface RateLimits {",
             "Where is the rate limits interface implemented by the gateway declared?",
         ),
+        (
+            "export interface RateLimits {",
+            "Show the declaration of the rate limits interface I implemented.",
+        ),
+        (
+            "export interface RateLimits {",
+            "Show the definition of the rate limits interface used by this implementation.",
+        ),
+        ("export interface RateLimits {", "Show the rate limits interface I implemented."),
         ("export type RateLimits = {", "Where is the rate limits type defined?"),
         ("export interface RateLimits {", "rate limits"),
         ("export class RateLimits {", "Where does the token bucket enforce rate limits?"),
@@ -266,6 +275,13 @@ async def test_a_type_question_or_a_concrete_class_can_keep_the_filename(opening
         ("Where is RateLimits declared?", ("src/limits.ts",)),
         ("Where is RateLimits?", ("src/limits.ts",)),
         ("Which file implements the rate limits interface?", ()),
+        ("Which class implements RateLimits?", ()),
+        ("Where is the rate limits interface implemented?", ()),
+        ("Show the declaration of the rate limits interface I implemented.", ("src/limits.ts",)),
+        (
+            "Show the definition of the rate limits interface used by this implementation.",
+            ("src/limits.ts",),
+        ),
     ],
 )
 async def test_a_single_type_preview_still_needs_the_right_declaration(query, expected):
