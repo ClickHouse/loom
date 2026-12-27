@@ -198,6 +198,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
     await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
+    )
+    await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
     )
     # The example read: test call sites, a module's own test files first
