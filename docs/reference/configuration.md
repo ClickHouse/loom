@@ -1597,7 +1597,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ` | `int` | `10000000` | live | Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad. |
+| `LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ` | `int` | `10000000` | live | Rows of loom.memory one locate statement of memory.instructions_sync or memory.instructions_plan may read; past it the statement finds nothing and the answer notes locate_too_broad, or restricted_too_broad for the rules the plan names in restricted. |
 
 ### Deployment-specific names the fact filters recognise
 

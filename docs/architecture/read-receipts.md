@@ -2004,11 +2004,12 @@ flowchart LR
 - A user erasure deletes the receipts that name the user: as the end user the read ran
   as (`user_id`), the token's subject (`actor`), the person the read was made for
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
-  spelling the directory ties to the user, all compared lower-cased
-  (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term compares a
-  lower-cased column with `IN` of the bound spellings, or the lower-cased audience entries
-  with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped person is erased as
-  the user `unmapped:<id>`. It fails closed when the directory cannot be read.
+  spelling the directory ties to the user that names no other account, all compared
+  lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
+  compares a lower-cased column with `IN` of the bound spellings, or the lower-cased
+  audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
+  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
+  be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served
@@ -2071,13 +2072,13 @@ step, run with the bound its count has
 ([maintenance](../operations/maintenance.md#erasure)):
 
 - A user erasure: the reader's receipts stamped up to the second the erasure was
-  recorded in, the census's predicate (`RECEIPT_READER_UP_TO`). The spellings are those
-  the directory ties to the user when the command runs: a spelling it has dropped since
-  the erasure is not matched, and an account it has tied to the user since has its
-  receipts stamped up to that second deleted as the user's. When the directory cannot
-  be read, the command counts and deletes nothing for that erasure and exits 1. The
-  count reads `user_id`, `actor`, `person` and `audience` of every receipt of the org in
-  both stores under the DDL deadline, once for each erasure re-verified; with
+  recorded in, the census's predicate (`RECEIPT_READER_UP_TO`). The spellings are the
+  user's when the command runs: a spelling the directory has dropped since the erasure
+  is not matched, and one it has tied to the user since that names no other account has
+  its receipts stamped up to that second deleted as the user's. When the directory
+  cannot be read, the command counts and deletes nothing for that erasure and exits 1.
+  The count reads `user_id`, `actor`, `person` and `audience` of every receipt of the
+  org in both stores under the DDL deadline, once for each erasure re-verified; with
   `--resume`, when the count is not zero, the step's delete and a recount read them
   again. `--org` and `--id` narrow a run.
 - A namespace erasure: the receipts filed under the erased namespaces and stamped before
@@ -2552,13 +2553,13 @@ Credits are kept for `retention_read_receipts_days`, as the receipts they are re
 against are: the retention pass puts the same window on the table
 ([retention](#retention)). A namespace erasure deletes the credits filed under the
 namespace, and a user erasure the citations the user made, as the end user (`user_id`)
-or the writer (`actor`), under any spelling the directory ties to the user
-(`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the census counts
-a user's credits stamped up to the second the erasure was recorded in, and a re-verify
-of a completed erasure deletes the late ones as it does receipts ([erasure](#erasure)).
-A person erasure's `speaker.receipts` step deletes, with their receipts, the credits
-that name the person by an identifier that is no Loom user id, as the end user or the
-subject a trusted caller acted for, and that name no Loom user id
+or the writer (`actor`), under any spelling the directory ties to the user that names no
+other account (`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the
+census counts a user's credits stamped up to the second the erasure was recorded in, and
+a re-verify of a completed erasure deletes the late ones as it does receipts
+([erasure](#erasure)). A person erasure's `speaker.receipts` step deletes, with their
+receipts, the credits that name the person by an identifier that is no Loom user id, as
+the end user or the subject a trusted caller acted for, and that name no Loom user id
 (`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits stay
 until retention expires them, and nothing counts them, since a count of credits is asked
 only for items a read still serves. A label never writes a credit into an erased

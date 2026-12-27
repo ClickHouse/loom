@@ -271,10 +271,10 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # `loom instance absorb`: its staging copy of each Loom table, the attach of the orgs'
     # rows to this deployment's table, and the delete of the rows an earlier pass attached
-    # there before a partition is copied again, or of every row copied of an org the
-    # source no longer holds, the delete of the claim a refused first pass wrote in
-    # `move_partitions`, and an abandoned absorb's deletes of its units, then of its record
-    # there; a cell refuses the absorb.
+    # there before a partition is copied again, of every row copied of an org the source no
+    # longer holds, or of the directory row a start gave an org the absorb claimed, the
+    # delete of the claim a refused first pass wrote in `move_partitions`, and an abandoned
+    # absorb's deletes of its units, then of its record there; a cell refuses the absorb.
     "server/cli/consolidate_ch.py": {
         ("_Unit.absorb", "DROP TABLE IF EXISTS", "{self._q(staging)}"): 1,
         ("_Unit._stage_checked", "TRUNCATE TABLE", "{self._q(staging)}"): 1,

@@ -15244,7 +15244,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      builds; every other token's digest is the one N-1 computes. N records a person
      audience by login handle
      (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
-     user under any spelling the directory ties to them, where N-1's matches
+     user under any of their spellings, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
      `ops.capabilities.audience` reads `enforced`, when no N-1 process is left to run a
      user erasure that would miss it, and `''` before. N also names in each ledger row
@@ -24180,7 +24180,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_namespace_validate.py` check N's side; the mixed-version gate does not
      check this rule.
 
-979. **A version written over a decision's record keeps the copied class the decision is
+979. **The ledger digest of `knowledge.move` and `governance.declassify` covers no
+     namespace the row leaves out, the export blanks a copy row's digest beside a blank
+     source, and a user's export matches the subject its caller is answered** (no
+     migration; the `args` of a `knowledge.move` and a `governance.declassify` ledger
+     row): N's `knowledge.move` marks `to_namespace` and N's `governance.declassify` marks
+     `drop_namespaces` `LEDGER_HIDDEN`, so the `args` of the ledger row N writes for such
+     a call and their digest (`_sha256`) are built without the field and without every
+     argument the op does not declare, as rule 712 says of its fields. N-1's row of the
+     same call holds a digest that covers the field. A row N-1 wrote keeps its digest
+     until ledger retention removes the row, and `erasure.export` of either build answers
+     it as stored, to an admin of the namespace the row is filed under. A history rule
+     whose `args_equal` leaf compares `_sha256` binds N's digest on an N replica and N-1's
+     on an N-1 one: while both builds serve, and after a rollback, such a rule matches a
+     call of these two ops only against the rows a replica of the same build wrote, and on
+     N two calls that differ only in the marked field are the same call. N's
+     `erasure.export` answers the `_sha256` of a copy's ledger row (`memory.copy_to`,
+     `memory.cross_promote`, `memory.copy_rule.set`, `skill.fork`) as `''` beside a
+     `from_namespace` it answers blank, for a row of either build; N-1 answers the digest
+     as stored, so a caller who does not read the source gets the digest from an N-1
+     replica and none from an N one. For a `user_id` scope, N's export serves an audit row
+     only when a part of its subject that the caller is answered as stored holds the user
+     id, and a page reads on past the rows it does not serve, in at most eight reads of
+     stored rows for one user id; N-1 serves every row whose stored subject holds the id,
+     with the names the caller does not read blank. A page of N can hold fewer rows than
+     `section_limit`, or none, and still name its `next`, which a client or an SDK a
+     release behind follows as any other. The cursor is the same in both builds, a
+     position in the audit log's key. In a person's export a row that holds an earlier
+     user id of the person only in a name the caller is not answered, and a later one in
+     clear, is N-1's under the earlier id and N's under the later: a walk whose pages the
+     two builds share serves it twice when N-1 answers the earlier id's pages and N the
+     later one's, and leaves it out the other way round. It serves every other row at most
+     once. Both builds store the same audit rows, and a rollback leaves behind only the
+     ledger digests above
+     ([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)).
+     `tests/unit/test_ledger_keyed_args.py`,
+     `tests/unit/test_copy_rule_audit_projection.py` and
+     `tests/unit/test_erasure_export_pages.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+980. **A user erasure selects by the spellings the directory ties to the user that name
+     no other account, read by the build that runs each step** (no migration; nothing
+     stored changes form): N's user steps that select by a spelling, its census, a
+     replay, `loom erasure-re-verify`, the hold reads and the receipts of
+     `erasure.export` select a row by the user id and by each spelling the directory
+     ties to the id that names no other account: of those spellings, the login handle of
+     the one account that holds the id, or that alone stores it, where no other account
+     holds it as a verified email, each address that account alone holds, and each
+     address no account holds unless another person holds it as a verified alias; the id
+     alone where no one account is the user's or the directory ties nothing to the id,
+     or the id is itself an address no account holds that another person holds as a
+     verified alias. Each build reads its own list when its step or its census runs, and
+     the build that resumes a saga runs the steps again by its own list. A user saga
+     keys the person hashes its row pins, whichever build pinned them. Nothing is gated.
+     Where N's list is wanted for an erasure, request it once every replica runs N. A
+     rollback needs no step. `tests/unit/test_alias_erasure.py` checks N; the
+     mixed-version gate does not check this rule.
+
+981. **A version written over a decision's record keeps the copied class the decision is
      read by** (no migration, no stored shape changes). On N the version
      `decision.outcome`, a correction or an accept of `decision.review` writes over a
      decision stores, on its row and on its typed record, the stricter of the class of the

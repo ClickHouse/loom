@@ -3836,6 +3836,17 @@ the copies as the copies themselves do: a channel only some readers may read sho
 to them, by name alone to an admin it does not admit, and to nobody else
 ([channels per viewer](#channels-per-viewer)).
 
+A memory written from what a copy said carries the copy as a per-item item when Loom can
+attribute the write to the read, and is served only to the readers every such copy's list
+admits, or kept for its person and served to that person alone
+([per-item labels](../architecture/per-item-labels.md)). Content carried where Loom
+cannot attribute it is outside the technical guarantee by design: what a person remembers
+of a copy or retypes from it, a write made through a credential other than the one that
+read the copy, and a write from another run or session once
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../reference/configuration.md) has passed since the
+read. The read audit records who read which item: each copy served leaves a
+[read receipt](../architecture/read-receipts.md) that names its reader.
+
 A mirrored source's `disclosure` control says who may publish a memory drawn from its
 items to readers the items' lists do not admit
 ([disclosure](../architecture/labels.md#disclosure)): `declassify_role`, the default, lets

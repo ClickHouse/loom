@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from keyword import iskeyword
 from pathlib import PurePosixPath
@@ -12,7 +12,7 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
-from loom.file_intent import _COMMAND, command_text, sentences
+from loom.file_intent import _COMMAND, command_text, inline_names, pair_text, sentences
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -532,6 +532,20 @@ def _context_only(query: str) -> bool:
         ):
             return True
     return False
+
+
+def join_locations(query: str) -> str:
+    """Only join requests when the original owner and count constraints hold."""
+    candidate = pair_text(query)
+    if candidate != query and (
+        _context_only(query) or _requested_count(query) != _requested_count(candidate)
+    ):
+        return query
+    return candidate
+
+
+def source_command(query: str, owners: Collection[str]) -> str:
+    return command_text(join_locations(inline_names(query, owners)))
 
 
 def _locations(query: str, paths: tuple[str, ...]) -> tuple[str, ...]:
