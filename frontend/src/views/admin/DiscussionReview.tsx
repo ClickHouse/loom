@@ -48,8 +48,8 @@ import { DecisionSampleMode } from "./DecisionSample";
 // waits for; above them, the people who left with open decisions they own; and in the
 // Marked wrong view the decisions whose mark stands. Every filter is the server's: the list
 // is never filtered here, so a page, its count and its cursor agree. Its Sample mode is a
-// decision sample's precision half (DecisionSample.tsx), whose meeting and chat decisions
-// open as this tab's rows and the others in the memory drawer.
+// decision sample's precision half (DecisionSample.tsx), whose decisions open as this tab's
+// rows while they wait and in the memory drawer once they no longer do.
 
 const PAGE = 20;
 /** The default window, in days: the server's. */
@@ -75,37 +75,37 @@ const ORIGINS: { value: Origin; label: string }[] = [
  *  prints the same lines. */
 const WORDS: Record<Origin, { noneMine: string; none: string; noneMarked: string }> = {
   all: {
-    noneMine: "Nothing you took part in or confirmed.",
+    noneMine: "Nothing you took part in, own or confirmed.",
     none: "No decisions wait for review.",
     noneMarked: "No decision is marked wrong.",
   },
   meeting: {
-    noneMine: "Nothing from meetings you attended or confirmed.",
+    noneMine: "Nothing from meetings you attended, own or confirmed.",
     none: "No meeting decisions wait for review.",
     noneMarked: "No meeting decision is marked wrong.",
   },
   chat: {
-    noneMine: "Nothing from conversations you took part in or confirmed.",
+    noneMine: "Nothing from conversations you took part in, own or confirmed.",
     none: "No chat decisions wait for review.",
     noneMarked: "No chat decision is marked wrong.",
   },
   email: {
-    noneMine: "Nothing from email threads you took part in or confirmed.",
+    noneMine: "Nothing from email threads you took part in, own or confirmed.",
     none: "No email decisions wait for review.",
     noneMarked: "No email decision is marked wrong.",
   },
   issue: {
-    noneMine: "Nothing from issues you took part in or confirmed.",
+    noneMine: "Nothing from issues you took part in, own or confirmed.",
     none: "No issue decisions wait for review.",
     noneMarked: "No issue decision is marked wrong.",
   },
   document: {
-    noneMine: "Nothing from documents you confirmed.",
+    noneMine: "Nothing from documents you own or confirmed.",
     none: "No document decisions wait for review.",
     noneMarked: "No document decision is marked wrong.",
   },
 };
-export const MINE_CHIP = "Decisions I took part in or confirmed";
+export const MINE_CHIP = "Decisions I took part in, own or confirmed";
 export const MARKED_CAPTION =
   "Decisions marked wrong in a review, newest mark first, from every origin and from recorded decisions.";
 /** The kind filters the address may hold, one for each kind the tab lists only under its own
@@ -761,12 +761,9 @@ function MoreQuotes({
   );
 }
 
-/** The origins whose waiting decisions the queue lists (decision.review_queue). */
-const QUEUE_ORIGINS: readonly string[] = ["meeting", "chat"];
-
-/** A sampled decision in Sample mode: **Open decision** reads a meeting or chat decision
- *  as the tab's own row, by its key at every date on the mode's scope, with its review
- *  actions. A decision the queue does not list (another origin's, or one that no longer
+/** A sampled decision in Sample mode: **Open decision** reads it as the tab's own row, by
+ *  its key at every date on the mode's scope, with its review actions; the queue lists
+ *  every origin a sample draws from. A decision the queue does not list (one that no longer
  *  waits) opens in the memory drawer, which offers the same review actions. A review made
  *  in the row calls `onReviewed`, which reads the sample again and the tab's counts; the
  *  mode reads the sample again after a drawer's write. */
@@ -784,7 +781,6 @@ function SampledDecision({
   const [busy, setBusy] = useState(false);
   const inDrawer = () => inspect(item.memory_key, { agent: "*", namespace: scope.namespace });
   const open = () => {
-    if (!QUEUE_ORIGINS.includes(item.origin)) return inDrawer();
     setBusy(true);
     listReviewQueue(scope, { memoryKey: item.memory_key, windowDays: 0, limit: 1 })
       .then((p) => {

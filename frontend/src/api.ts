@@ -798,7 +798,7 @@ export async function countMemories(id: Identity, opts: RequestOpts = {}): Promi
 }
 
 /** Where a decision came from: a meeting transcript, a chat thread or channel-day, an email
- *  thread, an issue's discussion, any other document, or `decision.record` by an agent or a
+ *  thread, an issue thread, any other document, or `decision.record` by an agent or a
  *  person. */
 export type DecisionOrigin = "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
 

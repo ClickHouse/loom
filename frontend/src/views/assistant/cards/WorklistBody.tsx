@@ -168,7 +168,7 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
     fact: (e) => `source ${e.target_key}`,
   },
-  // A public Slack channel a source's propose item offered: the same place, where an admin
+  // A public chat channel a source's propose item offered: the same place, where an admin
   // confirms it, then a person adds the app.
   channel_proposed: {
     label: "Channels proposed by name",

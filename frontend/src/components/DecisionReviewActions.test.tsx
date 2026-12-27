@@ -177,7 +177,7 @@ describe("DecisionReviewActions", () => {
     ["meeting", "Confirm the meeting decided this, as written. It doesn't mean you agree."],
     ["chat", "Confirm the conversation decided this, as written. It doesn't mean you agree."],
     ["email", "Confirm the email thread decided this, as written. It doesn't mean you agree."],
-    ["issue", "Confirm the issue's discussion decided this, as written. It doesn't mean you agree."],
+    ["issue", "Confirm the issue thread decided this, as written. It doesn't mean you agree."],
     ["document", "Confirm this decision is right, as written."],
     ["recorded", "Confirm this decision is right, as written."],
   ] as const)("says what a confirm of a %s decision means", async (origin, tip) => {
@@ -494,7 +494,7 @@ describe("DecisionReviewActions", () => {
     ["meeting", "in this transcript"],
     ["chat", "in this conversation"],
     ["email", "in this email thread"],
-    ["issue", "in this issue"],
+    ["issue", "in this issue thread"],
     ["document", "in this document"],
     ["recorded", null],
   ] as const)("asks before marking a %s decision wrong, and undoes the mark", async (origin, place) => {

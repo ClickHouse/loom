@@ -2291,7 +2291,7 @@ describe("ReviewQueue", () => {
       "Duplicates",
       "Definitions",
       "Reports",
-      "Meetings and chat",
+      "Decisions",
       "Link audits",
       // An admin reaches the targets it answers for from its own Review queue.
       "Labelled outputs",

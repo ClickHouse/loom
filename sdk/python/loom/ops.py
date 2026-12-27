@@ -36178,6 +36178,7 @@ class MemoryGetOutput(TypedDict, total=False):
     names_replaced_more: NotRequired[int]
     quote: NotRequired[Optional["QuoteOut"]]
     source_gone: NotRequired[bool]
+    lineage_folded: NotRequired[Optional[int]]
     reviews: NotRequired[Optional[list["ReviewEntry"]]]
     review_actions: NotRequired[Optional[list[str]]]
     review_kinds: NotRequired[Optional[list[str]]]

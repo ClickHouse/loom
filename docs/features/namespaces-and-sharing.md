@@ -1756,17 +1756,17 @@ writer (`loom-decisions` for a mined one), `state` the first kind it waits for
 `waiting_since` is when it was said: the item's time, the revision's statement or the
 version's. An entry carries no quote and no outcome.
 
-`total` counts every decision that waits in the 30 days, whoever took part in its item:
-it is the op's `total` with no filter, before the op's reads drop from its page a
-decision a review settled moments ago, so it can hold such a decision. The kind is
-listed to every viewer and matches no caller's items, so every caller is answered the
-same. The dashboard's Decisions tab opens on the decisions the caller took part in or
+`total` counts every decision that waits in the 30 days, whoever took part in its item: it
+is the op's `total` with no filter, before the op's reads drop from its page a decision a
+review settled moments ago, so it can hold such a decision. The kind is listed to every
+viewer and matches no caller's items, so every caller is answered the same. The
+dashboard's Decisions tab opens on the decisions the caller took part in, owns or
 confirmed when any wait, and once none of those is left says how many others wait. A
 writer confirms a decision, corrects it, marks it wrong, or accepts or declines its
-revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took
-part in the item confirms it with read access. While a replica runs a build that
-reads no review record, the kind is in `not_listed` with `cause: unavailable` and
-`OVERLOADED`, as the op answers.
+revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took part
+in the item confirms it with read access. While a replica runs a build that reads no
+review record, the kind is in `not_listed` with `cause: unavailable` and `OVERLOADED`, as
+the op answers.
 
 #### Decisions whose owner left in the worklist
 

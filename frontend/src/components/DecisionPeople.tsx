@@ -31,7 +31,7 @@ interface Field {
 
 const isLead = (basis: DecisionBasis | undefined) => basis === "field" || basis === "asserted";
 
-/** A person's name as the record holds it, quoted: the wire serves no address to link to. */
+/** A person's name as the record holds it, quoted. */
 const quoted = (name: string) => `“${name}”`;
 
 /** The fields the record holds, in reading order; a field the record does not hold is left

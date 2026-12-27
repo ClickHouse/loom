@@ -66,7 +66,7 @@ def test_the_mark_dialog_says_what_a_mark_does_where_the_decision_came_from() ->
         "meeting": "in this transcript",
         "chat": "in this conversation",
         "email": "in this email thread",
-        "issue": "in this issue",
+        "issue": "in this issue thread",
         "document": "in this document",
     }
     for origin, words in entries.items():
@@ -93,6 +93,5 @@ def test_the_servers_origin_words_cover_the_mined_origins() -> None:
 
 
 def test_the_cli_names_each_origin_with_the_dashboards_badge() -> None:
-    """Each origin but chat, whose badge names a product the command's words leave out."""
     badges = {o: w["badge"] for o, w in _entries().items()}
-    assert dict(cli_review.ORIGIN_WORDS) == badges | {"chat": "From a chat conversation"}
+    assert dict(cli_review.ORIGIN_WORDS) == badges

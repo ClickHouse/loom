@@ -68,7 +68,7 @@ describe("OriginBadge", () => {
     ["meeting", "From a meeting transcript"],
     ["chat", "From a chat conversation"],
     ["email", "From an email thread"],
-    ["issue", "From an issue"],
+    ["issue", "From an issue thread"],
     ["document", "From a document"],
     ["recorded", "Recorded"],
   ])("names a %s decision's origin", (origin, words) => {
@@ -378,7 +378,7 @@ describe("ConfirmationLabel", () => {
     ["meeting", NOBODY, "Unconfirmed · from a meeting"],
     ["chat", NOBODY, "Unconfirmed · from a chat conversation"],
     ["email", NOBODY, "Unconfirmed · from an email thread"],
-    ["issue", NOBODY, "Unconfirmed · from an issue"],
+    ["issue", NOBODY, "Unconfirmed · from an issue thread"],
     [
       "meeting",
       confirmation({ state: "confirmed", by: [ANA, BEN] }),
@@ -419,10 +419,13 @@ describe("ConfirmationLabel", () => {
     }
   });
 
-  it.each<DecisionOrigin>(["email", "issue"])("links an unconfirmed %s decision to the Review queue", (origin) => {
+  it.each<[DecisionOrigin, string]>([
+    ["email", "Unconfirmed · from an email thread"],
+    ["issue", "Unconfirmed · from an issue thread"],
+  ])("links an unconfirmed %s decision to the Review queue", (origin, label) => {
     const queue = { namespace: "eng", memoryKey: "decision:k" };
     render(<ConfirmationLabel origin={origin} confirmation={NOBODY} status="active" queue={queue} />);
-    expect(screen.getByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: `${label}: review it in the Review queue` })).toBeInTheDocument();
   });
 
   it("labels a document decision as any mined one", () => {

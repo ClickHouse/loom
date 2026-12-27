@@ -178,15 +178,15 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it.each([
-    ["All", "Nothing you took part in or confirmed. 12 others wait."],
-    ["Meetings", "Nothing from meetings you attended or confirmed. 12 others wait."],
-    ["Chat", "Nothing from conversations you took part in or confirmed. 12 others wait."],
-    ["Email", "Nothing from email threads you took part in or confirmed. 12 others wait."],
-    ["Issues", "Nothing from issues you took part in or confirmed. 12 others wait."],
-    ["Documents", "Nothing from documents you confirmed. 12 others wait."],
+    ["All", "Nothing you took part in, own or confirmed. 12 others wait."],
+    ["Meetings", "Nothing from meetings you attended, own or confirmed. 12 others wait."],
+    ["Chat", "Nothing from conversations you took part in, own or confirmed. 12 others wait."],
+    ["Email", "Nothing from email threads you took part in, own or confirmed. 12 others wait."],
+    ["Issues", "Nothing from issues you took part in, own or confirmed. 12 others wait."],
+    ["Documents", "Nothing from documents you own or confirmed. 12 others wait."],
   ])("with the participant filter on and nothing of theirs, %s says so and counts the others", async (origin, line) => {
     show({ total: 14, participant_items: 2 });
-    await screen.findByText("Nothing you took part in or confirmed. 12 others wait.", {}, WAIT);
+    await screen.findByText("Nothing you took part in, own or confirmed. 12 others wait.", {}, WAIT);
     expect(sent().participantMine).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: origin }));
     await screen.findByText(line, {}, WAIT);
@@ -406,7 +406,7 @@ describe("DiscussionReviewPanel", () => {
     const untitled = (origin: QueueRow["origin"]) => showAllLabel(row({ origin, item: { ...row().item, title: "" } }));
     expect(untitled("chat")).toBe("Show all from this conversation");
     expect(untitled("email")).toBe("Show all from this email thread");
-    expect(untitled("issue")).toBe("Show all from this issue");
+    expect(untitled("issue")).toBe("Show all from this issue thread");
     expect(untitled("document")).toBe("Show all from this document");
   });
 
@@ -531,7 +531,7 @@ describe("DiscussionReviewPanel", () => {
     expect(ownerLeftLine(entry({ label: "Dana Lee", open_count: 1 }))).toBe(
       "Dana Lee left. 1 open decision they own needs a new owner.",
     );
-    expect(ownerLeftLine(entry({ label: "Dana Lee", open_count: null }))).toBe(
+    expect(ownerLeftLine(entry({ label: "Dana Lee" }))).toBe(
       "Dana Lee left. Open decisions they own need a new owner.",
     );
   });

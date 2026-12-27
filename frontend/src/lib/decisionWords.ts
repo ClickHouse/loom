@@ -31,8 +31,8 @@ function markWrong(place: string): string {
   return `Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in ${place}. You or a namespace admin can reopen it from the decision.`;
 }
 
-/** The origins a decision is mined from: a meeting, a chat, an email thread, an issue's
- *  discussion or another document. Every one of them waits in the Review queue's Decisions
+/** The origins a decision is mined from: a meeting, a chat, an email thread, an issue
+ *  thread or another document. Every one of them waits in the Review queue's Decisions
  *  tab until a person confirms it. */
 export const MINED_ORIGINS = [
   "meeting",
@@ -48,7 +48,7 @@ export function isMined(origin: DecisionOrigin | null | undefined): boolean {
 }
 
 /** The origins of a decision a discussion made: a meeting, a chat, an email thread or an
- *  issue's discussion. A participant of one may ask to remove the decision. */
+ *  issue thread. A participant of one may ask to remove the decision. */
 export const DISCUSSION_ORIGINS: readonly DecisionOrigin[] = ["meeting", "chat", "email", "issue"];
 
 export function isDiscussion(origin: DecisionOrigin | null | undefined): boolean {
@@ -84,13 +84,13 @@ export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
     one: "One email thread",
   },
   issue: {
-    badge: "From an issue",
+    badge: "From an issue thread",
     dated: "Said",
-    from: "from an issue",
-    confirmTip: "Confirm the issue's discussion decided this, as written. It doesn't mean you agree.",
-    markWrong: markWrong("this issue"),
-    item: "this issue",
-    one: "One issue",
+    from: "from an issue thread",
+    confirmTip: "Confirm the issue thread decided this, as written. It doesn't mean you agree.",
+    markWrong: markWrong("this issue thread"),
+    item: "this issue thread",
+    one: "One issue thread",
   },
   document: {
     badge: "From a document",

@@ -4019,7 +4019,7 @@ The To decide tabs, in order:
   confirmed, each shown by what it waits for, the people who left with open decisions they
   own, and under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).
-  It opens on the decisions the caller took part in or confirmed when any wait.
+  It opens on the decisions the caller took part in, owns or confirmed when any wait.
   While nothing waits, it is under **Browse** for a role that reads it, and opens there
   on **Marked wrong**. While a replica still runs a build without the list,
   the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens

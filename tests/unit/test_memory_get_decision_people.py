@@ -5,7 +5,6 @@ serving the people fields, serves a people field the record does not hold, or se
 
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
@@ -31,12 +30,9 @@ def trust(env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleNamesp
     env.row = _row().model_copy(update={"memory_type": "decision"})
     t = SimpleNamespace(fields=TrustFields(origin="meeting", people=PEOPLE, lineage_folded=3))
 
-    def row_trust(*_a: Any, people: bool = False, **_kw: Any) -> Any:
-        # As the real read: the people fields only for a read that asks for them.
-        fields = t.fields if people or t.fields is None else replace(t.fields, people=None)
-
+    def row_trust(*_a: Any, **_kw: Any) -> Any:
         async def read() -> RowTrust:
-            return RowTrust(fields)
+            return RowTrust(t.fields)
 
         return read()
 
