@@ -1278,7 +1278,7 @@ records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
-([rolling upgrades](rolling-upgrades.md), rule 976), so a namespace recorded at the
+([rolling upgrades](rolling-upgrades.md), rule 977), so a namespace recorded at the
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
@@ -1795,6 +1795,70 @@ it in the transaction that checks the refusal policy, the worker renews it at it
 and ends it in one transaction, which clears the request of a done one and keeps the
 status, a retry makes it ready in one statement, and the status reads, the pending count
 and a session's erasure read its columns and summary, never the transcript.
+
+### The capture inbox
+
+Under the ClickHouse authority `observe.record` answers once its observation is an entry of
+`loom.capture_inbox`, a KeeperMap table: one Keeper write, where a `loom.memory` insert
+writes parts for the table and its views. The request does what the answer needs first: the
+token, the row with its identity tuple and provenance, and the protection rule's judgment of
+the caller. The answer says `queued: true`. After the answer the same request lands the row
+through the checked insert every `loom.memory` write takes (the key fences, the head read,
+the admission and the refusal check), then deletes the entry. Each row's narrative and call
+ids are checked against the blacklist again as it lands, as its request checked them: a row
+a pattern added while the capture waited matches is dropped, as a row refused for good is,
+and the pattern's hit counted. `observe.crystallize` lands the session's entries before it
+reads them and answers 503 while one is left by an error that may pass, such as an
+unfinished erasure or a store that does not answer now. A fix record's read of a session's
+steps lands them the same way and writes no record while one is left so. An entry left by an
+error that may be its own (below) holds neither, since a later landing meets the same error:
+they read the session without it, and its row, should it land later, waits for the session's
+next crystallize. Both then read with sequential consistency, since the session's last rows
+may have just landed through another replica, in this process or another. The
+`capture_sweep` worker lands every entry older than `capture_sweep_grace_seconds`, those a
+stopped process or a failed landing left, and stops landing 10 s before its pass's deadline.
+Two landings of one entry write the same row, which `loom.memory` keeps once.
+
+Entries land 16 rows a write, each write of one org, namespace and judgment: every group's
+first write, in the order of its first entry, before any group's second, so one org's
+backlog does not hold back another org's oldest rows. A write refused for good (a 4xx answer
+other than a timeout or a rate limit), or failed by an error with no status that a retry
+would not pass (a bug, a row ClickHouse cannot take; not a state of ClickHouse's own that
+clears by itself, such as too many parts), is tried again row by row, since the cause may be
+one row's: a row refused for good deletes its entry and is counted in `loom.memory.drops`
+(stage `capture_landing`). Rows that fail otherwise are left for a later landing. When their
+error may pass and no row of their write landed or was refused, as when ClickHouse is
+unavailable or an erasure in their scope still runs, the org's later entries in that landing
+wait too, in every namespace and session: while an erasure holds one of an org's entries,
+the sweep may land none of the org's newer ones until it finishes. An error that may be a
+row's own stops nothing, since a later landing meets it again. A landing runs inside
+`refusals.landing_captures`: an erasure requested since the capture was accepted, or up to
+5 s before (the clock skew allowed), refuses it if its scope reaches the capture; one
+requested earlier and still running holds it until it is done, and it lands then. An
+erasure's own step, `capture_inbox.delete`, deletes the entries in its scope accepted before
+the erasure was requested or up to those 5 s after, the ones whose landing it refuses
+([erasure saga](#erasure-saga)). An entry carries whether the protection rule judged its
+call: one it judged is judged as an agent's call when it lands, in a person's own call too,
+and one it did not judge lands exempt (`protection.exempt("capture")`).
+
+A capture is written before its answer in four cases (`capture_landing.may_queue`). Under
+the Postgres authority, the inbox is not used. In the namespace's shared scope (no `user_id`
+and no `session_id`), the review rule judges a row by its writer, and a later landing cannot
+be that writer. While a live replica runs a build without the inbox, that build's erasure
+would leave the entries. For 30 s after a capture's own landing after its answer was left,
+whatever the error, in the process that accepted it: what held it most likely holds the
+org's next, and the org's captures would wait in the inbox and could fill it for every org.
+A full inbox (20,000 entries), a row whose entry would be over 8 KB
+(`capture_inbox.ENTRY_BYTES_MAX`, which bounds the inbox's Keeper memory; mostly text
+outside ASCII, 7 bytes a character: `\uXXXX` in `value`'s JSON, its backslash escaped again
+in the entry) and an inbox write that fails fall back the same way. `loom.capture.inbox_age`
+and `LoomCaptureLandingBehind` measure and alert on the lag ([captures landing
+behind](../operations/monitoring.md#captures-landing-behind)), leaving out the captures of
+an org whose work is refused or whose landing waits only for an erasure: they land once the
+org takes work or the erasure finishes, and `LoomErasureBehind` alerts on an erasure that
+does not. Under the Postgres authority nothing lands or erases an entry, so the first boot
+under it refuses while the inbox holds one (the one-time step `captures_landed`), before any
+other step has copied a table.
 
 ## `memory.search`
 

@@ -41,7 +41,7 @@ from loom.file_intent import _COMMAND, Sentence, command_text, sentences
 from loom.file_intervals import interval_request, interval_sites
 from loom.file_limits import limit_checks
 from loom.file_links import Link
-from loom.file_lookups import lookup_request, lookup_sites
+from loom.file_lookups import Lookup, lookup_request, lookup_sites
 from loom.file_omissions import can_omit, omission_paths, omission_sites
 from loom.file_operations import Operation, can_pair_operations, operation_paths, operation_sites
 from loom.file_options import OptionProof, can_follow, go_loader, option_paths, option_routes
@@ -614,7 +614,7 @@ def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, .
     return None
 
 
-def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
+def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | None] | None:
     if (
         len(query) > 256
         or "before " not in query.lower()
@@ -622,13 +622,18 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
         or _ordered_anchors(query)
     ):
         return None
-    value, part, prefix = request
+    value, part, prefix, carrier = request
     if _REQUEST.search(prefix) or not _question(" ".join((value, part, prefix))):
         return None
     primary, *contrast = _CONTRAST.split(prefix)
     if len(contrast) > 1:
         return None
-    return _digest(value + "." + part), set(_terms(primary)), set(_terms(" ".join(contrast)))
+    return (
+        _digest(value + "." + part),
+        set(_terms(primary)),
+        set(_terms(" ".join(contrast))),
+        _digest(carrier) if carrier else None,
+    )
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
@@ -856,7 +861,7 @@ def _slice_terms(
     catalog: FileCatalog, sources: Mapping[str, str], unique: frozenset[bytes]
 ) -> Mapping[bytes, SliceSite | None]:
     slices: dict[bytes, SliceSite | None] = {}
-    for value, part, site in slice_sites(catalog, sources):
+    for value, part, site in slice_sites(catalog, sources, _digest):
         marker = _digest(value + "." + part)
         # Distinguish an ambiguous slice from an unrelated source question.
         slices[marker] = None if marker in slices or unique.isdisjoint(_terms(part)) else site
@@ -1184,7 +1189,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
-    _lookups: Mapping[Link, bool] = field(repr=False)
+    _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -1558,8 +1563,10 @@ class SourceCatalog:
         if key := bound_request(query, self.catalog):
             return _locations(query, (self._bounds[key],)) if key in self._bounds else ()
         if self._slices and (cut := _slice_query(query)) and cut[0] in self._slices:
-            marker, context, contrast = cut
-            if not (slice_site := self._slices[marker]):
+            marker, context, contrast, carrier = cut
+            if not (slice_site := self._slices[marker]) or (
+                carrier and carrier not in slice_site.carriers
+            ):
                 return ()
             chosen = slice_site.path
             positions = next(d.positions for d in self._documents if d.path == chosen)
@@ -1593,9 +1600,8 @@ class SourceCatalog:
         if self._hooks and (owner := hook_request(self.catalog, query)):
             return _locations(query, self._hooks.get(owner, ()))
         if self._lookups and (access := lookup_request(self.catalog, query)):
-            edge, dotted = access
-            if edge in self._lookups and (not dotted or self._lookups[edge]):
-                return _locations(query, (edge.target.path,))
+            if path := self._lookups.get(access):
+                return _locations(query, (path,))
         if order := _ordering(query, self.catalog):
             site, operands = order
             if site in self._orders and self._orders[site].issuperset(_order_keys(operands)):

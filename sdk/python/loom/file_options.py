@@ -49,13 +49,19 @@ class _Route(NamedTuple):
     verb: str
 
 
-def _origin(start: str, key: str) -> str:
+def _origin(start: str, key: str, configured: str) -> str:
     """The owner may supply the setting directly or be the source of a transfer."""
     intro = re.match(r"(?:trace|follow|track|(?:how|where)(?: does| is|'s)) ", start)
     if not intro:
         return ""
     subject, directed, owner = start[intro.end() :].partition(" from ")
     trace = intro[0] in ("trace ", "follow ", "track ")
+    if configured:
+        return (
+            configured
+            if trace and not directed and subject in ("this setting", "that setting")
+            else ""
+        )
     if directed:
         if not trace:
             subject = re.sub(
@@ -81,12 +87,12 @@ def _origin(start: str, key: str) -> str:
     return found[1] if found else ""
 
 
-def _transfer(text: str, key: str) -> tuple[str, str, str, str] | None:
+def _transfer(text: str, key: str, configured: str) -> tuple[str, str, str, str] | None:
     parts = _TRANSFER.split(text, maxsplit=1)
     if len(parts) != 2:
         return None
     origin = re.sub(rf" and {_FORWARD}$", "", parts[0])
-    if not (owner := _origin(origin, key)):
+    if not (owner := _origin(origin, key, configured)):
         return None
     dest = parts[1]
     if options := _OPTIONS.match(dest):
@@ -116,7 +122,7 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
     )
     subject = re.sub(
         rf"^(?:(?:(?:the|its) )?(?:choice|selection) of|choosing|selecting|using"
-        rf"|which|what|(?:show(?: me| us)? )?how(?: is|'s| {picks})) ",
+        rf"|which|what|(?:(?:show(?: me| us)?|explain) )?how(?: is|'s| {picks})) ",
         "",
         _EFFECT.sub("", subject),
     )
@@ -126,7 +132,7 @@ def _selection(text: str, prop: str, consumer: str) -> tuple[str, str] | None:
         "",
         subject,
     )
-    obj = re.fullmatch(rf"(?:the )?([a-z]+) {prop}", subject)
+    obj = re.fullmatch(rf"(?:(?:the|an?) )?([a-z]+) {prop}", subject)
     return (obj[1], stage[1] or stage[2]) if obj else None
 
 
@@ -148,7 +154,9 @@ def _preservation(report: str, key: str, prop: str) -> str:
         rf"(?:how does {key}(?: let (?:me|us))?|(?:i|we) (?:need|want|expect)) ", pieces[0]
     )
     body = pieces[0][need.end() :] if need else pieces[0]
-    if need and (active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)):
+    if (need or body.startswith("to ")) and (
+        active := re.fullmatch(rf"(?:to )?(?:keep|retain|preserve|allow) {item}", body)
+    ):
         return active[1]
     if key in report.split():
         return ""
@@ -180,8 +188,16 @@ def _request(query: str) -> tuple[_Route, str] | None:
     ]
     if len(clauses) > 3:
         return None
+    # A demonstrative can refer back to a setter on an explicit owner.
+    # Keep any stated purpose for the same property and modifier checks.
+    configured = ""
+    if setup := re.fullmatch(
+        rf"(?:(to [^,]+), )?(?:i|we) (?:set|enable) {key} on (?:the |an? )?([a-z]+)", clauses[0]
+    ):
+        configured = setup[2]
+        clauses[:1] = [setup[1]] if setup[1] else []
     for i, clause in enumerate(clauses):
-        if not (flow := _transfer(clause, key)):
+        if not (flow := _transfer(clause, key, configured)):
             continue
         owner, prop, consumer, end = flow
         choice = _selection(end, prop, consumer) if end else None

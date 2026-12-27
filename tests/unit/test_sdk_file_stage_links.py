@@ -749,14 +749,14 @@ def test_the_observed_comparison_requires_current_spans(name):
     assert local and not local.shortlist(_OBSERVED, expected_commit=_HEAD)
 
 
-def _observation(sources, accepted):
+def _observation(sources, accepted, query=_OBSERVED):
     catalog = _catalog(sources)
     expected = ("src/build.rs", "src/apply.rs") if accepted else ()
     for view in (
         catalog.with_sources(sources, expected_commit=_HEAD),
         catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
     ):
-        assert view and view.shortlist(_OBSERVED, expected_commit=_HEAD) == expected
+        assert view and view.shortlist(query, expected_commit=_HEAD) == expected
 
 
 @pytest.mark.parametrize(
@@ -983,3 +983,67 @@ def test_an_associated_function_can_switch_on_the_first_parsed_argument():
         .replace("accept(self, record)", "accept(value, record)")
     )
     _observation(sources, True)
+
+
+_EXPLAIN = (
+    "3.5 and 3.7 match 3.*. Explain why by tracing the mask from its storage in the parser "
+    "to the matcher's decision about comparing lane values."
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _EXPLAIN,
+        "Both 3.2 and 3.6 satisfy 3.x. Follow the mask from its representation in the parser "
+        "through the matcher’s choice to check the lane field.",
+        _OBSERVED.replace("my 3.* rule", "3.*"),
+    ],
+)
+def test_a_trace_can_explain_an_observed_optional_comparison(query):
+    _observation(_FILTER, True, query)
+
+
+def test_the_version_component_must_be_the_optional_field():
+    sources = {path: text.replace("lane", "minor") for path, text in _FILTER.items()}
+    query = (
+        "Both 3.1 and 3.9 satisfy the 3.* pattern. Explain why by following the mask "
+        "from its representation in the parser to the matcher's decision about comparing minor versions."
+    )
+    _observation(sources, True, query)
+    _observation(sources, False, query.replace("minor", "major"))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("3.5", "4.5"),
+        ("3.7", "3.5"),
+        ("3.*", "3.q"),
+        ("3.*", "3.7"),
+        ("match", "never match"),
+        ("mask", "exact"),
+        ("storage", "use"),
+        ("parser", "reader"),
+        ("matcher's", "parser's"),
+        ("comparing", "ignoring"),
+        ("comparing", "not comparing"),
+        ("lane values", "group values"),
+        ("lane values", "lane values after a retry"),
+    ],
+)
+def test_the_explanation_must_bind_every_operand_and_role(old, new):
+    assert old in _EXPLAIN
+    _observation(_FILTER, False, _EXPLAIN.replace(old, new, 1))
+
+
+@pytest.mark.parametrize(
+    "module,old,new",
+    [
+        ("src/build.rs", "mode: Mode::Mask", "mode: { let _ = Mode::Mask; Mode::Other }"),
+        ("src/apply.rs", "n != record.lane", "n == record.lane"),
+    ],
+)
+def test_tracing_the_comparison_requires_the_variant_and_a_conditional_check(module, old, new):
+    assert old in _FILTER[module]
+    _observation(_FILTER | {module: _FILTER[module].replace(old, new)}, False, _EXPLAIN)

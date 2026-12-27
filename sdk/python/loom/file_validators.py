@@ -89,7 +89,7 @@ _QUEUE = re.compile(
     r"|custom)|the) )?([a-z]{3,})"
     r"(?: (?:that )?i(?:'ve)? (?:provide|supply|pass|add|provided|supplied|passed|added)(?: in)?)?"
 )
-_LOCATION = re.compile(r"(?:where(?:'s| is| does)|(?:which|what) (?:method|function|line|code)) ")
+_LOCATION = re.compile(r"(?:where(?:'s| is| does)?|(?:which|what) (?:method|function|line|code)) ")
 _PLACE = re.compile(
     r"(?:^| )(?:(?:insert|put|place|add|schedule|register|make|run)s?|arrange for)$"
 )
@@ -203,9 +203,10 @@ def _exception(clause: str) -> tuple[str, str] | None:
 
 
 _GOAL = re.compile(
-    r"^(?:i(?:'m| am) also (?:trying|looking) to )?"
-    r"(?:understand|see|know|find out) (?=(?:why|how) )"
+    r"^(?:i(?:'m| am) also (?:trying|looking) to |i (?:also )?want to )?"
+    r"(?:understand|see|know|find out) (?=(?:why|how|where|which|what) )"
 )
+_WHEN = re.compile(r"^when |,? when ")
 _CONTRAST = re.compile(r",? (?:even (?:when|if|though)|although) ")
 _MISMATCH = re.compile(r" (?:does(?:n't| not) match|fails to match) ")
 _ACCEPTANCE = re.compile(r" (?:accepts? (.+)|lets? (.+) through)$")
@@ -235,7 +236,6 @@ def _request(query: str, owner: str) -> _Request | None:
     report = None
     contrast = None
     clauses: list[str] = []
-    terms: set[str] = set()
     for sentence in sentences(query):
         text = re.sub(rf"\b{re.escape(owner)}\b", "#", sentence.action).lower()
         text = re.sub(r"^(?:for|in) #,? | (?:in|for) #$", "", " ".join(text.split()))
@@ -256,11 +256,19 @@ def _request(query: str, owner: str) -> _Request | None:
             if not outcome or report or (sentence.asked and not link):
                 return None
             report = outcome
-            terms.update(_parts(report[0]))
     if len(clauses) != 2:
         return None
     reverse = bool(_RELATIVE.search(clauses[1]) or _FRONT.search(clauses[1]))
     order, bypass = clauses[::-1] if reverse else clauses
+    # A condition can supply the accepted input, never the exception itself.
+    if not contrast and (when := _WHEN.search(bypass)):
+        condition = bypass[when.end() :]
+        if when.start():
+            bypass = bypass[: when.start()]
+        else:
+            condition, _, bypass = condition.partition(", ")
+        if report or not (report := _accepted(condition)):
+            return None
     priority = _precedence(order)
     exempt = contrast or _exception(bypass)
     if not priority or not exempt:
@@ -268,7 +276,9 @@ def _request(query: str, owner: str) -> _Request | None:
     subjects = {s for s in (exempt[0], report[1] if report else "") if s}
     if len(subjects) != 1:
         return None
-    terms.update(_parts(priority[1]))
+    terms = _parts(priority[1])
+    if report:
+        terms.update(_parts(report[0]))
     ending = exempt[1] or (report[2] if report else "")
     if ending not in ("input", "inputs", "value", "values"):
         terms.update(_parts(ending))
