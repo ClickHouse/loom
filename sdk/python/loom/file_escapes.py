@@ -107,22 +107,26 @@ _COUNTER = re.compile(r"int (\w+) = (?:0|(\w+)\.length\(\));")
 _VALUE = re.compile(r"String (\w+);")
 
 
-def _sink(nodes: list[Node], value: str) -> bool:
-    for node in nodes:
-        if re.fullmatch(rf"\w+\.(?:append|write)\({re.escape(value)}\);", _statement(node)):
-            return True
-        # Ignore a guarded flush only when it cannot overwrite the replacement.
-        if node.type != "if_statement" or not re.fullmatch(
-            r"if\s*\([\w <>!=]+\)\s*\{\s*\w+\.(?:append|write)\([\w ,+-]+\);\s*\}",
-            _statement(node),
-        ):
-            return False
-    return False
+def _sink(nodes: list[Node], value: str, char: re.Match[str], offsets: set[str]) -> bool:
+    """The only bookkeeping after a write advances a flushed input range."""
+    if len(nodes) not in (1, 3):
+        return False
+    sink = re.fullmatch(rf"(\w+)\.(?:append|write)\({value}\);", _statement(nodes[len(nodes) // 2]))
+    if not sink or len(nodes) == 1:
+        return bool(sink)
+    source, i = char[2], char[3]
+    flush = re.fullmatch(
+        rf"if \((\w+) < {i}\)\s*\{{\s*{sink[1]}\.(?:append|write)\("
+        rf"{source}, \1, {i} - \1\);\s*\}}",
+        _statement(nodes[0]),
+    )
+    return bool(flush and flush[1] in offsets and _statement(nodes[2]) == f"{flush[1]} = {i} + 1;")
 
 
 def _chain(node: Node, char: str, value: str, table: str) -> Iterator[int]:
     """Require a single chain on this character, with an optional table prefix."""
     lower = 0
+    codes = []
     while node.type == "if_statement":
         test = node.child_by_field_name("condition")
         body = node.child_by_field_name("consequence")
@@ -158,11 +162,13 @@ def _chain(node: Node, char: str, value: str, table: str) -> Iterator[int]:
                 or int(check[2], 16) < lower
             ):
                 return
-            yield int(check[2], 16)
+            codes.append(int(check[2], 16))
         other = node.child_by_field_name("alternative")
         if not other:
             return
         node = other
+    if re.fullmatch(r"\{\s*continue;\s*\}", _statement(node)):
+        yield from codes
 
 
 def _reads(loop: Node, char: re.Match[str], sizes: Mapping[str, str]) -> bool:
@@ -186,6 +192,7 @@ def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
     modes: frozenset[bytes] = frozenset()
     table = ""
     sizes: dict[str, str] = {}
+    offsets: set[str] = set()
     for statement in block.named_children:
         if statement.type in ("line_comment", "block_comment"):
             continue
@@ -198,6 +205,8 @@ def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
             elif counter := _COUNTER.fullmatch(_statement(statement)):
                 if counter[2]:
                     sizes[counter[1]] = counter[2]
+                else:
+                    offsets.add(counter[1])
             else:
                 return
             continue
@@ -213,7 +222,7 @@ def _mappings(block: Node, path: str) -> Iterator[tuple[bytes, EscapeSite]]:
             and (char := _CHAR.fullmatch(_statement(lines[0])))
             and _reads(statement, char, sizes)
             and (value := _VALUE.fullmatch(_statement(lines[1])))
-            and _sink(lines[3:], value[1])
+            and _sink(lines[3:], value[1], char, offsets)
         ):
             site = EscapeSite(path, lines[2].start_byte, modes)
             for code in _chain(lines[2], char[1], value[1], table):
@@ -235,14 +244,21 @@ def escape_sites(
         from tree_sitter import Language, Parser
 
         parser = Parser(Language(tree_sitter_java.language()))
-    except (ImportError, TypeError, ValueError):
+    except (ImportError, OSError, TypeError, ValueError):
         # The optional parser and grammar may be absent or binary incompatible.
         return {}
-    # An unsupported or overloaded writer must not make a competitor look unique.
+    # Translation precedes tokenization in Java. Escapes for comment or string
+    # delimiters and newlines can change what the parser sees as executable.
+    if any(re.search(r"(?<!\\)\\u+00(?:0[aAdD]|22|27|2[aAfF]|5[cC])", t) for t in sources.values()):
+        return {}
+    # Count written values even when a rival compares a numeric code or a
+    # raw character. An incomplete prefix may be assembled in another writer.
+    if any(re.search(r'"\\\\u[0-9a-fA-F]{0,3}"', text) for text in sources.values()):
+        return {}
     literals = Counter(
         _key(int(code, 16))
         for source in sources.values()
-        for code in re.findall(r'"\\\\u([\da-fA-F]{4})"', source)
+        for code in re.findall(r'"\\\\u([0-9a-fA-F]{4})"', source)
     )
     # Group once. A class can have many overloads of the same method.
     indexed: dict[tuple[str, str], _Declaration | None] = {}

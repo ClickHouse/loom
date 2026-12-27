@@ -279,7 +279,7 @@ def test_two_branches_on_the_same_line_can_be_in_different_methods():
     assert not local.shortlist(_QUERY, expected_commit=_REV)
 
 
-@pytest.mark.parametrize("error", [TypeError, ValueError])
+@pytest.mark.parametrize("error", [OSError, TypeError, ValueError])
 def test_incompatible_java_grammar_does_not_break_catalog_setup(error, monkeypatch):
     import tree_sitter_java
 
@@ -304,3 +304,47 @@ def test_one_character_name_takes_precedence_over_its_two_parts():
 def test_a_second_loop_update_invalidates_the_escape_scan(update):
     local, _ = _local(_BODY.replace("i++)", update + ")"))
     assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("after", ["table = BASIC;", "i--;", "text = other;", "break;"])
+def test_a_write_does_not_hide_a_later_change_to_the_loop(after):
+    local, _ = _local(_BODY.replace("sink.append(out);", "sink.append(out); " + after))
+    assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("escaped", [r"\u000a", r"\uuu000D", r"\u000A"])
+def test_java_unicode_translation_can_end_a_comment_before_tokenization(escaped):
+    body = _BODY.replace("      sink", "      //" + escaped + ' out = "??";\n      sink')
+    assert not _local(body)[0].shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_character_can_be_written_by_concatenating_two_constants():
+    other = _BODY.replace(r'"\\u', r'"\\u" + "')
+    assert not _local(other=other)[0].shortlist(_QUERY, expected_commit=_REV)
+
+
+_FLUSH = _BODY.replace("    for (", "    int start = 0;\n    for (").replace(
+    "      sink.append(out);",
+    """      if (start < i) {
+        sink.write(text, start, i - start);
+      }
+      sink.write(out);
+      start = i + 1;""",
+)
+
+
+def test_a_flush_can_only_advance_the_start_of_the_unwritten_range():
+    assert _local(_FLUSH)[0].shortlist(_QUERY, expected_commit=_REV) == (_PATH,)
+    for changed in ("i", "text", "table", "unrelated"):
+        local, _ = _local(_FLUSH.replace("start = i + 1", changed + " = i + 1"))
+        assert not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_documenting_input_characters_does_not_count_as_escaping_them():
+    method = _BODY.replace("    for (", r"    // Handles '\u2190'" + "\n    for (")
+    assert _local(method)[0].shortlist(_QUERY, expected_commit=_REV) == (_PATH,)
+
+
+def test_an_unmatched_character_cannot_change_the_table_for_later_iterations():
+    method = _BODY.replace("continue;", "table = BASIC; continue;")
+    assert not _local(method)[0].shortlist(_QUERY, expected_commit=_REV)
