@@ -1,12 +1,13 @@
 """The memory leg of `search.query` and of `memory.search` names the namespaces the vector
 search of the question ended before.
 
-A search that reads its namespaces in an authoritative order (a named set's, a scoped
-token's) runs the question's vector search one namespace at a time and ends it at the
-first whose best match reaches `memory_search_tier_stop_similarity`. Its memory leg then
-reads `partial` with reason `tier_stop` and names the readable namespaces after that one;
-a namespace limit that also left names out keeps its own reason, and its names come
-first. The real `memory.search` runs under each case, with its vector reads stood in.
+A scoped token's search reads its namespaces in the token's priority order: it runs the
+question's vector search one namespace at a time and ends it at the first whose best match
+reaches `memory_search_tier_stop_similarity`. Its memory leg then reads `partial` with
+reason `tier_stop` and names the readable namespaces after that one; a namespace limit
+that also left names out keeps its own reason, and its names come first. A request that
+names its namespaces reads every name, so its memory leg reads `searched`. The real
+`memory.search` runs under each case, with its vector reads stood in.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pytest
 import server.auth.context as auth_context
 import server.identity.app.namespace_visibility as namespace_visibility
 from server.auth.context import set_current_auth
+from server.core import grant_cache
 from server.core.read_envelope import REASON_WORDS, UNREAD_REASONS, Coverage, finish_coverage
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval, search_pages
@@ -39,7 +41,9 @@ from tests.unit.test_mcp_lean_results import PAYLOAD as SEARCH_PAYLOAD
 from tests.unit.test_memory_search_parallel_legs import _scoped_auth
 
 ORG = "o"
-NAMED = ["kb", "shared", "team"]
+# A scoped token's namespaces in its priority order, each with its role.
+TOKEN = {"kb": "admin", "shared": "viewer", "team": "viewer"}
+SCOPE = list(TOKEN)
 # Either side of the default stop, 0.40.
 CLOSE, MIDDLING = 0.55, 0.30
 
@@ -56,24 +60,34 @@ def _hit(key: str, sim: float) -> SearchHit:
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """One real memory.search under each search. The caller reads every name of `NAMED`
-    and no other."""
+    """One real memory.search under each search. A request that names its namespaces
+    reads every name of `SCOPE` and no other."""
     state = install_search_fakes(monkeypatch)
 
     async def readable_named(org: str, namespace: str, names: list[str]) -> Any:
-        return [n for n in names if n in NAMED], len([n for n in names if n not in NAMED])
+        return [n for n in names if n in SCOPE], len([n for n in names if n not in SCOPE])
 
     monkeypatch.setattr(loom_plan, "readable_named", readable_named)
     return state
 
 
-async def _named_search(names: list[str]) -> tuple[dict[str, Any], Coverage]:
-    """The memory section and the coverage of a `search.query` that names `names`."""
+async def _sections(**fields: Any) -> tuple[dict[str, Any], Coverage]:
+    """The memory section and the coverage of a `search.query` addressed to `kb`."""
     plan = await search_plan(
-        org=ORG, namespace="kb", query="retry budget", sections=["memory"], namespaces=names
+        org=ORG, namespace="kb", query="retry budget", sections=["memory"], **fields
     )
     payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
     return payload["memory"], cov
+
+
+async def _token_search(**roles: str) -> tuple[dict[str, Any], Coverage]:
+    """The memory section and the coverage of a `search.query` under a scoped token whose
+    namespaces, in its order, are those of `roles` (`TOKEN` when none is given)."""
+    set_current_auth(_scoped_auth(ORG, **(roles or TOKEN)))
+    try:
+        return await _sections()
+    finally:
+        set_current_auth(None)
 
 
 def _leg(cov: Coverage) -> tuple[str, str | None, list[str] | None]:
@@ -86,18 +100,27 @@ def _vector_reads(env: SimpleNamespace) -> list[str]:
     return list(dict.fromkeys(q.namespace for q in env.search_queries))
 
 
-async def test_a_named_search_names_the_namespaces_its_vector_search_ended_before(
-    env: SimpleNamespace,
+async def test_a_scoped_tokens_search_names_the_namespaces_its_vector_search_ended_before(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a named set whose first name holds a close match answers a memory leg
-    that reads searched, names a namespace the caller cannot read, or drops a name of the
-    scope from `namespaces_searched`."""
+    """Fails when a scoped token's search whose first namespace holds a close match
+    answers a memory leg that reads searched, names a namespace the token lists and
+    cannot read, or drops a namespace of the scope from `namespaces_searched`."""
+
+    async def grants(org: str, subject: str) -> grant_cache.GrantMap:
+        # The grant of the token's subject on `restricted` is revoked, which caps the
+        # token's claim there at nothing (`authz.claim_cap`).
+        return grant_cache.GrantMap(ranks={"restricted": 0})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grants)
     env.hits_by_ns["kb"] = [_hit("budget", CLOSE)]
     env.hits_by_ns["shared"] = [_hit("better", 0.9)]
-    memory, cov = await _named_search(["kb", "restricted", "shared", "team"])
+    memory, cov = await _token_search(
+        kb="admin", restricted="viewer", shared="viewer", team="viewer"
+    )
     assert _vector_reads(env) == ["kb"]
     assert _leg(cov) == ("partial", "tier_stop", ["shared", "team"])
-    assert memory["namespaces_searched"] == NAMED and memory["namespaces_skipped"] == []
+    assert memory["namespaces_searched"] == SCOPE and memory["namespaces_skipped"] == []
     assert "tier_stop" in UNREAD_REASONS
     finished = finish_coverage(cov, empty=False, view="full")
     assert not finished.complete
@@ -105,13 +128,34 @@ async def test_a_named_search_names_the_namespaces_its_vector_search_ended_befor
     assert "restricted" not in finished.model_dump_json()
 
 
-async def test_a_named_search_under_the_stop_reads_every_name(env: SimpleNamespace) -> None:
+async def test_a_match_under_the_stop_ends_no_vector_search(env: SimpleNamespace) -> None:
     """Fails when a match under the stop ends the vector search, or a search that read
-    every name answers a memory leg that is not searched."""
+    every namespace of the token answers a memory leg that is not searched."""
     env.hits_by_ns["kb"] = [_hit("budget", MIDDLING)]
-    _, cov = await _named_search(NAMED)
-    assert _vector_reads(env) == NAMED
+    _, cov = await _token_search()
+    assert _vector_reads(env) == SCOPE
     assert _leg(cov) == ("searched", None, None)
+    assert finish_coverage(cov, empty=False, view="full").complete
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_a_named_search_reads_every_name_past_a_close_match(
+    env: SimpleNamespace, scoped: bool
+) -> None:
+    """A request that names its namespaces asks for each of them, whoever sends it. Fails
+    when a close match in its first name ends the vector search before a later name, under
+    a scoped token's order too, or the memory leg of a search that read every name is not
+    searched."""
+    env.hits_by_ns["kb"] = [_hit("budget", CLOSE)]
+    env.hits_by_ns["shared"] = [_hit("better", 0.9)]
+    set_current_auth(_scoped_auth(ORG, **TOKEN) if scoped else None)
+    try:
+        memory, cov = await _sections(namespaces=SCOPE)
+    finally:
+        set_current_auth(None)
+    assert sorted(_vector_reads(env)) == SCOPE
+    assert _leg(cov) == ("searched", None, None)
+    assert memory["namespaces_searched"] == SCOPE and memory["namespaces_skipped"] == []
     assert finish_coverage(cov, empty=False, view="full").complete
 
 
@@ -123,7 +167,7 @@ async def test_a_namespace_limit_keeps_its_reason_and_names_both_groups(
     is listed twice."""
     monkeypatch.setattr(settings, "memory_search_fanout_max_namespaces", 1)
     env.hits_by_ns["kb"] = [_hit("budget", CLOSE)]
-    memory, cov = await _named_search(NAMED)
+    memory, cov = await _token_search()
     assert _vector_reads(env) == ["kb"]
     assert memory["namespaces_skipped"] == ["team"]
     assert _leg(cov) == ("partial", "fanout_limit", ["team", "shared"])
@@ -141,7 +185,7 @@ async def test_a_namespace_whose_read_failed_is_not_named(
         return [_hit("budget", CLOSE)] if q.namespace == "shared" else []
 
     monkeypatch.setattr(retrieval, "vector_search", fresh_part)
-    _, cov = await _named_search(NAMED)
+    _, cov = await _token_search()
     assert _leg(cov) == ("partial", "tier_stop", ["team"])
 
 
@@ -222,9 +266,9 @@ async def test_a_later_page_names_them_as_its_first_call_did(env: SimpleNamespac
 async def test_a_private_first_pass_is_no_tier_stop(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fan-out in no authoritative order reads the private namespaces first and the
-    public ones when that pass comes up short. Fails when its leg takes the reason of a
-    tier stop."""
+    """A fan-out under no scoped token reads the private namespaces first and the public
+    ones when that pass comes up short. Fails when its leg takes the reason of a tier
+    stop."""
 
     async def mine(org: str, subject: str | None = None) -> list[str]:
         return ["home", "pub"]
@@ -276,7 +320,7 @@ async def test_the_loom_search_text_splits_a_leg_that_names_both_groups(
     names the summary view cut from that leg with the other group."""
     monkeypatch.setattr(settings, "memory_search_fanout_max_namespaces", 1)
     env.hits_by_ns["kb"] = [_hit("budget", CLOSE)]
-    memory, cov = await _named_search(NAMED)
+    memory, cov = await _token_search()
     listed = {k: memory[k] for k in ("namespaces_searched", "namespaces_skipped")}
     assert listed == {"namespaces_searched": ["kb", "shared"], "namespaces_skipped": ["team"]}
     (leg,) = finish_coverage(cov, empty=False, view="full").model_dump(mode="json")["legs"]
