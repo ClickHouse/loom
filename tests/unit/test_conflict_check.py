@@ -1778,6 +1778,22 @@ async def test_a_shared_scoped_opening_does_not_hide_a_new_delay(
             "The gate is on and the retry delay is 5 seconds.",
         ),
         (
+            "The gate is off. The retry count is 3 attempts.",
+            "The gate is on. The retry delay is 5 seconds.",
+        ),
+        (
+            "The retry count is 3 attempts; the gate is off.",
+            "The retry delay is 5 seconds; the gate is on.",
+        ),
+        (
+            "The limit is 5, the retry count is 3 attempts.",
+            "The limit is 10, the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry count is 3 attempts or the gate is off.",
+            "The retry delay is 5 seconds or the gate is on.",
+        ),
+        (
             "The connection limit is 10 and the retry count is 3 attempts.",
             "The connection limit is 20 and the retry delay is 5 seconds.",
         ),

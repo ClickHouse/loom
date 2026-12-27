@@ -1026,31 +1026,42 @@ def _has_other_reading(text: str) -> bool:
     return bool(_READING.search(_LOCATION_FIELD.sub(" ", text)))
 
 
-_JOIN = re.compile(r"\s+(?:and|but|while|whereas)\s+", re.I)
+_CLAUSE_GAP = re.compile(
+    rf"{_SENTENCE_GAP.pattern}|[,;]\s+|\s+(?:and|or|but|while|whereas)\s+", re.I
+)
 
 
-def _joined_readings(text: str) -> set[str]:
-    claims = set()
-    for sentence in _SENTENCE_GAP.split(text):
-        for clause in _JOIN.split(sentence):
-            field = _READING_FIELD.search(clause)
-            if not field or not _SERVICE_VALUE.match(clause, field.end()):
-                continue
-            subject = clause[: field.start()].strip().casefold()
-            if subject and subject not in {"it", "they", "now", "now it", "now they"}:
-                claims.add(clause.strip(" ,;.!?"))
+def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]]:
+    claims: dict[str, set[tuple[Decimal | str, str]]] = {}
+    for clause in _CLAUSE_GAP.split(text):
+        field = _READING_FIELD.search(clause)
+        if not field or not (match := _SERVICE_VALUE.match(clause, field.end())):
+            continue
+        # Coordinates identify the site of a measurement.
+        if _LOCATION_FIELD.search(clause):
+            continue
+        subject = canonical(clause[: field.start()]).removeprefix("the ")
+        if not subject or subject in {"it", "they", "now", "now it", "now they"}:
+            continue
+        value = match[0]
+        if _STATE.fullmatch(value):
+            claims.setdefault(subject, set()).add((value.casefold(), ""))
+        else:
+            claims.setdefault(subject, set()).add((_amount_number(value), _unit(value)))
     return claims
 
 
 def several_changes(left: str, right: str) -> bool:
-    """A gate and a retry count can share a sentence. An unchanged
-    baseline beside a new reading still leaves only one change."""
+    """A shared baseline still leaves one change. An unrelated delay
+    beside a dispute about a gate cannot settle the whole record."""
     if multiple_targets(left) or multiple_targets(right):
         return True
-    if not (_JOIN.search(left) or _JOIN.search(right)):
+    if not (_CLAUSE_GAP.search(left) or _CLAUSE_GAP.search(right)):
         return False
+    left, right = current_claims(left, right)
     a, b = _joined_readings(left), _joined_readings(right)
-    return len(a - b) > 1 or len(b - a) > 1
+    disputed = {name for name in a.keys() & b.keys() if a[name] != b[name]}
+    return bool(disputed) and (len(disputed) > 1 or a.keys() != b.keys())
 
 
 def _compound_site(text: str) -> bool:
