@@ -1012,6 +1012,71 @@ async def test_a_short_reply_checks_history_even_when_the_answer_fitted(
 
 @pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("ranked", [False, True])
+@pytest.mark.parametrize("edit", ["active", "conflicted", "deleted", "strong"])
+async def test_a_previous_answer_must_still_qualify_by_name_or_score(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    decision_versions: dict[str, str],
+    ranked: bool,
+    edit: str,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    key = "accounts/review"
+    size = 1 if ranked else 4
+    _hold_decisions_for_paging(world, monkeypatch, decision_versions, "replaced", size)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1)
+    hits = world.hits_by_ns["ns"]
+    strong = edit == "strong"
+    hits[1] = replace(
+        hits[1],
+        memory_key=key,
+        distance=0.1 if strong else 0.9,
+        rank_score=0.9 if strong else 0.11,
+    )
+    world.heads[key] = world.heads.pop("new")
+    decision_versions["old"] = key
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query=key,
+        top_k=size,
+        sections=["memory"],
+        namespace_scope="this",
+        include_superseded=True,
+    )
+    out = await handle_search(asked)
+    assert [h.memory_key for h in out._memory_hits] == [key, "first", "spare", "old"][:size]
+    if ranked:
+        arguments = out.model_dump()["memory"]["cut"]["next"]["arguments"]
+    else:
+        cut = await parked.park(
+            op="search.query", auth=None, input=asked, result=out, kept=1, dropped=3
+        )
+        assert cut
+        arguments = cut.arguments
+    world.heads[key].update(version=2, status="conflicted" if strong else edit)
+    shown = []
+    for _ in range(4):
+        page = await handle_search(
+            SearchInput.model_validate({"org": "o", **arguments, "query": "next"})
+        )
+        shown.extend(h.memory_key for h in page._memory_hits)
+        section = page.model_dump().get("memory") or {}
+        if not section.get("cut"):
+            break
+        arguments = section["cut"]["next"]["arguments"]
+    expected = ["first", "spare"]
+    if edit in ("active", "strong"):
+        expected.append("old")
+    assert shown == expected
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("ranked", [False, True])
 @pytest.mark.parametrize("merged_hour", [None, 11, 12, 13])
 async def test_a_branch_merge_ends_the_support_of_an_earlier_answer(
     world: SimpleNamespace,

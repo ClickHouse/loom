@@ -23,12 +23,13 @@ read stays inside the request's read scope, like `served_duplicates`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
+from server.memory.domain import code_change
 from server.memory.domain.search_types import hit_row_key, names_row, record_row_key
 from server.observability import degradations
 
@@ -87,6 +88,18 @@ def superseded_label(m: Any) -> str:
     if by:
         parts.append(f"replaced by {by}")
     return "[" + "; ".join(parts) + "]"
+
+
+def supports_history(
+    hit: Any, check: Callable[[Any, float, bool], bool], *, explain: bool | None
+) -> bool:
+    """Only a current answer can bring a weaker predecessor onto a page."""
+    if hit.governed or (explain and hit.status == "active"):
+        return True
+    named = bool(hit.score_components.get("named_match")) and not (
+        hit._code_settled or code_change.moved_for_stale_code(hit)
+    )
+    return check(hit, 1.0 if hit.below_threshold else 0.0, named)
 
 
 def replaced_facts[RowT](

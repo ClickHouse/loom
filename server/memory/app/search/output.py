@@ -73,7 +73,7 @@ from server.memory.app.search.tiers import (
 from server.memory.app.search_pages import history_row, parked_notes
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.app.serve_line import drop_off_line_search_hits, drop_unsettled
-from server.memory.app.served_superseded import after_successors, replaced_facts
+from server.memory.app.served_superseded import after_successors, replaced_facts, supports_history
 from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change, record_kinds
 from server.memory.domain.context_block import keeps_served_place
@@ -174,10 +174,7 @@ def _history_answers(
     for hit in rows:
         if not hit.superseded_by and (hit.namespace, hit.memory_key) not in needed:
             continue
-        named = bool(hit.score_components.get("named_match")) and not (
-            hit._code_settled or code_change.moved_for_stale_code(hit)
-        )
-        if hit.governed or check(hit, 1.0 if hit.below_threshold else 0.0, named):
+        if supports_history(hit, check, explain=input.explain):
             answers.add(id(hit))
     return answers
 
@@ -308,6 +305,15 @@ async def _page_successors(
         if not input._include_scoped:
             await drop_off_line_search_hits(input.org, input.namespace, hits, False)
         denied = denied | (set(earlier) - {positions_by_hit[id(hit)] for hit in hits})
+        # A parked position records what answered then. For example, a
+        # weak exact-key match loses that exception if it becomes disputed.
+        if check := input._answer_candidate:
+            answers = {
+                positions_by_hit[id(hit)]
+                for hit in hits
+                if supports_history(hit, check, explain=input.explain)
+            }
+            payload = {**payload, "answer_positions": positions & answers}
     return _earlier_successors(payload, offset, readable, denied)
 
 

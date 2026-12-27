@@ -127,7 +127,7 @@ from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.search_pages import keep_visible_history
 from server.memory.app.serve_line import drop_off_line_search_hits
-from server.memory.app.served_superseded import replaced_facts
+from server.memory.app.served_superseded import replaced_facts, supports_history
 from server.memory.app.type_filter import EntityTypesUnread, OntologyUnread
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
@@ -694,7 +694,8 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    asked._answer_candidate = answer_candidate(asked.namespace, asked.query.strip())
+    query = str(plan.parked[2].get("query") or "") if plan.parked else asked.query
+    asked._answer_candidate = answer_candidate(asked.namespace, query.strip())
     asked._include_scoped = plan.input.include_scoped
     asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
@@ -1474,18 +1475,7 @@ async def cut_memory(
     await drop_off_line_search_hits(asked.org, home, hits, asked.include_scoped)
     if any(h.superseded_by for h in hits):
         check = answer_candidate(home, asked.query.strip())
-        qualified = [
-            hit
-            for hit in hits
-            if hit.governed
-            or (asked.explain and hit.status == "active")
-            or check(
-                hit,
-                1.0 if hit.below_threshold else 0.0,
-                bool(hit.score_components.get("named_match"))
-                and not (hit._code_settled or code_change.moved_for_stale_code(hit)),
-            )
-        ]
+        qualified = [hit for hit in hits if supports_history(hit, check, explain=asked.explain)]
         qualified.extend(replaced_facts(hits, qualified))
         visible = {id(hit) for hit in qualified}
         return [(at, hit) for at, hit in served if id(hit) in visible]
