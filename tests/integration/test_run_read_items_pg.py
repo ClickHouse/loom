@@ -133,9 +133,10 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
         kept = rules.item_evidence(
             got.items,
             got.mirror_reads,
-            incomplete=got.items_incomplete,
+            lost=got.items_lost,
             writer_key=WID_B,
             context=("z@example.com", ""),
+            recorded=True,
         )
         assert [e.delegator for e in kept.entries] == ["z@example.com"]
 
@@ -179,7 +180,7 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
         p = run_reads.principal(auth)
         assert p is not None
         ctx = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME["memory.set"], auth, p, "")
-        run, own = await labels._run_reads(ctx, p, person_reads=True)
+        run, own = await labels._run_reads(ctx, p, person_reads=True, items=True)
         assert own
         evidence = await labels.item_evidence(ctx, run)
         assert {e.item for e in evidence.entries} == {P} and not evidence.incomplete
@@ -198,7 +199,7 @@ async def test_a_repeated_marker_keeps_one_row_at_its_latest_time(
         rows = await admin.fetch("SELECT first_read_at FROM loom.run_read_items")
         assert len(rows) == 1
         assert rows[0]["first_read_at"].replace(tzinfo=None) == later["first_read_at"]
-        assert (await run_reads.reads_of(ORG, "run:r1")).items_incomplete
+        assert (await run_reads.reads_of(ORG, "run:r1")).items_lost == {"run:r1"}
 
 
 async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
@@ -213,8 +214,8 @@ async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
                 _item("run:r1", ItemRef("", ""), kind="item_incomplete", ago=old),
             ],
         )
-        assert not (await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))).items_incomplete
-        assert (await run_reads.reads_of(ORG, "run:r1")).items_incomplete
+        assert not (await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))).items_lost
+        assert (await run_reads.reads_of(ORG, "run:r1")).items_lost == {"run:r1"}
 
 
 async def test_the_sweep_deletes_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:

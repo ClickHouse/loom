@@ -1270,6 +1270,8 @@ export async function getKnowledge(
     replyChars?: number;
     /** `facets`: also where each facet value came from, in `facet_explain`. */
     explain?: "facets";
+    /** Only these answer fields, beside those every answer keeps; unset, every field. */
+    fields?: string[];
   } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
@@ -1286,6 +1288,7 @@ export async function getKnowledge(
       ...(opts.turnsCursor ? { turns_cursor: opts.turnsCursor } : {}),
       ...(opts.replyChars ? { reply_chars: opts.replyChars } : {}),
       ...(opts.explain ? { explain: opts.explain } : {}),
+      ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,
   );

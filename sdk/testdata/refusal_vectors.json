@@ -259,7 +259,7 @@
           ],
           "category": "input",
           "retryable": false,
-          "next_step": "Do not store text derived from a mirror copy."
+          "next_step": "Write the text with an op that stores content, which carries the items it came from, and name no mirror in its `labels`."
         }
       },
       "expect": {
@@ -301,6 +301,30 @@
           "ns-a",
           "ns-b"
         ],
+        "terminal": false
+      }
+    },
+    {
+      "name": "per_item_label_over_limit",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: per_item_label_over_limit",
+          "reason": "per_item_label_over_limit",
+          "cause": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Start a new run only for work unrelated to the restricted items read."
+        }
+      },
+      "expect": {
+        "class": "LabelRefused",
+        "reason": "per_item_label_over_limit",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
         "terminal": false
       }
     },
