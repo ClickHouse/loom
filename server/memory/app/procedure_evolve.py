@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
 
 MAX_REJECTED_KEPT = 8
+# Also the most revision numbers a write reads in `pending_revision.same_graph_revisions`
+# and in `baseline_revision.revisions`: a change either way needs a rolling-upgrade
+# rule, as `MAX_RUNS_KEPT`'s does.
 MAX_REVISIONS_KEPT = 16
 
 
@@ -351,6 +354,8 @@ def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str,
     pure merge_run; returns the resulting run_stats."""
     from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_run
 
+    # For the graph the fold walks: the read this write is conditioned on refused a row
+    # held in another shape.
     graph = refuse_unreadable(value)
     stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
     runs = [RunTrace.model_validate(r) for r in value.get("runs") or []]
@@ -556,6 +561,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
                 else input.gate_min_runs
             ),
         )
+        # For the graph the fold and the gate left, which is in Loom's shape as they are.
         graph = refuse_unreadable(value)
         stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
         evolved, changed = evolve_graph(graph, stats, min_runs=input.min_runs)
@@ -720,7 +726,7 @@ async def handle_procedure_revise(input: ProcedureReviseInput) -> ProcedureRevis
         memory_key=input.memory_key,
         version=version,
         revision=int(out["revision"]),
-        prior_revision=int(out["prior_revision"]),
+        prior_revision=out["prior_revision"],
         digest=digest,
         steps=list(out["steps"]),
         outcome=out["outcome"],

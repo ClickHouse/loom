@@ -23166,41 +23166,43 @@ in ClickHouse as before.
      `procedure_unreadable`, the record named in `fields` after any field at fault, and
      write nothing; an evolve is refused before it reads the run ledger. N reads as
      Loom's shape a `pending_revision` that is an object and, where it holds
-     `prior_revision`, holds an integer from 1 to 4294967295 there, a list of such
-     integers or null in `same_graph_revisions`, a list of strings or null in `steps`,
-     and in `graph` null or a graph a match serves; `revisions` that is a list of
-     objects with such an integer in `revision`; `rejected` that is a list of objects;
-     `runs` that is a list of at most 50 objects the run trace's model takes; a
-     `baseline_revision` that is an object whose `revisions` is a list of such integers
-     or null; and a `ledger_folded_through` that is the empty string or a timestamp as
-     the run ledger prints it, `YYYY-MM-DD hh:mm:ss.mmm`. A string of digits, a float
-     and a boolean are no such integer. A record that is null holds nothing on both
-     builds, and a `ledger_folded_through` that is the empty string holds no watermark
-     on both. N-1 converts the record when its write reaches it. It fails with an
-     internal error for a revision number it cannot convert, for the `graph` of a
-     revision under test or an entry of `runs` its model refuses, and for a `revisions`,
-     `rejected` or `runs` that is a number other than 0; or it writes a version made of
-     what it converted. Such a version holds a list in place of a `revisions` or a
-     `rejected` that is a string or an object, and no entry of `revisions`, `rejected`
-     or `runs` that is no object. N-1 reads a `runs` of more than 50 entries, and its
-     fold of a run keeps the last 50. After a revert or a withdrawal to an accepted
-     graph with no step N-1 takes the row's `steps` from `pending_revision.steps`: it
-     stores the characters of a string as `steps`, and for a list that holds a
-     non-string its revert answers the 422 for `steps` after its fold, where its
-     withdrawal stores the list and then fails with an internal error. A withdrawal on
-     N-1 stores the counts and weights a `pending_revision.graph` holds on the nodes and
-     edges the serving graph lacks, those outside rule 939's range too, which N reads as
-     a graph its model refuses; N-1's revert of such a row answers the 422 for `graph`
-     after its fold. N-1's evolve fails its ledger read for a `ledger_folded_through`
-     ClickHouse cannot read as a timestamp, and reads the ledger from any other spelling
-     ClickHouse reads as one (a date alone, a `T` between date and time, a number of
-     seconds), which N refuses: a fold compares the watermark with a run's timestamp as
-     text. N-1 reads a `ledger_folded_through` that is 0, `false` or an empty list or
-     object as none, which N refuses too. `procedure.record_run` on N refuses a row that
-     holds `ledger_folded_through` in another shape with the same 422 before it inserts
-     its run, and refuses for no other record; N-1 inserts the run and then fails the
-     count for a value ClickHouse cannot read as a timestamp, so the same call sent
-     again records the run a second time; for any other value N-1 records the run.
+     `prior_revision`, holds an integer from 1 to 4294967295 there, a list of at most 16
+     such integers or null in `same_graph_revisions`, a list of strings or null in
+     `steps`, and in `graph` null or a graph a match serves; `revisions` that is a list
+     of objects with such an integer in `revision`; `rejected` that is a list of
+     objects; `runs` that is a list of at most 50 objects the run trace's model takes; a
+     `baseline_revision` that is an object whose `revisions` is a list of at most 16
+     such integers or null; and a `ledger_folded_through` that is the empty string or a
+     timestamp as the run ledger prints it, `YYYY-MM-DD hh:mm:ss.mmm`. A string of
+     digits, a float and a boolean are no such integer. A record that is null holds
+     nothing on both builds, and a `ledger_folded_through` that is the empty string
+     holds no watermark on both. N-1 converts the record when its write reaches it. It
+     fails with an internal error for a revision number it cannot convert, for the
+     `graph` of a revision under test or an entry of `runs` its model refuses, and for a
+     `revisions`, `rejected` or `runs` that is a number other than 0; or it writes a
+     version made of what it converted. Such a version holds a list in place of a
+     `revisions` or a `rejected` that is a string or an object, and no entry of
+     `revisions`, `rejected` or `runs` that is no object. N-1 reads a `runs` of more
+     than 50 entries, and its fold of a run keeps the last 50; it reads more than 16
+     revision numbers in either list and binds each of them in its ledger read. After a
+     revert or a withdrawal to an accepted graph with no step N-1 takes the row's
+     `steps` from `pending_revision.steps`: it stores the characters of a string as
+     `steps`, and for a list that holds a non-string its revert answers the 422 for
+     `steps` after its fold, where its withdrawal stores the list and then fails with an
+     internal error. A withdrawal on N-1 stores the counts and weights a
+     `pending_revision.graph` holds on the nodes and edges the serving graph lacks,
+     those outside rule 939's range too, which N reads as a graph its model refuses;
+     N-1's revert of such a row answers the 422 for `graph` after its fold. N-1's evolve
+     fails its ledger read for a `ledger_folded_through` ClickHouse cannot read as a
+     timestamp, and reads the ledger from any other spelling ClickHouse reads as one (a
+     date alone, a `T` between date and time, a number of seconds), which N refuses: a
+     fold compares the watermark with a run's timestamp as text. N-1 reads a
+     `ledger_folded_through` that is 0, `false` or an empty list or object as none,
+     which N refuses too. `procedure.record_run` on N refuses a row that holds
+     `ledger_folded_through` in another shape with the same 422 before it inserts its
+     run, and refuses for no other record; N-1 inserts the run and then fails the count
+     for a value ClickHouse cannot read as a timestamp, so the same call sent again
+     records the run a second time; for any other value N-1 records the run.
      `run.complete` records its run of a procedure through that call and goes on where
      the call fails: on N it records no run of a row `procedure.record_run` refuses,
      where N-1 records one. The check of a correction plan's `procedure` item refuses a

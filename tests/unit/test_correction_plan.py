@@ -1297,6 +1297,20 @@ def test_a_procedure_held_in_another_shape_is_not_the_plan_s_own_write(
     assert plans.own_write("c1", stored, head) is own
 
 
+def test_an_accept_records_stale_an_item_whose_row_serves_its_graph_in_another_shape() -> None:
+    """A row that serves the item's graph and holds a bookkeeping record in another
+    shape is none the plan published, so the accept's recheck reads a procedure that
+    serves another graph than the item was written against and records the item `stale`.
+    Fails when the resume read takes the row as the plan's own write."""
+    from server.knowledge.app import corrections_apply
+
+    stored = _stored(_procedure("steps", value=_graph("Ask", "Refund")))
+    head = _procedure_row(pending_revision={"prior_revision": "two"})
+    assert plans.own_write("c1", stored, head) is False
+    (stale,) = corrections_apply._judged([(stored, head)], {"steps": []})
+    assert (stale["item"], stale["state"], stale["reason"]) == ("steps", "stale", "target_changed")
+
+
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
     """Fails when the plan read or the accept's resume read of a plan an older build
     stored, whose `procedure` item proposes a graph with a count past the bound, raises

@@ -262,11 +262,16 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
         return None
 
 
-def _revision_numbers(held: Any) -> bool:
+def _are_revision_numbers(held: Any) -> bool:
     """Whether `held` is null or a list of revision numbers, each an integer a read
-    serves as the row holds it (`served_revision`)."""
+    serves as the row holds it (`served_revision`), and of no more than a write keeps
+    (`procedure_evolve.MAX_REVISIONS_KEPT`): the ledger reads bind every one of them."""
+    from server.memory.app.procedure_evolve import MAX_REVISIONS_KEPT
+
     return held is None or (
-        isinstance(held, list) and all(_whole(r, 1, _REVISION_MAX) for r in held)
+        isinstance(held, list)
+        and len(held) <= MAX_REVISIONS_KEPT
+        and all(_whole(r, 1, _REVISION_MAX) for r in held)
     )
 
 
@@ -274,7 +279,8 @@ def _under_test_as_written(held: Any) -> bool:
     """Whether `held` is a `pending_revision` a write reads with no conversion: an object
     and, where it names the accepted revision it is judged against (`prior_revision`; a
     record without it counts as none, `procedure_evolve.pending_revision`), one that
-    holds a revision number there, revision numbers in `same_graph_revisions`, strings
+    holds a revision number there, revision numbers in `same_graph_revisions`
+    (`_are_revision_numbers`), strings
     in `steps` and, in `graph`, a graph the reads serve (`served_graph`, so its counts
     are checked as a stored graph's are). Each of the last three holds nothing where it
     is null."""
@@ -285,7 +291,7 @@ def _under_test_as_written(held: Any) -> bool:
     steps = held.get("steps")
     return (
         _whole(held["prior_revision"], 1, _REVISION_MAX)
-        and _revision_numbers(held.get("same_graph_revisions"))
+        and _are_revision_numbers(held.get("same_graph_revisions"))
         and (steps is None or (isinstance(steps, list) and served_strings(steps) == steps))
         and (held.get("graph") is None or served_graph(held) is not None)
     )
@@ -299,7 +305,7 @@ def _revisions_as_written(held: Any) -> bool:
     )
 
 
-def _objects(held: Any) -> bool:
+def _rejected_as_written(held: Any) -> bool:
     """Whether `held` is a list of objects, as the gate appends them to `rejected`: a
     read serves of each the fields Loom writes there (`_rejected_revision`)."""
     return isinstance(held, list) and all(isinstance(r, dict) for r in held)
@@ -321,8 +327,8 @@ def _runs_as_written(held: Any) -> bool:
 
 def _baseline_as_written(held: Any) -> bool:
     """Whether `held` is a `baseline_revision` a revise reads with no conversion: an
-    object whose `revisions` are revision numbers."""
-    return isinstance(held, dict) and _revision_numbers(held.get("revisions"))
+    object whose `revisions` are revision numbers (`_are_revision_numbers`)."""
+    return isinstance(held, dict) and _are_revision_numbers(held.get("revisions"))
 
 
 def _is_watermark(held: Any) -> bool:
@@ -350,7 +356,7 @@ def _is_watermark(held: Any) -> bool:
 _RECORD_CHECKS: dict[str, Callable[[Any], bool]] = {
     "pending_revision": _under_test_as_written,
     "revisions": _revisions_as_written,
-    "rejected": _objects,
+    "rejected": _rejected_as_written,
     "runs": _runs_as_written,
     "baseline_revision": _baseline_as_written,
     "ledger_folded_through": _is_watermark,

@@ -52,6 +52,7 @@ from server.memory.app.procedure import (
     handle_procedure_record_run,
 )
 from server.memory.app.procedure_evolve import (
+    MAX_REVISIONS_KEPT,
     handle_procedure_evolve,
     handle_procedure_fork,
     handle_procedure_revise,
@@ -524,6 +525,9 @@ _COUNT_PAST = {
 # A graph none of whose nodes holds text: a revert or a withdrawal to it reads no step
 # from the graph, so it stores the steps the revision under test keeps.
 _NO_TEXT = {"nodes": [{"id": "p"}, {"id": "q"}], "edges": [{"src": "p", "dst": "q"}]}
+# As many revision numbers as a write keeps in a list of them, and one more.
+_KEPT = list(range(1, MAX_REVISIONS_KEPT + 1))
+_PAST_KEPT = [*_KEPT, MAX_REVISIONS_KEPT + 1]
 # Each bookkeeping record a write reads off the row, held in another shape than Loom
 # writes: the record, what the row holds there, and the case's name.
 _HELD: list[tuple[str, Any, str]] = [
@@ -534,6 +538,11 @@ _HELD: list[tuple[str, Any, str]] = [
     ("pending_revision", {"prior_revision": 2**32}, "prior_revision_past_the_ledger_column"),
     ("pending_revision", _UNDER_TEST | {"same_graph_revisions": 3}, "same_graph_number"),
     ("pending_revision", _UNDER_TEST | {"same_graph_revisions": [SAID]}, "same_graph_string"),
+    (
+        "pending_revision",
+        _UNDER_TEST | {"same_graph_revisions": _PAST_KEPT},
+        "same_graph_past_kept",
+    ),
     ("pending_revision", _UNDER_TEST | {"graph": SAID}, "graph_string"),
     ("pending_revision", _UNDER_TEST | {"graph": {"nodes": [{"text": SAID}]}}, "graph_refused"),
     ("pending_revision", _UNDER_TEST | {"graph": _COUNT_PAST}, "graph_count_past_64_bits"),
@@ -559,6 +568,7 @@ _HELD: list[tuple[str, Any, str]] = [
     ("baseline_revision", {"serving": 1, "revisions": 7}, "revisions_number"),
     ("baseline_revision", {"serving": 1, "revisions": [SAID]}, "revisions_hold_a_string"),
     ("baseline_revision", {"serving": 1, "revisions": [True]}, "revisions_hold_a_boolean"),
+    ("baseline_revision", {"serving": 1, "revisions": _PAST_KEPT}, "revisions_past_kept"),
     ("ledger_folded_through", SAID, "words"),
     ("ledger_folded_through", 7, "number"),
     ("ledger_folded_through", 0, "number_0"),
@@ -714,6 +724,78 @@ def test_an_evolve_folds_every_run_of_a_row_whose_watermark_is_the_empty_string(
     (written,) = sets
     assert (bound, out.folded_runs) == ([""], 1)
     assert written.value["ledger_folded_through"] == _FOLDED_THROUGH
+
+
+@_WRITES_OVER
+def test_a_write_over_a_row_that_holds_as_many_revision_numbers_as_a_write_keeps_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """A list of as many revision numbers as a write keeps is in Loom's shape, in a
+    revision under test's `same_graph_revisions` and in a `baseline_revision`: no write
+    over the row is refused."""
+    held: dict[str, Any] = {"revision": 9, "baseline_revision": {"serving": 9, "revisions": _KEPT}}
+    if write != "revise":
+        held["pending_revision"] = _UNDER_TEST | {"same_graph_revisions": _KEPT}
+    run, sets = _a_write(monkeypatch, write, held)
+    run()
+    assert len(sets) == 1
+
+
+# Each record, and each part of one a write reads, held as null.
+_NOTHING: list[tuple[dict[str, Any], str]] = [
+    ({"pending_revision": None}, "pending_revision"),
+    ({"pending_revision": _UNDER_TEST | {"same_graph_revisions": None}}, "same_graph_revisions"),
+    ({"pending_revision": _UNDER_TEST | {"steps": None}}, "steps_under_test"),
+    ({"pending_revision": _UNDER_TEST | {"graph": None}}, "graph_under_test"),
+    ({"revisions": None}, "revisions"),
+    ({"rejected": None}, "rejected"),
+    ({"runs": None}, "runs"),
+    ({"baseline_revision": None}, "baseline_revision"),
+    ({"baseline_revision": {"serving": 9, "revisions": None}}, "baseline_revisions"),
+    ({"ledger_folded_through": None}, "ledger_folded_through"),
+]
+
+
+@_WRITES_OVER
+@pytest.mark.parametrize("held", [held for held, _ in _NOTHING], ids=[name for _, name in _NOTHING])
+def test_a_write_over_a_row_that_holds_a_record_as_null_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str, held: dict[str, Any]
+) -> None:
+    """A record that is null holds nothing, and so does a null `same_graph_revisions`,
+    `steps` or `graph` of a revision under test and a null `revisions` of a
+    `baseline_revision`: no write over the row is refused or fails on it."""
+    run, sets = _a_write(monkeypatch, write, {"revision": 9} | held)
+    run()
+    assert len(sets) == 1
+
+
+def test_an_accept_records_refused_a_procedure_item_over_a_row_that_holds_a_record_in_another_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The accept of a correction plan publishes a `procedure` item as a
+    `procedure.revise`. Over a row that holds a bookkeeping record in another shape it
+    records the item `refused` with the revise's reason and writes no version."""
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.domain import correction_plan as plan_rules
+
+    sets = _stub_row(monkeypatch, "asserted", rejected=SAID)
+    asked = ProcedureReviseInput(graph=_REVISED, org="o", namespace="ns", memory_key=KEY)
+    target = {
+        "agent": asked.agent,
+        "user_id": asked.user_id,
+        "session_id": asked.session_id,
+        "memory_key": KEY,
+        "graph_digest": "d" * 64,
+    }
+    item = {"item": "steps", "action": plan_rules.PROCEDURE, "target": target, "value": _REVISED}
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    outcome = asyncio.run(corrections_apply._publish(row, item, None))
+    assert (outcome["state"], outcome["code"], outcome["reason"]) == (
+        "refused",
+        "VALIDATION_FAILED",
+        "procedure_unreadable",
+    )
+    assert sets == []
 
 
 @_WRITES_OVER
