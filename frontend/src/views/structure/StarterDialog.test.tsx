@@ -403,6 +403,30 @@ describe("StarterDialog", () => {
     ]);
   });
 
+  it("keeps focus on Add when it is reached before the next frame after Retry", async () => {
+    vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+    vi.mocked(planOntology)
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }))
+      .mockResolvedValue(plan([row("service", "add")]));
+    show();
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+
+    const frames: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
+    try {
+      await userEvent.click(retry);
+      const add = await screen.findByRole("button", { name: "Add 1 term" });
+      add.focus();
+      act(() => {
+        for (const callback of frames.splice(0)) callback(0);
+      });
+      expect(add).toHaveFocus();
+    } finally {
+      frame.mockRestore();
+    }
+  });
+
   // Fails when a busy plan waits for a Retry, or tries a third time, or when a busy plan or
   // apply names a file, which a starter has none of.
   it("plans a busy starter once more, then says the vocabulary checks are busy, also on the apply", async () => {
