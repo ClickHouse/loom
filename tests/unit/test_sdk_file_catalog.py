@@ -364,6 +364,26 @@ def test_a_report_or_prose_question_can_still_name_both_endpoints(query: str) ->
     assert catalog.shortlist(query, expected_commit=_HEAD) == ("img/layout.py", "img/axes.py")
 
 
+@pytest.mark.parametrize("member", ["Query.where", "Query.find", "Query::where"])
+def test_a_qualified_member_in_a_report_is_not_a_request(member: str) -> None:
+    catalog = _catalog(
+        _file(
+            "pkg/query.py",
+            _symbol("where", "pkg.query::Query::where", kind="method"),
+            _symbol("find", "pkg.query::Query::find", kind="method"),
+        ),
+        _file("pkg/items.py", _symbol("select_items", "pkg.items::select_items")),
+        _file("pkg/types.ts", _symbol("RowFilter", "pkg.types::RowFilter", kind="interface")),
+    )
+    query = f"The definition of {member} changed. Where does select_items run?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/items.py")
+    query = f"The implementation of {member} changed. Where are {member} and RowFilter declared?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    pair = f"Where is {member} defined? Where is RowFilter declared?"
+    assert catalog.shortlist(pair, expected_commit=_HEAD) == ("pkg/query.py", "pkg/types.ts")
+    assert not catalog.shortlist(pair.replace("declared", "implemented"), expected_commit=_HEAD)
+
+
 @pytest.mark.parametrize(
     "query",
     [

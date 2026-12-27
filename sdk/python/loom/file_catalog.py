@@ -191,14 +191,17 @@ class FileCatalog:
         self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
     ) -> bool:
         """A report may name both endpoints of one request for their locations."""
-        requests = [
-            part
-            for part in parts
-            if part.asked or _REQUEST.search(part.action) or _DEFINITION_INTENT.match(part.action)
-        ]
-        if len(parts) > 1 and any(_DEFINITION_INTENT.search(p.action) for p in requests or parts):
+        actions = []
+        requests = []
+        for part in parts:
+            # A member such as Query.where cannot turn a report into a question.
+            action = re.sub(r"\w+(?:(?:\.|::)\w+)+", "@", part.action)
+            actions.append(action)
+            if part.asked or _REQUEST.search(action) or _DEFINITION_INTENT.match(action):
+                requests.append(action)
+        if len(parts) > 1 and any(_DEFINITION_INTENT.search(s) for s in requests or actions):
             return True
-        if len(anchors) > 1 and any(_WHERE_IMPLEMENTED.search(p.action) for p in requests):
+        if len(anchors) > 1 and any(_WHERE_IMPLEMENTED.search(s) for s in requests):
             return any(not self._definition(name, True) for name in anchors)
         return False
 
