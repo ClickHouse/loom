@@ -7196,6 +7196,9 @@ type TermsView = wire.TermsView
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis = wire.TestedHypothesis
 
+// TextCitation is a model used by Loom operations.
+type TextCitation = wire.TextCitation
+
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
 
@@ -10877,7 +10880,9 @@ func (s KnowledgeService) Catalog(ctx context.Context, opts ...Option[KnowledgeC
 }
 
 // CitationsCheck calls knowledge.citations.check.
-func (s KnowledgeService) CitationsCheck(ctx context.Context, in KnowledgeCitationsCheckInput) (*KnowledgeCitationsCheckOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) CitationsCheck(ctx context.Context, opts ...Option[KnowledgeCitationsCheckInput]) (*KnowledgeCitationsCheckOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

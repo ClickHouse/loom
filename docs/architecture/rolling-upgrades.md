@@ -22658,7 +22658,30 @@ in ClickHouse as before.
      `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
      `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
-929. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+
+929. **`knowledge.citations.check` checks a draft and answers each citation with a state**
+     (no migration, nothing stored; wire change). N takes `text`, `user_id` and
+     `session_id`, and `citations` is optional: a request sends `citations` or `text`,
+     and both or neither is a 422 with the reason `citations_or_text`. N-1 still requires
+     `citations`, at least one, so it refuses a request that sends only `text` with a
+     422; beside `citations` it names `text`, `user_id` and `session_id` in
+     `ignored_args` and checks the citations, where N refuses `text` beside them. N-1's
+     answers carry no `state`, `state_counts`, `text_citations` or
+     `text_citations_over_limit`. The SDKs read a missing `state` as absent, never as a
+     state, and the dashboard's quote check branches on `verdict` and `reason`, so it
+     reads both builds alike. Until every replica runs N, a caller reads a structured
+     check's outcome from `verdict` and `reason`, and a draft may reach N-1 and be
+     refused. `knowledge_citation_link_rows_read` is a live setting N-1 does not read, and
+     N-1's `ops.capabilities` lists no `draft` budget shape for the op. The ledger fact
+     `out_state_counts` is a key of the row's existing map, with no DDL, and a row an N-1
+     replica writes lacks it. A draft's memory citations leave the read receipts, audit
+     rows and exposure rows a `memory.get` leaves, which erasure already covers, so a
+     rollback needs no step ([checking a
+     draft](../features/knowledge.md#checking-a-draft)).
+     `tests/unit/test_citation_check.py` and `tests/unit/test_citation_check_text.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+930. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
@@ -22707,7 +22730,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_update_conflict.py` and
      `tests/integration/test_substitution_valid_time.py` check N's side; the mixed-version
      gate does not check this rule.
-930. **A redaction finds a promoted copy by the value ClickHouse serves too**
+931. **A redaction finds a promoted copy by the value ClickHouse serves too**
      (`memory.redact`; no migration, no wire change). ClickHouse serves an object without
      its null members and empty objects, with a whole float as an integer and a dotted key
      nested, and `memory.promote` copies the served value. N

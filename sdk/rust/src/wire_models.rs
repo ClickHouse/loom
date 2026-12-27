@@ -35545,6 +35545,12 @@ pub struct CodeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub allow_source_pick: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub expand: Option<bool>,
     #[serde(
         default,
@@ -35713,6 +35719,7 @@ impl CodeSearchInput {
             cursor: None,
             exclude_unit_ids: None,
             rerank: None,
+            allow_source_pick: None,
             expand: None,
             annotate: None,
             bodies: None,
@@ -35828,6 +35835,10 @@ impl CodeSearchInput {
     }
     pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
         self.rerank = Some(rerank.into());
+        self
+    }
+    pub fn allow_source_pick(mut self, allow_source_pick: bool) -> Self {
+        self.allow_source_pick = Some(allow_source_pick);
         self
     }
     pub fn expand(mut self, expand: bool) -> Self {
@@ -61635,6 +61646,19 @@ pub enum CitationAnswerVerdict {
     Unchecked,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationAnswerState {
+    #[serde(rename = "resolved")]
+    Resolved,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "quote_not_found")]
+    QuoteNotFound,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationAnswer {
@@ -61647,6 +61671,55 @@ pub struct CitationAnswer {
     pub text_sha256: String,
     #[serde(default = "default_citation_answer_discussion")]
     pub discussion: Option<DiscussionHit>,
+    #[serde(default = "default_citation_answer_state")]
+    pub state: Option<CitationAnswerState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TextCitationKind {
+    #[serde(rename = "doc")]
+    Doc,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "link")]
+    Link,
+    #[serde(rename = "help")]
+    Help,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "sql")]
+    Sql,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TextCitationState {
+    #[serde(rename = "resolved")]
+    Resolved,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "quote_not_found")]
+    QuoteNotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TextCitation {
+    pub kind: TextCitationKind,
+    pub start: Integer,
+    pub end: Integer,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    #[serde(default = "default_text_citation_quoted")]
+    pub quoted: bool,
+    pub state: TextCitationState,
+    #[serde(default = "default_text_citation_reason")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61659,6 +61732,12 @@ pub struct KnowledgeCitationsCheckOutput {
     #[serde(default = "default_knowledge_citations_check_output_reason_counts")]
     pub reason_counts: std::collections::HashMap<String, Integer>,
     pub note: String,
+    #[serde(default = "default_knowledge_citations_check_output_state_counts")]
+    pub state_counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_knowledge_citations_check_output_text_citations")]
+    pub text_citations: Vec<TextCitation>,
+    #[serde(default = "default_knowledge_citations_check_output_text_citations_over_limit")]
+    pub text_citations_over_limit: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61706,7 +61785,30 @@ pub struct KnowledgeCitationsCheckInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub citations: Vec<Citation>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citations: Option<Vec<Citation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub text: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -61720,8 +61822,13 @@ pub struct KnowledgeCitationsCheckInput {
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
+impl Default for KnowledgeCitationsCheckInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl KnowledgeCitationsCheckInput {
-    pub fn new(citations: Vec<Citation>) -> Self {
+    pub fn new() -> Self {
         Self {
             audience: None,
             reply_chars: None,
@@ -61730,7 +61837,10 @@ impl KnowledgeCitationsCheckInput {
             reply_set: None,
             org: None,
             namespace: None,
-            citations,
+            citations: None,
+            text: None,
+            user_id: None,
+            session_id: None,
             include_turns: None,
             include_per_item: None,
         }
@@ -61781,6 +61891,22 @@ impl KnowledgeCitationsCheckInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn citations(mut self, citations: Vec<Citation>) -> Self {
+        self.citations = Some(citations);
+        self
+    }
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
@@ -174179,9 +174305,28 @@ fn default_citation_answer_text_sha256() -> String {
 fn default_citation_answer_discussion() -> Option<DiscussionHit> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_citation_answer_state() -> Option<CitationAnswerState> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_citations_check_output_reason_counts(
 ) -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_citations_check_output_state_counts(
+) -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_text_citation_quoted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_text_citation_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_citations_check_output_text_citations() -> Vec<TextCitation> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_citations_check_output_text_citations_over_limit() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_composite_approve_output_superseded() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
