@@ -583,7 +583,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one…
+List the namespace's vocabulary: its own terms, the org's and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -598,7 +598,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
-| `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
+| `origin` | `Literal['seed', 'org', 'namespace'] \| None` | `None` | Only the entries of one layer: the seed's, the org's or the namespace's own; None lists every layer. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
@@ -617,6 +617,9 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
 | `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
 | `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
+| `org_layer` | `bool` | True when the org layer holds vocabulary this namespace inherits. |
+| `org_changes` | `list[OrgChange]` | The org terms (and the org's changes of seed relations) changed in the last 7 days, latest first, at most 3; org_changes_total counts them all. |
+| `org_changes_total` | `int` | How many org changes of the last 7 days there are, past the 3 org_changes lists. |
 
 ## `namespace.list_ontology_starters`
 
@@ -867,6 +870,7 @@ Register an entity type or relation verb for a namespace.
 | `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
+| `if_match_inherited_sha256` | `str \| None` | `None` | The inherited_sha256 list_ontology served for the term, or 'absent' when it served none: the save is refused (409) when the org changed the term since, so an org change never makes a save of a followed term a copy unseen; null checks… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -993,6 +997,7 @@ Follow, hide or show a seed term in this namespace, or choose whether memory fac
 | `name` | `str` | required | Name of the inherited term. |
 | `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | required | follow drops this namespace's copy and keeps its own fields; hide and show turn the term off and on here; the memory-facts actions apply to relations from the seed only, and inherit_memory_facts drops this namespace's own choice so the… |
 | `if_match_sha256` | `str \| None` | `None` | Digest from the listing; the change is refused when the term changed since. |
+| `if_match_inherited_sha256` | `str \| None` | `None` | inherited_sha256 from the listing, or 'absent' when it served none; the change is refused when the org changed the term since. |
 | `dry_run` | `bool` | `False` | Answer what the change would do, and refuse as the change would, without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 

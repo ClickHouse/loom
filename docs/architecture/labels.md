@@ -2725,7 +2725,10 @@ readers. The confirm writes one `governance.declassified` audit row (the id of e
 wrote, by kind, a digest of the selector, counts, never a title) and a widening governance
 journal record for the rows it wrote (counts alone: the ids, up to `declassify_rows_max`,
 are more than a journal record holds), also when a later row failed, each counting those
-rows, and only then lowers the estimates, a failure of which is logged. The selection and
+rows, and only then lowers the estimates, a failure of which is logged. A journal record
+that fails leaves the rows rewritten, logged and counted as any widening record written
+after its change is, so the confirm still answers what it wrote, or the refusal that
+stopped it. The selection and
 the reviewed confirm's read of the audit log decide what a confirm does, so they read with
 the decision settings and sequential consistency. The lists decide nothing and read with
 the default settings, but their reads of the label sets and of what waits for review (the

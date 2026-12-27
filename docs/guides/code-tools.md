@@ -126,8 +126,12 @@ partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
-A search suggestion needs a fresh, low-risk preview, a common revision and
-both lexical and vector support for each proposed file. The leading source
+A search suggestion needs a fresh, low-risk preview and a common revision.
+For an explicit question such as `Where is factory.readFrame implemented?`,
+a single exact symbol can supply the path. An implementation question also
+needs a matching nested function opening in the script. The caller still
+gets the preview. Ordinary topic searches rely on both lexical and vector
+support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
 can point to distinct owners in the index. A question naming one declaration
@@ -245,6 +249,12 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+In a JavaScript or TypeScript listing, the same option can also locate a
+nested function by its enclosing name. For example, if `factory` declares
+`readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
+The helper does not become a global definition of `readFrame`. A competing
+address or incomplete scope list leaves the choice to live search.
+
 Each local lookup uses the original snapshot and makes no request. A
 same-commit repair, erasure or change to access can make that snapshot
 outdated. Keep it with the reader and repository that requested it. Discard
@@ -275,8 +285,11 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. When only a pair of files could
-answer, the client waits for the live preview before it reads the checkout.
+The catalog checks declarations first. In TypeScript, local `shortlist`
+can follow an exported interface's default type argument through a
+named import and suggest both the interface file and the sibling file
+that declares the type. For pairs inferred from search, the client
+waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
 the same reader, grants, repository, index and checkout.
@@ -296,10 +309,44 @@ question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. The original catalog gets the first choice. If it abstains, the
-source index can suggest one file for a question of up to 256 ASCII
+source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+With `include_links=True`, the source index can also locate a simple
+error check in a nested script function. For example, “Where does
+`readFrame` throw the stream buffer error?” can point to the function
+body even if an interface in another file declares `readFrame`. The
+catalog needs one matching local function and one interface member.
+The opening condition and a literal error message must support the
+question. A file suggestion does not establish which implementation
+a caller uses.
+
+In a Python source catalog, a question such as “Where is the input
+key copied to the result when policy=KEEP?” can locate a copy inside
+a conditional branch. The client checks the syntax of the comparison
+and the assignment. The same key must index an input argument and
+the local mapping returned by the function. A default parameter or a
+mention in a comment does not establish the copy. A suggestion still
+needs verification against the caller and its runtime arguments.
+
+For a Go caller with one indexed call to another file, `shortlist` can
+suggest both files locally with `include_links=True`. For example, “Where
+does `Stream.PublishFrames` delegate frame validation and which helper
+returns the decoding error?” needs both the call and a matching error
+return. The caller must assign the helper's error. The helper must check
+the named operation's error and return it directly. Inspect both files to
+confirm the behavior. A missing link or competing call leaves the choice
+to live search.
+
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
 
 For a question about two locations, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
@@ -364,6 +411,14 @@ Use links as leads. A missing link does not rule out a dependency.
 Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
+
+A file can also carry `local_functions`. Its `total` counts nested functions
+across this reply. Its `spans` list belongs to this file. Each entry gives
+the zero-based enclosing declaration, the relative name and the inclusive
+first and last line, counted from one. For example, `[0, "open::readFrame", 8, 13]`
+names a helper in the `open` method under declaration 0. Only use a set whose
+totals agree and match the number of entries. These spans do not occupy
+declaration positions or identify call targets.
 
 ## Inspect Python methods in a checkout
 

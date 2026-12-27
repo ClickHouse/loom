@@ -919,8 +919,9 @@ or the value spells it. `declared_links.stated` asserts one `references` link un
 `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
 skipped), at most 500 (each address past them counted `urls_cut`): each address once
 over the stored forms a person may paste of the same document (`document_addresses`),
-none to the item's own address, and none to a URL that holds a contact in its user, path
-or query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
+none to the item's own address, none to a URL that names no valid address (each mention
+counted `address_invalid`), and none to a URL that holds a contact in its user, path or
+query, which is counted (`contact_dropped`, each address once, as `urls_cut`). A
 closing punctuation or Markdown emphasis mark (`**`, `~~`) is not part of a URL. Both
 test a field value or URL as it stands and percent-decoded once, since a query keeps its
 bytes and an email in a query value is most often encoded (`ada%40example.com`). The

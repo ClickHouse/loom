@@ -61,10 +61,6 @@ _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
 )
-_PROPOSES = (
-    "a clustered read of a coded copy, which proposes keys and serves no row: the fact "
-    "statement ranks those keys' heads under the label condition"
-)
 _SOURCE = (
     "a source's sync, retirement, governance or status: it reads the copies the source "
     "wrote, which it keeps or deletes whatever a reader may see"
@@ -650,14 +646,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
-            "server.memory.store.vector_copy:_cursor",
-            "server.memory.store.vector_copy:batch_end",
-            "server.memory.store.vector_copy:candidate_key",
+            "server.memory.store.vector_copy:counts",
             "server.memory.store.vector_copy:dead_keys",
-            "server.memory.store.vector_copy:delete_dead",
-            "server.memory.store.vector_copy:exact_neighbours",
-            "server.memory.store.vector_copy:key_of",
-            "server.memory.store.vector_copy:moved_row",
+            "server.memory.store.vector_copy:fill",
+            "server.memory.store.vector_copy:missing",
             "server.memory.store.vector_copy:recall_sample",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
@@ -665,9 +657,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _UPKEEP,
     ),
-    # Its statements are the memory copy's alone; the module's other statements read the
-    # base table for the build.
-    "server.memory.store.vector_copy:candidates": _PROPOSES,
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:copies_marks",
@@ -1570,5 +1559,52 @@ def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
         "through_a_tuple": {"documents", "chunks"},
         "through_a_list": {"chunks"},
         "through_a_dict": {"documents", "chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())
+
+
+_FIELD_FIXTURE = """
+from typing import NamedTuple
+
+
+class Copy(NamedTuple):
+    count: str
+    sample: str
+
+
+_LIVE = "SELECT key FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+FACTS = Copy(
+    count=f"SELECT count() FROM loom.memory_ivf WHERE key NOT IN ({_LIVE})",
+    sample="SELECT v FROM loom.memory_ivf WHERE org = {org:String}",
+)
+CHUNKS = Copy(
+    count="SELECT count() FROM loom.memory_ivf WHERE org = {org:String}",
+    sample="SELECT v FROM loom.memory_chunks WHERE org = {org:String}",
+)
+
+
+async def counted(ch, copy: Copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+
+
+async def sampled(ch, copy: Copy, org):
+    return await ch.query_all(f"{copy.sample} LIMIT 10", {"org": org})
+
+
+async def untyped(ch, copy, org):
+    return await ch.query_all(copy.count, {"org": org})
+"""
+
+
+def test_the_check_reads_a_field_of_a_typed_parameter_as_every_instance_gives_it() -> None:
+    """Fails when a read of a statement held in a field of a module-level instance, through
+    a parameter annotated with its class, is not seen as a read of what each instance's
+    field reads, so a read with no condition would pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _FIELD_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "counted": {"memory_embeddings"},
+        "sampled": {"memory_chunks"},
     }
     assert not any(fn.guarded for fn in reads.values())

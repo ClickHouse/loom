@@ -10,6 +10,7 @@ import {
   useState,
   type Ref,
 } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -71,7 +72,7 @@ import {
   type SourceKinds,
 } from "./auditGroups";
 import { CHECK_DOCUMENT, CheckDocument, type CheckSource } from "./CheckDocument";
-import { ontologySentence, parseTerm, termWords } from "./ontologyAudit";
+import { ORG_ONTOLOGY_EVENTS, ontologySentence, parseTerm, termWords } from "./ontologyAudit";
 
 export { eventLabel };
 
@@ -92,7 +93,7 @@ const SYSTEM_EVENT_TYPES = new Set<string>(["budget.violated", "ratelimit.exceed
  *
  * Unknown event types fall through to a generic, readable fallback.
  */
-export function summarize(event_type: string, subject: Record<string, unknown>, actor = ""): string {
+export function summarize(event_type: string, subject: Record<string, unknown>, actor = "", org = ""): string {
   // A text kept as `{chars}` or `{sha256, chars}` reads as no value, never "[object Object]".
   const s = (k: string) => {
     const v = subject[k];
@@ -100,7 +101,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
   };
   const slack = slackAudit(event_type, subject, actor);
   if (slack) return slack.summary;
-  const term = ontologySentence(event_type, subject);
+  const term = ontologySentence(event_type, subject, org);
   if (term) return term;
 
   switch (event_type) {
@@ -750,7 +751,7 @@ export function Audit() {
     () =>
       q
         ? loadedRows.filter((r) =>
-            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor)} ${r.event_type}`
+            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor, identity.org)} ${r.event_type}`
               .toLowerCase()
               .includes(q),
           )
@@ -1235,7 +1236,11 @@ function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilt
   // A group is drawn at its newest row: that row's actor, namespace and time.
   const row = item.kind === "row" ? item.row : item.rows[0];
   const event =
-    item.kind === "row" ? <AuditEvent row={row} filters={filters} /> : <AuditGroup item={item} kinds={kinds} />;
+    item.kind === "row" ? (
+      <AuditEvent row={row} filters={filters} orgWide={orgWide} />
+    ) : (
+      <AuditGroup item={item} kinds={kinds} />
+    );
   const items: TableRowType["items"] = [
     { label: event, overflowMode: "wrap" },
     {
@@ -1257,7 +1262,11 @@ function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilt
   if (orgWide)
     items.splice(1, 0, {
       // A long name breaks inside the column's fixed width, so it is read whole.
-      label: <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>,
+      label: isOrgLayerRow(row) ? (
+        <OrgBadge />
+      ) : (
+        <span className="break-all font-mono text-xs text-text-muted">{row.namespace || "—"}</span>
+      ),
       overflowMode: "wrap",
     });
   return { id: `${row.ts}-${i}`, items };
@@ -1352,13 +1361,23 @@ function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" 
   );
 }
 
+/** A row of the org layer's vocabulary, which every namespace of the org inherits: filed
+ *  under no namespace (`-`), and merged into each namespace's read. */
+const isOrgLayerRow = (row: AuditEntry): boolean => row.namespace === "-" && row.event_type in ORG_ONTOLOGY_EVENTS;
+
+function OrgBadge() {
+  return <Badge text="Org" state="neutral" size="sm" />;
+}
+
 /** One event's summary; behind "Details" its type, its request id, its parsed subject and
- *  the two filters a row can set. */
-function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) {
+ *  the two filters a row can set. An org layer's row carries the Org badge before its
+ *  summary, or in the namespace column of an org-wide read. */
+function AuditEvent({ row, filters, orgWide }: { row: AuditEntry; filters: RowFilters; orgWide: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  const { org, namespace } = useIdentity();
   // Parsed once, so the summary and the "Details" expansion read the same structured data.
   const parsed = subjectRecord(row.subject);
-  const summary = summarize(row.event_type, parsed, row.actor);
+  const summary = summarize(row.event_type, parsed, row.actor, org);
   const label = slackAudit(row.event_type, parsed, row.actor)?.label;
   const hasSubject = Object.keys(parsed).length > 0;
   // The op refuses an empty actor, and a filter already in force is not offered again.
@@ -1366,11 +1385,17 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
   const offerEvent = !!row.event_type && row.event_type !== filters.event;
   // A link moves inside the page's namespace: a row of another one, or of none, names a
   // request the Runs page would read here, where it served nothing.
-  const { namespace } = useIdentity();
 
   return (
     <div className="min-w-0">
-      <div className="text-sm text-text">{summary}</div>
+      <div className="text-sm text-text">
+        {!orgWide && isOrgLayerRow(row) && (
+          <span className="mr-1 inline-block align-middle">
+            <OrgBadge />
+          </span>
+        )}
+        {summary}
+      </div>
       <Button
         type="empty"
         htmlType="button"
