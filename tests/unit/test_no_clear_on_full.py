@@ -90,6 +90,13 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/tenancy.py::_placement_reads": _IN_FLIGHT,
     "server/auth/tenancy.py::_placing": _IN_FLIGHT,
     "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
+    "server/core/org_registry.py::_listed": "per-org: the cell's tenancy rows that are not held",
+    "server/core/org_registry.py::_fenced_at": (
+        "per-org: the listed orgs in a state that refuses a mutation"
+    ),
+    "server/core/org_move.py::_in_flight": (
+        "in-flight: an entry leaves when its mutation returns, or its linger after a raise ends"
+    ),
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,

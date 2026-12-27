@@ -5940,6 +5940,7 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
     "PUSH_CONTRACT",
     "PUSH_PROFILE_DIGEST",
     "PUSH_READER",
