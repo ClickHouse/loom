@@ -23004,7 +23004,16 @@ in ClickHouse as before.
      names the decision's writer in `agent` and its first kind in `state`, where N-1 names
      the extractor and the origin. N's `participant_mine` also keeps the decisions whose
      owner or decision maker tag holds one of the caller's person keys, which N-1 leaves
-     out. Both single reads (`memory.get`, `memory.get_by_id`)
+     out. N also matches a participant by the person keys of their verified spellings
+     against the keys an item's participants carry and its speaking edge's
+     `speaker_keys`, where N-1 matches the recorded emails alone: a participant an item
+     names by a linked account and no email is offered confirm by N and refused
+     `not_participant` or `no_participant_emails` by N-1, so a client that meets that
+     refusal during the rollout asks again once it is done. N counts only active
+     decisions in the `decision_owner_inactive` kind and the
+     `loom.decision.owners_inactive` gauge, where N-1 also counts conflicted ones, so the
+     two builds' counts can differ by the conflicted decisions until N-1 is gone. Both
+     single reads (`memory.get`, `memory.get_by_id`)
      serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no

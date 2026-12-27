@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
-from server.memory.domain import decision_people, trust
+from server.memory.domain import decision_people, decision_statement, trust
 from server.memory.domain.decision_people import PEOPLE_FIELDS, People
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
 from server.memory.domain.protection import AGENT
@@ -176,8 +176,9 @@ class ConfirmedBy(BaseModel):
     )
     at: datetime = Field(description="When they confirmed, UTC.")
     participant: bool = Field(
-        description="True when one of their verified emails or verified aliases was on the"
-        " item's participant list."
+        description="True when they took part in the item: one of their verified emails or"
+        " verified aliases was among its people's recorded emails, or one of their person"
+        " keys among theirs or its speaker's."
     )
 
 
@@ -557,12 +558,11 @@ def row_kinds(
 
 
 def _field_text(record: Mapping[str, Any], people: People, name: str) -> str:
-    """A record field as one line of display text: a list joined with '; ', a person by
-    their name, a due date in ISO form."""
+    """A record field as one line of display text: the alternatives joined with '; ',
+    whether a stored record's lines or a proposal's list, a person by their name, a due
+    date in ISO form."""
     if name == "alternatives":
-        held = record.get(name)
-        items = held if isinstance(held, list) else []
-        return "; ".join(t for t in (str(a).strip() for a in items) if t)
+        return "; ".join(a.strip() for a in decision_statement.alternatives(record))
     if name in ("decision_maker", "owner"):
         ref = getattr(people, name)
         return ref.name if ref is not None else ""
@@ -707,25 +707,27 @@ def allowed_actions(
     is_admin: bool,
     caller: str,
     caller_participant: bool,
-    item_has_emails: bool,
+    item_has_participants: bool,
     origin: str,
     row: RowFacts,
     records: Sequence[ReviewRecord],
     proposed: bool = False,
     stale: bool = False,
 ) -> tuple[list[str], dict[str, str]]:
-    """The review actions `caller` (the folded deciding actor, '' for none) may take on
-    the decision, in REVIEW_ACTIONS order, and the reason each action shown refused is
-    refused. An action in neither is not offered: a person whose own confirmation stands at
-    the current content withdraws it instead. `records` are the adopted records. A writer
-    of the namespace confirms, edits and marks wrong any decision; a person whose verified
-    email is on the participant list of the item a mined decision came from confirms with
-    read access; marking wrong a decision another person stands behind needs a namespace
-    admin. Only a person withdraws, their own confirmation or mark; a namespace admin also
-    reopens a decision another person marked wrong, or one no record says who rejected.
-    While the decision holds a pending revision (`proposed`), a writer accepts or declines
-    it; one whose base is no longer the current version (`stale`) is only declined. Below
-    writer, both are refused whatever the decision's state."""
+    """The review actions `caller` (the folded deciding actor, '' for none) may take on the
+    decision, in REVIEW_ACTIONS order, and the reason each action shown refused is refused.
+    An action in neither is not offered: a person whose own confirmation stands at the
+    current content withdraws it instead. `records` are the adopted records. A writer of
+    the namespace confirms, edits and marks wrong any decision; a person who took part in
+    the item a mined decision came from (`caller_participant`) confirms with read access,
+    and anyone else below writer is refused `not_participant`, or `no_participant_emails`
+    when the item records neither an email nor a person key to match
+    (`item_has_participants`); marking wrong a decision another person stands behind needs
+    a namespace admin. Only a person withdraws, their own confirmation or mark; a namespace
+    admin also reopens a decision another person marked wrong, or one no record says who
+    rejected. While the decision holds a pending revision (`proposed`), a writer accepts or
+    declines it; one whose base is no longer the current version (`stale`) is only
+    declined. Below writer, both are refused whatever the decision's state."""
     if row.memory_type != "decision":
         return [], {}
     if not caller:
@@ -754,7 +756,7 @@ def allowed_actions(
     elif not discussion:
         refused["confirm"] = WRITER_REQUIRED
     else:
-        refused["confirm"] = NOT_PARTICIPANT if item_has_emails else NO_PARTICIPANT_EMAILS
+        refused["confirm"] = NOT_PARTICIPANT if item_has_participants else NO_PARTICIPANT_EMAILS
     for action in ("correct", "reject"):
         if not person:
             refused[action] = PERSON_REQUIRED

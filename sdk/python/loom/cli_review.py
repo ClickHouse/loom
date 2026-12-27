@@ -71,8 +71,8 @@ conversation, an email thread or an issue) says the discussion decided it, as wr
 does not say you agree. A confirm of a document or recorded decision says it is right, as
 written. A confirm also confirms the owner and decision maker it names. `withdraw` undoes
 your own confirmation; the text stays as it is. Writers of the namespace confirm any
-decision; a person whose verified email or verified alias is among the people of the item
-the decision was mined from confirms with read access.
+decision; a person who took part in the item the decision was mined from, matched by a
+verified email, a verified alias or a person key, confirms with read access.
 
 `correct` writes the outcome, reasoning, alternatives (--alternative once per
 alternative), owner, due date or decision maker you give as the decision's new version

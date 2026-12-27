@@ -325,15 +325,21 @@ def test_a_served_record_holds_no_text_outside_before_and_after() -> None:
 
 @pytest.fixture
 def ana(monkeypatch):
-    """A person signed in as `ana`, whose verified email the directory ties to her."""
+    """A person signed in as `ana`, whose verified email the directory ties to her, and
+    whose spellings key to `k-ana`."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
+    from server.memory.domain.person_identity import PersonIdentity
     from server.operations.base import Role
 
     async def verified_tie(org, subject, **kw):
         return ([subject, "Ana@Acme.com"], True) if subject == "ana" else ([subject], False)
 
+    async def identify_tie(org, spellings, *, known):
+        return PersonIdentity(("k-ana",) if known and "ana" in spellings else ())
+
     monkeypatch.setattr(decision_trust.auth_aliases, "verified_tie", verified_tie)
+    monkeypatch.setattr(decision_trust.person_identity, "identify_tie", identify_tie)
     set_current_auth(
         AuthInfo(
             subject="ana",
@@ -432,6 +438,45 @@ async def test_a_meetings_attendee_with_read_access_is_offered_confirm(reads, an
     reads.readable = False  # no writer grant on the namespace
     t = await _one(_meeting(reads, "ana@acme.com"), with_actions=True)
     assert (t.review_actions, t.caller_participant) == (["confirm"], True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["participant", "speaker"])
+async def test_a_participant_known_by_a_person_key_alone_is_offered_confirm(reads, ana, by):
+    """Fails when a reader whose email the meeting recorded nowhere is no participant
+    while her person key is one of its participants' or its outcome quote's speaker's."""
+    from dataclasses import replace
+
+    from tests.unit.test_decision_trust import _key
+
+    reads.readable = False
+    row = _meeting(reads)
+    if by == "participant":
+        facts = reads.facts[("team", "zoom://m")]
+        reads.facts[("team", "zoom://m")] = replace(facts, participant_keys=frozenset({"k-ana"}))
+    else:
+        (edge,) = reads.edges[_key(row)]
+        reads.edges[_key(row)] = [replace(edge, speaker_keys=("k-ana",))]
+    t = await _one(row, with_actions=True)
+    assert (t.review_actions, t.caller_participant) == (["confirm"], True)
+
+
+@pytest.mark.asyncio
+async def test_an_unloaded_entity_key_matches_her_by_her_spellings_alone(reads, ana, monkeypatch):
+    """Fails when an entity key that cannot load fails the read or offers nothing, or
+    matches her by a person key, without saying so."""
+
+    async def unkeyed(org, spellings, *, known):
+        raise RuntimeError("entity key unavailable")
+
+    monkeypatch.setattr(decision_trust.person_identity, "identify_tie", unkeyed)
+    reads.readable = False
+    with degradations.scoped() as noted:
+        by_email = await _one(_meeting(reads, "ana@acme.com"), with_actions=True)
+        ids = await decision_trust.caller_ids(ORG, "human:ana")
+    assert (by_email.review_actions, by_email.caller_participant) == (["confirm"], True)
+    assert any(n.startswith("decision_people: person_unread") for n in noted)
+    assert (ids.spellings, ids.keys) == (("ana", "ana@acme.com"), frozenset())
 
 
 @pytest.mark.asyncio

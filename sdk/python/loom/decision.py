@@ -241,9 +241,9 @@ class DecisionClient:
         process. `confirm`, `correct`, `reject` and `accept` name the `content_sha256` you
         read (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the
         text changed since. Writers of the decision's namespace confirm any decision; a
-        person whose verified email or verified alias is among the people of the item it
-        was mined from confirms with read access. A confirm also confirms the owner and
-        decision maker it names.
+        person who took part in the item it was mined from, matched by a verified email, a
+        verified alias or a person key, confirms with read access. A confirm also confirms
+        the owner and decision maker it names.
 
         `correct` writes the `outcome`, `reasoning`, `alternatives`, `owner`, `due` or
         `decision_maker` you give as a new version under the same key and confirms it

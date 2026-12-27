@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -80,10 +80,11 @@ async def mined(
     owner: str = "",
     decision_maker: str = "",
     uri: str = "",
+    alternatives: Sequence[str] = (),
 ) -> tuple[str, str]:
     """A decision the extractor holds from the item `uri` of `origin` (a new one when ''),
-    said at `said` (now when None), naming `owner` and `decision_maker` with no support;
-    its key and memory id."""
+    said at `said` (now when None), naming `owner` and `decision_maker` with no support,
+    and the rejected `alternatives`; its key and memory id."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app import decision_lineage
@@ -110,6 +111,7 @@ async def mined(
                 valid_at=said,
                 owner=owner,
                 decision_maker=decision_maker,
+                alternatives=list(alternatives),
             )
         )
     key = str(out.memory_key)
@@ -205,8 +207,10 @@ async def propose(
 ) -> str:
     """A pending proposed revision of the extractor's decision `key` changing its outcome
     to `outcome` and its record's other fields as `changes` say, said at `said`, as the
-    extractor stores a later statement's change to a confirmed decision; proposed over an
-    earlier version when `stale`. Its id."""
+    extractor stores a later statement's change to a confirmed decision, its alternatives a
+    list where the stored record holds them one per line; proposed over an earlier version
+    when `stale`. Its id."""
+    from server.memory.domain.decision_statement import alternatives
     from server.memory.store import decision_proposals
     from server.memory.store.decision_proposals import Proposal
     from server.memory.store.records import active_decision_records
@@ -216,11 +220,13 @@ async def propose(
         for r in await active_decision_records(org, namespace, [key])
         if r.identity == (EXTRACTOR_AGENT, "-", "-")
     ]
+    stored = json.loads(active.record_json)
+    payload = stored | {"alternatives": alternatives(stored)} | changes | {"outcome": outcome}
     proposal = Proposal(
         key=(namespace, EXTRACTOR_AGENT, "-", "-", key),
         proposal_id=str(uuid.uuid4()),
         base_record_id=str(uuid.uuid4()) if stale else active.record_id,
-        record_json=json.dumps(json.loads(active.record_json) | changes | {"outcome": outcome}),
+        record_json=json.dumps(payload),
         said_at=said,
         doc_namespace=namespace,
         source_uri=f"email/{uuid.uuid4().hex[:10]}",

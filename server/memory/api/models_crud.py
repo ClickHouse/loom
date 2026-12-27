@@ -486,8 +486,9 @@ class MemoryGetOutput(
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails or verified aliases is among the recorded
-    # emails of the people in the item the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -1952,8 +1953,9 @@ class MemoryGetByIdOutput(
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] | None = None
-    # True when one of your verified emails or verified aliases is among the recorded
-    # emails of the people in the item the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.

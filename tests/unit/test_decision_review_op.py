@@ -26,6 +26,7 @@ from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import DecisionReviewInput, DecisionReviewOutput
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.app.decision_trust import CallerIds
 from server.memory.domain import event_refs, trust
 from server.memory.domain.lineage import CheckFlag, LineageEdge
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, REFUSAL_COPY
@@ -97,7 +98,7 @@ def _facts(*emails: str, uri: str = "zoom://m") -> ItemFacts:
 class _Op:
     """decision.review's reads beyond the records and the lease (`_World`): the namespace
     holding the id, the decision's edge, its meeting's facts, the callers' spellings and
-    who writes the namespace; the attestation writes land on the head."""
+    person keys and who writes the namespace; the attestation writes land on the head."""
 
     def __init__(self, world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         self.world = world
@@ -108,6 +109,7 @@ class _Op:
         self.later: ItemFacts | None = None  # a later document's, which the edge may quote
         self.facts_reads: list[list[str]] = []
         self.writers: set[str] = {BEN, CARL, BOT}
+        self.person_keys: dict[str, tuple[str, ...]] = {}  # subject -> their person keys
         self.grant_unread = False  # the write grant read fails
         self.writes: list[dict[str, Any]] = []
         self.fail_writes: list[Exception] = []
@@ -129,9 +131,10 @@ class _Op:
                 return {op.later.source_uri: op.later}
             return {op.facts.source_uri: op.facts} if op.facts is not None else {}
 
-        async def caller_aliases(org: str, actor: str) -> list[str]:
+        async def caller_ids(org: str, actor: str) -> CallerIds:
             subject = trust.subject_of(actor) if actor.startswith(trust.HUMAN_PREFIX) else ""
-            return [subject, subject.split("@")[0]] if subject else []
+            spellings = (subject, subject.split("@")[0]) if subject else ()
+            return CallerIds(spellings, frozenset(op.person_keys.get(subject, ())))
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             if op.grant_unread:
@@ -169,7 +172,7 @@ class _Op:
         monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges)
         monkeypatch.setattr(dr.discussion_reads, "item_facts", item_facts)
-        monkeypatch.setattr(dr, "caller_aliases", caller_aliases)
+        monkeypatch.setattr(dr, "caller_ids", caller_ids)
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr, "fallback_origins", fallback_origins)
         monkeypatch.setattr(mv, "write_attestation", write)
@@ -325,6 +328,24 @@ async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None
     assert out.check_flags_reviewed == 2
     # A repeat checks no flag again.
     assert (await _review(ANA)).check_flags_reviewed == 0
+
+
+@pytest.mark.parametrize("by", ["participant", "speaker"])
+async def test_a_participant_known_by_a_person_key_alone_confirms(op: _Op, by: str) -> None:
+    """Fails when a reader whose email the chat recorded nowhere is refused while a person
+    key of theirs is one of its participants' or its outcome quote's speaker's, or when a
+    reader with no such key is not refused as one who took no part."""
+    op.writers.clear()
+    op.person_keys["ana@acme.com"] = ("k-ana",)
+    keys = frozenset({"k-ana"} if by == "participant" else ())
+    op.facts = replace(_facts(), participant_keys=keys)
+    op.edge = replace(_edge("chat"), speaker_keys=("k-ana",) if by == "speaker" else ())
+    out = await _review(ANA)
+    (record,) = op.world.records
+    assert record.participant and out.participant
+    with pytest.raises(AuthInsufficientError) as e:
+        await _review(CARL)
+    assert e.value.to_detail()["reason"] == "not_participant"
 
 
 async def test_a_confirm_checks_the_flags_of_the_meeting_that_stated_the_text(op: _Op) -> None:

@@ -119,8 +119,9 @@ class ReviewEntry(BaseModel):
     actor: str
     # When, UTC.
     at: datetime
-    # True when one of the reviewer's verified emails or verified aliases was on the item's
-    # participant list.
+    # True when the reviewer took part in the item: one of their verified emails or
+    # verified aliases was among its people's recorded emails, or one of their person keys
+    # among theirs or its speaker's.
     participant: bool
     # correct (an accepted proposed revision is one): the names of the fields it changed
     # (outcome, reasoning, alternatives, decision_maker, owner, due); confirm: the people

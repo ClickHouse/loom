@@ -1027,7 +1027,7 @@ people, an owner or decision maker sent with no support (`people_lead`) or an ow
 and no item or quote; proposed revisions belong to mined decisions. A mined row holds
 the quote the decision was mined from, the turns before and after it, its check flags, its confirmation and the review
 actions the caller may take. A viewer reads it. `total` counts every page and `participant_items` the decisions from
-items the caller took part in, matched by their verified emails and verified aliases as for a confirm, those whose
+items the caller took part in, matched by their verified emails, verified aliases and person keys as for a confirm, those whose
 owner or decision maker is linked to the caller (the row's `decision:owner:` or `decision:maker:` tag holds a person key
 of one of their verified emails or verified aliases), and those the caller confirmed or corrected and did not withdraw.
 `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or

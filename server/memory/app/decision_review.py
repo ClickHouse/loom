@@ -80,8 +80,9 @@ from server.memory.app.decision import DecisionChangedError, NoActiveDecisionErr
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_trust import (
     ActiveRecord,
+    CallerIds,
     ReviewOffer,
-    caller_aliases,
+    caller_ids,
     cited_facts,
     edge_versions,
     fallback_origins,
@@ -709,10 +710,10 @@ class _ReviewReads(NamedTuple):
     edge: LineageEdge | None
     stating: LineageEdge | None
     cite: tuple[str, list[str]] | None  # its citation: (doc_namespace, candidate uris)
-    # the facts of the document the speaking edge quotes, else of the cited one, for the
-    # participant match
+    # the facts of the document the speaking edge quotes, with its speaker's keys, else of
+    # the cited one, for the participant match
     document: ItemFacts | None
-    aliases: list[str]  # the caller's lower-cased spellings
+    ids: CallerIds  # the caller's spellings and person keys
     may_write: bool | None  # the caller's write grant on the namespace; None: unread
     may_admin: bool | None  # the caller's admin grant on the namespace; None: unread
 
@@ -866,7 +867,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         # A named revision in any state: accept and decline need a writer in each.
         return review_offer(
             caller=actor,
-            aliases=reads.aliases,
+            ids=reads.ids,
             can_write=bool(reads.may_write),
             is_admin=bool(reads.may_admin),
             origin=origin,
@@ -930,25 +931,25 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
 
 async def _review_reads(row: MemoryRow) -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
-    facts, the caller's spellings and whether they may write and administer the decision's
-    namespace, side by side, each read where the decision's last write went; then, when
-    its edges name versions, its active record and proposals, which tell the edge that
-    speaks for it (`decision_trust.edge_versions`); then, when that edge quotes another
-    document, that one's facts: the caller's part is judged on the document the decision's
-    origin comes from. A document in a namespace the caller cannot read is read for its
-    participant emails only. A grant that could not be read is no grant, and marks only a
-    refusal it decided as the server's (`_note_unread_grant`)."""
+    facts, the caller's spellings and person keys and whether they may write and administer
+    the decision's namespace, side by side, each read where the decision's last write went;
+    then, when its edges name versions, its active record and proposals, which tell the
+    edge that speaks for it (`decision_trust.edge_versions`); then, when that edge quotes
+    another document, that one's facts: the caller's part is judged on the document the
+    decision's origin comes from. A document in a namespace the caller cannot read is read
+    for its participants' emails and keys only. A grant that could not be read is no grant,
+    and marks only a refusal it decided as the server's (`_note_unread_grant`)."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
     key = _key_of(row)
     mined = is_mined(row)
     cite = parse_citation(row.source_resource_id or "") if mined else None
     with own_write_reads():
-        head, read, edges, docs, spellings, (may_write, may_admin) = await asyncio.gather(
+        head, read, edges, docs, ids, (may_write, may_admin) = await asyncio.gather(
             live_head_by_id(org, ns, mid),
             store.records_of(org, [(ns, mid)]),
             decision_sources.edges_of_decisions(org, [key]) if mined else skipped({}),
             discussion_reads.item_facts(org, cite[0], cite[1]) if cite else skipped({}),
-            caller_aliases(org, deciding_actor()),
+            caller_ids(org, deciding_actor()),
             asyncio.gather(row_reach(org, ns, Role.WRITER), row_reach(org, ns, Role.ADMIN)),
         )
         key_edges = edges.get(key, [])
@@ -962,7 +963,7 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
             by_address |= {(quoted_ns, u): f for u, f in found.items()}
     document = cited_facts(edge, cite, by_address)
     return _ReviewReads(
-        head, read, key_edges, edge, stating, cite, document, spellings, may_write, may_admin
+        head, read, key_edges, edge, stating, cite, document, ids, may_write, may_admin
     )
 
 

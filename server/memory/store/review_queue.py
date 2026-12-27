@@ -12,8 +12,9 @@ when it was said, a people lead by its record's time, and an owner who left at e
 A mined decision with no live edge of a listed origin is left out; any other decision with
 none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
 origin and time from its first kind, and whether it is the caller's: they took part in its
-item, own or decided it (its row's people tags name one of their person keys), or confirmed
-it.
+item (the item's recorded emails hold one of their spellings, or its participants' person
+keys or its edge's speaker keys one of their person keys), own or decided it (its row's
+people tags name one of their person keys), or confirmed it.
 
 S-Q1 names `decision_sources` three times for the unconfirmed kind: twice in the narrow CTE
 `n` (three key columns, no FINAL), which only restricts the reads of `loom.memory` and
@@ -38,7 +39,7 @@ ngram filter cost seconds for tens of thousands of keys.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -82,6 +83,8 @@ _EVIDENCE: Final = (
 )
 # A decision row whose people tags name the caller as its owner or decision maker.
 _TAGGED: Final = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
+# An edge whose outcome quote the caller said.
+_SPOKE: Final = "hasAny(speaker_keys, {person_keys:Array(String)}) AS spoke"
 # The decisions the caller confirmed or corrected and did not withdraw since: a superset,
 # as a confirmation of an earlier text still counts here.
 _CONFIRMED: Final = """mid IN (
@@ -180,8 +183,8 @@ class QueueKey(NamedTuple):
     origin: str
     item_time: datetime
     has_flags: bool
-    # The item's recorded emails include one of the caller's, its people tags name the
-    # caller, or the caller confirmed it.
+    # The caller took part in its item, its people tags name the caller, or the caller
+    # confirmed it.
     caller_item: bool
     kinds: tuple[str, ...]
     agent: str  # the decision's writer
@@ -215,7 +218,7 @@ def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
 )""",
         f"""e AS (
     SELECT memory_key, doc_namespace, source_uri, source_name, origin, item_time,
-           check_flags != '[]' AS has_flags
+           check_flags != '[]' AS has_flags, {_SPOKE}
     FROM loom.decision_sources FINAL
     WHERE {_LIVE_EDGES}{narrow}
     ORDER BY memory_key, item_time DESC NULLS LAST, doc_namespace, source_uri
@@ -252,7 +255,7 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
 )""",
         f"""xe AS (
     SELECT memory_key, doc_namespace, source_uri, source_name, origin,
-           check_flags != '[]' AS has_flags
+           check_flags != '[]' AS has_flags, {_SPOKE}
     FROM loom.decision_sources FINAL
     WHERE {_LIVE}{narrow}
       AND memory_key IN (SELECT memory_key FROM x WHERE {_EXTRACTOR})
@@ -272,7 +275,8 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
 
 def _mine_cte(sources: list[str]) -> str:
     """`mine`: the documents of the namespace among `sources` whose recorded participant
-    emails hold one of the caller's spellings."""
+    emails hold one of the caller's spellings, or whose participants' person keys one of
+    their person keys."""
     uris = " UNION ALL ".join(
         f"SELECT source_uri FROM {s} WHERE doc_namespace = {{ns:String}}" for s in sources
     )
@@ -281,7 +285,8 @@ def _mine_cte(sources: list[str]) -> str:
     FROM loom.discussion_turns FINAL
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND source_uri IN ({uris})
-      AND hasAny(participant_emails, {{aliases:Array(String)}})
+      AND (hasAny(participant_emails, {{aliases:Array(String)}})
+          OR hasAny(person_keys, {{person_keys:Array(String)}}))
 )"""
 
 
@@ -291,7 +296,7 @@ _K: Final = f"""k AS (
            e.source_uri AS source_uri, e.source_name AS source_name, e.origin AS origin,
            ifNull(e.item_time, m.row_time) AS item_time, e.has_flags AS has_flags,
            ((e.doc_namespace, e.source_uri) IN (SELECT namespace, source_uri FROM mine)
-               OR m.tagged) AS caller_item,
+               OR e.spoke OR m.tagged) AS caller_item,
            'unconfirmed' AS kind
     FROM e INNER JOIN m ON m.memory_key = e.memory_key
     WHERE ({{all:UInt8}} OR ifNull(e.item_time, m.row_time) >= {{since:DateTime64(3, 'UTC')}})
@@ -306,8 +311,9 @@ _XK: Final = f"""xk AS (
            if({_MINED_XM}, xe.source_name, '') AS source_name,
            if({_MINED_XM}, xe.origin, 'recorded') AS origin,
            x.at AS item_time, {_MINED_XM} AND xe.has_flags AS has_flags,
-           ({_MINED_XM} AND (xe.doc_namespace, xe.source_uri)
-               IN (SELECT namespace, source_uri FROM mine) OR xm.tagged) AS caller_item,
+           ({_MINED_XM} AND ((xe.doc_namespace, xe.source_uri)
+               IN (SELECT namespace, source_uri FROM mine) OR xe.spoke)
+               OR xm.tagged) AS caller_item,
            x.kind AS kind
     FROM x
     INNER JOIN xm ON xm.memory_key = x.memory_key AND xm.agent = x.agent
@@ -404,12 +410,13 @@ def queue_keys_params(
     caller: str,
     after: tuple[datetime, str, str] | None,
     limit: int,
+    person_keys: Collection[str] = (),
     people_tags: Sequence[str] = (),
 ) -> dict[str, Any]:
     """S-Q1's parameters but the departed owners' tags, which `queue_keys_sql` binds. With
-    no aliases `[""]`, which no recorded email equals, and with no people tags `[""]`,
-    which no row carries; the caller, whose confirmations make a decision theirs, only
-    when one is given."""
+    no aliases `[""]`, which no recorded email equals, and with no person keys or people
+    tags `[""]`, which no participant, speaker or row carries; the caller, whose
+    confirmations make a decision theirs, only when one is given."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -418,6 +425,7 @@ def queue_keys_params(
         "all": 1 if f.since is None else 0,
         "since": f.since or datetime(1970, 1, 1),
         "aliases": list(aliases) or [""],
+        "person_keys": sorted(person_keys) or [""],
         "people_tags": list(people_tags) or [""],
         "limit_plus_one": limit + 1,
     }
@@ -444,15 +452,16 @@ async def queue_keys(
     after: tuple[datetime, str, str] | None,
     limit: int,
     owner_tags: tuple[str, ...] = (),
+    person_keys: Collection[str] = (),
     people_tags: tuple[str, ...] = (),
     ch: _CHClient | None = None,
 ) -> KeyPage:
     """One page of S-Q1, newest first, after the `(item_time, memory_key, memory_id)`
     position `after`; the counts cover every page. A page with no row counts nothing:
-    rerun with no cursor and `limit` 0 for the counts alone. `aliases`, `people_tags` and
-    `caller` are whose items, owned or decided decisions and confirmations
-    `participant_mine` keeps ('' for no caller); `owner_tags` the departed owners' tags
-    the `owner_inactive` kind matches."""
+    rerun with no cursor and `limit` 0 for the counts alone. `aliases` and `person_keys`
+    (whose items), `people_tags` (whose owned or decided decisions) and `caller` (whose
+    confirmations, '' for no caller) are what `participant_mine` keeps; `owner_tags` the
+    departed owners' tags the `owner_inactive` kind matches."""
     params = queue_keys_params(
         org,
         namespace,
@@ -461,6 +470,7 @@ async def queue_keys(
         caller=caller,
         after=after,
         limit=limit,
+        person_keys=person_keys,
         people_tags=people_tags,
     )
     names = await label_scope.where(params, org=org, targets=[namespace])

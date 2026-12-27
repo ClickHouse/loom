@@ -1504,7 +1504,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
@@ -1637,7 +1637,7 @@ Fetch a memory by its UUID (not memory_key).
 | `proposed_revision` | `ProposedRevisionOut \| None` | The decision's pending proposed revision, with its changes and quotes, which accept takes beside this answer's content_sha256. |
 | `review_refusals` | `dict[str, str] \| None` | Each review action shown closed to you -> why: writer_required, admin_required, not_participant, no_participant_emails, person_required, or proposed_revision_stale (an accept of a revision proposed before the decision changed again). |
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
-| `caller_participant` | `bool \| None` | True when one of your verified emails or verified aliases is among the recorded emails of the people in the item the decision was mined from. |
+| `caller_participant` | `bool \| None` | True when you took part in the item the decision was mined from: one of your verified emails or verified aliases is among its people's recorded emails, or one of your person keys among theirs or its speaker's. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |

@@ -18,16 +18,20 @@ from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
+from server.memory.app.decision_trust import CallerIds
 from server.memory.domain.lineage import Quote
 from server.memory.domain.review_state import DEFAULT_KINDS, REVIEW_KINDS
 from server.memory.store import review_queue as store
 from server.memory.store.decision_proposals import Proposal
+from server.memory.store.decision_reviews import RecordsRead
 from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import (
     _NAMES,
     CY,
     NOW,
     NS,
+    _edge,
+    _facts,
     _list,
     _Queue,
     _record,
@@ -270,21 +274,36 @@ def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
 
 def test_mine_holds_the_decisions_the_caller_owns_or_decided() -> None:
     """Fails when `participant_mine` leaves out a decision whose people tags name the
-    caller, mined or of another kind's arm, or binds no value for a caller with none."""
-    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
+    caller while an item they did not take part in speaks for it, keeps one whose tags do
+    not, or when the page statement is bound no value for a caller with no tag or key."""
     tags = ("decision:owner:k1", "decision:maker:k1")
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=REVIEW_KINDS)
     params = store.queue_keys_params(
-        "o", NS, f, aliases=(), caller="", after=None, limit=20, people_tags=tags
+        "o",
+        NS,
+        f,
+        aliases=(),
+        caller="",
+        after=None,
+        limit=20,
+        person_keys={"k1"},
+        people_tags=tags,
     )
-    assert params["people_tags"] == list(tags)
-    sql = store.queue_keys_sql(f, _NAMES, after=False, params=params)
-    tagged = "hasAny(tags, {people_tags:Array(String)}) AS tagged"
-    assert tagged in sql[sql.index("m AS (") : sql.index("x AS (")]
-    assert tagged in sql[sql.index("xm AS (") : sql.index("mine AS (")]
-    assert "OR m.tagged) AS caller_item" in sql[sql.index("k AS (") : sql.index("xk AS (")]
-    assert "OR xm.tagged) AS caller_item" in sql[sql.index("xk AS (") : sql.index("u AS (")]
+    assert (params["people_tags"], params["person_keys"]) == (list(tags), ["k1"])
     nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
-    assert nobody["people_tags"] == [""]
+    assert (nobody["people_tags"], nobody["person_keys"]) == ([""], [""])
+    row = _row(1)
+    later = _edge(row, source_uri="zoom://later")
+    docs = decision_trust.CitedDocs({NS}, {later.address: _facts("zoom://later")}, set())
+
+    def mine(row_tags: list[str]) -> bool:
+        kept = rq._fold(row.model_copy(update={"tags": row_tags}), RecordsRead({}, frozenset()))
+        assert kept is not None
+        kept.origin, kept.edge, kept.page_item = "meeting", later, (NS, "zoom://m1")
+        return rq._mine(kept, "human:ana@acme.com", CallerIds(), frozenset(tags), docs)
+
+    assert [mine([tag]) for tag in tags] == [True, True]
+    assert not mine(["decision:owner:k2"])
 
 
 def test_each_kind_holds_only_the_keys_of_its_window() -> None:

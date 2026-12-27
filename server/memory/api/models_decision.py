@@ -447,8 +447,9 @@ class DecisionReviewOutput(BaseModel):
     # The content_sha256 the action was taken on (the hash you sent; for withdraw and
     # decline, the row's hash when it was read).
     sha256_before: str = ""
-    # True when one of your verified emails or verified aliases is among the recorded
-    # emails of the people in the item the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     participant: bool = False
     # True when this withdraw reopened a decision marked wrong.
     reopened: bool = False
@@ -483,9 +484,9 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     has_check_flags: bool | None = None
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
-    # Only decisions mined from an item whose recorded emails of the people in it include
-    # one of your verified emails or verified aliases, those whose owner or decision maker
-    # is linked to you, and those you confirmed or corrected and did not withdraw.
+    # Only decisions mined from an item you took part in (matched by your verified emails
+    # and verified aliases, or by your person keys), those whose owner or decision maker is
+    # linked to you, and those you confirmed or corrected and did not withdraw.
     participant_mine: bool = False
     # Days back from now by when each decision was said: an unconfirmed decision's item
     # time, a proposed revision's statement, a people lead's version (0 lists every one;
@@ -584,8 +585,9 @@ class QueueRow(DecisionTrustOut):
     # and for where the decision came from. Names your own verified email when the refusal
     # is that you are not on the attendee list; never anyone else's.
     review_refusal_text: dict[str, str] = Field(default_factory=dict)
-    # True when one of your verified emails or verified aliases is among the recorded
-    # emails of the people in the item the decision was mined from.
+    # True when you took part in the item the decision was mined from: one of your
+    # verified emails or verified aliases is among its people's recorded emails, or one of
+    # your person keys among theirs or its speaker's.
     caller_participant: bool = False
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
@@ -613,8 +615,8 @@ class DecisionReviewQueueOutput(AudienceEcho):
     # page drops the rows it finds confirmed or changed since the count was read.
     total: int
     # Of `total`, those participant_mine keeps: mined from items you took part in (matched
-    # by your verified emails and verified aliases), owned or decided by you, or confirmed
-    # by you; 0 with marked_wrong.
+    # by your verified emails and verified aliases, or by your person keys), owned or
+    # decided by you, or confirmed by you; 0 with marked_wrong.
     participant_items: int
     # When a window is set and the first page holds nothing: about how many decisions the
     # same filters select outside the window (window_days 0 lists them); 0 otherwise.

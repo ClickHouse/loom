@@ -56,7 +56,7 @@ def _days_ago(n: int) -> datetime:
 
 
 async def _confirmed(org: str, origin: str = "chat") -> tuple[str, str]:
-    key, mid = await rv.mined(org, NS, origin, said=_days_ago(3))
+    key, mid = await rv.mined(org, NS, origin, said=_days_ago(3), alternatives=["Wait", "Cancel"])
     assert (await rv.review(org, NS, mid, "confirm")).changed
     return key, mid
 
@@ -77,8 +77,9 @@ async def _active(org: str, key: str) -> dict[str, Any]:
 async def test_accept_writes_the_revision_and_decline_leaves_the_decision(org: str) -> None:
     """Fails when an accept writes the version at another time than the statement's,
     leaves an unconfirmed owner as it was, writes no `correct` record naming the changed
-    field or leaves the proposal pending; or when a decline writes a version or a review
-    record."""
+    fields alone (the alternatives it keeps, stored one per line and proposed as a list,
+    among them) or leaves the proposal pending; or when a decline writes a version or a
+    review record."""
     key, mid = await _confirmed(org)
     said = _days_ago(1)
     pid = await rv.propose(org, NS, key, MONDAY, said=said, owner="Ben Ode", owner_basis="asserted")

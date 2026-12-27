@@ -18,9 +18,9 @@ side by side; then, when an edge names the versions it supports, the active reco
 proposals that tell which edge speaks (`_versions_round`); then the facts of a document a
 speaking edge quotes that no row cites. A document in another namespace than the
 decision's serves its facts and links only to a caller who may read that namespace; its
-recorded participant emails decide only whether the caller took part, and are never
-served. Nothing here raises: a read that fails leaves its fields at their defaults and
-names itself in `degraded` (`decision_trust: …`).
+recorded participant emails and person keys decide only whether the caller took part, and
+are never served. Nothing here raises: a read that fails leaves its fields at their
+defaults and names itself in `degraded` (`decision_trust: …`).
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Final, NamedTuple, TypeGuard, cast
 
 from pydantic import BaseModel
@@ -63,7 +63,7 @@ from server.memory.api.models_trust import (
     RevisionField,
     RevisionSource,
 )
-from server.memory.app import decision_gates, decision_owners
+from server.memory.app import decision_gates, decision_owners, person_identity
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decisions import parse_record_json
@@ -228,31 +228,44 @@ class TrustFields:
 class ReviewOffer(NamedTuple):
     """What a caller may do to one decision."""
 
-    participant: bool  # one of their verified emails is on its item's participant list
+    participant: bool  # they took part in its item (`took_part`)
     actions: list[str]
     refusals: dict[str, str]  # action -> reason
 
 
-def _item_emails(origin: str, facts: ItemFacts | None) -> frozenset[str]:
-    """The recorded emails of the item a decision of `origin` was mined from (`facts`);
-    none for a recorded decision or an item not read."""
-    if facts is None or origin not in MINED_ORIGINS:
-        return frozenset()
-    return facts.participant_emails
+class CallerIds(NamedTuple):
+    """Whom a participant is matched against: a person's lower-cased spellings (their
+    handle, verified emails and verified aliases), which an item's recorded emails are
+    compared with, and the person keys of those spellings, which its participants' and
+    its speaker's keys are."""
+
+    spellings: tuple[str, ...] = ()
+    keys: frozenset[str] = frozenset()
 
 
-def took_part(caller: str, aliases: Iterable[str], origin: str, facts: ItemFacts | None) -> bool:
+def _item_facts(origin: str, facts: ItemFacts | None) -> ItemFacts | None:
+    """The facts of the item a decision of `origin` was mined from; none for a recorded
+    decision or an item not read."""
+    return facts if origin in MINED_ORIGINS else None
+
+
+def took_part(caller: str, ids: CallerIds, origin: str, facts: ItemFacts | None) -> bool:
     """Whether `caller`, a person, took part in the item a decision of `origin` was mined
-    from: one of their verified emails or verified aliases (`aliases`, lower-cased) is
-    among the recorded emails of its item (`facts`); a name never matches."""
-    emails = _item_emails(origin, facts)
-    return caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
+    from (`facts`): one of their spellings is among its recorded emails, or one of their
+    person keys among the keys of its participants and its speaker; a name never
+    matches."""
+    item = _item_facts(origin, facts)
+    if item is None or not caller.startswith(trust.HUMAN_PREFIX):
+        return False
+    return not item.participant_emails.isdisjoint(ids.spellings) or not (
+        item.participant_keys.isdisjoint(ids.keys)
+    )
 
 
 def review_offer(
     *,
     caller: str,
-    aliases: Iterable[str],
+    ids: CallerIds,
     can_write: bool,
     is_admin: bool,
     origin: str,
@@ -263,16 +276,18 @@ def review_offer(
 ) -> ReviewOffer:
     """The review actions `caller` (the folded deciding actor) may take on the decision:
     a person who took part in the item it was mined from (`took_part`, on its item's
-    `facts`) confirms with read access. `records` are the adopted records; `is_admin`: the
-    caller administers the decision's namespace; `revision`: its pending proposed
-    revision, which a writer accepts or declines."""
-    participant = took_part(caller, aliases, origin, facts)
+    `facts`, by `ids`) confirms with read access. `records` are the adopted records;
+    `is_admin`: the caller administers the decision's namespace; `revision`: its pending
+    proposed revision, which a writer accepts or declines."""
+    participant = took_part(caller, ids, origin, facts)
+    item = _item_facts(origin, facts)
     actions, refusals = allowed_actions(
         can_write=can_write,
         is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
-        item_has_emails=bool(_item_emails(origin, facts)),
+        item_has_participants=item is not None
+        and bool(item.participant_emails or item.participant_keys),
         origin=origin,
         row=row,
         records=records,
@@ -295,7 +310,7 @@ class ReviewChoice(NamedTuple):
 def review_choice(
     *,
     caller: str,
-    aliases: Sequence[str],
+    ids: CallerIds,
     can_write: bool,
     is_admin: bool,
     origin: str,
@@ -306,13 +321,13 @@ def review_choice(
     source: str = "",
 ) -> ReviewChoice:
     """`review_offer`, with the sentence of each refusal naming only the caller's own
-    emails (`aliases`), the item's kind and `source`, the name of the source it came from
+    spellings (`ids`), the item's kind and `source`, the name of the source it came from
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
     the caller's own standing review: their mark on a rejected decision, else their
     confirmation."""
     offer = review_offer(
         caller=caller,
-        aliases=aliases,
+        ids=ids,
         can_write=can_write,
         is_admin=is_admin,
         origin=origin,
@@ -334,7 +349,7 @@ def review_choice(
                 why,
                 origin=origin,
                 participant=offer.participant,
-                emails=aliases,
+                emails=ids.spellings,
                 source=source,
             )
             for a, why in offer.refusals.items()
@@ -408,9 +423,13 @@ def cited_facts(
     facts: Mapping[DocAddress, ItemFacts],
 ) -> ItemFacts | None:
     """The facts of the document a mined decision is judged on: the one its edge quotes,
-    else the one its citation names among those read."""
+    with the edge's speaker among its participants' keys, else the one its citation names
+    among those read."""
     if edge is not None and edge.address in facts:
-        return facts[edge.address]
+        quoted = facts[edge.address]
+        if not edge.speaker_keys:
+            return quoted
+        return replace(quoted, participant_keys=quoted.participant_keys | set(edge.speaker_keys))
     if cite is None:
         return None
     ns, candidates = cite
@@ -427,8 +446,8 @@ def _judged_namespace(edge: LineageEdge | None, cite: tuple[str, list[str]] | No
 
 class CitedFacts(NamedTuple):
     """The facts of the document a mined decision cites, and whether the caller may read
-    it. Its recorded participant emails decide whether the caller took part either way;
-    nothing else of a document the caller may not read is served."""
+    it. Its recorded participant emails and person keys decide whether the caller took
+    part either way; nothing else of a document the caller may not read is served."""
 
     cited: ItemFacts | None
     readable: bool
@@ -722,7 +741,7 @@ async def _document(
 ) -> tuple[bool, dict[str, ItemFacts] | None]:
     """Whether the caller may read the cited document namespace, and with `with_facts`
     the facts of its cited documents when it may, or with `for_emails` whether it may or
-    not (their participant emails decide only whether the caller took part); None when
+    not (their participants decide only whether the caller took part); None when
     they could not be read, named in `degraded` as `decision_trust: <unread_reason>`. The
     facts add to an answer the caller gets either way, so a grant that cannot be read
     answers no and is named in `degraded` (`identity: decision_source_unverified`), since
@@ -913,19 +932,27 @@ class _Reviews(NamedTuple):
     writable: frozenset[str]
     administered: frozenset[str] = frozenset()
     caller: str = ""
-    aliases: Sequence[str] = ()
+    ids: CallerIds = CallerIds()
     roles_read: bool = True  # the write roles and spellings were read
 
 
-async def caller_aliases(org: str, actor: str) -> list[str]:
-    """A person's lower-cased spellings, as a participant is matched: their handle, each
-    verified email the directory ties to their account and each verified alias of them,
-    read past a link or release another process just made; [] for any other actor. Raises
-    when the directory cannot be read: the handle alone would refuse a participant."""
+async def caller_ids(org: str, actor: str) -> CallerIds:
+    """A person's spellings and person keys, as a participant is matched, from one read of
+    the directory's verified tie (`person_identity.identify_tie`), past a link or release
+    another process just made; none for any other actor. Raises when the directory
+    cannot be read: the handle alone would refuse a participant. An entity key that
+    cannot load keys none and notes `decision_people: person_unread`, so the caller is
+    matched by their spellings alone."""
     if not actor.startswith(trust.HUMAN_PREFIX):
-        return []
-    tied, _held = await auth_aliases.verified_tie(org, trust.subject_of(actor))
-    return auth_aliases.lowered(tied)
+        return CallerIds()
+    tied, known = await auth_aliases.verified_tie(org, trust.subject_of(actor))
+    spellings = tuple(auth_aliases.lowered(tied))
+    try:
+        identity = await person_identity.identify_tie(org, tied, known=known)
+    except Exception as e:  # noqa: BLE001 — an unloaded entity key leaves the spellings
+        degradations.partial("decision_people", "person_unread", e)
+        return CallerIds(spellings)
+    return CallerIds(spellings, frozenset(identity.keys))
 
 
 async def trust_fields(
@@ -950,7 +977,7 @@ async def trust_fields(
     `with_reviews` serves the review records themselves, with a correction's texts;
     `with_actions` serves the review actions the caller may take, reading the facts of
     the documents the speaking edges quote, else of the cited ones (a namespace the caller
-    cannot read only for its participant emails), the caller's spellings and their write
+    cannot read only for its participants), the caller's spellings and keys and their write
     role, and the kinds each decision waits for with its pending proposed revision. A
     mined decision whose edges name the versions they support speaks by its active record
     and never by a proposal's edge (`own_edge`): those are read once its edges are
@@ -1415,19 +1442,19 @@ async def _review_round(
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
     pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
     actor = deciding_actor() if actions else ""
-    heads, records, writable, aliases = await asyncio.gather(
+    heads, records, writable, ids = await asyncio.gather(
         _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
         _bounded(decision_reviews.records_of(org, pairs), timeout_s),
         _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
         else skipped((set[str](), set[str](), True)),
-        _bounded(caller_aliases(org, actor), timeout_s),
+        _bounded(caller_ids(org, actor), timeout_s),
         return_exceptions=True,
     )
     roles_read = True
-    if isinstance(aliases, BaseException):
-        degradations.partial("decision_trust", "roles_unread", aliases)
-        aliases, roles_read = [], False
+    if isinstance(ids, BaseException):
+        degradations.partial("decision_trust", "roles_unread", ids)
+        ids, roles_read = CallerIds(), False
     if isinstance(heads, BaseException):
         degradations.partial("decision_trust", "heads_unread", heads)
         heads = {}
@@ -1463,7 +1490,7 @@ async def _review_round(
         frozenset(writable),
         frozenset(administered),
         caller,
-        aliases,
+        ids,
         roles_read,
     )
 
@@ -1567,7 +1594,7 @@ def _offer(
     decline while it holds a proposed revision."""
     choice = review_choice(
         caller=reviews.caller,
-        aliases=reviews.aliases,
+        ids=reviews.ids,
         can_write=can_write,
         is_admin=is_admin,
         origin=t.origin,
@@ -1953,6 +1980,7 @@ __all__ = [
     "ROW_GUIDANCE_TIMEOUT_S",
     "ROW_PEOPLE_WIRE",
     "TRUST_WIRE",
+    "CallerIds",
     "CitedDocs",
     "CitedFacts",
     "DocAddress",
@@ -1966,7 +1994,7 @@ __all__ = [
     "apply_page_trust",
     "apply_row_trust",
     "apply_trust",
-    "caller_aliases",
+    "caller_ids",
     "check_flags_out",
     "cited_doc",
     "cited_documents",

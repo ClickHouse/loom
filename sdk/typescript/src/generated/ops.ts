@@ -1774,7 +1774,7 @@ export interface ConfirmedBy {
   actor: string;
   /** When they confirmed, UTC. */
   at: string; // date-time
-  /** True when one of their verified emails or verified aliases was on the item's participant list. */
+  /** True when they took part in the item: one of their verified emails or verified aliases was among its people's recorded emails, or one of their person keys among */
   participant: boolean;
 }
 

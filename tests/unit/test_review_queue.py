@@ -38,8 +38,8 @@ from server.memory.api.models_decision import (
 )
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
+from server.memory.app.decision_trust import CallerIds
 from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
-from server.memory.domain.person_identity import PersonIdentity
 from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -189,6 +189,7 @@ class _Queue:
         self.aliases: list[str] = [ANA]
         self.person_keys: tuple[str, ...] = ()  # the person keys of the caller's spellings
         self.people_tags: list[Any] = []  # the people tags each page statement was sent
+        self.person_keys_sent: list[Any] = []  # the person keys each page statement was sent
         self.fail: dict[str, Exception] = {}  # read name -> what it raises
         self.fail_facts: set[str] = set()  # namespaces whose item facts read raises
         self.calls: list[str] = []
@@ -222,6 +223,7 @@ class _Queue:
             raising("queue_keys")
             q.queue_calls.append((f, after, limit))
             q.people_tags.append(kw.get("people_tags"))
+            q.person_keys_sent.append(kw.get("person_keys"))
             rows = [
                 k
                 for k in q.keys
@@ -314,13 +316,10 @@ class _Queue:
             await done(f"turn_texts {ns}")
             return {(u, r): q.texts[(ns, u, r)] for u, r in pairs if (ns, u, r) in q.texts}
 
-        async def caller_aliases(org: str, actor: str) -> list[str]:
-            raising("aliases")
-            return list(q.aliases)
-
-        async def identify_principal(org: str, subject: str, **kw: Any) -> PersonIdentity:
-            raising("people")
-            return PersonIdentity(q.person_keys if subject == ANA else ())
+        async def caller_ids(org: str, actor: str) -> CallerIds:
+            raising("ids")
+            keys = q.person_keys if actor == f"human:{ANA}" else ()
+            return CallerIds(tuple(q.aliases), frozenset(keys))
 
         async def pending_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
             return {k: list(q.proposals[k]) for k in keys if k in q.proposals}
@@ -338,8 +337,7 @@ class _Queue:
         monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
         monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
-        monkeypatch.setattr(rq, "caller_aliases", caller_aliases)
-        monkeypatch.setattr(rq.person_identity, "identify_principal", identify_principal)
+        monkeypatch.setattr(rq, "caller_ids", caller_ids)
         monkeypatch.setattr(rq.decision_proposals, "pending_of", pending_of)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
@@ -859,6 +857,26 @@ async def test_a_waiting_row_is_kept_as_mine_by_the_attendees_of_the_edge_that_s
     assert (served.caller_participant, served.review_actions) == (True, ["confirm"])
 
 
+async def test_a_participant_known_by_a_person_key_alone_takes_part(queue: _Queue) -> None:
+    """Fails when a caller whose email no item records is no participant while a person
+    key of theirs is a participant's or the speaker's of the edge that speaks: a chat
+    speaker linked by an upstream id would be refused confirm."""
+    queue.person_keys = ("k-ana",)
+    queue.add(1)
+    queue.facts[(NS, "zoom://m1")] = _facts("zoom://m1", participant_keys=frozenset({"k-ana"}))
+    queue.add(2, speaker_keys=("k-ana",))
+    queue.add(3, speaker_keys=("k-ben",))
+    served = {r.memory_key: r for r in (await _list()).rows}
+    for key in ("decision:1", "decision:2"):
+        assert (served[key].caller_participant, served[key].review_actions) == (
+            True,
+            ["confirm"],
+        ), key
+    # A speaker's key is a participant to match: the item names someone, not the caller.
+    assert served["decision:3"].caller_participant is False
+    assert served["decision:3"].review_refusals["confirm"] == "not_participant"
+
+
 async def test_a_waiting_row_is_kept_as_mine_by_its_owner_whatever_edge_speaks(
     queue: _Queue,
 ) -> None:
@@ -885,10 +903,22 @@ async def test_a_directory_that_fails_names_the_caller_in_no_people_tag(queue: _
     to any decision's owner or decision maker without saying so."""
     queue.add(1)
     queue.person_keys = ("k-ana",)
-    queue.fail["people"] = RuntimeError("directory unreachable")
+    queue.fail["ids"] = RuntimeError("directory unreachable")
     out = await _list()
     assert queue.people_tags[-1] == () and len(out.rows) == 1
     assert [d for d in out.degraded if d.startswith("decision_people: person_unread")]
+
+
+async def test_the_caller_is_read_once_for_their_items_and_people_tags(queue: _Queue) -> None:
+    """Fails when a page reads the caller's tie more than once, or does not send the page
+    statement the person keys it matches the items' participants and speakers by beside
+    the people tags they name."""
+    queue.add(1)
+    queue.person_keys = ("k-ana",)
+    await _list(participant_mine=True)
+    assert queue.calls.count("ids") == 1
+    assert queue.person_keys_sent[-1] == frozenset({"k-ana"})
+    assert queue.people_tags[-1] == ("decision:owner:k-ana", "decision:maker:k-ana")
 
 
 async def test_a_waiting_row_is_kept_by_the_check_flags_it_serves(queue: _Queue) -> None:
@@ -969,7 +999,7 @@ async def test_a_failed_role_read_serves_every_row_without_actions(queue: _Queue
 
 async def test_unread_spellings_serve_every_row_without_actions(queue: _Queue) -> None:
     queue.add(1, caller_item=True)
-    queue.fail["aliases"] = RuntimeError("directory unread")
+    queue.fail["ids"] = RuntimeError("directory unread")
     with degradations.scoped():
         out = await _list()
     assert out.rows[0].review_actions == [] and out.rows[0].caller_participant is False

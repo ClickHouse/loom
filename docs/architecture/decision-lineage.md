@@ -440,10 +440,17 @@ counts: an owner stored as a name alone carries no people tag
 ([linked people](../features/tasks-and-decisions.md#who-decided-who-owns-it)), so no
 departure counts its decision. A correction keys the owner it sets as `decision.record`
 keys a sent owner (`decision_people_resolve.identify_sent`), so a linked new owner's tag
-replaces the former one's. `participant_mine` matches a caller by the items they took
-part in, the decisions they confirmed, and the decisions whose `decision:owner:` or
-`decision:maker:` tag holds a key of their verified spellings
-(`person_identity.identify_principal`).
+replaces the former one's. A caller takes part in a decision's item when one of their
+verified spellings is among the emails the item recorded, or one of the person keys of
+those spellings among the keys its participants carry (the turn map's `person_keys`) or
+the speaking edge's `speaker_keys`, so a participant the item names by a linked upstream
+id alone takes part too. One uncached read of the caller's verified tie gives both
+(`decision_trust.caller_ids`, keyed by `person_identity.identify_tie`). `participant_mine`
+matches a caller by the items they took part in, the decisions they confirmed, and the
+decisions whose `decision:owner:` or `decision:maker:` tag holds one of those keys,
+whatever the field's basis: a `self` decision maker carries a person's keys only when that
+person recorded the decision or the server proved they made it, and either way they
+decided it.
 
 ## The cascade
 

@@ -461,7 +461,7 @@ def offered(
         is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
-        item_has_emails=emails,
+        item_has_participants=emails,
         origin=origin,
         row=facts(**row),
         records=records or [],
@@ -827,6 +827,23 @@ def test_a_revision_names_the_fields_it_changes_as_display_text() -> None:
         ("due", "", "2027-01-15"),
     ]
     assert revision_changes(current, current, writer_agent="w") == []
+
+
+def test_a_revision_reads_stored_alternatives_as_the_list_it_proposes() -> None:
+    """Fails when the stored record's alternatives, one per line, read as none against a
+    proposal's list: an unchanged list would be served as a change, and one the proposal
+    drops as none."""
+    from server.memory.domain.review_state import revision_changes
+
+    current = {"outcome": "Ship on Monday", "alternatives": "Wait\nCancel"}
+
+    def changes(alternatives: list[str]) -> list[tuple[str, str, str]]:
+        proposed = {"outcome": "Ship on Monday", "alternatives": alternatives}
+        return revision_changes(current, proposed, writer_agent="w")
+
+    assert changes(["Wait", "Cancel"]) == []
+    assert changes(["Wait"]) == [("alternatives", "Wait; Cancel", "Wait")]
+    assert changes([]) == [("alternatives", "Wait; Cancel", "")]
 
 
 def test_a_revision_names_the_fields_a_correction_changes() -> None:

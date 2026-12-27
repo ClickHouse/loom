@@ -956,15 +956,16 @@ Who may review:
 - A writer of the decision's namespace confirms, corrects, marks wrong, accepts and
   declines any decision. Marking wrong a decision another person confirmed or edited, or a
   pinned one, needs a namespace admin (403 `admin_required`).
-- A person whose verified email or verified alias is among the people the decision's item
-  recorded (a meeting's attendees, a conversation's or a thread's people) confirms that
-  decision with read access. The item is the source that speaks for the decision, whose
-  origin and quote it serves, which may be a later one than the source its row cites. Loom
-  matches the emails and aliases tied to the person's account (an SSO account's email, or
-  one linked to it through an invitation,
+- A person who took part in the decision's item (a meeting's attendees, a conversation's
+  or a thread's people) confirms that decision with read access. The item is the source
+  that speaks for the decision, whose origin and quote it serves, which may be a later one
+  than the source its row cites. Loom matches the emails and aliases tied to the person's
+  account (an SSO account's email, or one linked to it through an invitation,
   [Membership and grants](../namespaces-and-sharing.md#membership-and-grants)) against the
-  emails the item recorded, case ignored, never a display name. The record says
-  `participant: true`. Correcting, marking wrong, accepting and declining still need
+  emails the item recorded, case ignored, and the person keys of those emails against the
+  keys the item's participants carry and the key of whoever said the decision's outcome
+  quote, so a participant the item names by a linked account rather than an email takes
+  part too. A display name never matches. The record says `participant: true`. Correcting, marking wrong, accepting and declining still need
   write access; the refusal tells the participant to send the decision's link to someone
   who can edit there.
 - A service account's confirm needs write access and is recorded as `process_checked`,
