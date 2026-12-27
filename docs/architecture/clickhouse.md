@@ -2548,10 +2548,11 @@ once ready (`methods.clustered_enough`, status reason `copy_not_clustered` in th
 clusters build's phase), so it never serves with only a whole-copy scan behind it. The
 build starts at the count that makes a graph wait, and it trains on whatever rows the
 copy holds when it begins: deletes since the count cannot leave it ready as one cluster
-while that count still holds a graph. The threshold is the size up to which a scan of the copy meets the
-search latency bar (`server/core/vectors/index/thresholds.py`), so that scan costs about
-the bar while the copy is just past it. A start below the threshold would cluster copies
-the threshold reads whole, giving them the clusters' recall floor and upkeep.
+while that count still holds a graph. The threshold is the size up to which a scan of
+the copy meets the search latency bar (`server/core/vectors/index/thresholds.py`), so
+that scan costs about the bar while the copy is just past it. A start below the
+threshold would cluster copies the threshold reads whole, giving them the clusters'
+recall floor and upkeep.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,

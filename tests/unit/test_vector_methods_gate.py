@@ -5,12 +5,12 @@ verified, and what a graph scope reads while its graph cannot serve
 A defect these fail on: a ready graph past the scan threshold served while its copy holds
 no verified generation and its clusters build did not keep it serving, which leaves a
 search its graph cannot serve reading every row of the copy; a graph that served when
-its first clusters build was queued, or before any was, turned to the scan, while built
-again after a reset or once ready again, which turns every search of the namespace into
-a scan of its whole copy; a waiting graph's phase not its clusters build's; the gate applied below the threshold, or
-to a class whose copy is never clustered; a copy below the threshold said to want
-clusters; a `clusters` row's mark not read from either store's row; a fallback read for
-another class than documents, or a namespace's own choice not winning over the
+its first clusters build was queued, or before any was, turned to the scan once ready
+again after a reset, which turns every search of the namespace into a scan of its whole
+copy; a waiting graph's phase not its clusters build's; the gate applied below the
+threshold, or to a class whose copy is never clustered; a copy below the threshold said
+to want clusters; a `clusters` row's mark not read from either store's row; a fallback
+read for another class than documents, or a namespace's own choice not winning over the
 deployment's; a graph the documents default asks for served past the threshold with no
 verified generation, or not read as a graph whose clusters build and fallback apply, and
 one of the default with no graph asked for read as one, or given a generation.

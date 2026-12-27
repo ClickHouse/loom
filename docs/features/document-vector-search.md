@@ -400,13 +400,13 @@ clusters are verified, through every later reset and rebuild (an erasure, an emb
 model change, a restore); until then a search it cannot serve reads the whole copy.
 Holding a graph that served would make every search of the namespace a scan of its
 whole copy, and each erasure begins the clusters build again. A graph that never served
-before its namespace's first clusters build was queued, such as one built for a
-namespace imported past the threshold, waits for the clusters once ready: the scan
-serves, a search names the namespace in `vector_index_skipped` with reason `building`,
-and the status answers reason `copy_not_clustered` with the clusters build's phase,
-progress, recall and `budget_limit`: `queued` with the bound that holds it, `clustering`
-with the share of the copy moved into its clusters, `verifying`, or `failed` with the
-recall its check found.
+before its namespace's first clusters build was queued, such as one still being built
+when the copy's daily count first reaches the threshold, waits for the clusters once
+ready: the scan serves, a search names the namespace in `vector_index_skipped` with
+reason `building`, and the status answers reason `copy_not_clustered` with the clusters
+build's phase, progress, recall and `budget_limit`: `queued` with the bound that holds
+it, `clustering` with the share of the copy moved into its clusters, `verifying`, or
+`failed` with the recall its check found.
 
 The build starts at the threshold, not before it: below the threshold a scan of the
 whole copy meets the search latency bar, so a smaller copy is read whole, as one
