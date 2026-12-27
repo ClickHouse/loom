@@ -1417,14 +1417,19 @@ class SourceCatalog:
             return ()
         if not best.supported or not modifiers.issubset(best.doc.positions):
             return ()
-        # One verified comparison contradicts a reversed request. A second
-        # method in this file can still implement the requested order.
+        # A second function in the file can implement the requested order
+        # through another API. Count declarations, even when spellings differ.
         if (
             self._slices
             and not anchor
             and (marker := conflicting_slice(query))
             and self._slices.get(_digest(marker)) == best.doc.path
-            and len(best.doc.positions.get(_digest("@MatchString"), ())) == 1
+            and sum(
+                row.path == best.doc.path and row.kind in ("function", "method")
+                for group in self.catalog._owners.values()
+                for row in group
+            )
+            == 1
         ):
             return ()
         guarded = self._error_location(request, best, rivals)

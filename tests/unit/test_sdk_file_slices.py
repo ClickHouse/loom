@@ -48,7 +48,8 @@ def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
     rows = []
     for path, text in sources.items():
         declarations = []
-        lines = text.removesuffix(_STEM).splitlines()
+        body, stem, _ = text.partition(f"\nfunc (m *{owner}) Stem(")
+        lines = body.splitlines()
         if f"type {owner}" in text:
             struct_end = lines.index("}") + 1
             for name, kind, start, end in [
@@ -66,7 +67,7 @@ def _files(source=_SOURCE, tier="treesitter", extra="", *, owner="pathMatcher"):
                         end_line=end,
                     )
                 )
-        if text.endswith(_STEM):
+        if stem:
             declarations.append(
                 dict(
                     name="Stem",
@@ -724,3 +725,32 @@ def test_a_different_matcher_also_checks_which_part_is_removed():
     assert local.shortlist(
         _ASK.replace("path", "token").replace("extension", "checksum"), expected_commit=_HEAD
     ) == (_PATH,)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which file removes the extension from the path after matching the path?",
+        "Where does the matcher remove the extension after matching the path?",
+    ],
+)
+@pytest.mark.parametrize("operation", ["MatchString(s)", "Match([]byte(s))"])
+def test_another_method_can_compare_before_removal_without_the_same_spelling(query, operation):
+    catalog, sources = _files(_DISPATCH + _STEM.replace("MatchString(s)", operation))
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_HEAD),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_HEAD),
+    ):
+        assert view and view.shortlist(query, expected_commit=_HEAD) == (_PATH,)
+
+
+def test_a_comment_is_not_a_second_method():
+    source = _DISPATCH.replace(
+        "path := readPath(input)",
+        "// MatchString is called once.\n        path := readPath(input)",
+    )
+    catalog, sources = _files(source, extra='package filters\n\nimport "strings"\n' + _STEM)
+    assert not catalog.shortlist(_REVERSED, expected_commit=_HEAD)
+    local = catalog.with_sources(sources, expected_commit=_HEAD)
+    assert local and not local.shortlist(_REVERSED, expected_commit=_HEAD)
