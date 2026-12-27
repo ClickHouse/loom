@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -30,6 +31,7 @@ from server.identity.app import per_item_limits
 from server.knowledge.app import item_check
 from server.memory import store
 from server.memory.app import labels, snapshot_rows
+from server.memory.domain.labels import LabelSet
 from server.memory.store.history import HistoryTarget
 from server.settings import settings
 
@@ -216,10 +218,11 @@ async def test_under_postgres_the_kept_rows_are_counted_in_the_pass_that_reads_t
 async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the restore's match reads ClickHouse for a version the Postgres journal
-    holds, misses one only ClickHouse holds, binds the journal's pairs in another shape
-    than the two arrays the statement unnests, or sends a pair no store can hold (a
-    version past a bigint or not above 0)."""
+    """Fails when the restore's match reads ClickHouse for a span the Postgres journal holds
+    a version of, misses a version only ClickHouse holds, binds the journal's spans in
+    another shape than the three arrays the statement unnests, binds ClickHouse's without
+    the ids that narrow its read, or sends a span no store can hold (versions past a bigint
+    or not above 0), uncut."""
     from server.memory.store import history
 
     journal_id = "11111111-1111-4111-8111-111111111111"
@@ -248,24 +251,25 @@ async def test_the_journal_answers_the_versions_it_holds_and_clickhouse_the_rest
 
     class _Delivered:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            assert params["pairs"] == [(delivered_id, 9)], params
+            assert params["spans"] == [(delivered_id, 8, 10)], params
+            assert params["ids"] == [delivered_id], params
             return [target(delivered_id, 9)]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    pairs = [
-        (journal_id, 7),
-        (delivered_id, 9),
-        (journal_id, history.VERSION_MAX + 1),
-        (journal_id, 0),
+    spans = [
+        (journal_id, 6, 8),
+        (delivered_id, 8, 10),
+        (journal_id, history.VERSION_MAX + 1, history.VERSION_MAX + 9),
+        (delivered_id, -3, 0),
     ]
-    found = await history.find_history_targets("o", pairs, ch=_Delivered())
-    assert sorted(found) == sorted([(journal_id, 7), (delivered_id, 9)])
-    assert found[(journal_id, 7)].label_set_id == ITEM_SET
+    found = await history.find_history_targets("o", spans, ch=_Delivered())
+    assert sorted((t.memory_id, t.version) for t in found) == [(journal_id, 7), (delivered_id, 9)]
+    assert {t.label_set_id for t in found} == {ITEM_SET}
     ((sql, args),) = sent
-    assert "unnest($2::uuid[], $3::bigint[])" in sql
-    # The pairs the store can hold, in the two arrays the statement unnests.
-    assert args == ("o", [uuid.UUID(journal_id), uuid.UUID(delivered_id)], [7, 9])
+    assert "unnest($2::uuid[], $3::bigint[], $4::bigint[])" in sql
+    # The spans the store can hold, in the three arrays the statement unnests.
+    assert args == ("o", [uuid.UUID(journal_id), uuid.UUID(delivered_id)], [6, 8], [8, 10])
 
 
 # ------------------------------------------------------------------------ the seal
@@ -320,7 +324,7 @@ def test_a_seal_survives_a_client_that_rounds_the_version_and_drops_defaults(
     sent["version"] = float(sent["version"])  # what JSON.parse gives a JavaScript client
     back = _SnapshotLabelledRow.model_validate(sent)
     assert back.version != row.version and _verifies("o", "team", back)
-    assert snapshot_rows._payload_version(back) == row.version
+    assert snapshot_rows._version_span(back) == (row.version,) * 3
     # Any edit of the row, or another org or source namespace, breaks it.
     assert not _verifies("o", "other", back)
     assert not _verifies("acme", "team", back)
@@ -354,15 +358,25 @@ class _World:
         self.admin: bool | None = True
         self.items: tuple[ItemRef, ...] = ()
         self.settled: list[tuple[str, ...]] = []
+        # The label the caller's reads give a write of content into the target.
+        self.read = LabelSet((), (), "person", "person")
 
-        async def find(org: str, pairs: Any, *, ch: Any) -> dict:
-            return {p: self.stored[p] for p in pairs if p in self.stored}
+        async def find(org: str, spans: Any, *, ch: Any) -> list[HistoryTarget]:
+            return [
+                t
+                for (memory_id, version), t in self.stored.items()
+                for m, first, last in spans
+                if m == memory_id and first <= version <= last
+            ]
 
         async def reach(org: str, namespace: str, role: Any = None) -> bool | None:
             return self.admin
 
         async def carried(org: str, wanted: Any) -> dict:
             return {p: (9, (DOC,)) for p in wanted}
+
+        async def reads(ctx: Any) -> tuple[LabelSet, str]:
+            return self.read, "reads"
 
         async def settle(ctx: Any, label: Any, found: Any) -> Any:
             assert found == "reads"
@@ -376,19 +390,24 @@ class _World:
         monkeypatch.setattr(authz, "row_reach", reach)
         monkeypatch.setattr(labels, "items_of_sets", carried)
         monkeypatch.setattr(labels, "item_set_for", AsyncMock(return_value=9))
-        monkeypatch.setattr(labels, "restore_evidence", AsyncMock(return_value="reads"))
-        monkeypatch.setattr(labels, "restored_label", settle)
+        monkeypatch.setattr(labels, "restore_reads", reads)
+        monkeypatch.setattr(labels, "_attributed", settle)
         monkeypatch.setattr(labels, "kept_for_writer", lambda ctx, e: e == MINE_KEPT)
         monkeypatch.setattr(labels, "person_user", person)
 
-    def store_version(self, row: _SnapshotMemoryRow, namespace: str, **label: Any) -> None:
-        self.stored[(row.memory_id, int(row.version_text))] = HistoryTarget(
+    def store_version(
+        self, row: _SnapshotMemoryRow, namespace: str, *, version: int = 0, **label: Any
+    ) -> None:
+        """A stored version of `row`'s memory and text: the one its `version_text` names,
+        or `version`."""
+        version = version or int(row.version_text)
+        self.stored[(row.memory_id, version)] = HistoryTarget(
             namespace=namespace,
             agent="a",
             user_id="-",
             session_id="-",
             memory_key=row.memory_key,
-            version=int(row.version_text),
+            version=version,
             org="o",
             memory_id=row.memory_id,
             content_sha256=sha256_value(row.value),
@@ -432,6 +451,41 @@ async def test_a_row_matching_a_stored_version_takes_that_versions_label(world: 
     assert (label.entries, label.reach_removed) == (("ops#5",), ("hr#2:everyone",))
     assert (label.items, label.item_set_id, planned.new_items) == ((DOC,), 9, False)
     assert counts.nonzero() == {} and world.settled == []
+
+
+@pytest.mark.parametrize(("offset", "matched"), [(0, True), (-300, True), (4096, False)])
+async def test_a_version_a_client_rounded_through_a_double_matches_the_nearest_stored_one(
+    world: _World, offset: int, matched: bool
+) -> None:
+    """An earlier release's file saved from the dashboard: no `version_text`, and each
+    `version` as JSON.parse rounded it to a double and JSON.stringify printed it, in the
+    double's shortest digits. Fails when such a row matches no stored version and is
+    written as the caller's content, or matches a version of its memory further off than
+    that rounding."""
+    row = _payload("mine")
+    world.store_version(
+        row, SHADOW, version=row.version + offset, input_namespaces=("ops#5",), label_set_id=1
+    )
+    printed = int(Decimal(repr(float(row.version))))
+    sent = row.model_copy(update={"version": printed, "version_text": ""})
+    assert sent.version != row.version
+    ((planned,), counts) = await world.plan(sent)
+    if matched:
+        assert planned.label.entries == ("ops#5",) and counts.nonzero() == {}
+    else:
+        assert planned.label.entries == () and counts.nonzero() == {"written_as_content": 1}
+
+
+async def test_an_unverified_row_takes_the_label_its_callers_reads_give_a_write(
+    world: _World,
+) -> None:
+    """Fails when a row Loom cannot verify is labelled by the caller's per-item reads alone:
+    the namespaces the caller's run read label it as they label a write of its text into
+    the target, beside the row's own namespace entries."""
+    world.read = LabelSet(("hr#1",), (), "bot", "service_account")
+    ((planned,), counts) = await world.plan(_payload("hand-made", entries=("ops#5",)))
+    assert planned.label.entries == ("hr#1", "ops#5") == world.settled[0]
+    assert counts.nonzero() == {"written_as_content": 1}
 
 
 @pytest.mark.parametrize("edit", ["not_admin", "other_text"])

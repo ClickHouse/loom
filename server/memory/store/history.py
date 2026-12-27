@@ -11,6 +11,7 @@ from typing import Any, Final
 
 from server.core import label_scope, pg
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -479,26 +480,30 @@ VERSION_MAX: Final = 2**63 - 1  # not a setting: the stores' integer width
 
 
 async def find_history_targets(
-    org: str, pairs: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, int], HistoryTarget]:
-    """`find_history_target` of many `(memory_id, version)` pairs at once, each id a UUID
-    as the server spells it, by pair; a pair no row holds, or whose version no stored
-    version can be (past `VERSION_MAX`, or not above 0), is absent. Under the Postgres
-    authority the journal is read first and ClickHouse for the pairs it lacks; under
-    ClickHouse alone with a sequential read. A decision read: a restore takes a matched
-    version's label, and a pair missed would be written under its caller's labels
-    instead."""
+    org: str, spans: Sequence[tuple[str, int, int]], *, ch: _CHClient | None = None
+) -> list[HistoryTarget]:
+    """The stored versions each span `(memory_id, first, last)` names in `org`: every
+    version of the memory (a UUID as the server spells it) from `first` to `last`, each
+    once, cut to the versions a store can hold (above 0, at most `VERSION_MAX`). Under the
+    Postgres authority the journal is read first and ClickHouse for the spans it holds no
+    version of; under ClickHouse alone with a sequential read. A decision read: a restore
+    takes a matched version's label, and a version missed would be written under its
+    caller's labels instead."""
     ch = ch or _default_client()
-    wanted = sorted({(str(m), int(v)) for m, v in pairs if 0 < int(v) <= VERSION_MAX})
+    cut = {(str(m), max(int(lo), 1), min(int(hi), VERSION_MAX)) for m, lo, hi in spans}
+    wanted = sorted(s for s in cut if s[1] <= s[2])
     if not wanted:
-        return {}
-    found: dict[tuple[str, int], HistoryTarget] = {}
+        return []
     if pg.enabled():
-        for row in await pg_memory.history_targets(org, wanted):
-            found[(str(row["memory_id"]), int(row["version"]))] = HistoryTarget.from_row(row)
-        if left := [p for p in wanted if p not in found]:
+        found = [HistoryTarget.from_row(r) for r in await pg_memory.history_targets(org, wanted)]
+        held: dict[str, list[int]] = {}
+        for t in found:
+            held.setdefault(t.memory_id, []).append(t.version)
+        if left := [
+            (m, lo, hi) for m, lo, hi in wanted if not any(lo <= v <= hi for v in held.get(m, ()))
+        ]:
             with decision_reads():
-                found |= await _delivered_targets(org, left, ch)
+                found += await _delivered_targets(org, left, ch)
         return found
     with sequential_reads(), decision_reads():
         return await _delivered_targets(org, wanted, ch)
@@ -530,18 +535,22 @@ def _target_sql(at: str, limit: str) -> str:
 
 
 async def _delivered_targets(
-    org: str, pairs: Sequence[tuple[str, int]], ch: _CHClient
-) -> dict[tuple[str, int], HistoryTarget]:
+    org: str, spans: Sequence[tuple[str, int, int]], ch: _CHClient
+) -> list[HistoryTarget]:
     """`find_history_targets` over ClickHouse's rows, a redacted copy of a version first,
-    as `_delivered_target` reads one."""
-    at = "org = {org:String} AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}"
-    rows = await query_all_sliced(
-        ch,
-        _target_sql(at, "LIMIT 1 BY memory_id, version"),
-        {"org": org, "pairs": list(pairs)},
-        "pairs",
+    as `_delivered_target` reads one: the ids narrow the read by the tables' index, and
+    each span bounds its id's versions."""
+    at = (
+        "org = {org:String} AND memory_id IN {ids:Array(UUID)} AND arrayExists("
+        "s -> s.1 = memory_id AND version BETWEEN s.2 AND s.3, "
+        "{spans:Array(Tuple(UUID, UInt64, UInt64))})"
     )
-    return {(str(r["memory_id"]), int(r["version"])): HistoryTarget.from_row(r) for r in rows}
+    sql = _target_sql(at, "LIMIT 1 BY memory_id, version")
+    rows: list[dict[str, Any]] = []
+    for part in chunks(spans):
+        ids = sorted({m for m, _, _ in part})
+        rows += await ch.query_all(sql, {"org": org, "ids": ids, "spans": part})
+    return [HistoryTarget.from_row(r) for r in rows]
 
 
 async def _delivered_target(

@@ -828,7 +828,7 @@ async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> 
     _pending, left = await snapshot_rows.insert_version_rows(
         snapshot_rows.checked_rows(rows), ch=get_client()
     )
-    return left
+    return len(left)
 
 
 async def _touch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:

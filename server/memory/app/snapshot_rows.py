@@ -65,6 +65,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
 from server.memory.store import pg_memory, protection_gate, refusals
+from server.memory.store.history import HistoryTarget
 from server.memory.store.lifecycle import hear_new_rows
 from server.memory.store.rows import (
     KeyInNamespace,
@@ -432,13 +433,14 @@ async def restore_plan(
     version's entries, removals and items (`_by_version`); else a row whose seal verifies
     (`seal_text`) takes its own; neither attributes nor refuses anything. Any other row is
     written as the caller's content: its namespace entries and removals, its items dropped,
-    settled by the caller's per-item reads as a write of content is
-    (`labels.restored_label`), keeping a kept entry of the caller's own, filed under the
-    person it is kept for, and tagged (`restored_tag`) when kept or labelled. Such a row
-    holding another person's kept entry is not written, and the counts it answers hold
-    those alone: the caller counts each row once it is written (`RestoreCounts.count`).
-    Raises 503 when a grant, a seal or the caller's reads cannot be read, and 422
-    `per_item_label_over_limit` as a write does."""
+    joined with what the caller's reads label a write of content into the target with and
+    settled by its per-item reads (`labels.restore_reads`, `labels.restored_label`),
+    keeping a kept entry of the caller's own, filed under the person it is kept for, and
+    tagged (`restored_tag`) when kept or labelled. Such a row holding another person's kept
+    entry is not written, and the counts it answers hold those alone: the caller counts
+    each row once it is written (`RestoreCounts.count`). Raises 503 when a grant, a seal or
+    the caller's reads cannot be read, and refuses as a write's label does (422
+    `label_too_wide` or `per_item_label_over_limit`)."""
     by_version = await _by_version(org, memories, ch=ch)
     out: list[RestoredRow | None] = []
     content: list[tuple[int, Any]] = []
@@ -462,28 +464,30 @@ async def restore_plan(
     if content:
         ctx = labels.WriteContext.current(org, target, "namespace.restore")
         with labels.one_call():
-            found = await labels.restore_evidence(ctx)
+            read, found = await labels.restore_reads(ctx)
             for i, m in content:
-                out[i] = await _as_content(ctx, m, found, snapshot_id, counts)
+                out[i] = await _as_content(ctx, m, read, found, snapshot_id, counts)
     return [r for r in out if r is not None], counts
 
 
 async def _as_content(
     ctx: labels.WriteContext,
     m: Any,
+    read: LabelSet,
     found: Any,
     snapshot_id: str,
     counts: RestoreCounts,
 ) -> RestoredRow | None:
-    """`restore_plan`'s row for a payload row Loom could not verify; None for one it does
-    not write."""
+    """`restore_plan`'s row for a payload row Loom could not verify, labelled as a write of
+    content is by its caller's reads `read` and `found` (`labels.restore_reads`); None for
+    one it does not write."""
     kept = [e for e in m.input_namespaces if label_scope.is_kept_entry(e)]
     if not all(labels.kept_for_writer(ctx, e) for e in kept):
         counts.skipped_foreign_person += 1
         return None
     sent = row_label(m)
-    base = replace(sent, entries=tuple(e for e in sent.entries if e not in kept))
-    label = await labels.restored_label(ctx, base, found)
+    own = tuple(e for e in sent.entries if e not in kept)
+    label = await labels.restored_label(ctx, (own, sent.reach_removed), read, found)
     if kept and not _kept_label(label):
         # The payload keeps the row for its caller alone, and so does the restore.
         label = replace(label, entries=tuple(sorted({*label.entries, *kept})))
@@ -501,26 +505,44 @@ def _payload_items(m: Any) -> tuple[ItemRef, ...]:
     return tuple(sorted({ItemRef(i.mirror, i.source_uri) for i in getattr(m, "items", ())}))
 
 
-def _payload_version(m: Any) -> int:
-    """The version a payload row names: its exact text, else its number."""
-    return int(m.version_text) if m.version_text else int(m.version)
+# The largest integer a double holds exactly: a version above it, which a client that
+# reads JSON numbers as doubles (JSON.parse) sends back, comes rounded.
+_EXACT_IN_DOUBLE: Final = 2**53  # not a setting: the double's 53-bit significand
+
+
+def _version_span(m: Any) -> tuple[int, int, int]:
+    """The version a payload row names, and the first and last stored version it can stand
+    for: its exact text; else its number, and past `_EXACT_IN_DOUBLE` every version within
+    two of a double's units in the last place around it. A client that parsed the number
+    as a double moved it by half a unit at most, and printing that double in its shortest
+    digits by half a unit more, of a unit twice as wide past a power of two."""
+    if m.version_text:
+        v = int(m.version_text)
+        return v, v, v
+    v = int(m.version)
+    slack = 1 << (v.bit_length() - 52) if v > _EXACT_IN_DOUBLE else 0
+    return v, v - slack, v + slack
 
 
 async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int, LabelSet]:
     """By payload index, the label of each row whose memory id and version name a stored
     version of `org` whose content hash its text gives, in a namespace (or its derived
     shadow) the caller administers: that version's entries and removals, and the items
-    its label set carries, as stored. A stored version the caller does not administer
-    verifies nothing; a grant that cannot be read refuses the restore (503), so no row is
-    written as the caller's content for want of it."""
+    its label set carries, as stored. A row with no exact version takes the stored version
+    of its text nearest the number it sends (`_version_span`). A stored version the caller
+    does not administer verifies nothing; a grant that cannot be read refuses the restore
+    (503), so no row is written as the caller's content for want of it."""
     from server.operations.base import Role  # handlers import lazily: operations import us
 
-    wanted = [(str(m.memory_id), _payload_version(m)) for m in memories]
-    stored = await store.find_history_targets(org, wanted, ch=ch)
+    spans = [_version_span(m) for m in memories]
+    wanted = [(str(m.memory_id), lo, hi) for m, (_, lo, hi) in zip(memories, spans, strict=True)]
+    of_id: dict[str, list[HistoryTarget]] = {}
+    for t in await store.find_history_targets(org, wanted, ch=ch):
+        of_id.setdefault(t.memory_id, []).append(t)
     matched = {
-        i: t
-        for i, (m, w) in enumerate(zip(memories, wanted, strict=True))
-        if (t := stored.get(w)) is not None and _same_text(m, t.content_sha256)
+        i: hit
+        for i, (m, span) in enumerate(zip(memories, spans, strict=True))
+        if (hit := _stored_match(m, span, of_id.get(str(m.memory_id), ()))) is not None
     }
     homes = sorted({naming.target_of(t.namespace) for t in matched.values()})
     reach = await bounded_gather(
@@ -543,6 +565,16 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         label = _label(t.input_namespaces, t.reach_removed)
         out[i] = replace(label, items=items, item_set_id=item_set)
     return out
+
+
+def _stored_match(
+    m: Any, span: tuple[int, int, int], stored: Iterable[HistoryTarget]
+) -> HistoryTarget | None:
+    """The stored version of `m`'s memory within its version's `span` (`_version_span`)
+    whose content its text is, the nearest to the version it names; None for none."""
+    sent, first, last = span
+    held = [t for t in stored if first <= t.version <= last and _same_text(m, t.content_sha256)]
+    return min(held, key=lambda t: (abs(t.version - sent), t.version), default=None)
 
 
 def _same_text(m: Any, stored: str) -> bool:
@@ -780,26 +812,24 @@ async def refuse_forgotten(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> Non
 
 
 async def insert_version_rows(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    ch: Any,
-    left_out: list[Mapping[str, Any]] | None = None,
-) -> tuple[bool, int]:
-    """Commit restored version rows; whether some are not yet published, and how many were
-    left because their memory turned protected since the restore judged them, each of them
-    added to `left_out` when given. Under Postgres they commit in batches of
-    LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is pending, the rest are only
-    committed, and the delivery worker publishes them. ClickHouse batches keep Keeper
-    admission within a holder's work budget. A restore writes no vector: each batch that
-    reached ClickHouse is queued for the embedding worker, and the delivery worker queues a
-    batch it publishes (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment
-    and hypothesis rows set the status of the hypotheses they change (`hear_new_rows`)."""
+    rows: Sequence[Mapping[str, Any]], *, ch: Any
+) -> tuple[bool, list[Mapping[str, Any]]]:
+    """Commit restored version rows; whether some are not yet published, and those left
+    because their memory turned protected since the restore judged them. Under Postgres
+    they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
+    pending, the rest are only committed, and the delivery worker publishes them.
+    ClickHouse batches keep Keeper admission within a holder's work budget. A restore
+    writes no vector: each batch that reached ClickHouse is queued for the embedding
+    worker, and the delivery worker queues a batch it publishes
+    (`pg_delivery._rows_to_queue`). Once a batch is in, its experiment and hypothesis rows
+    set the status of the hypotheses they change (`hear_new_rows`)."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
 
     policy = await blacklist_guard.enforce_named(rows)
     step = _batch_rows()
-    publish_now, left = True, 0
+    publish_now = True
+    left: list[Mapping[str, Any]] = []
 
     async def commit(batch: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """One pass over a batch: the rows of it that went in."""
@@ -819,10 +849,9 @@ async def insert_version_rows(
     for start in range(0, len(rows), step):
         batch = rows[start : start + step]
         kept = await protection_gate.rejudged(functools.partial(commit, batch))
-        left += len(batch) - len(kept)
-        if left_out is not None and len(kept) < len(batch):
+        if len(kept) < len(batch):
             written = {row_key(r) for r in kept}
-            left_out += [r for r in batch if row_key(r) not in written]
+            left += [r for r in batch if row_key(r) not in written]
         if publish_now:
             await queue_written(kept, ch=ch)
         await hear_new_rows(kept)

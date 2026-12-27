@@ -10,9 +10,10 @@ Defects these fail on: a snapshot that hands an admin rows its items refuse, cou
 row it leaves out, or names an item in its audit tail; a payload whose per-item rows lose
 their items or kept entry; a restore that serves a stripped row to a reader its version's
 items refuse, loses a sealed row's entries once its version is gone, attributes a verified
-row to the restorer's reads, writes a row kept for another person, or leaves an unverified
-one unlabelled; and a rollback that brings back a labelled or kept version without its
-entries.
+row to the restorer's reads, serves a restorer the items refuse what it restored, lets
+another org's readers read a row whose items that org does not hold, writes a row kept for
+another person, or leaves an unverified one unlabelled; and a rollback that brings back a
+labelled or kept version without its entries, or one whose item is gone to any reader.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ import pytest_asyncio
 from server.core import secrets_at_rest
 from server.core.datetimes import naive_utc_now
 from server.settings import settings
-from tests.integration._resources import grant_rows
+from tests.integration._resources import grant_rows, unique_org
+from tests.integration.per_item_world import _people
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -94,16 +96,17 @@ def _per_item_entry(answer: dict[str, Any]) -> dict[str, Any]:
     return dict(entry)
 
 
-async def _readers(team: Writes, namespace: str, mint_test_token: Any) -> None:
-    """l and r read `namespace`, each with a token of its own (`l-<ns>`, `r-<ns>`) that
-    reads `eng` and `r1` too."""
+async def _readers(team: Writes, namespace: str, mint_test_token: Any, org: str = "") -> None:
+    """l and r read `namespace` of `org` (the world's by default), each with a token of its
+    own (`l-<ns>`, `r-<ns>`) that reads `eng` and `r1` too."""
     w = team.w
+    org = org or w.org
     granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
     await grant_rows(
         w.store,
         [
             {
-                "org": w.org,
+                "org": org,
                 "namespace": namespace,
                 "subject": who,
                 "role": "viewer",
@@ -116,7 +119,7 @@ async def _readers(team: Writes, namespace: str, mint_test_token: Any) -> None:
     )
     for who in ("l", "r"):
         w.tokens[f"{who}-{namespace}"] = mint_test_token(
-            org=w.org,
+            org=org,
             namespaces=[namespace, ENG, R1],
             subject=who,
             roles=["viewer"],
@@ -129,6 +132,13 @@ async def _readers(team: Writes, namespace: str, mint_test_token: Any) -> None:
 async def _found(team: Writes, who: str, namespace: str, key: str, **more: Any) -> bool:
     body = {"namespace": namespace, "agent": AGENT, "memory_key": key, **more}
     return bool((await team.w.ok(who, "memory.get", body))["found"])
+
+
+async def _listed(team: Writes, who: str, namespace: str) -> set[str]:
+    """The keys `who`'s `memory.list` of `namespace` serves, as a bulk read does by
+    default: every row it reads, and of the per-item rows those it wrote."""
+    listed = await team.w.ok(who, "memory.list", {"namespace": namespace, "agent": "*"})
+    return {e["memory_key"] for e in listed["entries"]}
 
 
 async def test_an_admin_the_items_refuse_takes_neither_per_item_row_and_is_told_of_the_kept_one(
@@ -201,6 +211,64 @@ async def test_a_restore_reinstates_each_row_with_its_versions_entries_however_t
     assert await _found(team, "xa", target, "kept-note", user_id="x")
     assert not await _found(team, f"l-{target}", target, "kept-note", user_id="x")
     assert await _found(team, f"r-{target}", target, "plain-note")
+    # The restorer wrote every row there, and its check admits the per-item ones.
+    assert {"pricing", "roadmap", "plain-note"} <= await _listed(team, "xa", target)
+
+
+async def test_an_admin_the_items_refuse_restores_a_persons_payload_with_its_entries(
+    team: Writes,
+    mint_test_token: Any,
+) -> None:
+    """The admin, on no list, restores x's payload taken with the option: each row is
+    reinstated with its version's entries, which the admin's reads do not change, so the
+    admin reads neither per-item row it restored and its `memory.list` leaves them out,
+    the kept row is x's alone, and every other row reads as in `eng`."""
+    w = team.w
+    snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
+    target = f"u-{uuid.uuid4().hex[:8]}"
+    out = await w.ok("admin", "namespace.restore", {"target_namespace": target, "payload": snap})
+    assert out["restored"] is True
+    assert not {"written_as_content", "kept", "labelled"} & set(out["counts"]), out
+    await _readers(team, target, mint_test_token)
+    for key in ("pricing", "roadmap"):
+        assert await _found(team, f"l-{target}", target, key), key
+        assert not await _found(team, f"r-{target}", target, key), key
+        assert not await _found(team, "admin", target, key), key
+    assert await _found(team, "xa", target, "kept-note", user_id="x")
+    assert not await _found(team, f"l-{target}", target, "kept-note", user_id="x")
+    assert await _found(team, f"r-{target}", target, "plain-note")
+    listed = await _listed(team, "admin", target)
+    assert "plain-note" in listed and not PER_ITEM_ROWS & listed, listed
+
+
+async def test_a_payload_restored_into_an_org_without_its_items_serves_their_rows_to_nobody(
+    team: Writes,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another org of the deployment holds no copy of `P`: each sealed row is reinstated
+    there with its entries and items, so l, on `P`'s list, reads neither row that carries
+    it, while a row with no item reads as in `eng`."""
+    if not secrets_at_rest.configured():
+        # A root no stored value is sealed under: the snapshot below is the first.
+        monkeypatch.setattr(settings, "sealing_secret", "it-sealing-root-" + "0" * 32)
+    w = team.w
+    snap = await w.ok("xa", "namespace.snapshot", {"namespace": ENG, "include_per_item": True})
+    other = unique_org("per-item-other")
+    await _people(w.store, other)
+    w.tokens["admin-other"] = mint_test_token(
+        org=other, namespaces=["*"], roles=["admin"], subject="sa:ops"
+    )
+    target = f"u-{uuid.uuid4().hex[:8]}"
+    body = {"org": other, "target_namespace": target, "payload": snap}
+    out = await w.ok("admin-other", "namespace.restore", body)
+    assert out["restored"] is True
+    assert not {"written_as_content", "kept", "labelled"} & set(out["counts"]), out
+    await _readers(team, target, mint_test_token, org=other)
+    for key in ("pricing", "roadmap"):
+        for who in ("l", "r"):
+            assert not await _found(team, f"{who}-{target}", target, key, org=other), (who, key)
+    assert await _found(team, f"r-{target}", target, "plain-note", org=other)
 
 
 async def test_a_sealed_row_whose_version_is_gone_keeps_its_entries_by_its_seal(
@@ -299,3 +367,27 @@ async def test_a_rollback_reinstates_a_labelled_and_a_kept_version_with_their_en
     assert not await _found(team, "r", ENG, "pricing")
     assert await _found(team, "xa", ENG, "kept-note", user_id="x")
     assert not await _found(team, "l", ENG, "kept-note", user_id="x")
+
+
+async def test_a_rollback_reinstates_a_version_whose_item_is_gone_served_to_nobody(
+    team: Writes,
+) -> None:
+    """`P`'s document is gone from the org after `pricing` was stored: a rollback still
+    reinstates the version with `P`'s item, which no reader's check admits any more."""
+    w = team.w
+    as_of = datetime.now(UTC)
+    await w.store.execute(
+        "INSERT INTO loom.memory SELECT * REPLACE ({v:UInt64} AS version, 0 AS label_set_id,"
+        " CAST([], 'Array(String)') AS input_namespaces) FROM (SELECT * FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {shadow:String}"
+        " AND memory_key = 'pricing' AND tombstoned_at IS NULL)",
+        {"org": w.org, "shadow": SHADOW, "v": time.time_ns()},
+    )
+    await w.supersede_p()
+    body = {"namespace": ENG, "as_of": as_of.isoformat(), "dry_run": False}
+    out = await w.ok("xa", "namespace.rollback", body)
+    assert (out["reinstate"], out["remove"]) == (1, 0), out
+    (head,) = await team.heads("pricing")
+    assert await team.items_of(int(head["item_set_id"])) == {w.item_p}
+    for who in ("l", "r", "xa"):
+        assert not await _found(team, who, ENG, "pricing"), who

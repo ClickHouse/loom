@@ -106,7 +106,7 @@ def _fresh_target(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, AsyncMock]:
     monkeypatch.setattr(pg_registry, "row", AsyncMock(return_value=None))  # no such namespace
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
     # No stored version matches a payload row: each is written as the caller's content.
-    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value=[]))
     return ch, grant
 
 
@@ -615,7 +615,7 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
         payload=AsyncMock(),
         namespace_row=AsyncMock(),
         grant=AsyncMock(),
-        memory=AsyncMock(return_value=(False, 0)),
+        memory=AsyncMock(return_value=(False, [])),
         types=AsyncMock(),
         audit=AsyncMock(),
         heads_read=[],

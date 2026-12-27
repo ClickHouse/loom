@@ -873,7 +873,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
-    await M.find_history_targets(ORG, [("00000000-0000-0000-0000-000000000001", 7)], ch=ch)
+    await M.find_history_targets(ORG, [("00000000-0000-0000-0000-000000000001", 7, 7)], ch=ch)
     await M.kept_row_count(ORG, f"{NS}~derived", ch=ch)
     copy_key = (ORG, NS, AGENT, "-", "-", "k1")
     await M.copy_traces(copy_key, "00000000-0000-0000-0000-000000000001", 8, 9, ch=ch)

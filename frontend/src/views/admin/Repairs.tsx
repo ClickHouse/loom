@@ -374,7 +374,8 @@ function LeftOutText({ left, namespace }: { left: SnapshotLeftOut; namespace: st
   return (
     <>
       {"The file holds no memory that carries restricted items or is kept for a person: it leaves out "}
-      {`${admitted} of them that you can read, and ${memories(left.kept)} kept for a person. They stay in `}
+      {`${admitted} of them that you can read and ${memories(left.kept)} kept for a person (a memory kept for you `}
+      {"is in both counts). They stay in "}
       {`${namespace}: they are not in the file, and restoring it does not bring them back. `}
       <code className="code-inline text-xs">loom call namespace.snapshot</code>
       {" with "}
@@ -387,17 +388,18 @@ function LeftOutText({ left, namespace }: { left: SnapshotLeftOut; namespace: st
 }
 
 /** What a restore wrote as the person's own content, naming no memory, and the routes that
- *  carry it further. */
+ *  carry it further: publishing a kept one from Memories, and the deployment's backup. */
 function restoredText(counts: RestoreCounts): string {
   const parts: string[] = [];
   const written = counts.written_as_content ?? 0;
+  const kept = counts.kept ?? 0;
   if (written > 0) {
     parts.push(
       `${memories(written)} in the file could not be verified and ${written === 1 ? "was" : "were"} written as your content: ` +
-        `${fmtInt(counts.kept ?? 0)} kept in your own scope and ${fmtInt(counts.labelled ?? 0)} labelled with ` +
-        "restricted items. For a deleted namespace, the deployment's backup holds its memories with " +
-        "their entries.",
+        `${fmtInt(kept)} kept in your own scope and ${fmtInt(counts.labelled ?? 0)} labelled with restricted items.`,
     );
+    if (kept > 0) parts.push("Publish a kept one from Memories to share it.");
+    parts.push("For a deleted namespace, the deployment's backup holds its memories with their entries.");
   }
   const foreign = counts.skipped_foreign_person ?? 0;
   if (foreign > 0) {

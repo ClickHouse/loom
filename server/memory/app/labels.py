@@ -403,9 +403,9 @@ _call_reads: contextvars.ContextVar[dict[tuple[Hashable, ...], Any] | None] = (
 def one_call() -> Iterator[None]:
     """Label a call's entries from one read of its run evidence: inside, every
     `label_for_write` shares the request run's record, the token run's, a cited run's,
-    each `derived_from` item and whether the target labels people's writes, each read
-    once. A cited run's record is read once per call, refused or not; a failed read is not
-    kept."""
+    each `derived_from` item, whether the target labels people's writes and the login
+    handle of each person a label keeps a row for, each read once. A cited run's record is
+    read once per call, refused or not; a failed read is not kept."""
     token = _call_reads.set({})
     try:
         yield
@@ -534,10 +534,19 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
         return LabelSet((), (), "person", "person", derived_from=declared.sent)
+    per_item = ctx.op.stores_content
+    label, found = await _read_label(ctx, p, declared, per_item=per_item)
+    return await _attributed(ctx, label, found) if per_item else label
+
+
+async def _read_label(
+    ctx: WriteContext, p: Principal, declared: Declared, *, per_item: bool
+) -> tuple[LabelSet, rules.ItemEvidence]:
+    """`_computed`'s label before the per-item reads that attribute the write settle it,
+    and those reads, for a write that stores content (`per_item`)."""
     declared = _named(ctx, declared, p.rule)
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
-    per_item = ctx.op.stores_content
     try:
         ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
@@ -581,7 +590,7 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     label = dataclasses.replace(
         out, derived_from_run=declared.derived_from_run, derived_from=declared.sent, act=act
     )
-    return await _attributed(ctx, label, found) if per_item else label
+    return label, found
 
 
 def _named(ctx: WriteContext, declared: Declared, rule: WriterRule) -> Declared:
@@ -758,26 +767,33 @@ async def _attributed(ctx: WriteContext, label: LabelSet, found: rules.ItemEvide
     return await _settled_label(ctx, label, resolved)
 
 
-async def restore_evidence(ctx: WriteContext) -> rules.ItemEvidence:
-    """The per-item reads that settle the rows a restore writes as its caller's content,
-    which Loom could not verify: those a write of content into the target reads
-    (`_evidence`), read once for the whole restore; no reads for a write with auth off. 503
-    `derivation_pending` when a record or the label state cannot be read."""
+async def restore_reads(ctx: WriteContext) -> tuple[LabelSet, rules.ItemEvidence]:
+    """What labels the rows a restore writes as its caller's content, which Loom could not
+    verify, read once for the whole restore: the label the caller's reads give a write of
+    content into the target that declares nothing, as an ingest write's implicit `labels:
+    []` (which stands only when no run of the caller recorded a read), and the per-item
+    reads that settle it (`restored_label`). An unlabelled label and no reads with auth
+    off. Refuses as `label_for_write` does, 503 `derivation_pending` when a record or the
+    label state cannot be read."""
     p = ctx.principal
     if p is None:
-        return rules.ItemEvidence()
-    try:
-        _, _, found = await _evidence(ctx, p, Declared(), items=True)
-    except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
-        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
-    return found
+        return LabelSet((), (), "person", "person"), rules.ItemEvidence()
+    label, found = await _read_label(ctx, p, Declared.implicit_empty(), per_item=True)
+    request_work.note_writer(label.writer_rule, label.writer_kind)
+    return label, found
 
 
-async def restored_label(ctx: WriteContext, label: LabelSet, found: rules.ItemEvidence) -> LabelSet:
-    """`label`, a restored row's entries and removals, settled by the restore's per-item
-    reads `found` (`restore_evidence`) as a write's label is (`_attributed`): carrying
-    their items, kept or withheld, or refused 422 `per_item_label_over_limit`."""
-    return await _attributed(ctx, label, found)
+async def restored_label(
+    ctx: WriteContext, sent: RowLabel, read: LabelSet, found: rules.ItemEvidence
+) -> LabelSet:
+    """The label a restore stores a row it writes as its caller's content with: `read`, the
+    label its caller's reads give (`restore_reads`), with the row's own entries and
+    removals `sent` added, as a revision keeps those of the version it replaces
+    (`revised`, refused `label_too_wide` where the reads widen it past the limit), then
+    settled by the restore's per-item reads `found` as a write's label is
+    (`_attributed`): carrying their items, kept or withheld, or refused 422
+    `per_item_label_over_limit`."""
+    return await _attributed(ctx, revised(sent, read), found)
 
 
 def kept_for_writer(ctx: WriteContext, entry: str) -> bool:
@@ -1459,14 +1475,18 @@ async def _stored_handle(ctx: WriteContext, person: str) -> str:
     """The login handle, as the directory stores it, of `person` (lower-cased, as a person
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
-    not, or for an address no handle is, the person it is tied to. `person` as named when
-    no account is it."""
+    not, or for an address no handle is, the person it is tied to, read once per call
+    (`one_call`). `person` as named when no account is it."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
-    handle = await aliases.account_handle(ctx.org, person)
-    if handle is None and "@" in person:
-        handle = await aliases.canonical_subject(ctx.org, person)
-    return handle or person
+
+    async def directory() -> str:
+        handle = await aliases.account_handle(ctx.org, person)
+        if handle is None and "@" in person:
+            handle = await aliases.canonical_subject(ctx.org, person)
+        return handle or person
+
+    return await _once(("handle", ctx.org, person), directory)
 
 
 def _derivation_fields(op: Operation) -> str:

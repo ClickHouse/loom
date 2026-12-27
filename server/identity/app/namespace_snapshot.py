@@ -454,12 +454,7 @@ async def handle_namespace_restore(
     await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    late: list[Mapping[str, Any]] = []
-    pending, _ = (
-        await memory_snapshot.insert_version_rows(rows, ch=ch, left_out=late)
-        if rows
-        else (False, 0)
-    )
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
     # A restored key's version under the other name (target or its derived shadow) goes once
     # the restored one is in: a crash between the two leaves two live versions, which reads
     # resolve by the served one.

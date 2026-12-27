@@ -23111,17 +23111,20 @@ in ClickHouse as before.
      out; restore it into a new namespace on N. N-1 never writes a per-item row without
      its entries, since it reads none. N restores an N-1 file, which carries no seal and
      no `version_text`, by the stored version each row matches in a namespace the caller
-     administers. A row that matches none (a file of another org or deployment, or one
-     whose source namespace was deleted) is written as the caller's content, settled by
-     the caller's per-item reads and counted in `counts.written_as_content`, where N-1
-     writes it as the file names it. N plans and applies `namespace.rollback` over the
-     namespace and its derived shadow; N-1 rolls back the namespace alone, so a rollback
-     an N-1 replica answers leaves the shadow's keys as they are. A rollback needs no
-     step: nothing is stored in another form. `tests/unit/test_snapshot_per_item.py`,
-     `tests/unit/test_rollback_plan.py` and `tests/unit/test_copy_refusal_names_rows.py`
-     check N's side, and the mixed-version gate checks that each build restores a
-     snapshot the other took by the versions its rows hold in the source, writing none as
-     the caller's content (`snapshot_restore_across`).
+     administers; a version a JavaScript client rounded to a double when it saved the file
+     matches the stored version of the row's text nearest it, within two units in the
+     double's last place. A row that matches none (a file of another org or deployment, or
+     one whose source namespace was deleted) is written as the caller's content, labelled
+     by the caller's reads as a write of content is and counted in
+     `counts.written_as_content`, where N-1 writes it as the file names it. N plans and
+     applies `namespace.rollback` over the namespace and its derived shadow; N-1 rolls
+     back the namespace alone, so a rollback an N-1 replica answers leaves the shadow's
+     keys as they are. A rollback needs no step: nothing is stored in another form.
+     `tests/unit/test_snapshot_per_item.py`, `tests/unit/test_rollback_plan.py` and
+     `tests/unit/test_copy_refusal_names_rows.py` check N's side, and the mixed-version
+     gate checks that each build restores a snapshot the other took by the versions its
+     rows hold in the source, writing none as the caller's content
+     (`snapshot_restore_across`).
 
 ## What checks them
 

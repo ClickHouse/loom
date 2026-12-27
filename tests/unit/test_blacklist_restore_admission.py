@@ -87,7 +87,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     # The target's derived shadow holds no version of a restored key.
     monkeypatch.setattr(pg_memory, "heads_by_keys", AsyncMock(return_value={}))
     # No stored version matches a payload row: each is written as the caller's content.
-    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value=[]))
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", {})

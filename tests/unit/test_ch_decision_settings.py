@@ -3140,7 +3140,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The stored versions a namespace restore matches its payload rows to.
     "restored versions": lambda c: history.find_history_targets(
         "acme",
-        [("00000000-0000-0000-0000-000000000001", 7)],
+        [("00000000-0000-0000-0000-000000000001", 7, 7)],
         ch=c,  # type: ignore[arg-type]
     ),
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]

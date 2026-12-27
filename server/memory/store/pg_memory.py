@@ -4333,17 +4333,20 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     return dict(r)
 
 
-async def history_targets(org: str, pairs: Sequence[tuple[str, int]]) -> list[dict[str, Any]]:
-    """`history_target` of many `(memory_id, version)` pairs at once (each id a UUID): the
-    journal's revisions among them, delivered to ClickHouse or not."""
-    if pg.unstorable(org) or not pairs:
+async def history_targets(org: str, spans: Sequence[tuple[str, int, int]]) -> list[dict[str, Any]]:
+    """`history_target` of every journal revision each span `(memory_id, first, last)`
+    names (each id a UUID): the revisions of the memory from version `first` to `last`,
+    delivered to ClickHouse or not."""
+    if pg.unstorable(org) or not spans:
         return []
     rows = await pg.fetch(
         _HISTORY_TARGET_SELECT
-        + "AND (memory_id, version) IN (SELECT * FROM unnest($2::uuid[], $3::bigint[]))",
+        + "AND EXISTS (SELECT 1 FROM unnest($2::uuid[], $3::bigint[], $4::bigint[])"
+        " AS s(id, lo, hi) WHERE s.id = memory_id AND version BETWEEN s.lo AND s.hi)",
         org,
-        [UUID(m) for m, _ in pairs],
-        [int(v) for _, v in pairs],
+        [UUID(m) for m, _, _ in spans],
+        [int(lo) for _, lo, _ in spans],
+        [int(hi) for _, _, hi in spans],
     )
     return [dict(r) for r in rows]
 

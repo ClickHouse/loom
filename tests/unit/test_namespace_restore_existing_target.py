@@ -32,7 +32,7 @@ from server.identity.app import namespace as h
 from server.identity.app import namespace_snapshot
 from server.identity.app.directory import IdentityDirectory
 from server.memory.app import labels
-from server.memory.domain.labels import ItemEvidence
+from server.memory.domain.labels import ItemEvidence, LabelSet
 from server.operations.base import Role
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -113,7 +113,8 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(_audit, "emit_strict", _no_audit)
     # The restorer's run read nothing: a row no stored version or seal verifies is its
     # content with the payload's namespace entries alone.
-    monkeypatch.setattr(labels, "restore_evidence", AsyncMock(return_value=ItemEvidence()))
+    read = LabelSet((), (), "person", "person")
+    monkeypatch.setattr(labels, "restore_reads", AsyncMock(return_value=(read, ItemEvidence())))
     nc.reset()
 
     def _install(row: dict[str, Any] | None, caller: str, role: Role) -> _CH:
@@ -603,9 +604,9 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         order.append(f"memories:{len(rows)}")
-        return True, 0  # a batch's publication left to the delivery worker
+        return True, []  # a batch's publication left to the delivery worker
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         order.append(f"audit:{subject['counts']}")
@@ -664,10 +665,8 @@ async def test_a_row_protection_leaves_out_is_not_counted_as_written(wire, monke
         kept = [r for r in rows if r["memory_key"] != "before"]
         return kept, len(rows) - len(kept)
 
-    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
-        late = [r for r in rows if r["memory_key"] == "during"]
-        left_out += late
-        return False, len(late)
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
+        return False, [r for r in rows if r["memory_key"] == "during"]
 
     monkeypatch.setattr(snapshot_rows, "without_protected", _judged)
     monkeypatch.setattr(snapshot_rows, "insert_version_rows", _insert)
@@ -737,9 +736,9 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any, left_out: Any = None) -> tuple[bool, int]:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         written.append(len(rows))
-        return False, 0
+        return False, []
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         audited.append(subject)

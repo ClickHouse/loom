@@ -422,8 +422,8 @@ describe("RepairsPanel", () => {
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent(
       "The file holds no memory that carries restricted items or is kept for a person: it leaves out 0 memories " +
-        "of them that you can read, and 1 memory kept for a person. They stay in team: they are not in the file, " +
-        "and restoring it does not bring them back.",
+        "of them that you can read and 1 memory kept for a person (a memory kept for you is in both counts). " +
+        "They stay in team: they are not in the file, and restoring it does not bring them back.",
     );
     expect(status).toHaveTextContent("loom call namespace.snapshot with include_per_item carries");
     expect(status).toHaveTextContent("within the collection's bulk_per_item limit; the deployment's backup");
@@ -460,8 +460,9 @@ describe("RepairsPanel", () => {
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent(
       "3 memories in the file could not be verified and were written as your content: 1 kept in your own scope " +
-        "and 1 labelled with restricted items. For a deleted namespace, the deployment's backup holds its " +
-        "memories with their entries. 1 memory kept for another person was not written.",
+        "and 1 labelled with restricted items. Publish a kept one from Memories to share it. For a deleted " +
+        "namespace, the deployment's backup holds its memories with their entries. 1 memory kept for another " +
+        "person was not written.",
     );
     // The file's count less the row kept for another person, which was not written.
     expect(toast).toHaveBeenCalledWith("Restored 3 memories", "ok");
@@ -480,6 +481,8 @@ describe("RepairsPanel", () => {
     await userEvent.upload(screen.getByLabelText("Snapshot file"), file);
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent("0 kept in your own scope and 0 labelled with restricted items");
+    // Nothing was kept, so there is nothing to publish.
+    expect(status).not.toHaveTextContent("Publish");
     expect(within(status).queryByRole("button")).not.toBeInTheDocument();
   });
 });

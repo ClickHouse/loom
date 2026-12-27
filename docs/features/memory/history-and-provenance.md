@@ -1430,14 +1430,16 @@ any other change to the row breaks it.
 `namespace.restore` decides the label of each row before it writes any:
 
 1. A row whose `memory_id`, version and text match a stored version of the organization,
-   in a namespace the caller administers, is stored with that version's entries,
-   removals and documents. The payload's entries are not read.
+   in a namespace the caller administers, is stored with that version's entries, removals
+   and documents. The payload's entries are not read. A file an earlier release took has
+   no `version_text`; when a JavaScript client saved it, each version was rounded, and the
+   row matches the stored version of its text nearest that number.
 2. Otherwise, a row whose seal verifies under the deployment's sealing root, or the
    previous one, is stored with its own entries and documents.
 3. Any other row is written as the caller's content. Its namespace entries and removals
    are kept and its documents dropped, and what the caller read labels it as it labels any
-   write. A kept entry of the caller's own stays. A row kept for another person is not
-   written.
+   write of that text into the target. A kept entry of the caller's own stays. A row kept
+   for another person is not written.
 
 `counts` names the rows of the third kind when there are any: `written_as_content`, of
 them `kept` (kept for the caller) and `labelled` (labelled by what the caller read), and
@@ -1455,7 +1457,8 @@ memories stay out. Once the upgrade is complete, restore the file into a new nam
 In the dashboard, **Health → Repairs** downloads a snapshot with `include_per_item:
 false`, shows how many memories the file leaves out, and saves the file without `applied`
 and `kept_left_out`. A restore there shows its counts, with a link to the restored
-memories in the Memories list when some were kept or labelled.
+memories in the Memories list when some were kept or labelled; a kept one is shared by
+publishing it from that list.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
