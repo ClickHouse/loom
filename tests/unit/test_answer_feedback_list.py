@@ -299,9 +299,10 @@ async def test_a_namespace_the_caller_does_not_read_withholds_the_note(
 async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from(
     world: World, include_notes: bool, unread: str | None, note: str, served: set[str]
 ) -> None:
-    """The run's record of its reads takes the listed namespace, each shown cited item's,
-    and every namespace the answer read only where a note is shown, since a note can repeat
-    what the answer read there; a withheld note and a hidden item add nothing."""
+    """The run's record of its reads takes the listed namespace, which the gate addressed,
+    each shown cited item's, and every namespace the answer read only where a note is shown,
+    since a note can repeat what the answer read there; a withheld note and a hidden item
+    add nothing."""
     world.reach = {HOME: True, READ: True, OTHER: True} | ({unread: False} if unread else {})
     cited = (("document", OTHER, "kb://acme/invoices.md", 2, -1, 1, ""),)
     world.runs(_page()).rows(

@@ -7,6 +7,7 @@ import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Finding } from "../lib/findings";
 import type { Locator } from "../lib/locator";
+import { isOpAbsent } from "../lib/opAbsent";
 import type { HitLifecycle } from "../lib/sourceArchive";
 import type { LabelView } from "./labels";
 
@@ -2039,7 +2040,7 @@ export interface KnowledgeFormats {
 }
 
 /** The formats this deployment's extractors read; null from a server that predates the
- *  op (a 404), whose answer the page then does not guess. */
+ *  op (`isOpAbsent`), whose answer the page then does not guess. */
 export async function knowledgeFormats(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
@@ -2047,7 +2048,7 @@ export async function knowledgeFormats(
   try {
     return await post<KnowledgeFormats>("/v1/knowledge.formats", { org: id.org, namespace: id.namespace }, opts.signal);
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return null;
+    if (isOpAbsent(e)) return null;
     throw e;
   }
 }

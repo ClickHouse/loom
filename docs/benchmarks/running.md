@@ -834,12 +834,16 @@ field: a read that names a consumer, by its token's `consumer` claim or a `consu
 field in an arm, may credit recall to the memory rows it serves, and a read that names
 none credits none. A server setting, such as a fusion weight, changes between runs
 rather than within one: sweep once before the change and once after, then gate the two
-saved reports, paired by question, with no server:
+saved reports, paired by question, with no server. Start the second sweep once
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
+`loom settings set`, as for [`retrieval_gate.py`](#document-search): until its next
+re-read a replica answers under the previous value.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_before.json
 loom settings set <setting> <value>
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_after.json
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
@@ -850,7 +854,9 @@ Each report records `questions_sha256`, the digest of every question's query, go
 and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
 `--compare-runs` exits 2 when the two digests differ, when the reports read another
 `--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them; the path
-the dataset was read from is not compared.
+the dataset was read from is not compared. A report records no setting value, so nothing
+refuses a pair the change never reached: two sweeps under one value give deltas of 0,
+which pass a negative `--min-lb`.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm

@@ -650,7 +650,14 @@ def recordable(monkeypatch: pytest.MonkeyPatch) -> None:
     """An answer's record is written to a recording client, with no erasure unfinished."""
     RecordingCH().install(monkeypatch)
 
-    async def no_erasure(org: str, since_s: int, margin_s: int) -> list[dict[str, Any]]:
+    async def no_erasure(
+        org: str,
+        since_s: int,
+        margin_s: int,
+        *,
+        limit: int | None = None,
+        skip_abandoned: bool = False,
+    ) -> list[dict[str, Any]]:
         return []
 
     monkeypatch.setattr(ledger_reads, "unfinished_since", no_erasure)
