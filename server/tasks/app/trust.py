@@ -44,7 +44,7 @@ async def _poster_may_post(
         return True
     # A listed agent LABEL admits only a caller with no token to check; with one, the entry
     # must name its subject.
-    if not _token_subject() and agent != "-" and agent in posters:
+    if not _token_subject(inbox["org"]) and agent != "-" and agent in posters:
         return True
     return await _in_scope(
         inbox["org"], inbox["owner_namespace"], write=True, hides_answer=hides_answer
@@ -82,13 +82,14 @@ async def _is_owner_principal(inbox: InboxRow, subject: str) -> bool:
     return False
 
 
-def _token_subject() -> str:
-    """The verified subject of the caller's token; "" without one. Unlike
-    `_caller_subject` it never falls back to a body field."""
+def _token_subject(org: str) -> str:
+    """The verified subject of the caller's token in `org` (`principals.subject_in`); ""
+    without one. Unlike `_caller_subject` it never falls back to a body field."""
     from server.auth.context import current_auth
+    from server.core.principals import subject_in
 
     auth = current_auth()
-    return str(auth.subject) if auth is not None and auth.subject else ""
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
 
 
 async def _owner_side(inbox: InboxRow, *, subject: str, agent: str, verified: bool) -> bool:
@@ -140,7 +141,7 @@ async def _decide_mode(
     otherwise; any other poster is ``review`` unless a row promotes it.
     ``verified``: `subject` came from a token (default: it is this call's)."""
     if verified is None:
-        verified = bool(subject) and subject == _token_subject()
+        verified = bool(subject) and subject == _token_subject(inbox["org"])
     policies = await repo.fetch_policies(inbox["org"], inbox["inbox"])
     policy = repo.resolve_policy(policies, poster_subject=subject, poster_agent=agent, kind=kind)
     if policy is None:

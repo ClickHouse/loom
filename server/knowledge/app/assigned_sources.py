@@ -71,7 +71,7 @@ from typing import Any, NamedTuple, TypeGuard
 import pydantic
 
 from server.auth import agents, claim_codes, machines
-from server.auth.context import current_caller
+from server.auth.context import current_auth
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -84,6 +84,7 @@ from server.core.errors import (
     SourceWorkerNamespaceSharedError,
     ValidationError,
 )
+from server.core.principals import subject_in
 from server.core.read_envelope import Applied
 from server.identity.app import collection_readers, direct_roles
 from server.identity.domain import widening
@@ -412,9 +413,17 @@ class _Plan:
     held: KnowledgeSource | None = None
 
 
+def _registrant(org: str) -> str:
+    """The caller's subject in `org`, '' with sign-in off: an operator of the deployment in
+    another org is `platform:<subject>` (`principals.subject_in`), never a member of the org
+    who shares its name and assigned a source."""
+    auth = current_auth()
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
+
+
 def _request(input: WorkerAssignFields) -> _Request:
     """The checks an assignment and its preview make before any read, in one order."""
-    registrant, _org = current_caller()
+    registrant = _registrant(input.org)
     if not registrant:
         # With sign-in off no subject assigns, and so none could later be held to it.
         raise AuthInsufficientError("a signed-in namespace administrator assigns a source")
@@ -1319,7 +1328,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     becomes of the copies: nothing verifies a paused source, so the copies it holds are
     withheld and then deleted at the two times its list entry shows (`expiring`), and
     `none` when it holds no copy. A resume keeps them."""
-    registrant, _org = current_caller()
+    registrant = _registrant(src.org)
     trust = _trust_of(src.namespace, src.worker_subject)
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
@@ -1430,7 +1439,7 @@ def registrant_change(held: KnowledgeSource, **options: Any) -> KnowledgeSource 
     read under the sources lease the caller holds, under the rule a re-sent assignment has
     (`_change`): only the subject that assigned it changes it, and None when it already
     holds them. A worker row this build does not read as an assignment is not changed."""
-    registrant, _org = current_caller()
+    registrant = _registrant(held.org)
     try:
         decode_assigned_source(held)
     except AssignedSourceRefused:

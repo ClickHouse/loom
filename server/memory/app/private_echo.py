@@ -23,12 +23,12 @@ from server.auth.service_accounts import PERSONAL_AGENT_KIND, writer_creator
 from server.core import request_work
 from server.core.ch import stops_when_cut
 from server.core.errors import OverloadedError
+from server.core.principals import HUMAN_PREFIX
 from server.core.ttl_cache import TtlCache
 from server.memory.app import private_notes
 from server.memory.app.provenance import session_owner
 from server.memory.domain import private_echo as domain
 from server.memory.domain.private_echo import Notes
-from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.store import private_notes as store
 
 log = logging.getLogger(__name__)

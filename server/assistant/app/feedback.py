@@ -67,7 +67,7 @@ from server.assistant.domain.feedback import (
 )
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
-from server.auth.context import current_auth, process_caller
+from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
 from server.core import ch, request_work
@@ -81,13 +81,12 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.principals import USER, principal_id
+from server.core.principals import USER, actor_in, is_platform, principal_id
 from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import citation_credits, reports
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.provenance import source_class_for
-from server.memory.domain.trust import actor_for
 from server.memory.domain.worklist import ANSWER_REPORT, Caller, Entry
 from server.observability import degradations, metrics
 from server.observability.budget_shape import note_budget_shape
@@ -141,7 +140,11 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
     delegation token's a process (`process_caller`), so no check takes a bot for the person
     it labels for. It is read from `auth`, not the ambient token, so the auth-off single
     user's answers and labels name the same actor on every route."""
-    actor = actor_for(auth.subject, is_service_account=process_caller(auth))
+    actor = actor_in(auth, org)
+    if is_platform(actor):
+        # An operator of the deployment in another org labels as its own spelling there,
+        # never as the member of the org who shares its name (`principals.subject_in`).
+        return Labeler(key=actor, kind="person", user_id=actor, actor=actor)
     person = _person_of(auth)
     if person:
         try:

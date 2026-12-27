@@ -14,7 +14,14 @@ from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
-from server.core.principals import EVERYONE, PRINCIPAL_PREFIXES, SERVICE_ACCOUNT
+from server.core.principals import (
+    EVERYONE,
+    HUMAN_PREFIX,
+    PLATFORM,
+    PRINCIPAL_PREFIXES,
+    SERVICE_ACCOUNT,
+    actor_for,
+)
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
     AdminUsersOutput,
@@ -35,11 +42,12 @@ _PERSON_ROW = (
     "(contact_email != '' OR password_hash != '' OR startsWith(namespace, {personal:String}))"
 )
 # The listing without service accounts leaves out, by form, the subjects that are no
-# person's account: the service accounts Loom makes (`sa:…`) and the grant principals of
-# collections (`user:`, `group:`, `agent:`, `everyone`). The form is the one evidence a
+# person's account: the service accounts Loom makes (`sa:…`), the grant principals of
+# collections (`user:`, `group:`, `agent:`, `everyone`) and the deployment's operators
+# (`platform:`, which `org.platform_grants` lists). The form is the one evidence a
 # statement can filter on, so every other subject lists, a custom subject `loom mint-token`
 # gave a service-account token (`ci-bot`) too. The forms are Loom's constants.
-_LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+_LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES, PLATFORM)
 _LISTED_BY_DEFAULT = f" AND subject != '{EVERYONE}'" + "".join(
     f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS
 )
@@ -250,7 +258,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
     Also the subjects with a `human:` row: a person's token made it."""
     actors = [
         *subjects,
-        *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
+        *(actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
     ]
     rows = await _activity(ch, org, actors)
     known = set(subjects)
@@ -261,7 +269,7 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str
         subj = actor if actor in known else trust.subject_of(actor)
         if subj and (subj not in last or r["last_active"] > last[subj]):
             last[subj] = r["last_active"]
-        if subj and actor.startswith(trust.HUMAN_PREFIX):
+        if subj and actor.startswith(HUMAN_PREFIX):
             people.add(subj)
     return last, people
 

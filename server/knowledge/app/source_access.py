@@ -29,7 +29,7 @@ from server.auth.reader_identity import (
     bot_reader,
     live_accounts_subject,
     persons_among,
-    reader_subject,
+    reader_in,
     resolve_reader,
 )
 from server.auth.sessions import is_primary_session
@@ -1537,7 +1537,7 @@ async def prepare(
                     return plan
                 plan.marked = True
             with private_work():
-                plan._reader_subject = reader_subject(auth) if read is None else ""
+                plan._reader_subject = reader_in(auth, org) if read is None else ""
                 await _prepare(plan, sources, plan._reader_subject)
                 if read is not None:
                     await _bind_audience(plan, sources, read)

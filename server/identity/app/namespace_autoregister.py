@@ -61,6 +61,7 @@ from server.auth import namespace_rows
 from server.core.errors import ValidationError
 from server.core.logging_config import log_value
 from server.core.naming import NEW_NAME_REFUSED, fits_rule, reserved_for_sso
+from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app.directory import IdentityDirectory
@@ -212,7 +213,7 @@ def row_owner(org: str, auth: AuthInfo) -> str:
     grant puts the name in use."""
     from server.auth.own_namespace import person_behind
 
-    if auth.org not in ("*", org) or auth.subject.lower().startswith("sa:"):
+    if not auth.claims_org(org) or auth.subject.lower().startswith("sa:"):
         return ""
     if auth.impersonated_by:
         return str(auth.subject)
@@ -256,7 +257,7 @@ async def ensure_registered(
         )
 
         if auth is not None:
-            owner, writer = row_owner(org, auth), str(auth.subject)
+            owner, writer = row_owner(org, auth), subject_in(auth, org)
         else:
             from server.auth.single_user import single_user_subject
 
@@ -274,7 +275,7 @@ async def ensure_registered(
         if auth is None:
             # Before the row, so a failed grant leaves the name unregistered for the next
             # write to retry both.
-            await insert_admin_grant(ch, org, namespace, resolve_subject())
+            await insert_admin_grant(ch, org, namespace, resolve_subject(org))
         kind = classify_kind(namespace)
         unbenched = auth is None and kind == "bench"
         if unbenched:

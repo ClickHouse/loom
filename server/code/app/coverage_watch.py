@@ -88,11 +88,13 @@ async def _full_sha(cfg: Any, commit: str) -> str:
     return full
 
 
-def _caller_subject() -> str:
+def _caller_subject(org: str) -> str:
+    """Who posts the watch's task in `org` (`principals.subject_in`)."""
     from server.auth.context import current_auth
+    from server.core.principals import subject_in
 
     auth = current_auth()
-    return str(auth.subject) if auth is not None and auth.subject else ""
+    return subject_in(auth, org) if auth is not None and auth.subject else ""
 
 
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
@@ -104,7 +106,7 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     await _authorize(org, ns, input.inbox)
     cfg = _repo_cfg(org, ns)
     sha = await _full_sha(cfg, input.commit)
-    watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject())
+    watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject(org))
     states = await svc.read_states(CodeRepo(), [(org, ns)], [cfg])
     coverage = await svc.coverage_for(cfg, sha, states.get((org, ns)) or {})
     emitted = False

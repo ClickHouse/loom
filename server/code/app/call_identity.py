@@ -12,8 +12,9 @@ from server.auth.context import current_auth
 from server.auth.own_namespace import person_behind
 from server.auth.service_accounts import personal_tokens_of
 from server.code.domain.clients import CLIENT_IDS, ID_RE
+from server.core.principals import actor_for
 from server.memory.app.provenance import label_actor, writer_actor
-from server.memory.domain.trust import actor_for, fold_principal
+from server.memory.domain.trust import fold_principal
 from server.observability import degradations, invocation
 from server.observability.consumer import UI_CONSUMER, current_consumer
 

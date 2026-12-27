@@ -25545,6 +25545,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       **Rollback**: N-1 serves records past their `valid_to` again; no step is needed.
       `tests/unit/test_record_ttl.py`, `tests/unit/test_record_write_cas.py` and
       `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
+
+1026. **An operator reaches another org's namespace through a platform grant, and a token's
+      claim reaches its own org only** (no migration; wire change: the op
+      `org.platform_grants`, the `platform:<subject>` subject of `grants.create` and the
+      audit event `namespace.platform_access` are new; authorization answers change). On N
+      the gate admits a wielded platform admin in another org through a live platform grant
+      first and writes a `namespace.platform_access` row for each namespace it admits; there
+      the platform admin's grant reads, rows and audit rows name it `platform:<subject>`. A
+      token of org `*` claims no org's namespaces, a delegated child is minted in its
+      parent's own org only, and `loom mint-token` mints `--org '*'` only with
+      `--platform-admin`. N-1 reads a platform grant as a grant to a subject no token
+      carries, writes no audit row for its use, and lets a `*` claim reach every org, so
+      beside N a `*` token or an operator's request would pass or fail by the replica that
+      served it. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+      process serves beside it. N-1 reserved no `platform:` subject, so a namespace admin
+      may have granted one there, with no expiry or reason: on N such a row admits the
+      operator of that subject at writer at most, viewer on a repository, until it is
+      revoked or its own expiry, and `org.platform_grants` lists it to the org's admins, who
+      end it with `grants.revoke`. A rollback is the full stop's restore: the platform
+      grants written on N admit nobody on N-1, and their rows stay until an org admin
+      revokes them or they expire. No gate holds the rollout.
+      `tests/unit/test_platform_grants.py`, `tests/unit/test_star_org_claims.py` and
+      `tests/integration/test_platform_grants.py` check N's side; the mixed-version gate
       does not check this rule.
 
 1026. **A capture drawn from per-item reads stores its turns with its facts once every

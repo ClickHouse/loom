@@ -159,7 +159,8 @@ def labels(monkeypatch: pytest.MonkeyPatch) -> Labels:
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(namespace_labels, "holds", holds)
     monkeypatch.setattr(label_settings.audit, "emit", emit)
-    monkeypatch.setattr(label_settings, "current_auth", lambda: SimpleNamespace(subject=ADMIN))
+    admin = SimpleNamespace(subject=ADMIN, org=ORG, wields_platform_admin=False)
+    monkeypatch.setattr(label_settings, "current_auth", lambda: admin)
     return w
 
 

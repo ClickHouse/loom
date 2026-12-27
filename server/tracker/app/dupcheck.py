@@ -292,9 +292,14 @@ def _words(text: str) -> frozenset[str]:
 
 
 def _recent_scope(org: str, code_ns: str) -> tuple[str, str, str]:
-    from server.auth.context import current_caller
+    """The key of the caller's remembered answers: an operator of the deployment in another
+    org keeps its own (`principals.subject_in`), apart from a member of the org who shares
+    its name."""
+    from server.auth.context import current_auth
+    from server.core.principals import subject_in
 
-    return org, current_caller()[0], code_ns
+    auth = current_auth()
+    return org, subject_in(auth, org) if auth is not None and auth.subject else "", code_ns
 
 
 def _scope_key(org: str, namespace: str) -> str | None:

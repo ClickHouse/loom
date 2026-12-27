@@ -35,8 +35,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
 
 def _as(monkeypatch: pytest.MonkeyPatch, subject: str, *, human: bool = False) -> None:
     """The caller's verified token: `subject`, a service account unless `human`."""
-    patch_handlers(monkeypatch, "_token_subject", lambda: subject)
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": subject or fallback)
+    patch_handlers(monkeypatch, "_token_subject", lambda _org: subject)
+    patch_handlers(monkeypatch, "_caller_subject", lambda _org, fallback="": subject or fallback)
     patch_handlers(monkeypatch, "_caller_is_human", lambda: human)
 
 

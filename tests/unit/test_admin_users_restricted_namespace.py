@@ -418,7 +418,8 @@ async def test_with_no_caller_nothing_is_left_out_and_no_access_row_is_written(
 # ann's contact email, pat's provisioned namespace, gil's audit row as a person; the
 # service-account form of `sa:bot`. ivy was granted before any call, and the `process:` row
 # of ci-bot is a token's claim, not the subject's form: neither shows which it is.
-# `everyone` and `group:eng` are a collection's grant principals, no one's account.
+# `everyone` and `group:eng` are a collection's grant principals, no one's account, and
+# `platform:sa:operator` an operator of the deployment's platform grant.
 _KINDS_ROWS = (
     ddl("namespaces"),
     ddl("namespace_grants"),
@@ -436,6 +437,7 @@ _KINDS_ROWS = (
     " ('o', 'ann', 'group:eng', 'viewer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'gil', 'writer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'ivy', 'viewer', 'active', 'ann', NULL, 1),"
+    " ('o', 'ann', 'platform:sa:operator', 'viewer', 'active', 'ann', NULL, 1),"
     " ('o', 'ann', 'sa:bot', 'writer', 'active', 'ann', NULL, 1)",
     "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) VALUES"
     " ('memory.set', 'o', 'ann', 'human:gil', '{}', 'r1'),"
@@ -449,8 +451,8 @@ async def test_an_account_is_a_person_or_a_service_account_only_by_evidence(
 ) -> None:
     """Fails when a person granted before their first call (no provisioned namespace, no
     email, no password) is left out of the listing of people or called a service account,
-    or when a service account's subject or a collection's grant principal is listed without
-    `include_service_accounts`."""
+    or when a service account's subject, a collection's grant principal or an operator's
+    platform grant is listed without `include_service_accounts`."""
     client = LocalCH(*_KINDS_ROWS)
     monkeypatch.setattr(admin_users, "get_client", lambda: client)
     monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*_KINDS_ROWS))
@@ -469,6 +471,7 @@ async def test_an_account_is_a_person_or_a_service_account_only_by_evidence(
         "group:eng": None,
         "ivy": None,
         "pat": False,
+        "platform:sa:operator": None,
         "sa:bot": True,
     }
     assert [u.subject for u in people.users] == ["ann", "ci-bot", "gil", "ivy", "pat"]

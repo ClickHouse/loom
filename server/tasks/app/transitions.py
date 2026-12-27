@@ -119,7 +119,7 @@ async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
     if input.kind == QUESTION_KIND:
         raise _invalid(f"the kind {QUESTION_KIND!r} is reserved for question.ask")
     inbox = await _load_inbox(input.org, input.inbox)
-    subject = _caller_subject(input.from_subject)
+    subject = _caller_subject(input.org, input.from_subject)
     await _require_poster(inbox, subject, input.agent)
     _refuse_wildcard_owner(inbox)
     if input.disclosure not in set(inbox.get("accept_disclosure") or []):
@@ -320,7 +320,7 @@ async def handle_task_accept(input: TaskAcceptInput) -> TaskOutput:
         raise await _state_conflict(
             "TASK_NOT_IN_TRIAGE", task, want="only a triaged task is accepted"
         )
-    subject = _caller_subject()
+    subject = _caller_subject(input.org)
     if _is_poster(task, subject):
         inbox = await _load_inbox_or_none(input.org, str(task.get("inbox") or ""))
         nxt = _triage_next(inbox)
@@ -884,7 +884,7 @@ async def handle_task_unblock(input: TaskUnblockInput) -> TaskOutput:
     """Owner side, or the poster when the task is blocked on the sender."""
 
     task = await _load_task(input.org, input.task_id)
-    subject = _caller_subject()
+    subject = _caller_subject(input.org)
     poster = task.get("blocked_on") == "sender" and _is_poster(task, subject)
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
     if not owner_side and not poster:
@@ -1000,7 +1000,7 @@ async def _load_for_reason_op(input: TaskReasonInput) -> tuple[TaskRow, bool, bo
     """The row, whether the caller is on the owner side (else the poster), and
     whether an owner-side refusal was unverified (see `_owner_check`)."""
     task = await _load_task(input.org, input.task_id)
-    poster = _is_poster(task, _caller_subject())
+    poster = _is_poster(task, _caller_subject(input.org))
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
     if not owner_side and not poster:
         _owner_refusal(unverified)
@@ -1108,7 +1108,7 @@ async def handle_task_update(input: TaskUpdateInput) -> TaskUpdateOutput:
     409 with the current row so the editor can merge."""
 
     task = await _load_task(input.org, input.task_id)
-    poster = _is_poster(task, _caller_subject())
+    poster = _is_poster(task, _caller_subject(input.org))
     owner_side, unverified = await _owner_check(input.org, task["namespace"])
     if not owner_side and not poster:
         _owner_refusal(unverified)
@@ -1181,7 +1181,7 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
         raise await _state_conflict("TASK_TERMINAL", task, want="it is already finished")
     dest = await _load_inbox(input.org, input.to_inbox)
     # The caller posts into the destination, so it passes the gate task.create applies.
-    await _require_poster(dest, _caller_subject(), input.agent)
+    await _require_poster(dest, _caller_subject(input.org), input.agent)
     if dest["inbox"] == task["inbox"]:
         raise _invalid("the task is already in that inbox")
     if task["disclosure"] not in set(dest.get("accept_disclosure") or []):
@@ -1197,7 +1197,7 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
         kind=task["kind"],
         brief=_loads(task.get("brief"), {}),
         # the stored poster subject was stamped from its token when auth is on
-        verified=bool(task.get("from_subject")) and bool(_token_subject()),
+        verified=bool(task.get("from_subject")) and bool(_token_subject(input.org)),
     )
     if mode == "deny":
         raise _err(403, "TASK_POSTER_DENIED", "the destination denies this poster and kind")

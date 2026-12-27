@@ -127,7 +127,7 @@ from server.core.naming import (
     reserved_for_sso,
     sent_name_refusal,
 )
-from server.core.principals import EVERYONE, GROUP
+from server.core.principals import EVERYONE, GROUP, subject_in
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -651,8 +651,12 @@ async def _register(
     from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.identity.app.registration import refuse_platform_creator
 
-    subject = current_caller()[0] or auth_off_subject()
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None and auth.subject else auth_off_subject()
+    # Its creator administers the entry (`_store_entry`).
+    refuse_platform_creator(subject)
     async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name

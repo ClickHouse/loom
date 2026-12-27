@@ -1167,6 +1167,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.list_ontology`](operations/org.md#orglist_ontology) | List the org's vocabulary: its own terms, which every namespace of the org inherits, and its use and hiding of the seed relations. | org_admin | idempotent | no |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
 | [`org.plan_ontology`](operations/org.md#orgplan_ontology) | Preview what applying a loom-ontology/1 file to the org's vocabulary would change, term by term, with where each change reaches; nothing is written. | org_admin | idempotent | no |  |
+| [`org.platform_grants`](operations/org.md#orgplatform_grants) | List the org's live platform grants. | org_admin | idempotent | hidden |  |
 | [`org.register_ontology`](operations/org.md#orgregister_ontology) | Register an org term every namespace of the org inherits, or change one (status `tombstoned` retires it everywhere it is followed); a namespace may follow, copy or hide it. | org_admin | idempotent | no | yes |
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.scim.issue`](operations/org.md#orgscimissue) |  | org_admin | write, no replay | hidden | yes |

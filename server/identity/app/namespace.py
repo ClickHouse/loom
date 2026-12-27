@@ -66,7 +66,7 @@ from server.core.naming import (
 )
 from server.core.numbers import float32_shown
 from server.core.per_item_scope import LIMIT_NAMES
-from server.core.principals import COLLECTION_PREFIX, is_public
+from server.core.principals import COLLECTION_PREFIX, actor_in, is_public, subject_in
 from server.core.retention_stamps import EPOCH
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.api.models import (
@@ -134,18 +134,19 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def resolve_subject(input_subject: str | None = None) -> str:
-    """Return the caller's identity for a self-service op.
+def resolve_subject(org: str, input_subject: str | None = None) -> str:
+    """Return the caller's identity in `org` for a self-service op.
 
-    Reads the request-scoped auth ContextVar; falls back to an explicit
-    `subject` field in dev mode. Raises `ValidationError` when neither
+    Reads the request-scoped auth ContextVar, as the token acts in `org`
+    (`principals.subject_in`: an operator in another org is `platform:<subject>`); falls
+    back to an explicit `subject` field in dev mode. Raises `ValidationError` when neither
     is available.
     """
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is not None and auth.subject:
-        return auth.subject
+        return subject_in(auth, org)
     if input_subject:
         return input_subject
     # Single-user mode has no authenticated caller; synthesize a stable
@@ -630,7 +631,6 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     )
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
-    from server.memory.domain import trust
     from server.settings import settings
 
     if existing is None:
@@ -673,7 +673,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     # the registration passed no admin check in `require_admin_of_existing`, so without
     # this note the call's stored answer would record none.
     note_admitted(person, input.org, input.namespace, Role.ADMIN)
-    return trust.actor_for(person.subject, is_service_account=False)
+    return actor_in(person, input.org)
 
 
 class PersonRule(NamedTuple):
@@ -717,14 +717,13 @@ PERSON_RULES: Final = (
 )
 
 
-async def admit_person_rule(rule: PersonRule, after: str, ch: CHClient) -> str:
-    """Refuse a change of a namespace's `rule` to the stored `after` unless a person makes
-    it, and a turn-on unless the server requires sign-in and every live replica enforces
-    the rule. Answers the person's actor, which the change's audit row names. The caller
-    has passed the admin check."""
+async def admit_person_rule(org: str, rule: PersonRule, after: str, ch: CHClient) -> str:
+    """Refuse a change of the `rule` of a namespace of `org` to the stored `after` unless a
+    person makes it, and a turn-on unless the server requires sign-in and every live replica
+    enforces the rule. Answers the person's actor in `org`, which the change's audit row
+    names. The caller has passed the admin check."""
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError, OverloadedError
-    from server.memory.domain import trust
     from server.settings import settings
 
     principal = current_auth()
@@ -741,7 +740,7 @@ async def admit_person_rule(rule: PersonRule, after: str, ch: CHClient) -> str:
         if not await machines.fleet_at(ch, rule.migration):
             raise OverloadedError(rule.behind, retry_after_s=30, reason="rollout_incomplete")
     note_budget_shape("review_policy")
-    return trust.actor_for(principal.subject, is_service_account=False)
+    return actor_in(principal, org)
 
 
 def _person_rule(
@@ -1267,7 +1266,7 @@ async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
     ch = get_client()
-    caller = resolve_subject()
+    caller = resolve_subject(input.org)
     refuse_unwritable_name(input.namespace)
 
     # Create-or-update. Fresh row ⇒ caller (a delegated token: its creator) becomes
@@ -1284,6 +1283,7 @@ async def handle_namespace_register(
         if existing is not None:
             await _admit_registration_update(input, existing, caller)
         else:
+            registration.refuse_platform_creator(caller)
             await refuse_taken_name(input.org, input.namespace, caller, ch)
         input = await _with_owner(input, existing, caller)
 
@@ -1328,7 +1328,7 @@ async def handle_namespace_register(
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
         rules_by = {
-            rule.column: (was, await admit_person_rule(rule, row[rule.column], ch))
+            rule.column: (was, await admit_person_rule(input.org, rule, row[rule.column], ch))
             for rule in PERSON_RULES
             if row[rule.column] != (was := str((existing or {}).get(rule.column) or ""))
         }
@@ -1970,7 +1970,7 @@ async def _caller_administers(org: str, namespace: str) -> bool:
     from server.auth.context import current_auth
 
     try:
-        caller = resolve_subject()
+        caller = resolve_subject(org)
         return await _is_admin(current_auth(), org, namespace, caller, hides_answer=False)
     except Exception as e:  # noqa: BLE001 — the settings answer without the opt-out list
         degradations.partial("namespace.get", "admin_unread", e)
@@ -2574,7 +2574,7 @@ async def handle_namespace_browse(
     # A member under any spelling. A delegated token's gate reads its creator's rows, and
     # its leave or withdraw its own, so both are read.
     creator = auth.creator if auth is not None else ""
-    who = creator or resolve_subject(None)
+    who = creator or resolve_subject(input.org)
     if creator and auth is not None and auth.subject != creator:
         gate_standing, own_standing = await asyncio.gather(
             _my_standing(input.org, creator), _my_standing(input.org, auth.subject)

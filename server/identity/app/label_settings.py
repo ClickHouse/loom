@@ -18,7 +18,15 @@ from server.core import governance_journal, label_scope
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.core.logging_config import log_value
-from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT
+from server.core.principals import (
+    AGENT,
+    EVERYONE,
+    GROUP,
+    PUBLIC,
+    SERVICE_ACCOUNT,
+    actor_for,
+    subject_in,
+)
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
     LABEL_FIELDS,
@@ -30,7 +38,6 @@ from server.identity.app import attribution_settings, registration
 from server.identity.domain import widening
 from server.identity.domain.label_settings_audit import CHANGED_EVENT
 from server.identity.store import grants as grants_repo
-from server.memory.domain import trust
 from server.observability import audit
 from server.operations.base import Role, rank_role
 
@@ -227,7 +234,10 @@ async def _preview(
             key = person.lower()
             if not key.startswith((SERVICE_ACCOUNT, AGENT)):  # a bot or an agent is no person
                 persons[key] = max(role, persons.get(key, role))
-    me = (caller or str(getattr(current_auth(), "subject", "") or "")).lower()
+    auth = current_auth()
+    # An operator of the deployment in another org is `platform:<subject>` there, never a
+    # member who shares its name (`principals.subject_in`).
+    me = (caller or (subject_in(auth, org) if auth is not None and auth.subject else "")).lower()
     # Only a namespace added to the label takes reach away: nobody loses it otherwise, so
     # every grant holder is judged without a read.
     adds = not set(new.default_label) <= set(old.default_label)
@@ -338,7 +348,7 @@ async def _working_for_counts(
     from server.memory.app.query import live_row_counts_by_writer
     from server.memory.app.records import record_tally
 
-    actors = [trust.actor_for(machines.subject(b), is_service_account=True) for b in bots]
+    actors = [actor_for(machines.subject(b), is_service_account=True) for b in bots]
     # Each count reads under this scope: the request keeps it once built, so the reads
     # started at once share it instead of each building its own.
     await label_scope.scope(org, [namespace])
