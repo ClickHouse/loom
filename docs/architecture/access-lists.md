@@ -241,8 +241,9 @@ checks is one it draws: the other end of a link, the item that asserts a link or
 a search hit that `expand.links` reads and a candidate of `not_linked`. It keeps such a
 copy under the same filter, once, at the check that admits the copy
 (`item_links_read.visible`), after the read check and before any source is asked about the
-copy, so no `recheck_unavailable` is counted for a copy it leaves out. That check is the
-one behind `knowledge.get` with `links`, the links a derived rule computes, a search's
+copy, so no `recheck_unavailable` is counted for a copy it leaves out. The candidate bound
+of `not_linked` counts the copies that check keeps. That check is the one behind
+`knowledge.get` with `links`, the links a derived rule computes, a search's
 `expand.links`, `linked_to` and `not_linked`, a tracker read's edges, the code plane's
 closure, the bisect's read of an issue's causes, an entity suggestion's example, the dry
 run of an entity decision and a link audit's sample. A link whose asserter or other end
@@ -336,7 +337,25 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default. The recall callbacks and
+  knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy, CrewAI, AutoGen, AG2,
+  Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
+  list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
+  which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. So does every
+  read a framework store, session or chat memory makes of its own rows, which
+  `tests/unit/test_store_own_scope_reads.py` checks in the sources and
+  `tests/integration/test_framework_stores_per_item.py` over HTTP. Those reads leave out
+  every row that carries per-item content under `"own"` and `false`, the rows the token
+  kept or labelled included, since the check of a row's per-item entries admits no
+  document there; under `true` they serve each one the check admits. A store warns of a
+  save the answer kept in another namespace, or under another user. The
+  one exception is the Haystack store's get of a document by its URI, which sends neither:
+  `knowledge.get` is an op with a contract, so the SDKs raise when a server a release
+  behind names its `include_per_item` in `ignored_args`. Sent with neither, a
+  `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
+  among them.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or
@@ -360,8 +379,30 @@ TypeScript SDKs carry the server's version, which only the release pull request 
 the tag run's `check`; until that release a build from `main` names the release already
 out and is served as an earlier client, which serves less.
 
+A profile render (`profile.render`, and the profile that `context.pack`, the memory stack
+and the MCP session primer inline) reads every section the caller's per-item check
+admits, serves a section whose label carries items as the answer's rows say (under
+`"own"` only one the caller wrote, under `none` none) and counts the sections it leaves
+out in the same entry.
+
+The profile the MCP session primer inlines is a read the server makes on its own, in
+every surface that serves the primer (`initialize` and `server/discover` instructions, the
+`loom` prompt, `loom://primer` and `loom_activate`). Its render binds its own scope
+(`per_item_scope.primer_scope`): a `recall` read under the connection's
+`?include_per_item=` (`per_item_scope.connection`), or under `"own"` when the URL names
+none. So `true` takes the `recall_per_item` limit, and the sections the scope left out
+are counted in one line that ends the profile, which points at `profile.render`. A tool
+call on the connection reads its own field.
+
+An `assistant.ask` answer's tool calls are requests of their own on the in-process MCP
+connection of the assistant toolset. Each call of an op that takes `include_per_item`
+carries the value the answer's scope was resolved from, whatever the model sent, as the
+answer's other forced arguments do (`Tools.forced`), and so does the body of each read
+the answer makes for itself, such as its catalogue.
+
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), a read serves no per-item content and counts nothing.
+resources and prompts apart from the profile they inline, a worker), a read serves no
+per-item content and counts nothing.
 `GET /v1/knowledge.download` binds the `read` class beside its read scope, from the same
 caller facts the op endpoint resolves, so a mirrored copy is downloaded under its list,
 as `knowledge.get` reads it.

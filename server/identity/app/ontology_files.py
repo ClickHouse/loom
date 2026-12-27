@@ -3,12 +3,12 @@
 namespace.list_ontology_starters: the starter vocabularies Loom ships
 (`server/identity/domain/ontology_starters.py`), read from no store.
 
-The export reads every row of the namespace in the list's one statement and takes no
-lease, since it writes nothing. Code refs are written in display form for the repositories
-the caller can read; the others are counted, never named, and a row this build cannot read
-is named, as kind/name, and left out. With `with_meta` each term carries Loom's version of
-it: the digest the list serves as its `sha256`, when it last changed, by whom, and from
-which file or starter.
+The export reads every row of the namespace, with the org layer's it inherits, in the
+list's one statement and takes no lease, since it writes nothing. Code refs are written in
+display form for the repositories the caller can read; the others are counted, never
+named, and a row this build cannot read is named, as kind/name, and left out. With
+`with_meta` each term carries Loom's version of it: the digest the list serves as its
+`sha256`, when it last changed, by whom, and from which file or starter.
 
 A ref left out while the repository registry or a grant could not be read may be one the
 caller reads, so the export refuses (503 `ref_access_unread`) rather than write a file that
@@ -17,6 +17,7 @@ says it is in a repository the caller cannot read.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from server.core.datetimes import iso_utc_ms
@@ -30,10 +31,14 @@ from server.identity.api.models_ontology_files import (
     OntologyStarter,
     StarterTerm,
 )
-from server.identity.app.namespace_ontology import ref_view, shown_refs
+from server.identity.app.namespace_ontology import (
+    ref_view,
+    refuse_org_layer,
+    scope_rows,
+    shown_refs,
+)
 from server.identity.domain import ontology_doc, ontology_hash, ontology_layers, ontology_starters
 from server.identity.domain.ontology_doc import Document, Key, TermEntry
-from server.identity.store import ontology as store
 
 _REF_ACCESS_UNREAD = (
     "Not exported: whether you can read the repositories of some code refs could not be "
@@ -44,8 +49,15 @@ _REF_ACCESS_UNREAD = (
 async def handle_namespace_export_ontology(
     input: NamespaceExportOntologyInput,
 ) -> NamespaceExportOntologyOutput:
+    refuse_org_layer(input.namespace)
+    return await export_ontology(input)
+
+
+async def export_ontology(input: NamespaceExportOntologyInput) -> NamespaceExportOntologyOutput:
+    """The document of the scope's vocabulary, a namespace's or the org layer's
+    (`org.export_ontology`)."""
     org, namespace = input.org, input.namespace
-    rows = await store.read_entries(org, namespace, kind=None, status=None)
+    rows, org_rows = await scope_rows(org, namespace)
     view = await ref_view(org, [ref for row in rows for ref in row.get("code_refs") or ()])
     terms: dict[Key, TermEntry] = {}
     shown: dict[str, str] = {}
@@ -55,7 +67,7 @@ async def handle_namespace_export_ontology(
     for row in rows:
         key = (str(row["kind"]), str(row["name"]))
         names, readable = shown_refs(row.get("code_refs") or (), view)
-        entry = ontology_doc.entry_of(row, readable)
+        entry = ontology_doc.entry_of(row, readable, org_rows.get(key))
         if entry is None:
             unreadable.append("/".join(key))
             continue
@@ -75,7 +87,8 @@ async def handle_namespace_export_ontology(
     if input.format == "json":
         text = ontology_doc.render_json(doc, refs=shown, meta=meta)
     else:
-        text = ontology_doc.render_yaml(doc, refs=shown, comments=_comments(terms), meta=meta)
+        comments = _comments(org, terms, org_rows)
+        text = ontology_doc.render_yaml(doc, refs=shown, comments=comments, meta=meta)
     return NamespaceExportOntologyOutput(
         document=text,
         format=input.format,
@@ -87,14 +100,17 @@ async def handle_namespace_export_ontology(
     )
 
 
-def _comments(terms: dict[Key, TermEntry]) -> dict[Key, str]:
-    """The comment above each follow and copy of a seed relation: the seed's shared fields
-    as they are at export, which the entry does not hold."""
+def _comments(
+    org: str, terms: dict[Key, TermEntry], org_rows: Mapping[Key, Mapping[str, Any]]
+) -> dict[Key, str]:
+    """The comment above each follow and copy of a seed relation or an org term: the
+    inherited term's shared fields as they are at export, which the entry does not hold."""
     out: dict[Key, str] = {}
     for key, entry in terms.items():
         if entry.layer in ("follow", "copy_of"):
-            if shared := ontology_layers.inherited_fields(*key):
-                out[key] = ontology_doc.inherited_comment(entry.layer_of, shared)
+            if shared := ontology_layers.inherited_fields(*key, org_rows.get(key)):
+                source = f"org {org}" if entry.layer_of == "org" else entry.layer_of
+                out[key] = ontology_doc.inherited_comment(source, shared)
     return out
 
 

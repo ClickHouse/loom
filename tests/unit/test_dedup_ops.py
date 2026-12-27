@@ -18,6 +18,47 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["parked", "timeout", "parked_during_wait"])
+async def test_memory_dedup_list_does_not_answer_empty_before_publication(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from server.core import pg, unconfirmed
+    from server.memory import store as memory_repo
+    from server.memory.api.models_graph import MemoryDedupListInput
+    from server.memory.app.dedup import handle_memory_dedup_list
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    async def listing():
+        return None
+
+    async def barrier(*args, **kwargs):
+        if failure == "parked":
+            return pg_memory.Barrier({}, parked=True)
+        return pg_memory.Barrier({"finance": 2})
+
+    async def wait(*args, **kwargs):
+        if failure == "timeout":
+            raise ProjectionBehindError("The list is still catching up.")
+
+    async def backlog(org, namespace, through, owed, *, include_parked_history):
+        assert include_parked_history
+        return failure == "parked_during_wait"
+
+    async def clusters(*args, **kwargs):
+        pytest.fail("the list read an incomplete set of copies")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(pg_memory, "search_backlog", backlog)
+    monkeypatch.setattr(memory_repo, "find_duplicate_clusters", clusters)
+    with pytest.raises(ProjectionBehindError):
+        await handle_memory_dedup_list(MemoryDedupListInput(org="o", namespace="finance"))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "projection", "eligible"),
     [
@@ -25,7 +66,7 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
         ("k" * 257, None, False),
         ("ok", pg_memory.Barrier({}), True),
         ("rewrite", pg_memory.Barrier({"finance": 2}), False),
-        ("parked", pg_memory.Barrier({}, parked=True), False),
+        ("published", pg_memory.Barrier({"finance": 2}), True),
         ("unconfirmed", pg_memory.Barrier({}, marked=7), False),
     ],
 )
@@ -36,20 +77,42 @@ async def test_memory_dedup_list_enriches_with_canonical(
     eligible: bool,
 ) -> None:
     from server.core import ch as ch_module
-    from server.core import pg
+    from server.core import pg, unconfirmed
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
+    from server.memory.app.search import pg_validation
+
+    waited = False
+
+    async def listing():
+        return None
+
+    async def wait(org, namespace, through, *, deadline, owed):
+        nonlocal waited
+        assert (org, namespace, through, owed) == ("clickhouse", "finance", 2, pg_memory.MEMORY_ROW)
+        waited = True
+
+    async def backlog(org, namespace, through, owed, *, include_parked_history):
+        assert include_parked_history
+        return False
 
     async def barrier(org, namespaces, owed, *, parked, marked):
         assert namespaces == ["finance"] and owed == pg_memory.MEMORY_ROW
         assert parked == "history" and marked
+        if waited:
+            return pg_memory.Barrier({"finance": 3} if key == "rewrite" else {})
         return projection
+
+    monkeypatch.setattr(unconfirmed, "listing", listing)
+    monkeypatch.setattr(pg_validation, "wait_searchable", wait)
+    monkeypatch.setattr(pg_memory, "search_backlog", backlog)
 
     monkeypatch.setattr(pg, "enabled", lambda: projection is not None)
     monkeypatch.setattr(pg_memory, "barrier", barrier)
 
     async def fake_clusters(*args, **kwargs):
+        assert waited == bool(projection and projection.behind)
         return [
             DuplicateCluster(
                 canonical_id="canon-uuid-1",

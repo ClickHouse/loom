@@ -25,6 +25,7 @@ from server.memory.domain.review_state import (
     AS_ADMIN,
     AS_AGENT,
     CORRECTABLE_FIELDS,
+    PEOPLE_FIELDS,
     ReviewRecord,
 )
 from server.memory.store.sql import attested_sql
@@ -77,7 +78,7 @@ class RecordsRead(NamedTuple):
 
 # The `fields` values a record of each action may hold; none for any other action.
 _RECORD_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
-    "confirm": (AS_AGENT,),
+    "confirm": (*PEOPLE_FIELDS, AS_AGENT),
     "correct": (*CORRECTABLE_FIELDS, AS_AGENT),
     "withdraw": (AS_ADMIN,),
 }

@@ -2181,7 +2181,8 @@ and serves only each row's newest version.
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
 `memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
 index's build, its state slots and its checks (`server/core/vectors/index/`); what
-differs is below. Memory search reads it for a scope whose method is `hnsw`
+differs is below. Memory search, and a write's conflict check of the namespace's own
+rows, read it for a scope whose method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a

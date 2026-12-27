@@ -115,6 +115,15 @@ def _entries(value: object) -> tuple[str, ...] | None:
     return tuple(trimmed for entry in value if (trimmed := entry.strip()))
 
 
+def withheld_at(checked: int | None, *, now_ms: int, lag_s: int) -> Withheld | None:
+    """Why a row whose list was read at `checked`, in milliseconds, is sent to nobody by
+    that time alone: `access_missing` for none, `acl_stale` for one read more than
+    `lag_s` seconds before `now_ms`; None for a list fresh enough to send."""
+    if checked is None:
+        return "access_missing"
+    return "acl_stale" if now_ms - checked > lag_s * 1000 else None
+
+
 def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAccess | Withheld:
     """The access list a body read's `row` carries, or why it carries none usable:
     `access_missing` for a NULL or unreadable `acl_at` or an access column of another
@@ -134,8 +143,8 @@ def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAcce
         or any(utf8_size(entry) is None for entry in (*emails, *groups, *domains))
     ):
         return "access_missing"
-    if now_ms - checked > lag_s * 1000:
-        return "acl_stale"
+    if (aged := withheld_at(checked, now_ms=now_ms, lag_s=lag_s)) is not None:
+        return aged
     return SyncAccess(
         emails=emails,
         groups=groups,
@@ -145,10 +154,21 @@ def access_of(row: Mapping[str, object], *, now_ms: int, lag_s: int) -> SyncAcce
     )
 
 
+# What precedes the time a row's list was read in a revision that carries it.
+_ACCESS_TAIL = "@acl:"
+
+
 def revision_with_access(revision: str, acl_ms: int | None) -> str:
     """`revision` with the time the row's list was read, so a list read again changes
     the revision of a row whose content did not."""
-    return folded_revision(revision, f"@acl:{'-' if acl_ms is None else acl_ms}")
+    return folded_revision(revision, f"{_ACCESS_TAIL}{'-' if acl_ms is None else acl_ms}")
+
+
+def content_revision(revision: str) -> str:
+    """The part of a `revision_with_access` revision that names the row's content: two
+    revisions that differ only in when the list was read name the same content."""
+    content, tail, _ = revision.rpartition(_ACCESS_TAIL)
+    return content if tail else revision
 
 
 def row_mime(body_format: str) -> str | None:
@@ -162,6 +182,7 @@ __all__ = [
     "OBJECT_COLUMNS",
     "access_of",
     "answered_ms",
+    "content_revision",
     "declared_refusal",
     "iso_time",
     "refusal_in",

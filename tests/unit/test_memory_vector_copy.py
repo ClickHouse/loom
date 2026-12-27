@@ -152,6 +152,11 @@ def test_the_candidate_reads_name_the_tenant_prefix_before_the_probed_clusters()
         in store.FACT_CANDIDATES
     )
     assert f"FROM {copies.COPY_TABLE} {prefix}" in store.FACT_CANDIDATES
+    # A write's conflict read: the value rows alone, `leg` after the probed clusters.
+    assert (
+        f"{prefix} AND scope = {{scope:String}} AND set_id = 0 AND cid IN {{cids:Array(UInt32)}}"
+        " AND leg = 'value' ORDER BY distance ASC LIMIT {c:UInt32}"
+    ) in store.FACT_VALUES
     assert f"FROM {copies.CHUNK_COPY_TABLE} {prefix}" in store.CHUNK_CANDIDATES
     assert "cid IN {cids:Array(UInt32)}" in store.CHUNK_CANDIDATES
     assert "cid IN" not in store.FACTS.every_cluster
