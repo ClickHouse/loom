@@ -235,6 +235,27 @@ async def _leg(monkeypatch, repo_ns: str, calls: list[Any], planes=PLANES, inp=B
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("match", ["named", "ordinary", "demoted"])
+async def test_a_repository_reference_cannot_jump_a_settled_home_key(
+    monkeypatch: pytest.MonkeyPatch, match: str
+) -> None:
+    named = _hit("accounts/review", 0.12, "me")
+    named.status = "active"
+    if match != "ordinary":
+        named.score_components["named_match"] = 1.0
+    named._code_settled = match == "demoted"
+    reference = _hit("policy", 0.88, TRUNK, mtype="decision")
+    reference.content_excerpt = "Read accounts/review for the policy."
+    planes = {"me": [named], TRUNK: [reference]}
+    asked = BASE.model_copy(update={"query": named.memory_key})
+    out = await _leg(monkeypatch, TRUNK, [], planes, asked)
+    order = [h.memory_key for h in out.results]
+    assert order == (
+        ["accounts/review", "policy"] if match == "named" else ["policy", "accounts/review"]
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_repositorys_decisions_join_the_memory_section_by_similarity(
     monkeypatch,
 ) -> None:

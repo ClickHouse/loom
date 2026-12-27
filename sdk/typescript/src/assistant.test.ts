@@ -859,7 +859,11 @@ describe("loom.assistant.stream", () => {
       ...cited,
       decision: { line: "Decision", offset_ms: "12", owner_basis: null, owner_resolved: "yes", state: "old" },
     };
-    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
+    const odd = [
+      { ...cited, decision: { ...decision, offset_ms: -1000 } },
+      { ...cited, decision: { ...decision, offset_ms: 1.5 } },
+      { ...cited, decision: { ...decision, state: "stale" } },
+    ];
     const stream = sse(chunk("Seven."), {
       object: "loom.citations",
       id: "chatcmpl-1",
@@ -904,7 +908,9 @@ describe("loom.assistant.stream", () => {
         state: "",
         line: "Decision",
       },
-      ...odd.map(() => ({ ...sent, offsetMs: null })),
+      { ...sent, offsetMs: null },
+      { ...sent, offsetMs: null },
+      { ...sent, state: "" },
       null,
     ]);
   });

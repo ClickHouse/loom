@@ -78,6 +78,7 @@ def _catalog(caller=_CALLER, helper=_HELPER, *, linked=True):
         "The archive fails when we send a bad manifest to Archive::AddBundle.",
         "When a corrupt manifest is sent to AddBundle, the archive goes into an error state.",
         "An empty manifest supplied to AddBundle puts the archive in a failure state.",
+        "Sending a malformed manifest to Archive.AddBundle leaves my archive in a failed state.",
     ],
 )
 def test_recipient_and_receiver_are_checked_in_either_clause_order(report):
@@ -130,6 +131,8 @@ def test_a_named_subject_can_supply_the_only_anchor():
         "Locate the helper that propagates the decoding error. Show where AddBundle hands off manifest validation.",
         "Where's manifest validation handed off by AddBundle? What function returns the decoding error?",
         "Could you find where AddBundle hands off manifest validation? Please identify the function returning a decoding error.",
+        "Show us where AddBundle delegates manifest validation. Which helper returns the decoding error?",
+        "Which function propagates the error when decoding fails? Where is manifest validation handed off by AddBundle?",
     ],
 )
 def test_each_request_names_one_side_of_the_same_call(question):
@@ -142,6 +145,46 @@ def test_each_request_names_one_side_of_the_same_call(question):
     ):
         assert local and local.shortlist(query, expected_commit=_SHA) == tuple(sources)
         assert not local.shortlist(query.replace("decod", "encod"), expected_commit=_SHA)
+
+
+_DELIVERY = (
+    "Passing a corrupt manifest to AddBundle puts my archive in an error state. "
+    "Show me where import hands off the validation of the manifest and which helper "
+    "returns the error when decoding fails."
+)
+
+
+@pytest.mark.parametrize(("sink", "accepted"), [("a.err", True), ("other.err", False)])
+def test_the_failed_operation_must_supply_the_reported_receivers_error(sink, accepted):
+    catalog, sources = _catalog(_CALLER.replace("a.err", sink))
+    assert catalog.source_paths_for(_DELIVERY, expected_commit=_SHA) == tuple(sources)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local
+        expected = tuple(sources) if accepted else ()
+        assert local.shortlist(_DELIVERY, expected_commit=_SHA) == expected
+        for word in ("encoding", "validation"):
+            assert not local.shortlist(_DELIVERY.replace("decoding", word), expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("to AddBundle", "from AddBundle"),
+        ("my archive", "my queue"),
+        ("corrupt manifest", "corrupt certificate"),
+        ("Show me where", "Show me why"),
+        ("hands off", "never hands off"),
+        ("when decoding fails", "when decoding succeeds"),
+        ("when decoding fails", "unless decoding fails"),
+        ("when decoding fails", "when decoding fails after storage"),
+    ],
+)
+def test_conflicting_delivery_roles_do_not_trigger_a_checkout_read(old, new):
+    catalog, _ = _catalog()
+    assert not catalog.source_paths_for(_DELIVERY.replace(old, new), expected_commit=_SHA)
 
 
 @pytest.mark.parametrize(
@@ -699,4 +742,104 @@ func (a *Archive) CheckRegex(values ...string) error {{
     catalog, sources = _catalog(caller, helper)
     local = catalog.with_sources(sources, expected_commit=_SHA)
     q = "My archive fails when I send a bad pattern to CheckRegex. Where does it delegate pattern validation? Which helper propagates the decode error?"
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+_FAILURE_INPUT = "I pass a malformed manifest to AddBundle, so my archive fails. "
+_FAILURE_ROUTE = "Where is manifest validation handed off by AddBundle?"
+
+
+@pytest.mark.parametrize("failure", ["the error when decoding fails", "the decoding error"])
+@pytest.mark.parametrize("unreachable", [False, True])
+def test_a_reported_failure_must_come_from_the_reachable_receiver_assignment(failure, unreachable):
+    request = _FAILURE_INPUT + "Which function propagates " + failure + "? " + _FAILURE_ROUTE
+    caller, helper = _CALLER, _HELPER
+    if unreachable:
+        helper = helper.replace("    files, err :=", "    return nil, nil\n    files, err :=")
+    else:
+        caller = caller.replace("a.err", "other.err")
+    assert (caller, helper) != (_CALLER, _HELPER)
+    catalog, sources = _catalog(caller, helper)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert view and not view.shortlist(request, expected_commit=_SHA)
+
+
+def test_a_reported_failure_reaches_the_receiver_through_a_verified_conversion():
+    q = (
+        _FAILURE_INPUT
+        + "Which function propagates the error when decoding fails? "
+        + _FAILURE_ROUTE
+    )
+    catalog, sources = _catalog()
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+@pytest.mark.parametrize("report", ["", "A manifest sent to AddManifest. "])
+@pytest.mark.parametrize("operation", ["the error when decoding fails", "the decoding error"])
+@pytest.mark.parametrize("reachable", [True, False])
+def test_a_helper_must_reach_the_operation_on_its_input_even_without_a_reported_receiver(
+    report, operation, reachable
+):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    q = (
+        report
+        + "Where does AddManifest delegate manifest validation? Which function propagates "
+        + operation
+        + "?"
+    )
+    helper = (
+        _HELPER
+        if reachable
+        else _HELPER.replace("    files, err :=", "    return nil, nil\n    files, err :=")
+    )
+    catalog, sources = _catalog(caller, helper)
+    for view in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert view
+        assert view.shortlist(q, expected_commit=_SHA) == (tuple(sources) if reachable else ())
+
+
+@pytest.mark.parametrize("change", ["early return", "dead branch", "other parameter"])
+@pytest.mark.parametrize("report", ["", "A manifest sent to AddManifest. "])
+def test_a_conditional_error_needs_the_caller_to_forward_the_requested_argument(change, report):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    helper = _HELPER
+    if change == "early return":
+        caller = caller.replace("    a.files", "    return\n    a.files")
+    elif change == "dead branch":
+        caller = caller.replace("    a.files", "    if false {\n        a.files").replace(
+            "validate(manifest)", "validate(manifest)\n    }"
+        )
+    else:
+        caller = caller.replace("manifest []byte", "manifest, certificate []byte").replace(
+            "validate(manifest)", "validate(certificate)"
+        )
+        helper = helper.replace("a manifest", "a certificate")
+    q = (
+        report
+        + "Where does AddManifest delegate manifest validation? Which function propagates the error when decoding fails?"
+    )
+    catalog, sources = _catalog(caller, helper)
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and not local.shortlist(q, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize(
+    "prior", ["if len(data) == 0 {\n        return nil, nil\n    }", "log.Println(len(data))"]
+)
+def test_a_general_error_location_can_follow_a_guard_or_logging(prior):
+    caller = _CALLER.replace("AddBundle", "AddManifest")
+    helper = _HELPER.replace("    files, err :=", f"    {prior}\n    files, err :=")
+    catalog, sources = _catalog(caller, helper)
+    q = "Where does AddManifest delegate manifest validation? Which function propagates the decoding error?"
+    local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)

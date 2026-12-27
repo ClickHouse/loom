@@ -126,7 +126,9 @@ def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: 
         ("tracker+context", True),
         # `readonly` joins no union: the value is unknown and the default, `core`, writes.
         ("readonly+context", True),
-        ("assistant", True),
+        # Fixed read rosters have no operation router at all.
+        ("assistant", False),
+        ("recall", False),
     ],
 )
 def test_routes_writes_only_when_a_part_writes(toolset: str, writes: bool) -> None:

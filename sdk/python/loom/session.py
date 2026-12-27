@@ -326,7 +326,7 @@ class Session:
         block_key: str | None = None,
         separator: str | None = None,
         labels: list[str] | None = None,
-        derived_from_run: str | None = None,
+        derived_from_run: str = "",
     ) -> dict[str, Any]:
         """Append to the working-memory block the next turn's pack carries. `labels` names
         the namespaces the text came from beyond the run's reads (`[]` for text from outside

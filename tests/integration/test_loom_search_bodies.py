@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -24,7 +25,7 @@ from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.transport.reply_budget import CLIP_MARKER
 from tests.integration._eventually import eventually, term_leg_joined
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import from_outside, past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -60,7 +61,8 @@ def _client(base: str, token: str) -> httpx.AsyncClient:
 
 
 async def _call(c: httpx.AsyncClient, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body))
+    payload = from_outside(op, body)
+    r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=payload))
     assert r.status_code == 200, r.text[:500]
     return dict(r.json())
 
@@ -124,6 +126,375 @@ async def test_memory_snippet_finds_a_rule_beyond_the_search_clip(
         _, focused = await _hit(read, "rota")
         assert rule in focused["content_excerpt"]
         assert len(focused["content_excerpt"]) <= 100
+
+
+async def test_search_by_path_or_alert_keeps_the_named_fact_and_its_read_filters(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """A path in the text is a reference. A whole alert name can have a low cosine
+    against the long runbook that contains it."""
+    at, writer = _identity(mint_test_token, "named-facts")
+    reader = mint_test_token(
+        org=at["org"], namespaces=[at["namespace"]], subject="reader@loom.test", read_user_id="u"
+    )
+    key = "receivables/plan/account-renewal-review"
+    alert = "DawnbridgeAftercare"
+    doc = (
+        f"With a {alert} paging error, inspect the region handoff log before the monthly "
+        "review. Reminders can be delayed for twelve minutes."
+    )
+    rows = [
+        (key, doc, "u", False),
+        ("other/links", f"See {key} for the renewal plan. The alert list has moved.", "u", False),
+        ("other/proposal", "Check the proposed account change.", "u", True),
+        ("other/reader", "Check the current shipment schedule.", "someone-else", False),
+    ]
+    async with _client(control_plane_url, writer) as c:
+        for name, value, user_id, proposed in rows:
+            fields = {
+                "agent": "writer",
+                "memory_key": name,
+                "user_id": user_id,
+                "value": value,
+                "memory_type": "semantic",
+                "tags": ["ops"],
+                "proposed": proposed,
+                "classify": False,
+            }
+            saved = await _call(c, "memory.set", {**at, **fields})
+            assert saved["status"] == ("proposed" if proposed else "active")
+
+    async with _client(control_plane_url, reader) as c:
+        ask = {"sections": ["memory"], "top_k": 1, "bodies": "none"}
+        search = {**at, **ask, "query": key}
+        for query in (key, alert):
+            reads = [
+                partial(_call, c, "search.query", {**search, "query": query}),
+                partial(_mcp, c, "coding", {**ask, "query": query}),
+            ]
+            for read in reads:
+                answer, hit = await _hit(read, key)
+                assert answer["memory"]["results"][0] == hit
+                assert not hit.get("content_excerpt")
+        for fields in (
+            {"exclude_tags": ["ops"]},
+            {"reviewed_only": True},
+            {"query": "other/proposal"},
+            {"query": "other/reader"},
+        ):
+            reply = await _call(c, "search.query", {**search, **fields})
+            asked = fields.get("query", key)
+            assert all(row["memory_key"] != asked for row in reply["memory"]["results"])
+        for filters in (
+            {"memory_type": "procedural"},
+            {"agent": "different-writer"},
+            {"scope": "shared"},
+            {"session_ids": ["different-session"]},
+            {"until": (datetime.now(UTC) - timedelta(days=1)).isoformat()},
+            {"since": (datetime.now(UTC) + timedelta(days=1)).isoformat()},
+            {"category": "missing-category"},
+            {"exclude_keys": [key]},
+            {"min_similarity": 0.99, "floor_mode": "drop"},
+        ):
+            reply = await _call(c, "memory.search", {**at, "query": key, "agent": "*", **filters})
+            assert all(row["memory_key"] != key for row in reply["results"]), filters
+
+
+async def test_an_identifier_or_entity_cannot_restore_a_filtered_fact(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    at, token = _identity(mint_test_token, "filtered-lookups")
+    ticket = "tracker/INC381947"
+    procedure = "renewal/check"
+    async with _client(control_plane_url, token) as c:
+        for key, value in (
+            (ticket, "The billing migration ended after the last branch closed."),
+            (procedure, "For a retry, use a scheduled invoice reconciler before closing the file."),
+            ("other/nearby", "A different issue, INC3819472, is on the hearing agenda."),
+            ("other/shift", "The east coast team tracks the dispatch queue on Tuesday."),
+        ):
+            fields = dict(
+                agent="writer",
+                memory_key=key,
+                memory_type="semantic",
+                entities=["invoices"],
+                value=value,
+                classify=False,
+            )
+            assert (await _call(c, "memory.set", {**at, **fields}))["status"] == "active"
+        req = {**at, "agent": "*", "top_k": 5}
+        for name in (ticket, procedure):
+            await _hit(partial(_call, c, "memory.search", {**req, "query": name}), name)
+        for filters in (
+            {"query": ticket, "min_similarity": 0.99, "floor_mode": "drop"},
+            {"query": procedure, "entity_filter": ["invoices"], "memory_type": "procedural"},
+            {"query": procedure, "entity_filter": ["invoices"], "category": "missing-category"},
+            {"query": procedure, "entity_filter": ["invoices"], "scope": "shared"},
+        ):
+            reply = await _call(c, "memory.search", {**req, **filters})
+            assert not reply["results"], filters
+
+
+async def test_a_key_outside_the_vector_pool_still_beats_references_to_it(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    at, token = _identity(mint_test_token, "lookup-key")
+    key = "receivables/plan/account-renewal-review"
+    text = (
+        "Bring the slides, send the draft to the lead, and compare answers before the meeting. "
+        "The eastern team will lead the first dry run. Morning support will lead the second. "
+        "Reconcile the remaining figures with the territory owners. Share the four phases. "
+        "Never send cancellation messages in bulk. To close the matter check the journal."
+    )
+    topics = "dates prices contacts owners users export terms retries charts limits reports notes"
+    async with _client(control_plane_url, token) as c:
+        rows = [(key, text)] + [
+            (f"other/{topic}", f"See {key} for {topic}. Exception {i} covers {topic}.")
+            for i, topic in enumerate(topics.split())
+        ]
+        for name, value in rows:
+            fields = dict(
+                agent="writer", memory_key=name, value=value, memory_type="semantic", classify=False
+            )
+            saved = await _call(c, "memory.set", {**at, **fields})
+            assert saved["status"] == "active"
+        readback = await _call(c, "memory.get", {**at, "agent": "writer", "memory_key": key})
+        assert readback["found"] and readback["value"] == text
+        for k in (1, 20):
+            search = dict(sections=["memory"], query=key, top_k=k)
+            read = partial(_call, c, "search.query", {**at, **search})
+            answer, hit = await _hit(read, key)
+            assert answer["memory"]["results"][0] == hit
+            assert hit["content_excerpt"] == f'"{text}" (#{key})'
+            assert sum(r["memory_key"] == key for r in answer["memory"]["results"]) == 1
+
+        # The named result and its references both fall below this floor.
+        # A fresh page must also honor the original choice to omit their text.
+        request = {**at, "query": key, "agent": "writer"}
+        for mode in ("ids_only", "drop"):
+            page = await _call(
+                c,
+                "memory.search",
+                {
+                    **request,
+                    "top_k": 1,
+                    "paging": True,
+                    "floor_mode": mode,
+                    "bodies": "unit",
+                    "min_similarity": 0.99,
+                },
+            )
+            if mode == "drop":
+                assert not page["results"] and not page.get("next_page")
+                continue
+            assert page["results"] and page.get("next_page")
+            assert all(not r["content_excerpt"] for r in page["results"])
+            next_read = partial(_call, c, "memory.search", {**request, "page": page["next_page"]})
+
+            async def flushed(read: Read = next_read) -> dict[str, Any] | None:
+                reply = await read()
+                return None if reply.get("abstain_code") == "page_expired" else reply
+
+            more = await eventually(flushed, description="the parked search page")
+            assert more["results"] and all(not r["content_excerpt"] for r in more["results"])
+
+
+@pytest.mark.parametrize("bodies", ["none", "full"])
+async def test_an_agent_at_home_can_follow_the_next_page_of_a_team_search(
+    control_plane_url: str, mint_test_token: Callable[..., str], bodies: str
+) -> None:
+    at, writer = _identity(mint_test_token, "harbour")
+    team = at["namespace"]
+    reader = mint_test_token(
+        org=at["org"], namespaces=["pilot", team], roles=["viewer"], subject="pilot@loom.test"
+    )
+    records = {
+        "schedule": "The harbour pilot rota changes on Friday at the start of the late shift.",
+        "cover": "Ask the port office about cover on the harbour pilot rota during storms.",
+        "training": "Join the harbour pilot rota after completing the navigation course.",
+        "noon": "The midday launch carries a copy of the current harbour pilot rota.",
+    }
+    async with _client(control_plane_url, writer) as c:
+        for key, text in records.items():
+            fields = dict(
+                agent="port", memory_key=key, memory_type="semantic", value=text, classify=False
+            )
+            assert (await _call(c, "memory.set", {**at, **fields}))["status"] == "active"
+    async with _client(control_plane_url, reader) as c:
+        args = dict(
+            sections=["memory"], query=ROTA_QUERY, namespaces=[team], top_k=1, bodies=bodies
+        )
+
+        async def ranked() -> dict[str, Any] | None:
+            answer = await term_leg_joined(partial(_mcp, c, "coding", args))
+            return answer if answer["memory"].get("cut") else None
+
+        first = (await eventually(ranked, description="a ranked team page"))["memory"]
+        assert len(first["results"]) == 1
+        follow = first["cut"]["next"]
+        assert follow["tool"] == "loom_search" and follow["arguments"]["namespaces"] == [team]
+        second = await _mcp(c, "coding", follow["arguments"])
+        for page in (first, second["memory"]):
+            (hit,) = page["results"]
+            assert bool(hit.get("content_excerpt")) == (bodies == "full")
+        keys = {hit["memory_key"] for hit in second["memory"]["results"]}
+        assert keys and keys <= records.keys() and first["results"][0]["memory_key"] not in keys
+
+
+@pytest.mark.parametrize("transport", ["http", "coding"])
+@pytest.mark.parametrize("bodies", ["none", "full"])
+@pytest.mark.parametrize("history_order", ["direct", "key", "recent", "earliest", "split"])
+async def test_the_next_page_keeps_the_decision_its_first_result_replaced(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    transport: str,
+    bodies: str,
+    history_order: str,
+) -> None:
+    """Only the current decision has the requested key or mentions the alert.
+    Its predecessor can fall below the precision floor on a page of its own."""
+    at, writer = _identity(mint_test_token, "decision-pages")
+    reader = mint_test_token(
+        org=at["org"], namespaces=[at["namespace"]], subject="team@loom.test", roles=["viewer"]
+    )
+    query = "AccountSweep"
+    chain = history_order not in ("direct", "key")
+    async with _client(control_plane_url, writer) as c:
+
+        async def record(scenario: str, outcome: str, **fields: Any) -> str:
+            body = {
+                **at,
+                "agent": "writer",
+                "category": "storage",
+                "scenario": scenario,
+                "outcome": outcome,
+                "reasoning": "It fits.",
+                **fields,
+            }
+            return str((await _call(c, "decision.record", body))["memory_key"])
+
+        # Swap the similarity of the two old decisions. A match on
+        # “account” can rank the oldest above its immediate successor.
+        remote = ("An older database choice", "Brambledock")
+        closer = ("Choose the account ledger", "Use the accounting store.")
+        split = history_order == "split"
+        oldest, previous = (
+            (closer, remote) if history_order == "earliest" or split else (remote, closer)
+        )
+        earliest = await record(*oldest)
+        prior = (
+            await record("Choose a ledger", "Use the store.", supersedes=[earliest])
+            if split
+            else earliest
+        )
+        old = await record(*previous, supersedes=[prior]) if chain else earliest
+        new = await record(query, "Use AccountSweep to store ledger entries.", supersedes=[old])
+        if history_order == "key":
+            query = new
+
+    async with _client(control_plane_url, reader) as c:
+        args = dict(query=query, sections=["memory"], bodies=bodies)
+
+        async def search(fields: dict[str, Any]) -> dict[str, Any]:
+            answer = (
+                await _call(c, "search.query", {**at, **fields})
+                if transport == "http"
+                else await _mcp(c, transport, fields)
+            )
+            return dict(answer["memory"])
+
+        expected = [new, old, earliest] if chain else [new, old]
+        if split:
+            expected.insert(2, prior)
+
+        async def history() -> dict[str, Any] | None:
+            result = await search({**args, "top_k": len(expected), "include_superseded": True})
+            return result if len(result["results"]) == len(expected) else None
+
+        together = await eventually(history, description="the current and superseded decisions")
+        assert together["results"][0]["memory_key"] == new
+        assert {h["memory_key"] for h in together["results"]} == set(expected)
+        if history_order in ("direct", "key", "recent"):
+            assert [h["memory_key"] for h in together["results"]] == expected
+        current = await search({**args, "top_k": 3})
+        assert [h["memory_key"] for h in current["results"]] == [new]
+        for size in range(1, len(expected)):
+            page = await search({**args, "top_k": size, "include_superseded": True})
+            hits = list(page["results"])
+            for _ in range(len(expected) - 1):
+                if not page.get("cut"):
+                    break
+                follow = page["cut"]["next"]["arguments"]
+                assert follow["include_superseded"] is True and follow["top_k"] == size
+                page = await search(follow)
+                hits.extend(page["results"])
+            assert not page.get("cut")
+            seen = [h["memory_key"] for h in hits]
+            assert len(hits) == len(expected) and seen[0] == new, (size, seen, expected)
+            by_key = {h["memory_key"]: h for h in hits}
+            assert by_key.keys() == set(expected)
+            if history_order in ("direct", "key", "recent"):
+                assert list(by_key) == expected
+            for hit in hits:
+                assert bool(hit.get("content_excerpt")) == (bodies == "full")
+            for active, prior_key in zip(expected[:-1], expected[1:], strict=True):
+                prior = by_key[prior_key]
+                assert prior["status"] == "superseded" and prior["superseded_by"] == active
+                assert not prior.get("below_threshold")
+
+
+async def test_a_teammate_can_find_an_approved_runbook_by_its_exact_symptom(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    at, author = _identity(mint_test_token, "runbook")
+    roles = {"org": at["org"], "namespaces": [at["namespace"]]}
+    reviewer = mint_test_token(
+        **roles, subject="reviewer@loom.test", roles=["admin"], is_service_account=False
+    )
+    reader = mint_test_token(**roles, subject="reader@loom.test", roles=["viewer"])
+    key = "intake/howto/find-volume"
+    alert = "TraceIntakeDrift"
+    symptom = "spike in inbound logs"
+    text = (
+        f"When {alert} fires on the collector with a {symptom}, compare the last "
+        "twenty minutes by table. If the change is isolated to one table, check "
+        "the source retries before changing the retention policy. See the intake guide."
+    )
+    async with _client(control_plane_url, author) as c:
+        write = dict(
+            agent="operator",
+            memory_key=key,
+            memory_type="semantic",
+            value=text,
+            proposed=True,
+            classify=False,
+        )
+        saved = await _call(c, "memory.set", {**at, **write})
+        assert saved["status"] == "proposed"
+    request = {"sections": ["memory"], "bodies": "none", "top_k": 1}
+    async with _client(control_plane_url, reader) as c:
+        answer = await _mcp(c, "coding", {**request, "query": symptom})
+        assert not answer["memory"]["results"]
+    async with _client(control_plane_url, author) as c:
+        other = {
+            **write,
+            "proposed": False,
+            "memory_key": "latency/alerts",
+            "value": "TraceIntakeDrifter is a separate alarm. Check the local response latency.",
+        }
+        assert (await _call(c, "memory.set", {**at, **other}))["status"] == "active"
+    async with _client(control_plane_url, reviewer) as c:
+        approve = dict(
+            memory_keys=[key], decision="accept", approved_sha256={key: saved["content_sha256"]}
+        )
+        assert (await _call(c, "memory.proposal_decide", {**at, **approve}))["decided"] == 1
+    async with _client(control_plane_url, reader) as c:
+        for query in (alert, symptom, f"{alert} {symptom}"):
+            req = {**request, "query": query}
+            await _hit(partial(_mcp, c, "coding", req), key)
+            read = partial(_call, c, "search.query", {**at, **req, "reviewed_only": True})
+            _, hit = await _hit(read, key)
+            assert hit["verified"] is True
 
 
 async def test_an_unset_bodies_serves_the_write_time_clip_memory_search_serves(

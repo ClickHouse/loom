@@ -232,9 +232,12 @@ async def test_refresh_reuses_the_published_row_of_a_table_the_leg_wrote_nothing
     assert fresh.counts == ["symbol_stats", "unit_risk"]
 
 
-@pytest.mark.parametrize(("written", "counted"), [(0, []), (12, ["unit_risk"])])
+@pytest.mark.parametrize(
+    ("written", "carried", "counted"),
+    [(0, 0, []), (12, 0, ["unit_risk"]), (0, 30, ["unit_risk"])],  # a carry moves its stamp
+)
 async def test_the_unit_risk_leg_counts_its_table_only_when_it_wrote_rows(
-    monkeypatch: pytest.MonkeyPatch, written: int, counted: list[str]
+    monkeypatch: pytest.MonkeyPatch, written: int, carried: int, counted: list[str]
 ) -> None:
     repo = _Repo()
     _wire(monkeypatch, repo, ["n"])
@@ -243,6 +246,7 @@ async def test_the_unit_risk_leg_counts_its_table_only_when_it_wrote_rows(
 
     async def _write(_repo: Any, _org: str, _ns: str, _model: str, result: Any, **_k: Any) -> None:
         result.unit_risk_rows += written
+        result.unit_risk_carried += carried
 
     monkeypatch.setattr(cgs, "_write_unit_risk", _write)
     await cgs._run_unit_risk("o", "n", cgs.CodeGraphStatsResult(), deadline=0.0)

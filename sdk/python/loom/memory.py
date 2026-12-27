@@ -1203,9 +1203,9 @@ class MemoryClient:
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
-        those plus `found`, `unchanged` and `source_class`; `resolved_from`,
-        `next`, `searched`, `audience`, `label`, `private`, `private_to` and
-        `namespace` when set; and with a time field `verdict`, `coverage`,
+        those plus `found`, `unchanged`, `coverage` and `source_class`;
+        `resolved_from`, `next`, `searched`, `audience`, `label`, `private`,
+        `private_to` and `namespace` when set; and with a time field `verdict`,
         `withheld` and `since`. None = every field.
         """
         payload: dict[str, Any] = self._identity(

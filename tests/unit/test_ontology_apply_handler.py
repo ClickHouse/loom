@@ -1560,3 +1560,131 @@ async def test_an_apply_follows_hides_and_adds_org_terms_and_refuses_one_it_does
     assert {n: again[n] for n in ("invoice", "customer", "refund")} == dict.fromkeys(
         ("invoice", "customer", "refund"), "same"
     )
+
+
+async def test_create_only_keeps_an_org_term_the_namespace_inherits_whatever_its_entry_says(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a create_only apply (a starter's, or a file's) writes a row over an org
+    term the namespace inherits and holds no row of: an own entry makes a copy no later org
+    change reaches, a follow adds aliases and a hide hides it. An org term the org retired,
+    or whose name a spelling of the namespace's own shadows, is not inherited: the first is
+    added and the second refused, as with no org row."""
+    await _org_layer(table, monkeypatch)
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _held("_org", "entity_type", "ledger", "pending", description="The books."),
+            _held("_org", "entity_type", "payee", description="Who is paid."),
+            _held("_org", "entity_type", "legacy", "tombstoned", description="Gone."),
+            _held("_org", "entity_type", "settlement", description="A payout run."),
+            _held("eng", "entity_type", "payment", aliases=["settlement"]),
+        ],
+    )
+    document = _doc(
+        {"name": "refund", "description": "Ours."},
+        {"name": "ledger", "follow": "org", "aliases": ["books"]},
+        {"name": "payee", "hide": "org"},
+        {"name": "legacy", "description": "Back."},
+        {"name": "settlement"},
+        {"name": "payout"},
+    )
+    plan = {r.name: r for r in (await _plan(document, mode="create_only")).rows}
+    assert {n: r.action for n, r in plan.items() if r.action != "untouched"} == {
+        "refund": "kept",
+        "ledger": "kept",
+        "payee": "kept",
+        "legacy": "add",
+        "settlement": "refused",
+        "payout": "add",
+    }
+    assert {plan[n].consequence for n in ("refund", "ledger", "payee")} == {
+        "Loom's kept: eng inherits it from the org."
+    }
+    before = {(r["namespace"], r["name"]): r for r in table.final()}
+    out = await _apply(document, mode="create_only", on_refusal="skip")
+    assert out.applied.written == 2
+    after = {(r["namespace"], r["name"]): r for r in table.final()}
+    assert {k: v for k, v in after.items() if k not in before} == {
+        ("eng", "legacy"): _written("legacy", description="Back."),
+        ("eng", "payout"): _written("payout"),
+    }
+    assert all(after[k] == row for k, row in before.items())
+
+
+async def test_an_org_term_retired_after_a_create_only_plan_kept_it_is_a_conflict(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a create_only apply writes eng's row of an org term its plan kept as
+    inherited and the org retired since: that write is one the preview did not list, a
+    `changed_since_preview` conflict, and a fresh plan adds the term."""
+    await _org_layer(table, monkeypatch)
+    document = _doc({"name": "refund", "description": "Ours."}, {"name": "payout"})
+    plan = await _plan(document, mode="create_only")
+    assert {r.name: r.action for r in plan.rows if r.action != "untouched"} == {
+        "refund": "kept",
+        "payout": "add",
+    }
+    clock[0] += timedelta(seconds=1)
+    retired = _held("_org", "entity_type", "refund", "tombstoned", description="Money back.")
+    await table.ch.insert("loom.namespace_ontology", [{**retired, "updated_at": clock[0]}])
+    expect = [e.model_dump() for e in plan.expect]
+    with pytest.raises(ValidationError) as moved:
+        await _apply(document, mode="create_only", expect=expect)
+    assert moved.value.extra["reason"] == "plan_refused"
+    rows = [(r["name"], r["action"], r["cause"]) for r in moved.value.extra["rows"]]
+    assert rows == [("refund", "conflict", "changed_since_preview")]
+    assert not {"refund", "payout"} & {r["name"] for r in table.final() if r["namespace"] == "eng"}
+    again = await _apply(document, mode="create_only")
+    assert (again.applied.written, again.totals["add"]) == (2, 2)
+
+
+def _written(name: str, **fields: Any) -> dict[str, Any]:
+    """The row an apply with no source writes for eng's new entity type `name`."""
+    stamp = {"created_by": "admin@example.com", "ever_accepted": 1, "source": "file:"}
+    return {**_held("eng", "entity_type", name, **fields), **stamp}
+
+
+async def test_a_starter_keeps_an_org_type_and_writes_a_seed_relation_the_org_sets(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a starter writes eng's own copy of an org type eng inherits, or keeps a
+    seed relation the org layer sets: its `follow: seed` entry still writes eng's row, as
+    with no org row, so eng uses the relation for memory facts."""
+    await _org_layer(table, monkeypatch)
+    org_rows = [
+        _held("_org", "entity_type", "service", description="The org's service."),
+        _held("_org", "relation_verb", "caused_by", "unused", description="The org's cause."),
+        _held("_org", "relation_verb", "member_of", description="The org's member."),
+    ]
+    await table.ch.insert("loom.namespace_ontology", org_rows)
+    starter = {"org": "acme", "namespace": "eng", "starter": "engineering"}
+    before = [r for r in table.final() if r["namespace"] == "_org"]
+    plan = await opa.handle_namespace_plan_ontology(NamespacePlanOntologyInput(**starter))
+    actions = {r.name: r.action for r in plan.rows}
+    assert (actions["service"], actions["caused_by"], actions["member_of"]) == (
+        "kept",
+        "add",
+        "add",
+    )
+    assert actions["team"] == "add"
+    out = await opa.handle_namespace_apply_ontology(
+        NamespaceApplyOntologyInput(**starter, expect=plan.expect)
+    )
+    assert out.applied.written == sum(1 for r in plan.rows if r.action == "add")
+    eng = {r["name"]: r for r in table.final() if r["namespace"] == "eng"}
+    assert "service" not in eng
+    stamp = {
+        "created_by": "admin@example.com",
+        "ever_accepted": 1,
+        "source": "starter:engineering@1",
+    }
+    said = {
+        "caused_by": "The incident happened because of the other one.",
+        "member_of": "The person belongs to the team.",
+    }
+    assert {n: eng[n] for n in said} == {
+        n: {**_held("eng", "relation_verb", n, description=text), **stamp}
+        for n, text in said.items()
+    }
+    assert [r for r in table.final() if r["namespace"] == "_org"] == before

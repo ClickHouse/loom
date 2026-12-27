@@ -64,7 +64,7 @@ const ACTION = "Still accurate for every moved section of this commit";
 
 /** The stale list as the card's panel mounts it, on the trunk of acme/shop. */
 function Stale() {
-  const writerReason = useTrunkWriterReason("code-acme-api", "acme/shop");
+  const writerReason = useTrunkWriterReason("acme", "code-acme-api", "acme/shop");
   return <RepoStaleByCommit org="acme" namespace="code-acme-api" repoId="r-1" writerReason={writerReason} />;
 }
 

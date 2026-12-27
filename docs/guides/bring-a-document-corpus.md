@@ -479,8 +479,8 @@ word and an exact text, whole or not.
 
 On `assistant`, `loom_search` reads only the connection's default namespace
 ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). On every toolset
-but `assistant`, an agent reaches the other fields through `loom_op`, which takes the
-operation and its arguments:
+except `assistant` and `recall`, an agent can pass other fields through `loom_op`
+with the operation and its arguments.
 
 ```json
 {

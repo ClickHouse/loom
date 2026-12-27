@@ -579,6 +579,22 @@ def test_a_queue_can_have_an_article_without_a_possessive(owner, reverse):
             True,
         ),
         (
+            "My BatchTag field lets a tag ending with ~draft through. "
+            "What exempts that suffix from the regex, and where does the field arrange for "
+            "its own check to run ahead of my rules?",
+            True,
+        ),
+        (
+            "Where is the default rule placed before the rules I supply? "
+            "What lets that suffix skip the pattern? BatchTag lets ~draft through.",
+            False,
+        ),
+        (
+            "Why does BatchTag let a tag ending in ~draft through even though its suffix "
+            "doesn't match the pattern? Where is the default check put before user rules?",
+            True,
+        ),
+        (
             "Where does BatchTag make its standard check run before user-supplied rules "
             "and why is the pattern skipped for the suffix ~draft?",
             False,
@@ -618,6 +634,8 @@ def test_the_literal_can_be_reported_separately_from_either_requested_operation(
         "and where does the built-in filter run ahead of the filters I provide?",
         "AccessKey accepts the name 'staff'. Why is it exempt from the regular expression? "
         "Where does it schedule the standard filter before my own filters?",
+        "AccessKey lets the name 'staff' through. Why is it exempt from the regex? "
+        "Where does it run its own filter before custom filters?",
         "Why does the default pattern get skipped for the name 'staff'? "
         "Where does AccessKey register its built-in filter before custom filters?",
     ],
@@ -813,3 +831,108 @@ def test_first_in_still_identifies_the_queue(qualifier):
     assert local.shortlist(q, expected_commit=_SHA) == _FILES
     assert not local.shortlist(q.replace(" rules", " steps"), expected_commit=_SHA)
     assert not local.shortlist(q.replace("first", "third"), expected_commit=_SHA)
+
+
+_ADMITTED = (
+    "A GroupCode field lets a code ending in ~pilot through. "
+    "Where is its own rule inserted before my rules? What lets that suffix bypass the pattern?"
+)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("lets a code", "doesn't let a code"),
+        ("lets a code", "never lets a code"),
+        ("lets a code", "might let a code"),
+        ("through.", "through only on retry."),
+        ("through.", "through?"),
+        ("through.", "past."),
+        ("in ~pilot through", "through ~pilot"),
+        ("ending in", "starting with"),
+        ("GroupCode field", "GroupCode cache"),
+        ("a code", "a password"),
+        ("~pilot", "~Pilot"),
+        ("that suffix", "the label"),
+        ("before my rules", "after my rules"),
+        ("its own rule", "my own rule"),
+        ("my rules", "my handlers"),
+        ("What lets", "What stops"),
+        ("bypass", "match"),
+    ],
+)
+def test_an_observation_does_not_override_the_request_or_evidence(old, new):
+    catalog, texts = _catalog(_FIELD, _RULE)
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    assert old in _ADMITTED
+    assert local and not local.shortlist(_ADMITTED.replace(old, new), expected_commit=_SHA)
+
+
+def test_admission_needs_the_same_inserted_rule_and_exception():
+    for owner, rule, expected in [
+        (_FIELD, _RULE, _FILES),
+        (_FIELD.replace("insert(0", "insert(1"), _RULE, ()),
+        (_FIELD, _RULE.replace("suffix not in", "suffix in"), ()),
+        (_FIELD, _RULE.replace("~", ":"), ()),
+    ]:
+        catalog, texts = _catalog(owner, rule)
+        local = catalog.with_sources(texts, expected_commit=_SHA)
+        assert local and local.shortlist(_ADMITTED, expected_commit=_SHA) == expected
+
+
+_LET_CONTRAST = (
+    "Why does GroupCode let a code ending in ~pilot through even though its suffix "
+    "does not match the pattern? Where is the default check put before user rules?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "description"),
+    [
+        (
+            _ADMITTED.replace("A GroupCode field lets", "GroupCode cannot let"),
+            "A code field that cannot be empty.",
+        ),
+        (
+            _LET_CONTRAST.replace("GroupCode let", "GroupCode not let"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _SCHEDULED.replace("a GroupCode field", "GroupCode not"),
+            "A code field that must not be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "might let"),
+            "A code field that might be empty.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "sometimes lets"),
+            "A code field that sometimes receives empty values.",
+        ),
+        (
+            _ADMITTED.replace("field lets", "cache lets"),
+            "A code field with a cache.",
+        ),
+    ],
+)
+def test_a_qualifier_in_the_owner_position_cannot_trigger_a_read(query, description):
+    catalog, texts = _catalog(_FIELD.replace("A code field.", description))
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_SHA
+    )
+    assert eager and deferred
+    assert not eager.shortlist(query, expected_commit=_SHA)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    assert not deferred.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("role", ["field", "validator", "filter"])
+def test_a_verified_owner_can_let_through_a_value_that_does_not_match(role):
+    catalog, texts = _catalog(_FIELD.replace("code field", "code " + role))
+    local = catalog.with_sources(texts, expected_commit=_SHA)
+    query = _LET_CONTRAST.replace("GroupCode let", f"the GroupCode {role} let")
+    assert local and local.shortlist(query, expected_commit=_SHA) == _FILES[::-1]
+    catalog, texts = _catalog()
+    unsupported = catalog.with_sources(texts, expected_commit=_SHA)
+    assert unsupported and not unsupported.shortlist(query, expected_commit=_SHA)

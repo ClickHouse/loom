@@ -49,6 +49,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts(incarnation=state["incarnation"].get(n, 0)) for n in names}
 
+    async def settings_of(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
     async def review_names(org: str) -> ReviewNames:
         return state["names"]
 
@@ -77,6 +80,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         monkeypatch.setattr(module.authz, "row_reach", row_reach)
     monkeypatch.setattr(labelled_list, "is_bot", lambda: state.get("bot", False))
     monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "settings_of", settings_of)
     monkeypatch.setattr(namespace_labels, "review_names", review_names)
     monkeypatch.setattr(store, "sets_naming", sets_naming)
     monkeypatch.setattr(store, "waiting_runs", waiting_runs)

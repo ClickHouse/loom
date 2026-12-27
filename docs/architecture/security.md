@@ -1863,6 +1863,19 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The audit rows of a document move and of a declassification name other namespaces by
+  the same rule, with each distinct name checked once per answer. A move is audited
+  twice (`knowledge.move`): by the op's own row where the documents were, which names
+  where they went in `to_namespace`, and by a row where they went, which names where
+  they came from in `from_namespace`. `audit.list`, `erasure.export` and a snapshot's
+  audit tail answer that name only to a caller who reads the namespace and blank to any
+  other, as `knowledge.restore` names where a moved document went
+  ([moving documents](../features/knowledge.md#moving-documents)). The row of a
+  declassification (`governance.declassified`) names in `dropped` only the namespaces
+  the caller reads, in stored order, with the others counted in `dropped_hidden`, and a
+  row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
+  entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
+  that fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -5066,9 +5079,10 @@ and request id. Every memory write leaves a hash-only row; ops that declare `aud
 leave one per successful call. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure. `audit.list` answers a
-row's `row_hash` beside the subject it covers, or beside that subject without its labels
-alone: a row whose answered subject leaves a name, a count or an error's text out answers
-`row_hash` as `''` ([the row](../features/observability/audit.md#the-row)).
+row's `row_hash` beside the subject it covers, or beside that subject without the labels of
+the rows it names (`row_labels`) alone: a row whose answered subject leaves a name, a count
+or an error's text out answers `row_hash` as `''`
+([the row](../features/observability/audit.md#the-row)).
 
 The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into
