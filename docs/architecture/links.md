@@ -2688,14 +2688,14 @@ within the turn that wrote them, or until the next turn finishes it.
 earlier build's erasure has no step for the table. A rollback to such a build leaves the
 rows unread and unerased, so the table and the worker's cursors are deleted around it
 ([upgrades](../operations/upgrades.md), [rolling upgrades](rolling-upgrades.md) rule 751).
-It also writes nothing until every live replica runs migration 474, which adds the label
+It also writes nothing until every live replica runs migration 475, which adds the label
 columns and `holder_removed`: an earlier build rewrites a check row without them. Each
 cursor write stores a digest of the state it writes. A cursor whose digest does not match
 was written last by an earlier build, so the namespace's links are walked once more,
 which rebuilds each row's removals, and the tail then replays from where that build left
 it, so a link it never saw retracted is tombstoned. `complete` is false from the first
-read of such a cursor until that walk ends. A rollback below migration 474 is refused
-while a check row carries a removal (`loom doctor --rollback-to`, rule 947).
+read of such a cursor until that walk ends. A rollback below migration 475 is refused
+while a check row carries a removal (`loom doctor --rollback-to`, rule 948).
 The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
 `retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
 erasure or an unreadable profile held back, the rows the fence withdrew and the pages

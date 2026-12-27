@@ -565,7 +565,7 @@ Then it writes from each build and reads from the other, and checks:
   incomplete and N-1 complete; once N-1 stops, N's pass walks the links again, so a row
   carries its link's removals, and replays the tail from where N-1 left it, so a link
   retracted after N-1's tail is tombstoned, and N reports the namespace complete (rule
-  947; skipped where N-1 has no check pass or carries the check rows' label columns);
+  948; skipped where N-1 has no check pass or carries the check rows' label columns);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -5857,7 +5857,7 @@ class Scenario:
             )
 
     def link_target_checks_labels_across(self) -> None:
-        """Link target checks carry their link's removals (rule 947). N-1's own check pass,
+        """Link target checks carry their link's removals (rule 948). N-1's own check pass,
         run in its tree, walks a namespace whose link carries a removal and writes its row
         without it. While N-1 serves, N's pass idles, and N reports the namespace
         incomplete, since N-1 wrote its cursor last, where N-1 reports it complete. A link
