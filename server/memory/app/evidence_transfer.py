@@ -321,7 +321,6 @@ async def _digest_page(
         params=params,
         limit=limit,
         order="session",
-        label=await label_scope.scope(input.org, [input.namespace]),
     )
 
 

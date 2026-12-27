@@ -3165,8 +3165,8 @@
 6af63397c87d	ALTER TABLE loom.operator_edges DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 6af64cecc503	SELECT kind, count() AS n FROM ( SELECT agent, user_id, session_id, memory_key, before, rows_before, after, versions_in_window, multiIf(after.?, ?, rows_before = ?, ?, has({live:Array(String)}, after.
 6afffbb678a3	SELECT memory_key, memory_type, if({full_values:UInt8}, value, substring(value, ?, if((memory_type = ? OR hasAny(tags, [?, ?])), {whole_bytes:UInt32}, ?))) AS value, tags, confidence, pinned, CAST(sta
-6b0a053d3a42	SELECT count() AS n FROM loom.run_intents WHERE org = {org:String} AND (((user_id = {uid:String} OR actor IN {label_actors:Array(String)}) OR has({spellings:Array(String)}, kept_person)) AND first_see
 6b054569a4a8	SELECT DISTINCT agent, if(user_id = ?, ?, user_id) AS uid, memory_key, namespace, label_set_id, reach_removed, input_namespaces FROM loom.memory FINAL WHERE org = {org:String} AND (namespace IN {ls_g0
+6b0a053d3a42	SELECT count() AS n FROM loom.run_intents WHERE org = {org:String} AND (((user_id = {uid:String} OR actor IN {label_actors:Array(String)}) OR has({spellings:Array(String)}, kept_person)) AND first_see
 6b0cca46b603	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELECT subject, relation, o
 6b1db146af8b	SELECT DISTINCT namespace, embedding_model FROM loom.chunk_ivf WHERE org = {org:String} AND (user_id = {uid:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})) ORDER BY namespace,
 6b21cb3c54a9	SELECT block_key, content, char_limit, version, updated_at, namespace, label_set_id, reach_removed FROM ( SELECT block_key, content, char_limit, version, updated_at, tombstoned_at, namespace, label_se

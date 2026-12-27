@@ -268,9 +268,9 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
+    evidence_transfer,
     labels,
     person_identity,
-    evidence_transfer,
     run_reads,
     speaker_decisions,
 )

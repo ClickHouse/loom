@@ -710,7 +710,8 @@ section) pass the request's scope there, so a digest is left out when `admits` l
 out any of its source rows. A count of every live digest would tell of those left out,
 so for a caller whose label scope leaves out rows of the namespace `memory.outline`
 counts the digests that caller reads, to one past its page, in `sessions_total`. The
-background jobs that check digests pass no scope, since they serve no reader. The label
+background jobs that check digests serve no reader and pass `None`, which keeps a digest
+only while every source is a plain row with no removals (`labels.derivable`). The label
 check (`tests/unit/label_reads.py`) counts every caller of the digest check as applying
 the condition, theirs included, so the scope is a keyword with no default: each call
 names the request's scope or `None`.

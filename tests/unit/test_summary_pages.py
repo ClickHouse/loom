@@ -57,7 +57,6 @@ async def listing(ch, limit=1):
         order=ch.order,
         where="org={o:String} AND namespace={n:String} AND user_id={uid:String}",
         params={"o": "o", "n": "n", "uid": "subject"},
-        label=None,
     )
 
 
