@@ -4923,6 +4923,7 @@ type CodeSearchInput struct {
 	ExcludeUnitIds   *[]string             `json:"exclude_unit_ids,omitempty"`
 	Rerank           *string               `json:"rerank,omitempty"`
 	AllowSourcePick  *bool                 `json:"allow_source_pick,omitempty"`
+	OmitPickCause    *bool                 `json:"omit_pick_cause,omitempty"`
 	Expand           *bool                 `json:"expand,omitempty"`
 	Annotate         *bool                 `json:"annotate,omitempty"`
 	Bodies           Optional[string]      `json:"bodies,omitempty"`
@@ -7345,6 +7346,7 @@ type CorrectionPlanExisting struct {
 	Version       *int64                               `json:"version,omitempty"`
 	VersionText   *string                              `json:"version_text,omitempty"`
 	ContentSHA256 *string                              `json:"content_sha256,omitempty"`
+	SourceClass   *string                              `json:"source_class,omitempty"`
 	Graph         Optional[map[string]json.RawMessage] `json:"graph,omitempty"`
 	Revision      *int64                               `json:"revision,omitempty"`
 	Digest        *string                              `json:"digest,omitempty"`
@@ -14545,6 +14547,7 @@ type KnowledgeSourceDisabled struct {
 type KnowledgeSourceDocument struct {
 	SourceURI      string             `json:"source_uri"`
 	Title          *string            `json:"title,omitempty"`
+	SourceClass    *string            `json:"source_class,omitempty"`
 	SourceRevision *string            `json:"source_revision,omitempty"`
 	IngestedAt     *string            `json:"ingested_at,omitempty"`
 	DocumentID     *string            `json:"document_id,omitempty"`

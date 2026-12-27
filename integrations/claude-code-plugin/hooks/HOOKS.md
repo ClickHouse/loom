@@ -2226,6 +2226,10 @@ in.
   definitions, the hook checks only those results under the ordinary confidence
   rules. The model calls for the pick and cause are skipped. Servers that
   ignore the option keep the usual pick behavior.
+  Set `LOOM_PROMPT_PACK_CAUSE=off` for ranked pointers without a diagnosis.
+  The hook sets `omit_pick_cause: true` on pick requests and leaves the
+  sentence out even if the server ignores the option and makes the call.
+  The default `on` keeps the cause when the model can give one.
   Under `LOOM_PROMPT_PLAN=compact` the hook sends at most one pointer:
   `LOOM_PROMPT_PACK_TOP_K` has no effect, no pick is asked for and no test
   line is sent (**What a prompt gets, compact code pointers**, above). With

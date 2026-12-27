@@ -411,6 +411,24 @@ async def test_copies_of_one_address_are_each_left_out(world: FilterWorld) -> No
     assert await unlinked() == (("acl-1", copy), ("pub", "drive/notes"))
 
 
+async def test_a_candidate_search_and_listing_do_not_show_its_reader_is_no_holder(
+    world: FilterWorld,
+) -> None:
+    """A mirrored candidate of `not_linked` is a copy the filter draws, not one its caller
+    names: where a fix names the address of an ordinary document and of a mirrored copy
+    that search and listing do not show the reader, the document alone is a holder."""
+    copy = f"drive/notes#{SID}"
+    world.mirror_sources[("acl-1", SID)] = "pub"
+    world.doc(copy, ns="acl-1", tags=(f"source-id:{SID}",))
+    world.admitted.add(("acl-1", copy))
+    world.unlisted.add(("acl-1", copy))
+    world.doc("drive/notes")
+    world.doc(FIX)
+    world.link(FIX, FIX, "drive/notes", relation="fixes")
+
+    assert await unlinked() == (("pub", "drive/notes"),)
+
+
 async def test_a_copy_the_request_withholds_is_no_candidate(world: FilterWorld) -> None:
     copy = assigned_uri(SID, "doc-1")
     world.doc(copy)

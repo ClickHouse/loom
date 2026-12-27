@@ -120,8 +120,10 @@ message or a follow-up in a thread, when a bot posted it that `identity.automati
 does not list, or when it is a system message. An edit in a direct conversation with the
 app starts a turn when it adds the app's mention within `ui.edit_window_s` of the
 message; the turn is the message's own, so a message that already has a turn gets no
-second one. The adapter delivers edits only from direct conversations, so an edit
-elsewhere asks nothing. A listed bot's post is an `automation`
+second one. The first platform's adapter delivers every message of a direct
+conversation with the app as a question, so there an edit asks only for a message whose
+own event never reached the app. The adapter delivers edits only from direct
+conversations, so an edit elsewhere asks nothing. A listed bot's post is an `automation`
 turn. The adapter maps its platform's message subtypes to neutral ones: `""` for a plain
 message, `file` for one with a file and `broadcast_reply` for a thread reply also sent to
 the conversation. Any other subtype is a system message.
@@ -448,7 +450,8 @@ mention removed. A reference with no label is named for a public conversation on
 platform shows any other to people outside it without its name, so it reads as
 `#(id C1)`. A name is display text the model reads, never identity, and a lookup that
 fails keeps the label the message carries or a neutral word. The app's own answer reads
-as its text, without its header, and then its sources as `Sources: <title>; <title>`.
+as its text, without its header, the omitted line or the small print under it, and then
+its sources as `Sources: <title>; <title>`.
 
 A follow-up sends the newest `threads.history_messages` messages of its thread before
 the question (at most 50, the most Loom takes), each cut to 20,000 characters and
@@ -707,7 +710,7 @@ part of the `answer` entry (`inventory.render_parts`).
 
 1. Its markers are numbered and its statements written out on the raw text (see
    [Sources and support lines](#sources-and-support-lines)), and the adapter writes the
-   platform's mentions in it as plain names (`Adapter.plain_mentions`).
+   platform's mentions in it as a thread message reads them (`Adapter.plain_mentions`).
 2. `markdown.parse` reads the text as CommonMark with tables and strikethrough:
    paragraphs, headings, lists, quotes, code blocks, tables and rules, with bold,
    italic, strikethrough and code text. Raw HTML stays literal text, and an image shows
@@ -716,7 +719,8 @@ part of the `answer` entry (`inventory.render_parts`).
    host and port of a verified citation's link, `ui.docs_base_url` or
    `ui.dashboard_url`; its query and fragment stay only when a cited URL of the same
    page carries the same ones. Any other link, a bare URL in the text included, shows as
-   its label followed by its URL as code, which the platform never makes a link.
+   its label followed by its URL as code, which the platform never makes a link. A table
+   cell is plain text: a link in it, kept or not, reads `label (url)`.
 4. The body is the header, when there is one (under `asker` delivery the question,
    quoted, and a link to it; the late-reply line), then the answer's blocks. The tail is
    the support lines, the `Sources` heading with one line per numbered source, the
@@ -1134,10 +1138,12 @@ one text outside an answer the app reads as Markdown: an inventory `markdown` no
 only `{welcome}`, and keeps the operator's links. A source's name and description and a
 channel's name fill plain nodes. Nothing splits a command reply or the welcome, so the
 config load refuses a welcome whose blocks, with the help reply's one line more, exceed
-one message of the platform (`split.Limits.blocks_per_message`), that holds two
-tables, which one message cannot show, or whose table the platform would show as a
-table past the bounds an answer's table keeps (`split.table_fits`: the rows, the
-columns and the cell text one message takes).
+one message of the platform (`split.Limits.blocks_per_message`), whose block of text
+passes the platform's characters a block or whose blocks together pass its characters a
+message (`chars_per_block`, `chars_per_message`, measured as `split.size` measures an
+answer's), that holds two tables, which one message cannot show, or whose table the
+platform would show as a table past the bounds an answer's table keeps
+(`split.table_fits`: the rows, the columns and the cell text one message takes).
 
 ## Adapters
 
@@ -1221,16 +1227,18 @@ The first chat platform's adapter, `slack`:
   a block, 12,000 characters of text, one table and 10,000 characters of table cells a
   message, 20 rows and 20 columns a table): a paragraph, heading, list, quote or code
   block is a `section` of `mrkdwn` text, with `verbatim` set; a table is a `table` block
-  of `raw_text` cells; a rule a `divider`; small print a `context` block; buttons one
-  `actions` block, each with the action id `loom_` and its action. Every text node is
-  escaped (`&`, `<`, `>`), so no answer, title or name can write a broadcast, group or
+  of `raw_text` cells, which the platform shows as the plain characters they hold, with
+  no mention, link or markup, so a cell is not escaped and a link in it reads
+  `label (url)`; a rule a `divider`; small print a `context` block; buttons one
+  `actions` block, each with the action id `loom_` and its action. Every other text node
+  is escaped (`&`, `<`, `>`), so no answer, title or name can write a broadcast, group or
   user mention or a link, though the platform still reads style marks such as `*` and
   `_` in `mrkdwn` text; a link is only a vetted `ir.Link`, written `<url|label>` with
   `|`, `<` and `>` in the URL percent-encoded. A block of a section takes the section's
   id and its number from 0, such as `loom_sources_1`, so the history reading of an
-  answer leaves its header out and finds its sources. The plain-text fallback is the
-  escaped plain text of the whole message. A document for the `home` place renders as a
-  Home view, `{"type": "home", "blocks": [...]}`, with no fallback.
+  answer leaves its header and omitted line out and finds its sources. The plain-text
+  fallback is the escaped plain text of the whole message. A document for the `home`
+  place renders as a Home view, `{"type": "home", "blocks": [...]}`, with no fallback.
 
 ## Messages
 

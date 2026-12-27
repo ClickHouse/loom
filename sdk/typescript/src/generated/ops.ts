@@ -4124,6 +4124,7 @@ export interface CodeSearchInput {
   exclude_unit_ids?: string[];
   rerank?: string;
   allow_source_pick?: boolean;
+  omit_pick_cause?: boolean;
   expand?: boolean;
   annotate?: boolean;
   /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */
@@ -10566,6 +10567,8 @@ export interface CorrectionPlanExisting {
   version?: number;
   version_text?: string;
   content_sha256?: string;
+  /** The class the row's text is read by: the class the row stores, or `imported` for a row that stores none or a class Loom does not know. Over MCP the value, graph */
+  source_class?: string;
   /** procedure: the graph the procedure serves now. */
   graph?: Record<string, unknown> | null;
   /** procedure: the revision it serves now. */
@@ -15087,6 +15090,7 @@ export interface KnowledgeSourceIdentities {
 export interface KnowledgeSourceDocument {
   source_uri: string;
   title?: string;
+  source_class?: string;
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;
