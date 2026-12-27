@@ -1108,9 +1108,6 @@ async def apply(
     ident = cell_move_copy.Move(taken["move_id"], owner["owner"], org)
     await cell_move.put_fences(cells)
     await cell_move.own_rows(cells, ident, taken)
-    # The staging tables of the runs it replaced, whose statements the takeover ended; a
-    # cell takes part in one move at a time, so every one at C2 is this move's.
-    await cell_move.drop_staging_tables(cells)
     result: dict[str, Any] = {"org": org, "move_id": ident.move_id, "owner": ident.owner}
     if taken["state"] != "open":
         again = Mover(cells, directory, ident, Pause(limits.max_window))
@@ -1121,6 +1118,10 @@ async def apply(
     if (await _row(cells.source_pg, org))["state"] != org_move.HELD:
         note("lifting what an earlier run left at C1")
         await lift(lifter)
+    # Drop the staging tables of the runs it replaced, whose statements the takeover ended,
+    # after the lift: a failure at C2 then leaves C1 serving the org. A cell takes part in
+    # one move at a time, so every one at C2 is this move's; no run past 9a leaves one.
+    await cell_move.drop_staging_tables(cells)
     run = await _prepare(lifter, threads)
     try:
         await to_the_flip(run, int(before or 0))

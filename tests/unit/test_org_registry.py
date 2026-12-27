@@ -1829,7 +1829,8 @@ async def test_enroll_and_acknowledge_write_the_processs_own_window_and_quiet_bo
     monkeypatch.setattr(settings, "tenancy_mode_cache_s", 15)
     assert await cell.refresh()
     assert orgs.windows[-1] == org_registry.fence_window() + 600.0
-    assert orgs.quiets[-1] == org_registry.quiet_s() > quiet
+    assert orgs.quiets[-1] == org_registry.quiet_s()
+    assert orgs.quiets[-1] > quiet
 
 
 @pytest.mark.asyncio
@@ -1881,7 +1882,7 @@ async def test_a_failed_refresh_leaves_the_reader_row_younger_than_its_quiet_bou
         monkeypatch.setattr(orgs, name, _slow(getattr(orgs, name)))
     orgs.clock.advance(org_registry.skip_window() if enrols else cache)
     assert not await cell.refresh()
-    assert len(enrolled) == enrols
+    assert len(enrolled) == int(enrols)
     [(last, _)] = orgs.readers.values()  # the acknowledgement's, or the enrolment's
     failing = False
     orgs.clock.advance(cache)

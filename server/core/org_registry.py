@@ -424,17 +424,16 @@ def skip_window() -> float:
 
 def quiet_s() -> float:
     """How long this process may leave its reader row unwritten while it keeps reading,
-    written on the row: it covers one failed refresh, which writes nothing. In the refresh
-    loop each step below ends within the pool's command timeout: half a connection wait (a
-    place, then the pool's connection), a round trip, a rollback or a release. From a row
-    an enrolment wrote at its BEGIN come 20 steps and a cache period to the next
-    enrolment's BEGIN. A refresh that skips its enrolment starts within a cache period and
-    a statement timeout of the start of the acknowledgement before it (`skip_window`), so
-    a gap across it is shorter than two cache periods and 20 steps."""
-    # The enrolment's statement and COMMIT (2); the read's connection, BEGIN, RESET ALL, the
+    written on the row: two cache periods and the 20 Postgres steps of one failed refresh
+    and the enrolments around it, each within the pool's command timeout."""
+    # From the row an enrolment writes at its BEGIN to the next enrolment's BEGIN: the
+    # enrolment's statement and COMMIT (2); the read's connection, BEGIN, RESET ALL, the
     # state row, one delta page, the required flag and COMMIT (8); the acknowledgement's
     # connection, BEGIN, LOCAL_COMMIT, the statement that fails, its rollback and the
-    # release (7); the next enrolment's connection and BEGIN (3).
+    # release (7); the next enrolment's connection and BEGIN (3). A connection is two
+    # waits: a place, then the pool's connection. One cache period is the loop's wait; the
+    # other covers a refresh that skips its enrolment, which starts within a cache period
+    # and a statement timeout of the acknowledgement before it (`skip_window`).
     return 2 * settings.tenancy_mode_cache_s + 20 * pg.command_timeout_s()
 
 

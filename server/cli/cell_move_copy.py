@@ -731,7 +731,10 @@ async def staging_tables(target: Any, databases: Sequence[str]) -> list[str]:
 
 
 async def drop_staging(target: Any, physical: str) -> None:
-    await target.execute(f"DROP TABLE IF EXISTS {physical} SYNC")
+    # A failed unit may leave the org's rows here, past the server's drop size limit.
+    await target.execute(
+        f"DROP TABLE IF EXISTS {physical} SYNC SETTINGS max_table_size_to_drop = 0"
+    )
 
 
 async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") -> bool:

@@ -2075,11 +2075,13 @@ in `tests/unit/test_cell_move_copy_rules_model.py`.
   (`server/core/schema/staging_tables.py`): a copy of C2's table with the codec settings a
   coded vector table needs, created only if no table of that name exists. A pass creates it
   once, before its first unit, since a `Replicated` database logs every CREATE for each of
-  its replicas to run, even one that finds the table, and drops it after its last unit or a
-  failed one, which may leave the org's rows in it, out of every erasure's reach. In a
-  replicated cell's `Replicated` databases it is a copy of the table's engine, under a
-  Keeper path the database gives it, since a partition moves only between tables of one
-  engine family. An attach (`ATTACH PARTITION ... FROM`) is no substitute: a replicated
+  its replicas to run, even one that finds the table. The pass drops it after its last unit,
+  and after a failed one too: a unit that stops between its insert and its move into place
+  leaves the org's rows there, out of every erasure's reach. The drop sends
+  `max_table_size_to_drop = 0`, since ClickHouse refuses to drop a table past 50 GB by
+  default. In a replicated cell's `Replicated` databases it is a copy of the table's engine,
+  under a Keeper path the database gives it, since a partition moves only between tables of
+  one engine family. An attach (`ATTACH PARTITION ... FROM`) is no substitute: a replicated
   table drops a part it attached before as a duplicate, even after its rows were deleted, so
   the re-copy of an unchanged unit would land nothing. A pass answers the units it copied
   and, of them, the ones left unrecorded.
@@ -2187,9 +2189,10 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
 - **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
   takeover and before any check that may refuse it (both cells' versions and builds, the
   tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
-  drain. Right after the takeover, before the lift, `apply` drops every staging table at C2,
-  as `precopy` does: a cell takes part in one move at a time, and the takeover ended the
-  statements of the runs it replaced. From 9a on a run never lifts: the next one finishes
+  drain. Right after the lift, `apply` drops every staging table at C2, as `precopy` does
+  after its takeover: a cell takes part in one move at a time, and the takeover ended the
+  statements of the runs it replaced. A drop that fails there leaves C1 serving the org, and
+  no run past 9a leaves a staging table. From 9a on a run never lifts: the next one finishes
   the flip, each step finding its own write done (9a's row already written or C2 `held`, 9c
   committed, the `org.move_in` row present, the placement moved). It copies nothing, so it
   runs none of the copy's checks: a cell's ClickHouse upgraded after 9a does not hold the

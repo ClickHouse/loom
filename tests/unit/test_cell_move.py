@@ -32,6 +32,7 @@ TABLE = cell_move_copy.ChTable(
     staged=False,
 )
 STAGING = "dst._cell_move_oooooooooooo_t"
+DROP = f"DROP TABLE IF EXISTS {STAGING} SYNC SETTINGS max_table_size_to_drop = 0"
 
 
 class _CH:
@@ -216,7 +217,7 @@ async def test_staged_units_go_through_their_owners_staging_table_created_once()
         "ALTER TABLE dst.t DELETE",
         f"ALTER TABLE {STAGING} DROP PARTITION ID '202602'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID '202602' TO TABLE dst.t",
-        f"DROP TABLE IF EXISTS {STAGING} SYNC",
+        DROP,
     ]
     assert target.sent == {create: {"enable_quantized_codec": 1}}
     assert [table for kind, table in log if kind == "fingerprint"].count("dst.t") == 2
@@ -239,7 +240,34 @@ async def test_a_replicated_cells_unit_is_staged_in_a_copy_of_its_engine() -> No
         "DELETE FROM dst.t",
         f"ALTER TABLE {STAGING} DROP PARTITION ID 'all'",
         f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t",
-        f"DROP TABLE IF EXISTS {STAGING} SYNC",
+        DROP,
+    ]
+
+
+class _MoveFails(_CH):
+    """A target whose move of a partition into place fails, after the insert."""
+
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
+        await super().execute(sql, params, settings=settings)
+        if " MOVE PARTITION " in sql:
+            raise ConnectionError("the connection was lost")
+        return 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_unit_drops_the_staging_table_it_may_have_filled() -> None:
+    # The insert landed in the staging table and its move into place failed: the org's rows
+    # there are in no table an erasure or a removal at C2 reads.
+    log: list[tuple[str, str]] = []
+    staged = dataclasses.replace(TABLE, staged=True)
+    source = _CH(log, ["1:1", "1:1"], partitions=["all"])
+    target = _MoveFails(log, written=[1])
+    with pytest.raises(ConnectionError):
+        await cell_move_copy.copy_ch_table(source, target, _PG(log), MOVE, staged, threads=1)
+    assert log[-3:] == [
+        ("insert", f"{TOKEN}/1"),
+        ("execute", f"ALTER TABLE {STAGING} MOVE PARTITION ID 'all' TO TABLE dst.t"),
+        ("execute", DROP),
     ]
 
 
@@ -258,7 +286,7 @@ async def test_a_clickhouse_unit_the_source_no_longer_lists_is_deleted_with_its_
         ("probe", "dst.t"),
         ("execute", "DELETE FROM dst.t"),
         ("unrecord", "202512"),
-        ("execute", f"DROP TABLE IF EXISTS {STAGING} SYNC"),
+        ("execute", DROP),
     ]
 
 

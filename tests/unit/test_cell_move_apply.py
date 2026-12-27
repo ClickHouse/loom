@@ -615,7 +615,8 @@ async def test_a_rerun_lifts_what_an_earlier_run_left_before_any_check_that_refu
 ) -> None:
     # A run stopped before 9a left C1 sealed, and maybe a staging table at C2; the re-run's
     # version check refuses, as during a ClickHouse upgrade of one cell, and C1 serves the
-    # org again all the same.
+    # org again all the same. The staging tables go after the lift, so a failed drop at C2
+    # leaves C1 serving the org too.
     done: list[str] = []
     run = _run()
     run.directory = router = _Router()  # type: ignore[assignment]
@@ -630,7 +631,7 @@ async def test_a_rerun_lifts_what_an_earlier_run_left_before_any_check_that_refu
     monkeypatch.setattr(apply, "_prepare", _refused)
     with pytest.raises(cell_move.Refused, match="26.12"):
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
-    assert done[-5:] == ["drop_staging", "side", "row", "lift", "prepare"]
+    assert done[-5:] == ["side", "row", "lift", "drop_staging", "prepare"]
 
 
 UNIT = (_table("loom.agent_events"), "202612")
@@ -712,8 +713,8 @@ async def test_a_rerun_past_the_routers_flip_runs_none_of_the_copys_checks(
 
     answer = await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert answer["state"] == "flipped"
-    # The staging tables of the runs it replaced are dropped whatever the move's state.
-    assert done == ["check_stores", "claim", "put_fences", "own_rows", "drop_staging", *steps]
+    # No run past 9a leaves a staging table, so none is dropped.
+    assert done == ["check_stores", "claim", "put_fences", "own_rows", *steps]
 
 
 @pytest.mark.asyncio
