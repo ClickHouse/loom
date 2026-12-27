@@ -581,6 +581,7 @@ def test_the_journal_files() -> None:
         "469_memory_ivf.sql",
         "470_ontology_org_gate.sql",
         "471_code_ingest_refusals.sql",
+        "472_reserved_names_org_layer.sql",
     ]
 
 

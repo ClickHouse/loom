@@ -397,8 +397,9 @@ Three kinds of answer write their rows to `loom.read_receipts_private`, never to
   source.
 - **An answer made under private work** (`public_diagnostics()` false), and one whose
   read noted a revision under private work.
-- **An answer that carries an item under a reserved name**: a mirror's, a code store's
-  or a derived shadow's (`<namespace>~derived`, [labels](labels.md)). The ordinary table
+- **An answer that carries an item under a reserved name**: a mirror's, a code store's,
+  a derived shadow's (`<namespace>~derived`, [labels](labels.md)) or the org layer's
+  `_org` ([team vocabulary](team-vocabulary.md#the-org-layer)). The ordinary table
   refuses such a row (`ordinary_namespaces_only`, the reserved forms of
   `naming.not_reserved_sql`), and with it every row of the insert it arrived in; the
   private table has no such check.
@@ -2411,9 +2412,10 @@ a request that names a `run_id` its op has no field for names that run while its
 receipts name the run bound to the request. No gate holds the rollout for this either,
 and the rows an older build wrote stay as they are.
 
-The ordinary table refuses a derived shadow's name as it refuses a mirror's and a code
-store's (rule 678). The build before this one already picks an answer's store by the
-namespaces of its items and sends one that carries such an item to the private store.
+The ordinary table refuses a derived shadow's name and the org layer's `_org` as it
+refuses a mirror's and a code store's (rules 678 and 945). The build before this one
+already picks an answer's store by the namespaces of its items and sends one that carries
+such an item to the private store.
 Its catch-up position is filed under the code namespace the request reads, which the
 gate refuses when the name is reserved, and an erasure writes no receipt. So none of its
 inserts meets the check, and no gate holds the rollout. ClickHouse checks the constraint

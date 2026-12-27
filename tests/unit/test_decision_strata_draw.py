@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import machines
+from server.core import naming
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     NotFoundError,
@@ -37,6 +38,7 @@ from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store.records import DecisionRecord
+from tests.unit.clickhouse_local import ddl
 
 TABLE = "loom.decision_strata"
 SINCE = datetime(2027, 1, 1, tzinfo=UTC)
@@ -253,6 +255,12 @@ def test_the_gate_names_the_migration_that_adds_the_table() -> None:
         if f"CREATE TABLE IF NOT EXISTS {TABLE}" in path.read_text(encoding="utf-8")
     ]
     assert made == [f"{ds.DECISION_STRATA_MIGRATION:03d}_decision_strata.sql"]
+
+
+def test_the_table_refuses_every_reserved_name() -> None:
+    """The dumped table's check is `naming.not_reserved_sql`: no task row is stored under a
+    mirror's, a code store's, a derived shadow's or the org layer's name."""
+    assert f"CHECK {naming.not_reserved_sql()}\n" in ddl("decision_strata")
 
 
 @pytest.fixture

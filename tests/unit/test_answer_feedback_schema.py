@@ -18,6 +18,7 @@ from server.assistant.store import feedback as feedback_store
 from server.core import ch
 from server.core.naming import RESERVED_NAME_PATTERN
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl as dumped_ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 [MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
@@ -153,11 +154,13 @@ def test_the_table_indexes_the_run_lookup_and_refuses_every_reserved_namespace()
     assert re.findall(r"^    INDEX .*$", DDL, re.M) == [
         "    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,"
     ]
+    # The check as every migration leaves it: a later file replaces it when the reserved
+    # names change.
     assert re.search(
         r"CONSTRAINT ordinary_namespaces_only\s+CHECK NOT match\(namespace, '"
         + re.escape(RESERVED_NAME_PATTERN)
         + r"'\)",
-        DDL,
+        dumped_ddl("answer_feedback"),
     )
     assert "non_replicated_deduplication_window = 1000" in DDL
     assert "closed_by" not in COLUMNS

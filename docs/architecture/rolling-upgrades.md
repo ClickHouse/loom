@@ -23135,6 +23135,29 @@ in ClickHouse as before.
      rows hold in the source, writing none as the caller's content
      (`snapshot_restore_across`).
 
+945. **The tables that refuse every reserved name refuse the org layer's `_org`**
+     (`472_reserved_names_org_layer.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.read_receipts`, `loom.answer_feedback` and
+     `loom.decision_strata` with one that refuses every reserved name of
+     `naming.not_reserved_sql`, `_org` as well as a mirror's, a code store's and a derived
+     shadow's, so an insert that carries one is refused (code 469) with every row it
+     holds. N-1 runs on N's schema with the constraint and no insert of N-1 meets it.
+     N-1 carries migration 470 and its `is_reserved_name` holds `_org`: `check_preamble`
+     refuses the name to every caller, auth off too, and an answer that carries an item
+     under it goes whole to `loom.read_receipts_private` (`is_private_answer`). Its
+     catch-up position, its answer records and its decision sample rows are filed under
+     the namespace the request names, which that check admitted, and an answer's labels
+     under the answer's home namespace, which that check admitted when the answer was
+     recorded. An erasure deletes from the three tables and inserts nothing. A build
+     before migration 470 takes `_org` as an ordinary name and files its rows under it,
+     and no release is one: 1.4 ends at migration 119 and has none of the three tables.
+     ClickHouse checks a constraint on an insert only, so the rows already stored,
+     merges, and the erasure, retention and TTL deletes of both builds run as before. A
+     rollback keeps the constraint, which N-1 never meets.
+     `tests/unit/test_read_receipts.py`, `tests/unit/test_answer_feedback_schema.py` and
+     `tests/unit/test_decision_strata_draw.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
