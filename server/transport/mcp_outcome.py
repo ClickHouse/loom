@@ -641,7 +641,7 @@ def _handler_failed(
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
     elif isinstance(e, LoomServerError) and e.status_code >= 500:
-        log_server_refusal(op.name, rl_ns, request_id, e, elapsed_ms)
+        log_server_refusal(log, op.name, rl_ns, request_id, e, elapsed_ms)
     elif failure is not None:  # a 401, or a handler's HTTPException that names a code
         log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:

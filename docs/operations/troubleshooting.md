@@ -163,12 +163,17 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
   `out_ch_share_wait_ms` and `out_ch_share_peak`
   ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
-  Each 5xx refusal of an op's handler writes one server log line that starts
-  `op.refused <op> ns=<namespace> request_id=<id>` and names `code=`, `status=` and
-  `elapsed_ms=`, `reason=` when the refusal has one, and the message. A refusal that a busy
-  lease caused also names `lease=`, the start of the lease's name, and `holder=`, the
-  process that held it (host, process id and a random tag): a holder that names no running
-  process died while it held the lease, which frees at its TTL.
+  A typed 5xx refusal (`OVERLOADED`, `BACKEND_UNAVAILABLE` and the like) of an op's handler,
+  of the idempotency store before it or of the read receipts after it writes a server log
+  line on the transport's logger (`server.transport.http` or `server.transport.mcp`) that
+  starts `op.refused <op> ns=<namespace> request_id=<id>` and names `code=`, `status=`,
+  `elapsed_ms=` and `since=`, `reason=` when the refusal has one, and the message. One op
+  and code write their first line at once, then at most one per 5 s, where `since=` counts
+  the refusals since the last line; refusals a busy lease caused are counted apart. Their
+  lines also name `lease=` and `holder=`, the process that held the lease (host, process id
+  and a random tag): a holder that names no running process died holding the lease, which
+  then frees at its TTL. A handler's own 5xx HTTPException writes no `op.refused` line; MCP
+  logs it as `mcp.failed`.
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from server.core.errors import (
     listed_errors,
 )
 from server.core.leases import LeaseBusy
+from server.core.log_every import LogEvery
 from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
@@ -381,23 +383,39 @@ def http_exception_note(he: HTTPException) -> HTTPException:
     return note
 
 
-# Enough of a lease name to find its row: `conversation-saved:` and 21 hex digits.
-_LEASE_NAME_CHARS = 40
+# Refusals come in bursts while the server sheds load or a store is down, and so do a busy
+# lease's (a zero-wait write is refused at once while its key is held), so each op and code
+# writes its first line at once, then at most one per 5 s with the count since its last, as
+# the ClickHouse gate's lines do (`server.core.ch._Refusals`). A busy lease's refusals are
+# counted apart, so a burst of the others cannot hide their holder. The keys are bounded:
+# the registered ops times the error codes, twice.
+_REFUSALS: defaultdict[tuple[str, str, bool], LogEvery] = defaultdict(lambda: LogEvery(5.0))
 
 
 def log_server_refusal(
-    op_name: str, namespace: str | None, request_id: str, error: LoomServerError, elapsed_ms: int
+    logger: logging.Logger,
+    op_name: str,
+    namespace: str | None,
+    request_id: str,
+    error: LoomServerError,
+    elapsed_ms: int,
 ) -> None:
-    """The one WARNING line of a handler's 5xx refusal (OVERLOADED, BACKEND_UNAVAILABLE and
-    the like), which otherwise leaves only its ledger row. A refusal a busy lease raised
-    also names the lease and the process that held it (host, pid and a random tag), which
-    the reply never carries."""
-    named = ""
+    """The WARNING line, on the transport's `logger`, of a 5xx refusal (OVERLOADED,
+    BACKEND_UNAVAILABLE and the like) by an op's handler, the idempotency store before it
+    or the read receipts after it, which otherwise leaves only its ledger row. `since=`
+    counts the refusals of the op and code since the last line (`_REFUSALS`). A refusal a
+    busy lease raised also names the lease and the process that held it (host, pid and a
+    random tag), which the reply never carries."""
+    busy = _busy_lease(error)
+    since = _REFUSALS[op_name, error.code, busy is not None].count()
+    if since is None:
+        return
+    named = f" since={since.total()}"
     if reason := error.extra.get("reason"):
         named += f" reason={reason}"
-    if busy := _busy_lease(error):
-        named += f" lease={busy.name[:_LEASE_NAME_CHARS]} holder={busy.holder or '-'}"
-    log.warning(
+    if busy is not None:
+        named += f" lease={busy.name} holder={busy.holder or '-'}"
+    logger.warning(
         "op.refused %s ns=%s request_id=%s code=%s status=%d elapsed_ms=%d%s: %s",
         op_name,
         log_value(namespace or "-"),
