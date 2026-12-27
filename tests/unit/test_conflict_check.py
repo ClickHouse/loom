@@ -1237,6 +1237,33 @@ async def test_a_date_on_each_claim_can_be_the_dispute(
     )
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("threshold", [0.85, 0.97])
+@pytest.mark.parametrize("suffix", ["", " This applies to billing.", " Keep the queue open."])
+@pytest.mark.parametrize(
+    "peer",
+    [
+        "changed on {day} from 2ms to 1ms",
+        "changed from 2ms to 1ms on {day}",
+        "is 1ms on {day}",
+    ],
+)
+@pytest.mark.parametrize(
+    "change", ["changed from 2ms to 1ms on {day}", "changed on {day} from 2ms to 1ms"]
+)
+async def test_a_date_on_a_change_survives_a_followup(
+    env: NS, reverse: bool, threshold: float, suffix: str, peer: str, change: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    def report(statement: str, day: str) -> str:
+        return "The retry delay " + statement.format(day=day) + "." + suffix
+
+    first = report(change, "March 12")
+    await _expect_dispute(env, reverse, threshold, first, report(peer, "March 13"))
+    assert same_content_words(first, report(peer, "March 12"))
+
+
 async def _expect_dispute(
     env: NS, reverse: bool, threshold: float, changed: str, note: str
 ) -> None:

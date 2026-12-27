@@ -296,12 +296,13 @@ _MONTH = (
 _CALENDAR_DAY = (
     rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
 )
+_ON_DAY = re.compile(rf"\bon\s+{_CALENDAR_DAY}\b", re.I)
 _CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
     r"(?P<motion>moved|went|rose|fell|dropped))"
     r"\s+(?P<subject>(?:the|our|my)\s+\w+(?:\s+\w+){0,2}\s+)?"
-    rf"(?:on\s+{_CALENDAR_DAY}\s+)?"
+    rf"(?:(?P<event>{_ON_DAY.pattern})\s+)?"
     r"from\s+"
 )
 _CHANGE_FROM = re.compile(
@@ -368,7 +369,7 @@ _MEASURE_VERB = (
     rf"|(?:was|were|used\s+to\s+be)\s+at\s+(?={_CLOCK}\b))"
 )
 _MEASURE = re.compile(rf"{_MEASURE_VERB}(?P<value>{_RATE})$", re.I)
-_ON_DATE = re.compile(rf"\s+on\s+{_CALENDAR_DAY}[.!?]?\s*$", re.I)
+_ON_DATE = re.compile(rf"\s+{_ON_DAY.pattern}[.!?]?\s*$", re.I)
 _CHANGE_DATE = re.compile(
     rf"(?P<value>{_MEASURED_VALUE.pattern})(?P<date>{_ON_DATE.pattern})", re.I
 )
@@ -1021,27 +1022,40 @@ def _stated_values(text: str, peer: str = "") -> tuple[str, list[str]]:
     applies = _APPLIES.match(original, end)
     text, target = _history_target(_one_service(text[start:end]))
     previous: list[str] = []
-    date = ""
+    date = event = ""
+    # A second sentence can follow the change in either record. Compare
+    # dates within the statements, before any shared follow-up.
+    comparison = peer.removesuffix(suffix)
+    dated_peer = False
+    if _ON_DAY.search(text) and _ON_DAY.search(comparison):
+        first, last = _change_span(comparison, original)
+        dated_peer = bool(_ON_DAY.search(comparison, first, last))
 
     def replace_change(match: re.Match[str]) -> str:
-        nonlocal date
+        nonlocal date, event
         current = _stated_change(match)
         if current != match[0]:
             previous.append(match["old"])
+            # Put “changed on March 12 from ...” on the same footing as
+            # “changed from ... on March 12” when the peer also gives a day.
+            if dated_peer and match.re is _CHANGE_FROM and match["event"]:
+                event = match["event"]
             # A date can repeat the old amount in an undated comparison.
-            # Keep it when both claims give dates, or when comparing times.
             subject = match["subject"] or match.string[: match.start()]
             if (
                 _QUANTITY.search(subject)
                 and (dated := _CHANGE_DATE.match(match.string, match.end()))
                 and not _TIME.search(dated["value"])
-                and not _ON_DATE.search(peer)
+                and not dated_peer
             ):
                 date = dated["date"]
         return current
 
     value = _WAS_NOW.sub(replace_change, _CHANGE_FROM.sub(replace_change, text))
     value = value.removesuffix(date)
+    if event:
+        body = value.rstrip(".!?")
+        value = f"{body} {event}" + value[len(body) :]
     # “It was approved” adds a fact. Keep only comparable measurements
     # or states of one attribute as history in the bare “It was” form.
     tail = _HISTORY_END.search(value)
@@ -1079,7 +1093,7 @@ def _current_readings(text: str, peer: str) -> str:
     for i, sentence in enumerate(sentences):
         if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
             continue
-        current, prior = _stated_values(sentence)
+        current, prior = _stated_values(sentence, peer)
         if prior:
             # Removing “, up from 9.” also consumes the full stop.
             sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current
