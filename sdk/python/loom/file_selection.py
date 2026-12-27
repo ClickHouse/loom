@@ -569,7 +569,10 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
         or not _TS_CONTRACT.match(row["body"])
     ):
         return False
-    if re.search(r"\bimplement(?:s|ed|ation)?\b", query, re.I):
+    name, implementation = definition_reference(query)
+    if name != query:
+        return implementation
+    if re.search(r"(?<![.:])\bimplement(?:s|ed|ation)?\b(?![.:])", query, re.I):
         return True
     return (
         not named
@@ -582,17 +585,33 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _concrete_match(
+    query: str, rows: list[Any], files: dict[str, str], contract: str
+) -> tuple[str, ...] | None:
+    """The replacement must name the subject and an additional part of the request."""
+    if len(query) > 256 or not query.isascii() or _anchors(query):
+        return None
+    proposed = _prose_files(query, rows, files)
+    if len(proposed) != 1:
+        return None
+    row = next(r for r in rows if r["path"] == proposed[0])
+    if row.get("via") != "both" or not (pair := _function_names(row)):
+        return None
+    name = _parts(pair[1])
+    subject = _parts(files[contract].rsplit(".", 1)[-1])
+    words = {_root(w) for w in re.findall("[a-z]{3,}", query.lower()) if w not in _COMMON_WORDS}
+    if not name & subject or not name - subject or not name <= words:
+        return None
+    return _locations(query, proposed) if _supports_question(query, rows, proposed[0]) else None
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
-    if len(chosen) == 1:
-        row = next(r for r in rows if r["path"] == chosen[0])
-        if _contract_only(query, row, named=bool(anchors)) or not _supports_question(
-            query, rows, chosen[0]
-        ):
-            return ()
+    if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
+        return ()
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     if not anchors and len(chosen) == 1 and len(files) > 1:
@@ -610,6 +629,10 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         if _competing_declaration(query, stem, names, rivals):
             # Falling through to prose matching could promote either side of the conflict.
             return None
+    if len(chosen) == 1:
+        row = next(r for r in rows if r["path"] == chosen[0])
+        if _contract_only(query, row, named=bool(anchors)):
+            return _concrete_match(query, rows, files, chosen[0])
     return _locations(query, chosen)
 
 

@@ -224,7 +224,7 @@ async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(open
     assert answer.preview is preview
     agent.transport.post.assert_awaited_once()
     assert answer.shortlist == ("src/backend.ts",)
-    assert tool_files(query, "code-lib", preview) == (None, ())
+    assert tool_files(query, "code-lib", preview) == (None, answer.shortlist)
 
     preview["results"].pop(1)
     answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
@@ -268,6 +268,57 @@ async def test_a_single_type_preview_still_needs_the_right_declaration(query, ex
     assert answer.shortlist == expected
     first = expected[0] if expected else None
     assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize("name", ["implementation.RateLimits", "src.implementation::RateLimits"])
+async def test_implementation_in_the_package_name_is_not_a_request(name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::RateLimits")
+    preview["results"] = [row]
+    query = f"Where is {name} declared?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == ("src/implementation.ts",)
+    assert tool_files(query, "code-lib", preview) == ("src/implementation.ts", answer.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("Where does the token bucket enforce limits?", "formatTokenBucket"),
+        ("Where does the token bucket enforce rate limits?", "formatRateLimits"),
+    ],
+)
+async def test_rejecting_a_type_cannot_promote_a_different_operation(query, name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}(n: number) {{\n2\t  return n.toString();\n3\t}}\n",
+    )
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize(("verb", "expected"), [("format", ()), ("enforce", ("src/backend.ts",))])
+async def test_a_concrete_function_needs_more_than_the_words_in_the_type(verb, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface BudgetLimits {", "ts")
+    preview["results"][0].update(symbol="src.limits::BudgetLimits")
+    function = verb + "BudgetLimits"
+    preview["results"][1].update(
+        symbol="src.backend::" + function,
+        body=f"1\texport function {function}(n: number) {{\n2\t  return n <= 3;\n3\t}}\n",
+    )
+    query = "Where does the token bucket enforce budget limits?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    assert tool_files(query, "code-lib", preview) == (None, expected)
 
 
 @pytest.mark.parametrize("name", ["/.stream::Read", "src.io-core::Reader.Read"])
