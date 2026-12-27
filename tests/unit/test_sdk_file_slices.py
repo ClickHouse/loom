@@ -249,6 +249,10 @@ _CONDITIONAL = (
     [
         _CONDITIONAL,
         "When the path matcher ignores the extension, a request with an extension matches. " + _ASK,
+        "When the path matcher ignores the extension, a request with an extension matches even though the pattern lacks an extension. "
+        + _ASK,
+        "When the path has an extension, a request with an extension matches even though the pattern lacks the extension. "
+        + _ASK,
         "When the path has an extension, a request with an extension matches. " + _ASK,
         "The path matcher accepts a request with an extension even though the pattern lacks "
         "an extension. " + _ASK,

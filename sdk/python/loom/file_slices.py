@@ -34,8 +34,8 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
     part, value = action[1] or action[2], action[4]
     prefix = query[: action.start()]
     report, _, question = prefix.rpartition(". ")
-    if re.match(rf"(?:if|when) .*\b{_OMISSION}\b", report, re.I):
-        condition, _, result = report.partition(", ")
+    condition, _, result = report.partition(", ")
+    if re.match(rf"(?:if|when) .*\b{_OMISSION}\b", condition, re.I):
         missing, present = _ABSENT.fullmatch(condition), _PRESENT.fullmatch(result)
         if (
             not missing
