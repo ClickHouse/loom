@@ -403,13 +403,14 @@ def _ordering(query: str, catalog: FileCatalog) -> tuple[OrderSite, tuple[str, .
 def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes]] | None:
     if (
         len(query) > 256
-        or " before " not in query
+        or "before " not in query.lower()
         or not (request := slice_request(query))
         or _ordered_anchors(query)
-        or not _question(query.replace(" before testing ", " before matching "))
     ):
         return None
     value, part, prefix = request
+    if _REQUEST.search(prefix) or not _question(" ".join((value, part, prefix))):
+        return None
     primary, *contrast = _CONTRAST.split(prefix)
     if len(contrast) > 1:
         return None
