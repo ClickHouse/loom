@@ -106,8 +106,8 @@ class ProfileRenderOutput(AudienceEcho):
     # The rendered sections' labels, in render order.
     labels: list[str] = []
     # Request options served differently from how they were asked: the `include_per_item`
-    # entry, with how many sections that carry per-item entries the render left out and the
-    # caller's own such sections it served.
+    # entry, with how many per-item documents the sections the render left out carry and
+    # the caller's own sections with per-item entries it served.
     applied: list[Applied] = Field(default_factory=list)
 
 

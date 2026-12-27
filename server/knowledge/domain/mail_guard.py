@@ -43,6 +43,12 @@ RULES: Final = (
 )
 # The rules that store a mailbox, which each claim names withheld until its evidence comes.
 PENDING_RULES: Final = frozenset({"mailbox_unmapped", "mailbox_pending"})
+# The rule of an email thread put from a mailbox the source does not name, a source with
+# no mail fields included.
+MAILBOX_UNNAMED: Final = "mailbox_unnamed"
+# The rules a put of an email thread is refused under (`mailbox_refused`): the mailbox is
+# not the source's, or the guard does not admit it, pending or refused.
+PUT_RULES: Final = (MAILBOX_UNNAMED, *RULES)
 # The refusal `reason` a call answers for each refusing rule; a call answers
 # `person_stores_unread` as a retryable 503, deciding nothing.
 REASONS: Final[Mapping[str, str]] = {

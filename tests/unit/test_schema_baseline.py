@@ -594,6 +594,9 @@ def test_the_journal_files() -> None:
         "482_chunk_vector_tables.sql",
         "483_source_disclosure.sql",
         "484_relink_window_indexes.sql",
+        "485_group_members_by_member.sql",
+        "486_sql_history_shadowed_keys.sql",
+        "487_email_thread_shape_gate.sql",
     ]
 
 

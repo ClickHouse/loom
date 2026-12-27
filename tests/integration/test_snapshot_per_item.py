@@ -180,10 +180,11 @@ async def test_a_person_on_the_list_takes_every_per_item_row_with_its_entries_an
     assert kept_entries(held["kept-note"]["input_namespaces"]) == ["user:x#kept"]
     assert all(m["version_text"] == str(m["version"]) for m in held.values())
     assert all(len(m["seal"]) == 64 for m in [*held.values(), *snap["memories"]])
-    # Without the option: the rows x wrote, its kept one alone.
+    # Without the option: the rows x wrote, its kept one alone. The two left out carry one
+    # document, which counts once.
     own = await w.ok("xa", "namespace.snapshot", {"namespace": ENG})
     assert [m["memory_key"] for m in own["labelled_memories"]] == ["kept-note"]
-    assert (own["kept_left_out"], _per_item_entry(own)["left_out"]) == (0, 2)
+    assert (own["kept_left_out"], _per_item_entry(own)["left_out"]) == (0, 1)
 
 
 async def test_a_collection_whose_bulk_limit_refuses_the_token_serves_only_its_own_rows(

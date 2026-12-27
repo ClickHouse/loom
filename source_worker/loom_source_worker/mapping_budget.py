@@ -35,7 +35,7 @@ Rule = Literal[
 # The placeholders of version 1.
 _V1_PLACEHOLDERS: Final = frozenset({"document_id", "cursor", "since", "scope"})
 # The path keys that read a list of strings, through `[*]` or not, and the paths of an
-# issue thread's lists; every other path reads one value and holds no `[*]`.
+# issue or email thread's lists; every other path reads one value and holds no `[*]`.
 _MANY_VALUED: Final = frozenset(
     {"tags_path", "access_emails_path", "access_groups_path", "access_domains_path"}
 )
@@ -44,6 +44,11 @@ _THREAD_LISTS: Final = frozenset(
         "fetch.thread.labels_path",
         "fetch.thread.comments.items_path",
         "fetch.thread.events.items_path",
+        "fetch.thread.messages.items_path",
+        "fetch.thread.messages.references_path",
+        "fetch.thread.messages.to.items_path",
+        "fetch.thread.messages.cc.items_path",
+        "fetch.thread.messages.attachments.items_path",
     }
 )
 # The calls a follow-up's `$from` may name: a follow-up is one hop from them.
@@ -183,7 +188,7 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         ]
     owners += [(f"live_ops[{n}]", op) for n, op in enumerate(_items(_at(document, "live_ops")))]
     owners += [("mailboxes", _at(document, "mailboxes"))]
-    # An issue thread's block, its lists and the people it names.
+    # An issue or email thread's block, its lists and the people it names.
     thread = _at(document, "fetch", "thread")
     for where, keys in (
         ("fetch.thread", ()),
@@ -192,6 +197,11 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
         ("fetch.thread.comments.author", ("comments", "author")),
         ("fetch.thread.events", ("events",)),
         ("fetch.thread.events.actor", ("events", "actor")),
+        ("fetch.thread.messages", ("messages",)),
+        ("fetch.thread.messages.sender", ("messages", "sender")),
+        ("fetch.thread.messages.to", ("messages", "to")),
+        ("fetch.thread.messages.cc", ("messages", "cc")),
+        ("fetch.thread.messages.attachments", ("messages", "attachments")),
     ):
         owners.append((where, _at(thread, *keys)))
     for where, owner in owners:

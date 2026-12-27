@@ -1421,6 +1421,43 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     assert pages == [copies]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_a_source_s_documents_count_an_email_thread_once(tmp_path: Path) -> None:
+    """Fails when the count of a source's documents counts an email thread's later
+    parts, or leaves out a first part, a copy of another item type with a `part`, or
+    counts the copy at the address it is told to leave out."""
+    ch = KeptCH(tmp_path, ddl("documents"))
+    mine = "11111111-2222-4333-8444-555555555555"
+    thread = {"source_item_type": "email_thread"}
+    rows = [
+        ("conv-1", {**thread, "part": 0, "parts": 3}),
+        ("conv-1#part-1", {**thread, "part": 1}),
+        ("conv-1#part-2", {**thread, "part": 2}),
+        ("page-1", {}),
+        ("sheet-1", {"source_item_type": "sheet", "part": 2}),
+        ("probe", {}),
+    ]
+    for document_id, metadata in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.documents (org, namespace, source_uri, content, metadata, "
+                "version, actor) SELECT {org:String}, {ns:String}, {uri:String}, 'text', "
+                "{metadata:String}, 1, {actor:String}",
+                {
+                    "org": ORG,
+                    "ns": HOME,
+                    "uri": assigned_uri(mine, document_id),
+                    "metadata": json.dumps(metadata),
+                    "actor": domain.SYNC_WORKER_ACTOR,
+                },
+            )
+        )
+    probe = assigned_uri(mine, "probe")
+    assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 6
+    counted = source_store.count_assigned_documents(ORG, HOME, mine, besides=probe, ch=ch)
+    assert asyncio.run(counted) == 3
+
+
 def _preview(**changes: Any) -> Any:
     async def call() -> Any:
         body = KnowledgeSourceWorkerAssignPreviewInput(**_body(**changes).model_dump())

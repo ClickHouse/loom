@@ -9435,6 +9435,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
+        "citation_prior": "",
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",
@@ -9672,6 +9673,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "bodies": "",
         "body_budget_tokens": "",
         "brute_force": "",
+        "citation_prior": "",
         "collapse_sections": "",
         "coverage": "",
         "dedupe": "",
@@ -19587,9 +19589,7 @@ class CredentialEntry(TypedDict, total=False):
     sealed_at: NotRequired[Optional[str]]
     age_days: NotRequired[Optional[int]]
     overdue: NotRequired[bool]
-    root: NotRequired[
-        Optional[Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"]]
-    ]
+    root: NotRequired[Optional[Literal["sealing", "sealing_previous", "none"]]]
     uses: NotRequired[list["CredentialUse"]]
     uses_total: NotRequired[int]
 
@@ -29045,6 +29045,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
     expand: NotRequired[Optional["ExpandRequest"]]
     facets: NotRequired[Optional[dict[str, Any]]]
     facet_counts: NotRequired[Optional[list[str]]]
@@ -29147,6 +29148,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
     expand: NotRequired[Optional["ExpandRequest"]]
     facets: NotRequired[Optional[dict[str, Any]]]
     facet_counts: NotRequired[Optional[list[str]]]
@@ -29184,7 +29186,9 @@ class SearchHit(TypedDict, total=False):
     created_at: NotRequired[Optional[str]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     evidence: NotRequired[Literal["discovery", "complete", "partial"]]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
+    matched_by: NotRequired[
+        list[Literal["literal", "words", "meaning", "key", "title", "filter", "citation_prior"]]
+    ]
     text_range: NotRequired[Optional["TextRange"]]
     rerank_score: NotRequired[Optional[float]]
     ranked_by: NotRequired[Optional[str]]
@@ -32282,6 +32286,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
+    mailbox_refused: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
     redactions_mask: NotRequired[int]
@@ -49478,6 +49483,7 @@ class SearchQueryInput(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[
             list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
@@ -49557,6 +49563,7 @@ class SearchQueryBody(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[
             list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
@@ -49679,7 +49686,9 @@ class CatalogSearchHit(TypedDict, total=False):
     state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     source_uri: NotRequired[str]
     ref: NotRequired[str]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
+    matched_by: NotRequired[
+        list[Literal["literal", "words", "meaning", "key", "title", "filter", "citation_prior"]]
+    ]
     probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]

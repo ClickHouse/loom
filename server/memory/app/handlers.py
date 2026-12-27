@@ -1481,9 +1481,17 @@ async def handle_memory_delete(
     if user_serves_none and unserved:
         # Before the kept row's tombstone, so its removal judges the key by what stays.
         unserved_gone = await _delete_unserved(unserved, asked, judge=False)
-    done = await _tombstone_removals(
-        removals, only_its_chunks=expected_version is not None, unserved_gone=unserved_gone
-    )
+    done = [
+        await _tombstone_key(
+            row,
+            others,
+            row_pair,
+            only_its_chunks=expected_version is not None,
+            kept=kept,
+            unserved_gone=unserved_gone,
+        )
+        for row, row_pair, kept, others in removals
+    ]
     return MemoryDeleteOutput(
         tombstoned=True,
         version=done[0][0],
@@ -1507,35 +1515,6 @@ async def _removable(existing: Any, pair: Pair[Any], *, kept: bool) -> list[Any]
     return await protection_gate.left_to(others, "delete")
 
 
-async def _tombstone_removals(
-    removals: Sequence[tuple[Any, Pair[Any], bool, list[Any]]],
-    *,
-    only_its_chunks: bool,
-    unserved_gone: bool,
-) -> list[tuple[int, int, int]]:
-    """Each of a delete's `removals`, (row, pair, kept, others), through `_tombstone_key`,
-    in order. With `unserved_gone` the one removal is the caller's own kept row, and when
-    it raises the summaries the unserved versions left to it are judged before the error
-    is raised again."""
-    try:
-        return [
-            await _tombstone_key(
-                row,
-                others,
-                row_pair,
-                only_its_chunks=only_its_chunks,
-                kept=kept,
-                unserved_gone=unserved_gone,
-            )
-            for row, row_pair, kept, others in removals
-        ]
-    except Exception:
-        if unserved_gone:
-            # A retry finds no unserved version, so the summaries they left are judged here.
-            await _judge_unserved_summaries(removals[0][0])
-        raise
-
-
 async def _tombstone_key(
     existing: Any,
     others: Sequence[Any],
@@ -1550,36 +1529,44 @@ async def _tombstone_key(
     A person's `kept` version takes only its own vectors and chunks while its key stays
     live. With `unserved_gone`, versions of the key the caller is not served went just
     before and left the summaries to this removal (`_delete_unserved`), which judges each
-    once: every one when no version of the key stays, else those the caller is not
-    served."""
+    once: every one when no version of the key stays, and otherwise, or when the removal
+    raises, those the caller is not served."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
-        await _write_tombstone_row(existing, version=version, refuse_value=True)
-        # A kept version deleted beside a live version of its key leaves the key's own
-        # state, its run ledger, its record and the summaries built from it, to that one.
-        key_live = kept and await _key_still_live(existing)
-        try:
-            await _retire_followers(
-                existing,
-                version=version,
-                op="memory.delete",
-                only_its_chunks=only_its_chunks,
-                key_live=key_live,
-            )
-        finally:
-            # The tombstone is in: a retry finds no live row and returns found=False, so
-            # the event is recorded whatever fails while retiring what was derived from it.
-            if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-                note_webhook_shape()
-        # A kept delete removes nothing else (`others` is empty).
-        tombstoned = downgraded = 0
-        if not key_live:
-            tombstoned, downgraded = await _retire_other_names(existing, others, pair)
-        elif unserved_gone:
-            # Those the caller reads stay, as the unserved versions' own removal leaves them.
+    try:
+        async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
+            await _write_tombstone_row(existing, version=version, refuse_value=True)
+            # A kept version deleted beside a live version of its key leaves the key's own
+            # state, its run ledger, its record and the summaries built from it, to that one.
+            key_live = kept and await _key_still_live(existing)
+            try:
+                await _retire_followers(
+                    existing,
+                    version=version,
+                    op="memory.delete",
+                    only_its_chunks=only_its_chunks,
+                    key_live=key_live,
+                )
+            finally:
+                # The tombstone is in: a retry finds no live row and returns found=False, so
+                # the event is recorded whatever fails while retiring what was derived from it.
+                if await webhooks.announce(
+                    [("memory.tombstoned", memory_change(existing, version))]
+                ):
+                    note_webhook_shape()
+            # A kept delete removes nothing else (`others` is empty).
+            tombstoned = downgraded = 0
+            if not key_live:
+                tombstoned, downgraded = await _retire_other_names(existing, others, pair)
+            elif unserved_gone:
+                # Those the caller reads stay, as the unserved versions' own removal leaves them.
+                await _judge_unserved_summaries(existing)
+    except Exception:
+        if unserved_gone:
+            # A retry finds no unserved version, so the summaries they left are judged here.
             await _judge_unserved_summaries(existing)
+        raise
     return version, tombstoned, downgraded
 
 

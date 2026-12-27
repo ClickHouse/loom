@@ -409,8 +409,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # documents without the link filters, and names `linked_to` and `not_linked`.
     # One a release behind serves hits without the facet filter and counts nothing;
     # `ignored_args` alone tells, since a current server's answer lacks `facet_counts`
-    # when it could not read them.
+    # when it could not read them. One a release behind serves its hits in their
+    # ranked order without `citation_prior`.
     "knowledge.search": {
+        "citation_prior": "",
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",

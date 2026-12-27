@@ -7434,6 +7434,13 @@
           }
         },
         {
+          "field": "citation_prior",
+          "body": {
+            "query": "x",
+            "citation_prior": 1.0
+          }
+        },
+        {
           "field": "collapse_documents",
           "body": {
             "query": "x",

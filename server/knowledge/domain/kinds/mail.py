@@ -45,6 +45,10 @@ SIGNATURE_DELIMITER: Final = "-- "
 NO_NEW_TEXT: Final = "(no new text)"
 ENCRYPTED_TEXT: Final = "Body not stored: the message is encrypted."
 OMITTED_TEXT: Final = "Body not stored: the sender is outside the organization."
+# The item type of a thread part's turn map.
+ITEM_TYPE: Final = "email_thread"
+# The head line that names a part's participants.
+PARTICIPANTS_HEAD: Final = "Participants: "
 # `precedence` values of bulk mail: automated while nobody answers in the thread. Not
 # `list`, which a list manager stamps on every post it relays, a person's included.
 _BULK: Final = frozenset({"bulk", "junk"})
@@ -154,7 +158,7 @@ class ComposedThread:
         """The document's turn map: a thread's turns are its messages, as a chat's are."""
         return TurnMap(
             "chat",
-            "email_thread",
+            ITEM_TYPE,
             self.item_time,
             "turn",
             None,
@@ -357,7 +361,7 @@ def compose_thread(
     shown, index, participants = _participants(record)
     head = [f"# {record.subject}"]
     if shown:
-        head.append("Participants: " + ", ".join(who.shown() for who in shown))
+        head.append(PARTICIPANTS_HEAD + ", ".join(who.shown() for who in shown))
     if record.continues:
         head.append(f"Continues: {record.continues}")
     blocks: list[tuple[str, EmailMessage]] = []
@@ -437,6 +441,15 @@ def _participants(
         {k: i for i, k in enumerate(order)},
         tuple(Participant(a.name or a.address, a.address, "", _machine_address(a)) for a in shown),
     )
+
+
+def participants_line(participants: Iterable[Participant]) -> str:
+    """The head's line naming `participants`, each as the head shows the address it was
+    built from (`EmailAddress.shown`); '' for none."""
+    shown = [
+        EmailAddress("" if p.name == p.email else p.name, p.email).shown() for p in participants
+    ]
+    return PARTICIPANTS_HEAD + ", ".join(shown) if shown else ""
 
 
 def _answered_message(m: EmailMessage, known: Mapping[str, EmailMessage]) -> EmailMessage | None:
@@ -667,9 +680,11 @@ __all__ = [
     "AUTOMATED_HEADERS",
     "AUTOMATED_LOCAL_PARTS",
     "ENCRYPTED_TEXT",
+    "ITEM_TYPE",
     "MAX_QUOTE_SCAN",
     "NO_NEW_TEXT",
     "OMITTED_TEXT",
+    "PARTICIPANTS_HEAD",
     "SIGNATURE_DELIMITER",
     "AutomatedSenders",
     "ComposedThread",
@@ -679,6 +694,7 @@ __all__ = [
     "MailThreads",
     "automated",
     "compose_thread",
+    "participants_line",
     "strip_quotes",
     "strip_signature",
     "thread_records",

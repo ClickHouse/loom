@@ -982,36 +982,47 @@ async def test_a_delete_where_the_user_serves_none_judges_an_unserved_summary_on
 
 
 @pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [
+        ("_write_tombstone_row", "tombstone insert failed"),
+        # Every step inside it fails open: a stand-in for a failure after the tombstone.
+        ("_retire_followers", "failure after the tombstone"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_a_failed_removal_of_the_kept_row_still_judges_an_unserved_summary(
-    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, shared: bool
+    monkeypatch: pytest.MonkeyPatch, store: MemoryStore, step: str, error: str, shared: bool
 ) -> None:
-    """Fails when the kept row's removal fails after its tombstone, once the version Ana
-    is not served went, and the summary she is not served that cites the key is left
-    unjudged: a retry finds no such version, so nothing judges that summary. The delete
-    raises and the summary is judged once, as that version's own removal judges it: with
-    no version of the key left it is tombstoned as stored; beside her shared version of
-    the key it is downgraded. The summary she reads stays as stored in both."""
+    """Fails when the kept row's removal fails, once the version Ana is not served went,
+    and the summary she is not served that cites the key is left unjudged: a retry finds
+    no such version, so nothing judges that summary. The delete raises and the summary is
+    judged once, as that version's own removal judges it. A failed tombstone insert leaves
+    the kept row live, so the summary is downgraded with or without her shared version of
+    the key. A failure after the tombstone (`_retire_followers` raising stands in for one)
+    leaves the summary downgraded beside her shared version, and tombstoned as stored with
+    no version of the key left. The summary she reads stays as stored in each."""
     _kept_reads(monkeypatch, store)
     _retired(monkeypatch, summaries=False)
-    retire = handlers._retire_followers
+    original = getattr(handlers, step)
 
     async def failing(existing: Any, **kw: Any) -> None:
         if existing.user_id == "ana":
-            raise RuntimeError("vector retire failed")
-        await retire(existing, **kw)
+            raise RuntimeError(error)
+        await original(existing, **kw)
 
-    monkeypatch.setattr(handlers, "_retire_followers", failing)
+    monkeypatch.setattr(handlers, step, failing)
     served, unserved = _summary(NS), _summary(SHADOW, label_set_id=HIDDEN)
     shared_rows = [_stored(NS, "ana")] if shared else []
     rows = [_stored_kept(), _stored_hidden(), served, unserved, *shared_rows]
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match=error):
         await _delete_as_ana(monkeypatch, store, rows)
     heads = _heads(store)
-    for gone in ((SHADOW, "-", "k"), (SHADOW, "ana", "k")):
-        assert heads[gone]["tombstoned_at"] is not None
+    kept_live = step == "_write_tombstone_row"
+    assert heads[(SHADOW, "-", "k")]["tombstoned_at"] is not None
+    assert (heads[(SHADOW, "ana", "k")]["tombstoned_at"] is None) is kept_live
     unseen = heads[(SHADOW, "-", "summary")]
-    if shared:
+    if kept_live or shared:
         assert (unseen["status"], unseen["tombstoned_at"]) == ("conflicted", None)
         assert unseen["tags"] == ["consolidated", "src:k", "stale-source:k"]
     else:

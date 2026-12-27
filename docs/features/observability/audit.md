@@ -298,7 +298,7 @@ copy's ledger row keeps its source in `from_namespace`, which `erasure.export` a
 blank to a caller who does not read the source; beside a blank `from_namespace` it answers
 `_sha256` as `''`, since the digest covers the name. A move's or a declassification's row
 an earlier build wrote keeps a digest that covers the names, until ledger retention
-removes it ([rule 972](../../architecture/rolling-upgrades.md#the-rules)).
+removes it ([rule 973](../../architecture/rolling-upgrades.md#the-rules)).
 
 ## The row
 

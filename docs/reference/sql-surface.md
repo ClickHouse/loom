@@ -63,7 +63,9 @@ One row per version of every memory, the version of a deletion included (`status
 `sql_v1_memories` without `expires_at`, `valid_at` and `invalid_at`, plus `tombstoned_at`.
 `value` and `content_sha256` are NULL for a redacted version and for every version of a key
 that was ever labelled `high`: the version before the sensitivity sweep labelled a row holds
-the same value unlabelled.
+the same value unlabelled. A key whose current version is stored in its namespace's derived
+shadow, with no live version left in the namespace, shows none of its versions
+([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
 
@@ -133,18 +135,21 @@ A view runs the caller's filter on the rows it returns, so a filter on `ts`, `da
 grant's whole scope: the history sorts every version in it, the conversations view groups
 every turn in it, content included, and the runs view reads the run rows of the granted
 namespaces, which the run ledger stores next to each other, with the rows that share a
-granule with them, never the whole ledger. These grow with what the scope stores, and a
-wide scope can exceed
-the read caps below. Each read of a ledger view reads the grant's whole scope over the
-window: at most from the start of the month the window opens in, usually close to the
-window itself. A wider grant (`*` namespaces, `--all`) reads more. The SQL user's read caps
-apply to that read (`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`,
-`_MAX_MEMORY_BYTES`, `_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or
-raise those settings, which `insights.query` shares, and run `loom sql-access grant` again,
-which writes them into the SQL users' profiles. A read past the row cap answers ClickHouse's
-row-limit error, never a count of the rows read by then. Events older than the window are not on the
-surface; the [analytics export](../operations/analytics-export.md) writes daily usage totals,
-under hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
+granule with them, never the whole ledger. The history also reads the live heads in the
+derived shadows of the granted namespaces. Under a `*` grant it reads the namespace of every
+head of the org to find them, and under `--all` of every head. Those heads count toward
+`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ` with the versions. Each of these reads grows with what
+the scope stores, and a wide scope can exceed the read caps below. Each read of a ledger
+view reads the grant's whole scope over the window: at most from the start of the month the
+window opens in, usually close to the window itself. A wider grant (`*` namespaces, `--all`)
+reads more. The SQL user's read caps apply to that read
+(`LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ`, `_MAX_EXECUTION_S`, `_MAX_MEMORY_BYTES`,
+`_MAX_THREADS`), so a busy scope can exceed them: narrow the grant, or raise those settings,
+which `insights.query` shares, and run `loom sql-access grant` again, which writes them into
+the SQL users' profiles. A read past the row cap answers ClickHouse's row-limit error, never
+a count of the rows read by then. Events older than the window are not on the surface; the
+[analytics export](../operations/analytics-export.md) writes daily usage totals, under
+hashed names, to the operator's bucket. `loom.agent_events` itself has no TTL unless
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` sets one.
 
 ## What the views never show
@@ -199,6 +204,37 @@ census counts, so an erased user's or namespace's rows leave them with the table
 the runs view: a deleted run row stops showing, and an erased user's runs leave it with
 their rows. The ledger views keep their rows, which hold no content: a user erasure rewrites
 the user's `user_id` to `<erased>`, as it does in `loom.agent_events`.
+
+### Rows drawn from documents with their own access lists
+
+A write drawn from documents read through their own access lists (a mirror's copies)
+carries those documents in its label, and whichever way it is settled it is stored in its
+namespace's derived shadow: labelled for the readers every document's list admits, kept
+for the person who wrote it, or withheld for a writer with no person
+([outcomes](../architecture/labels.md#outcomes)). A view cannot run those lists for its
+user, so the surface shows nothing of such a row:
+
+- `sql_v1_memories` and `sql_v1_memory_history` show no version of it, as they show no row
+  of a shadow.
+- A revision stored in the shadow deletes the key's version in the namespace, and the
+  history then shows none of the key's versions there either: it leaves out every version
+  of a key whose newest version in the namespace is a deletion while the shadow holds the
+  key live. A row kept for one person beside the shared row leaves the shared row live,
+  and its versions read as before. The rule reads where the key's versions are, never a
+  label: under the Postgres memory authority it reads the same rows, which ClickHouse
+  holds as the projections of the committed revisions. It also leaves out the earlier
+  versions of a key whose current version went to the shadow for a label of namespaces
+  alone.
+- `sql_v1_agent_events` shows the request that wrote or was served such a row with an
+  empty `memory_key`, as it shows every request that touched a labelled row
+  ([the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+- [Memory webhooks](../features/memory/writing.md#change-webhooks) send no event for it,
+  nor for the deletion its revision leaves on the namespace's version.
+
+A [disclosure](../architecture/labels.md#disclosure) publishes such a row to every reader of
+its namespace: once its label names no namespace, a labelled row moves there and a kept row
+is copied there. From then on the views show it and the key's versions in the namespace,
+and the namespace's webhooks send its event, as for any write there.
 
 ## Document sets
 
