@@ -4456,7 +4456,7 @@
           "default": 600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds before the next recount pass when a pass runs out of time with a namespace's first walk unfinished (docs/architecture/content-shards.md#the-daily-recount)."
+          "description": "Seconds before the next recount pass when a pass runs out of time in a namespace's first walk (docs/architecture/content-shards.md#the-daily-recount)."
         },
         "knowledge_content_recount_interval_seconds": {
           "default": 86400,

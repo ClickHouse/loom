@@ -438,12 +438,12 @@ for one pass does not keep the others waiting. A step starts only while the time
 the settle wait covers twice the longest step so far, and its statements end within half of
 that time; a heavy term is read within its step, so the pass's length bounds the largest
 one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
-with the next namespace. A pass that runs out of time with a first walk unfinished is
-followed by the next after `knowledge_content_recount_behind_interval_seconds`. A walk
-through held steps never brings the next pass sooner, and a pass reads such walks only after
-every first walk, since under steady writes a sooner read would hold their steps again. It
-reports the corrections it held back (`held`), the steps it held (`held_steps`) and the
-oldest standing mark's age (`oldest_mark_s`).
+with the next namespace. A pass that runs out of time in a first walk is followed by the
+next after `knowledge_content_recount_behind_interval_seconds`; a first walk that a failed
+statement stopped does not bring the next pass sooner. Nor does a walk through held steps,
+and a pass reads such walks only after every first walk, since under steady writes a sooner
+read would hold their steps again. It reports the corrections it held back (`held`), the
+steps it held (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's

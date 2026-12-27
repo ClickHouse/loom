@@ -772,6 +772,26 @@ async def test_a_pass_reads_walks_through_held_steps_after_every_first_walk(
     assert _sent(fake, "read") == [(2, 0)]
 
 
+async def test_a_failing_first_walk_does_not_bring_the_next_pass_sooner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace whose read fails at every pass and ten busy one-step namespaces: the pass
+    that runs out of time in a busy first walk is behind, and the next, whose time runs out
+    in the walks through held steps after the failing walk, is not."""
+    busy = [_mark(n) for n in range(3, 13)]
+    fake = Recount(monkeypatch, _mark(2), *busy)
+    fake.failing.add(2)
+    for m in busy:
+        fake.written[m.ns_id] = [{(7, 0)}]
+    _, ctx = await _pass(time_left=13.5)
+    assert _sent(fake, "read") == [(n, 0) for n in range(2, 9)]
+    assert ctx.behind
+    fake.sent.clear()
+    _, ctx = await _pass(ctx.cursor, time_left=13.5)
+    assert _sent(fake, "read") == [(n, 0) for n in (9, 10, 11, 12, 2, 3, 4)]
+    assert not ctx.behind
+
+
 async def test_a_full_cursor_keeps_the_walk_the_pass_ended_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

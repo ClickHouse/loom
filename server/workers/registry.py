@@ -1111,8 +1111,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # count write, from the postings of its live versions (Postgres authority: content
     # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
     # room for the settle wait after the reads (at most 600 s). A pass that runs out of
-    # time with a namespace's first walk unfinished is followed by the next after the
-    # behind interval.
+    # time in a namespace's first walk is followed by the next after the behind interval.
     _Worker(
         "content_recount",
         "server.knowledge.workers.content_recount",

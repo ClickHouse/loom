@@ -325,11 +325,11 @@ async def _finish(item: _Step, result: Result) -> None:
 @dataclass
 class _Reads:
     """The pass's reads: the steps waiting for their checks, the longest step read so far,
-    and whether the time ran out."""
+    and the namespace whose walk the time ran out in."""
 
     pending: deque[_Step]
     longest: float = 0.0
-    cut: bool = False
+    cut: _Marked | None = None
 
     async def finish_due(self, result: Result) -> None:
         while self.pending and self.pending[0].due <= time.monotonic():
@@ -353,7 +353,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         if ns.stopped:
             break
         if _room() <= 2 * reads.longest:
-            reads.cut = True
+            reads.cut = ns
             break
         pass_context.check_stop()
         began, began_ms = time.monotonic(), await store.now_ms(ns.client)
@@ -387,7 +387,7 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     reads = _Reads(deque())
     last: _Marked | None = None
     for ns in order:
-        if reads.cut:
+        if reads.cut is not None:
             break
         try:
             if await _sweep(ns, reads, result):
@@ -414,9 +414,10 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
     _leave_cursor(order, last)
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
-    # A walk through held steps waits for the next interval: under steady writes it would
-    # hold them again.
-    if reads.cut and any(ns.todo and not ns.retry for ns in order):
+    # Behind only when the time ran out in a first walk. A walk through held steps waits
+    # for the next interval, since under steady writes it would hold its steps again, and
+    # so does a first walk that a failed statement stopped.
+    if reads.cut is not None and not reads.cut.retry:
         pass_context.mark_behind()
     return result
 
