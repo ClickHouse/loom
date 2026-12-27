@@ -265,8 +265,7 @@ async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lack
     holds under a field class to a holder of the declassify role whose grant lacks the
     class, when it withholds the title from an admin, who reads every class, or when a
     title under the answer's bound in characters and over it in bytes is not answered as
-    stored: a statement that cuts it inside a character answers text that is not UTF-8,
-    which the driver hands over as the hex of its bytes."""
+    stored."""
     w = world
     uri, value = "doc://made-up/one", "ACME-7"
     title = f"Call with {value} " + "é" * 120  # 137 characters, 257 bytes

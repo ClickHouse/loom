@@ -1042,7 +1042,14 @@ async def test_a_page_whose_field_classes_cannot_be_read_serves_no_title(
     monkeypatch.setattr(field_masking, "org_classes", unread)
     refused = pytest.raises(field_masking.FieldClassesUnavailable)
     listed = _document(ONE, "Plan for ACME-7")
-    _rows_page(monkeypatch, [listed])
+    known = {("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known fact")}
+    # The row beside the document cites a memory the caller reads, which is not noted either.
+    _rows_page(
+        monkeypatch,
+        [listed, _row(2, ("legal#0",), 1)],
+        cited={("team", "m2", ""): ("memory:cited/known",)},
+        heads=known,
+    )
     with refused:
         await HANDLE(_list("rows"))
     assert noted == []

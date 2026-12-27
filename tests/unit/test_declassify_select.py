@@ -88,9 +88,8 @@ def test_a_block_and_a_document_are_matched_by_ids_that_name_no_content() -> Non
 
 
 def test_every_statement_cuts_a_title_by_characters() -> None:
-    """Fails when a ClickHouse statement cuts a title by bytes: a cut inside a character
-    answers text that is not UTF-8, which the driver hands over as the hex of its bytes; or
-    when a document with no title is not titled by its address."""
+    """Fails when a ClickHouse statement that answers a title does not cut it by
+    characters, or when a document with no title is not titled by its address."""
     for t in store.TABLES.values():
         for sql in (store.select_sql(t, "1"), store._page_sql(t, "1")):
             assert f"substringUTF8({t.title_sql}, 1, {TITLE_MAX}) AS title" in sql
