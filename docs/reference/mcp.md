@@ -1028,7 +1028,8 @@ memories. With automatic loading, only `loom_memory_get` asks to load up front.
   On an authenticated connection, a `namespace` argument on a search appears
   in `ignored_args`. Connect with the team's namespace as the default. Without
   one, search uses the token's first readable namespace claim if it has one.
-  Other search options can override the defaults.
+  Other search options can override the defaults. Results omit the instruction
+  to answer from memory alone so the reader can check current evidence.
 
 Other tools, including `loom_op` and `loom_activate`, are unavailable.
 A call that passes the initial access checks for one of those tools receives

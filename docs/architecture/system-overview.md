@@ -333,17 +333,19 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 
 - **Discover by task.** Curated rosters list common tools; `loom_op` help discovers
   other reachable operations without loading every schema. Instructions name tools
-  the connection can use. The assistant toolset has only its listed read tools.
+  the connection can use. The `assistant` and `recall` toolsets serve only their
+  listed reads.
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
 - **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
   for the pre-edit read, literal search and, outside the compact profile, the
-  definition lookup. Every other toolset, a union such as `coding+tracker`
-  included, requests it for general and code search, the definition lookup,
-  literal search and operation discovery where listed. Other tools can be
-  discovered when needed. The loading
-  setting applies to registry operations and synthetic tools. Clearing it leaves
+  definition lookup. With automatic loading, `recall` asks the client to load
+  only `loom_memory_get` up front. Other toolsets, including a union such as
+  `coding+tracker`, request general and code search, the definition lookup,
+  literal search and operation discovery where listed. The client can discover
+  the rest when needed. The loading setting applies to registry operations and
+  synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.

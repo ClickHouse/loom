@@ -27,6 +27,7 @@ def result(method: str, **params: Any) -> dict[str, Any]:
 @pytest.mark.parametrize("profile", ["standard", "compact", "full"])
 def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
     monkeypatch.setattr(settings, "mcp_code_tools", True)
+    monkeypatch.setattr(settings, "mcp_always_load_tools", "auto")
     tools = asyncio.run(mcp_tools._tools_descriptor(toolset="recall", schema_profile=profile))
     by_name = {tool["name"]: tool for tool in tools}
     assert (
@@ -34,6 +35,8 @@ def test_reader_lists_two_reads_even_with_code_tools(monkeypatch, profile):
         == mcp_tools.listed_tool_names("recall", profile)
         == {"loom_memory_get", "loom_search"}
     )
+    upfront = {t["name"] for t in tools if t.get("_meta", {}).get("anthropic/alwaysLoad")}
+    assert upfront == {"loom_memory_get"}
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"]
         assert ("outputSchema" in tool) == (profile == "full")
@@ -133,6 +136,17 @@ def test_related_cases_search_this_namespace_once(monkeypatch: pytest.MonkeyPatc
     assert (asked["namespace"], asked["namespace_scope"]) == ("team", "this")
     assert asked["sections"] == ["memory"]
     assert asked["top_k"] == 3 and asked["bodies"] == "excerpt"
-    call("case-reader", {"query": "queue", "top_k": 1, "bodies": "none"}, "memory_only")
+    second = call("case-reader", {"query": "queue", "top_k": 1, "bodies": "none"}, "memory_only")
     assert state["asked"][-1]["top_k"] == 1
     assert state["asked"][-1]["bodies"] == "none"
+    for answer in (reply, second):
+        assert "Memory hits" in answer["content"][0]["text"]
+        assert "reader_instructions" not in answer["structuredContent"]["memory"]
+        assert "How to read the memories below" not in json.dumps(answer)
+        assert "Reading rule:" not in json.dumps(answer)
+
+    # Recall must not mark the ordinary reading rule as already shown.
+    monkeypatch.setattr(settings, "mcp_toolset", "core")
+    ordinary = call("case-reader", {"query": "queue"}, "memory_only")
+    assert "How to read the memories below" in ordinary["content"][0]["text"]
+    mcp_tools._INSTRUCTED.clear()
