@@ -138,10 +138,10 @@ def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
 _CODE_TTL = 60  # auth code: short-lived, single-use
 # 30d refresh token; each refresh issues a new one.
 _REFRESH_TTL = 30 * 86400  # not a setting: a refresh reads the issue time back as exp minus this
-# schemas/migrations/477_oauth_state_consent.sql: a public client gets and refreshes a
+# schemas/migrations/478_oauth_state_consent.sql: a public client gets and refreshes a
 # refresh token only while every live process runs it. An older one finds no such token, so
 # its logout and its replay check would leave the session refreshing.
-PUBLIC_REFRESH_MIGRATION = 477
+PUBLIC_REFRESH_MIGRATION = 478
 store: OAuthStore = ClickHouseStore()
 
 

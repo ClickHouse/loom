@@ -447,7 +447,7 @@ serves alone and an hour has passed, the longest a consent link lives
 ask for audiences until the setting is off. Such consents are then revoked before the
 setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
 
-A build before `477_oauth_state_consent.sql` reads refresh grants of the record type
+A build before `478_oauth_state_consent.sql` reads refresh grants of the record type
 `session_refresh` alone. It would answer a public client's refresh `invalid_grant` before
 anything is spent, and its logout and its replay check would find no such grant and end
 nothing, leaving the session refreshing on the newer build. So a public client's code
@@ -461,7 +461,7 @@ a person audience naming another person, narrowed to that person's reach as for 
 read by no older build. A rollback leaves the grants unread: the newer build stops
 refreshing them once an older replica serves, no older build refreshes one, each lapses
 within 30 days, and the clients sign in again
-([rolling upgrades](rolling-upgrades.md), rule 953).
+([rolling upgrades](rolling-upgrades.md), rule 957).
 
 ## Rejected alternatives
 
