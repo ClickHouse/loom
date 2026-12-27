@@ -102,6 +102,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
+    "server.knowledge.store.decision_mining:forget": "knowledge.decision_mining",
     "server.knowledge.store.document_drafts:delete": "knowledge.retired_purge",
     "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
@@ -356,7 +357,8 @@ class Module(NamedTuple):
     """A parsed module. `strings`: each module-level name bound to a string (`_text`);
     `listed`: each bound to a tuple, list, set or dict, or a call on one (`frozenset({...})`),
     with the strings it holds; `deleting`: the names of either whose strings hold a delete
-    statement; `imports`: each imported name and what it names, dotted."""
+    statement; `imports`: each imported name and what it names, dotted; `shard`: whether it
+    names a content shard's client, whose statements' bare tables are the shard's."""
 
     name: str
     functions: list[Function]
@@ -365,6 +367,7 @@ class Module(NamedTuple):
     deleting: frozenset[str]
     imports: Mapping[str, str]
     postgres: bool
+    shard: bool
 
 
 def _parse(name: str, path: Path, source: str) -> Module:
@@ -413,6 +416,7 @@ def _parse(name: str, path: Path, source: str) -> Module:
         deleting,
         imports,
         is_postgres_module(path),
+        "ContentShardClient" in source,
     )
 
 
@@ -434,12 +438,13 @@ class Helper(NamedTuple):
     """One table parameter of a function that deletes from the table it names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
     table its argument there names, after the `prefix` the statement writes before it
-    (`loom.{table}`)."""
+    (`loom.{table}`), on a content shard when `shard` (`Module.shard`)."""
 
     position: int | None
     keyword: str
     store: bool | None
     prefix: str
+    shard: bool
 
 
 class Site(NamedTuple):
@@ -465,13 +470,17 @@ def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[str], set[
 
 
 def _helper(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str, store: bool | None, prefix: str
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    param: str,
+    store: bool | None,
+    prefix: str,
+    shard: bool,
 ) -> Helper | None:
     """`fn` as a helper on `param`, when `param` is one of its parameters."""
     positional, keyword_only = _params(fn)
     if param in positional:
-        return Helper(positional.index(param), param, store, prefix)
-    return Helper(None, param, store, prefix) if param in keyword_only else None
+        return Helper(positional.index(param), param, store, prefix, shard)
+    return Helper(None, param, store, prefix, shard) if param in keyword_only else None
 
 
 def _defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
@@ -538,12 +547,14 @@ class _Scan:
             return (store,)
         return (module.postgres, not module.postgres)
 
-    def census_name(self, table: str, stores: tuple[bool, ...]) -> str:
+    def census_name(self, table: str, stores: tuple[bool, ...], shard: bool) -> str:
         """`table` by its census name in the first of `stores` that holds it as a content
-        table; '' for none."""
+        table; '' for none. A bare table on ClickHouse in a statement on a content shard is
+        the shard's, `content.<table>`, as the guard names it."""
         for store in stores:
-            if table in self.by_store[store]:
-                return f"pg:{table}" if store else table
+            name = f"content.{table}" if shard and not store and "." not in table else table
+            if name in self.by_store[store]:
+                return f"pg:{name}" if store else name
         return ""
 
     def functions(
@@ -566,10 +577,10 @@ class _Scan:
         alone, so two functions of one name, and one with two table parameters, each add
         one."""
         found: dict[str, set[Helper]] = {}
-        for _module, fn in self.functions(modules):
+        for module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
                 for prefix, ref in _statement_tables(statement):
-                    if helper := _helper(fn, ref, _store(statement), prefix):
+                    if helper := _helper(fn, ref, _store(statement), prefix, module.shard):
                         found.setdefault(fn.name, set()).add(helper)
         return found
 
@@ -583,7 +594,8 @@ class _Scan:
                 for called in helpers.get(_called(call), ()):
                     arg = _argument(call, called)
                     if isinstance(arg, ast.Name):
-                        if forwarder := _helper(fn, arg.id, called.store, called.prefix):
+                        forwarder = _helper(fn, arg.id, called.store, called.prefix, called.shard)
+                        if forwarder:
                             found.setdefault(fn.name, set()).add(forwarder)
         return found
 
@@ -635,7 +647,7 @@ class _Scan:
                 if ref and not value and ref in params:  # a helper: its callers name it
                     continue
                 names = {prefix + value} if value or not ref else {prefix + t for t in bare}
-                held = {self.census_name(t, stores) for t in names} - {""}
+                held = {self.census_name(t, stores, module.shard) for t in names} - {""}
                 unresolved = unresolved or bool(ref and not value and not held)
                 targets |= held
         for call in code.calls:
@@ -649,13 +661,14 @@ class _Scan:
                 value = _text(arg) or self.constant(module, _ref(arg))
                 names = {value} if value else bare if _ref(arg) else set()
                 stores = self.stores(helper.store, module)
-                targets |= {self.census_name(helper.prefix + t, stores) for t in names} - {""}
+                names = {helper.prefix + t for t in names}
+                targets |= {self.census_name(t, stores, helper.shard) for t in names} - {""}
         tables = set(targets)
         if unresolved:
             for statement in pool:
                 for store in self.stores(_store(self.expanded(module, statement)), module):
                     tables |= {
-                        self.census_name(t, (store,))
+                        self.census_name(t, (store,), module.shard)
                         for t in self.mentions[store].findall(statement)
                     }
         tables.discard("")
@@ -794,6 +807,37 @@ def test_the_checks_catch_a_seeded_miss():
     }
     assert unused_paths(seeded, _literals()) == ["seeded.unused"]
     assert path_literals("governance_journal.not_journalled('seeded.path')") == {"seeded.path"}
+
+
+def test_a_content_shards_bare_table_is_the_shards():
+    """A module that names a content shard's client sends its bare tables to the shard, so the
+    scan names them `content.<table>`, as the guard does, through a helper too; a bare table
+    elsewhere names no shard's."""
+    shard = (
+        "async def drop(c: ch.ContentShardClient):\n"
+        "    await c.execute('DELETE FROM vectors WHERE ns_id = {ns_id:UInt64}')\n"
+        "\n"
+        "async def by_table(c: ch.ContentShardClient, table):\n"
+        "    await c.execute(f'DELETE FROM {table} WHERE ns_id = {{ns_id:UInt64}}')\n"
+        "\n"
+        "async def segments(c):\n"
+        "    await by_table(c, 'segments')\n"
+    )
+    cell = (
+        "async def drop(ch):\n"
+        "    await ch.execute('DELETE FROM vectors WHERE org = {org:String}')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.core.seeded_shard", Path("seeded_shard.py"), shard),
+            ("server.core.seeded_cell", Path("seeded_cell.py"), cell),
+        ],
+        census.content_tables(),
+    )
+    assert found == {
+        f"server.core.seeded_shard:{fn}": Site([table], frozenset({table}))
+        for fn, table in (("drop", "content.vectors"), ("segments", "content.segments"))
+    }
 
 
 def test_the_scan_follows_constants_loops_and_helpers():

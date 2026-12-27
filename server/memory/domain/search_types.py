@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
 SHARED_AGENT = "_shared"
 
+# The assembler ranks by score again after the fact query and any substitutions.
+TAG_DEMOTION = -1000.0
+
 # the score components of the rows a search's anchor and recent tiers place
 TIER_COMPONENTS: tuple[str, ...] = ("anchor_first", "recent_first")
 
@@ -390,9 +393,9 @@ class SearchHit:
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
-    # The row's entities (loom.memory_embeddings.entities) — transient, read
-    # by the handler to explain a graph-mode hit's path.
-    entities: list[str] = field(default_factory=list)
+    # None when the leg did not read the entities. An empty list means
+    # the current version has no references, even if a past version did.
+    entities: list[str] | None = None
     # The session the memory was written under (loom.memory_embeddings.
     # session_id). Provenance for the caller: a bench scores source recall
     # against gold evidence sessions, an agent groups hits by the
@@ -517,15 +520,35 @@ class RecentNote(NamedTuple):
     repo: str = ""
 
 
+class RankedHistory(NamedTuple):
+    """Decisions on this page that can explain a later result, by hit identity."""
+
+    base: str
+    omitted: frozenset[int]
+    positions: dict[int, int]
+    warned: frozenset[int]
+
+
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
-    of the list checks again: `reviewed_only`, the date window, the hard tag filter and the
-    entity type, as the page stores them."""
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter, the
+    entity type and the tags to demote."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
-    entity_type: str | None
+    entity_type: str | None = None
+    demote_tags: tuple[str, ...] = ()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> PageFilters:
+        return cls(
+            bool(payload.get("reviewed_only")),
+            payload.get("date_window"),
+            payload.get("tag_filter"),
+            payload.get("entity_type"),
+            tuple(payload.get("demote_tags") or ()),
+        )
 
 
 # What became of the read of the caller's private notes: '' when the read looks for none,
@@ -552,6 +575,19 @@ class Looked:
     # Whether the read of a code scope's repository, which joins the search, was dropped.
     # Apart from `failed`: the search may read the repository's namespace itself.
     repo_dropped: bool = False
+    # Whether it read its namespaces one tier at a time in a scoped token's priority
+    # order, so `unreached` are the ones a tier ended it before. False for a fan-out read
+    # private first, which ends before the public ones, and for a named set, which reads
+    # every name.
+    token_tiers: bool = False
+
+    @property
+    def tier_stopped(self) -> tuple[str, ...]:
+        """The namespaces the vector search of the question ended before at a tier of a
+        scoped token's order, which the search's memory leg names (`fanout_leg`). The legs
+        that read every namespace in scope, the session summaries among them, still read
+        those, so a hit of one of them may be served."""
+        return self.unreached if self.token_tiers else ()
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""

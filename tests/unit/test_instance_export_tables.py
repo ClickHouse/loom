@@ -52,6 +52,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunk_term_freq",
             "loom.chunk_terms",
             "loom.chunk_vectors",
+            "loom.chunk_vectors_2",
+            "loom.chunk_vectors_3",
+            "loom.chunk_vectors_4",
             "loom.chunk_vectors_staging",
             "loom.chunks",
             "loom.code_hnsw",
@@ -317,6 +320,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "a knowledge source's own rows, which go with the sources the manifest lists to "
     "register again, and the mirror namespaces they fill": frozenset(
         {
+            "loom.decision_mining",
             "loom.knowledge_mirrors",
             "loom.knowledge_schema_checks",
             "loom.knowledge_source_archive_imports",
@@ -576,6 +580,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.content_key_retirements",
             "loom.content_key_wraps",
             "loom.content_keys",
+            "loom.content_source_keys",
+            "loom.content_speaker_keys",
         }
     ),
     "the source deployment's own record of an org: its cell row, sign-in connections, SCIM "

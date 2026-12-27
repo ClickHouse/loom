@@ -300,7 +300,7 @@ the claim with.
 
 A listing that comes back short, as after a filter changed at the upstream or the
 account lost a section, would retire every copy it no longer names. Loom holds that
-retirement when it is more than a tenth of a source of 20 copies or more: the source
+retirement when it is more than a tenth of a source of 20 documents or more: the source
 stays `ok`, every copy is still served, and its `sync` shows the count.
 
 ```bash
@@ -934,7 +934,9 @@ mapping is a tool call. Each profile's origin is `https`. In place of the
 `credential_file` it may name a `credential` block
 ([client credentials](#client-credentials)). Its `conformance` block, when it claims
 words ([qualify a profile](#qualify-a-profile)), is its own key beside `mapping`: one
-inside the mapping is refused. It takes no other key.
+inside the mapping is refused. It takes no other key. A fetch may read an issue, its
+comments and its field changes as one record in place of a text
+([a mapping's thread](#a-mappings-thread)).
 
 - Every request goes to the one public address the origin's name resolved to, with the
   credential file read before it, or a token minted from
@@ -1202,6 +1204,7 @@ role cannot be checked, so it is refused too.
 | `allow_private`         | Copy rows marked private. Default `false`.                                                                                                                                              |
 | `allow_private_address` | Ask an origin whose address is private, loopback or link-local. Default `false`.                                                                                                        |
 | `page_rows`             | The rows one listing statement names, 1 to 10,000. Default 1,000.                                                                                                                       |
+| `thread`                | Each row is an issue thread, sent as one record: its thread columns ([a table's thread](#a-tables-thread)).                                                                             |
 
 A database, table or column name matches `^[A-Za-z_][A-Za-z0-9_]*$`. A name outside
 that pattern, an unknown key, a value outside its range and a profile that breaks the
@@ -1319,6 +1322,7 @@ names the same code.
 | `acl_columns_present`    | `access: namespace` with an access column mapped, unless `acl_columns` is `ignore`. |
 | `acl_columns_ignored`    | `access: per_document` with `acl_columns: ignore`.                                  |
 | `permission_lag_present` | `access: namespace` with `permission_lag_s`.                                        |
+| `shape_columns_missing`  | A `thread` block without a `body` column ([a table's thread](#a-tables-thread)).    |
 
 A profile written before the contract is refused with `contract_missing`. Add
 `contract: 1`, `access` and `deletion_mode`, and keep one namespace in `namespaces`: a
@@ -1892,7 +1896,8 @@ status such as `needs_reconnect` or `blocked` means a person must act: the sessi
 `PushNotDue` at once, with no wait, and `knowledge.source.inspect` names what to do.
 A document's `revision` changes whenever anything the document holds changes: one stored
 and searchable at its revision is not sent again and counts `unchanged`. A text over
-64 KiB is sent as gzip, and a batch carries at most 500 documents.
+64 KiB is sent as gzip, and a batch carries at most 500 documents. A document may be an
+issue thread in place of a text ([a pushed thread](#a-pushed-thread)).
 
 A document the server refuses alone is counted in `result.refused` by its reason
 (`access_missing`, `too_large`, `over_cap`, `derivation_required`, …) and the session
@@ -1920,7 +1925,7 @@ as during a rolling upgrade, gets its claimed turn ended and the session raises
 
 - **Full** (`full=True`): the session names the source's whole set. `finish()` retires
   every copy the session did not name, 40 a commit, under the share guard: a session that
-  would retire more than a tenth of a source of 20 copies or more retires none, and
+  would retire more than a tenth of a source of 20 documents or more retires none, and
   answers `status: "held"` with `absent_held`, until a person accepts the loss
   ([a held retirement](#a-held-retirement)).
 - **Incremental** (the default): the session adds and changes documents and retires none.
@@ -2046,6 +2051,308 @@ its default of 2,000 documents, and a new document past it is counted `over_cap`
 Both wait for every live replica: until each runs the build that stores them, the
 assignment answers `OVERLOADED` with `reason: "rollout_incomplete"`, and so does
 `webhook.register` with `source.erasure_notice`.
+
+## Shapes
+
+A document is text unless its reader or its push names a shape. With `issue_thread` the
+document is one issue sent as a record: its head fields, its body, its comments and its
+field changes. Loom composes the record as it composes an issue of a code host or
+tracker source: the copy has a turn per comment and per field change, a History of at
+most `LOOM_KNOWLEDGE_ISSUE_EVENTS_MAX` changes, the issue's number and title as its title
+(the document id when it has neither) unless the document names one, and each person by
+name and email, so erasing a person reaches the turns they wrote. The worker and the SDKs
+compose nothing, so the copy does not depend on their release.
+
+A record is sent only to a server whose claim answer lists `issue_thread_put`, which it
+lists once every live process composes records. Any other server is sent nothing of the
+document, and the turn counts it `withheld_n1`, as it counts a record the reader could
+not build: its copy, if it has one, stays as it is.
+
+With `email_thread` the document is one email thread of a mail source
+([mail sources](mail-sources.md)), sent as a record of its mailbox and its messages, and
+only to a server that lists `email_thread_put`
+([An email thread's record](#an-email-threads-record)).
+
+### The record
+
+The put's `mime_type` is `application/vnd.loom.issue-thread+json`, and its text the
+record as JSON:
+
+| Key                            | Value                                                                                                                  |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `title`                        | The issue's title; cut at 1,000 characters. Required.                                                                  |
+| `opened_at`                    | When the issue was opened, ISO 8601 with an offset. Required.                                                          |
+| `number`                       | The issue's key or number; cut at 64 characters.                                                                       |
+| `container`, `container_label` | Where the issue lives, cut at 256 characters, and what that is: `Project` (the default), `Team` or `Repository`.       |
+| `state`                        | The issue's state; cut at 200 characters.                                                                              |
+| `labels`                       | The issue's labels; the first 100 are kept, each cut at 256 characters.                                                |
+| `author`                       | Who opened it, a person.                                                                                               |
+| `url`                          | The issue's link, by a put's `source_link` rule: https, a host and no user name, up to 2,048 characters.               |
+| `body`                         | The issue's text.                                                                                                      |
+| `comments`                     | The comments, each `author`, `created_at` (required), `url`, `body` and `hidden`.                                      |
+| `events`                       | The field changes, each `field` (required; cut at 64 characters), `from`, `to`, `actor`, `at` (required), `url`, `id`. |
+
+A person is `name` (cut at 256 characters), `email` and `non_human`, a boolean for an
+account no person writes as; an `email` that is no address is left out, and the person
+is then known by name. Every key but the required ones may be left out, and a head key
+left out or empty writes no line in the copy's head; no other key is taken. A record
+names no upstream user id: the sender drops the authors and fields it must not send
+before the record leaves it. A comment's or a change's `url` follows the issue's rule,
+and a change with none cites the issue's. The payload's bound holds the comments and the
+changes: the copy keeps the newest comments that fit the document's bound, and shows
+each change's values up to 1,000 characters.
+
+A record the format refuses is answered `invalid_format`, with the dotted path of the
+first key it refused as its `reason` (`comments.3.created_at`), never a value: an
+unknown key, a value of another type, a missing required value, a time without an
+offset or outside years 1 to 9999 once in UTC, or a link the rule refuses. The turn
+counts the document `failed` under `invalid_format` in `sync.failed_reasons`, and a push
+session counts it in `result.refused`. A thread that did not change composes the same
+text and is answered `unchanged`. The worker and the SDKs write the record with its keys
+sorted, so a revision a reader takes from the text stays the same.
+
+A `put_batch` carries at most 20 threads, issue or email, as Loom writes each alone: the
+worker and the SDKs send a batch once it holds that many.
+
+### A mapping's thread
+
+A version 2 mapping's `fetch.thread` block reads the record from the fetched result
+through JSON paths, follow-up results included (`$.follow_ups.<name>`), in place of a
+`text_path`. A mapping with a thread names no `text_path` and no field profile
+(`fields`), and reads a JSON result.
+
+```json
+"fetch": {
+  "http": { "path": ["v1", "issues", { "$value": "document_id" }] },
+  "result": "structured",
+  "id_path": "$.key",
+  "follow_ups": [
+    {
+      "name": "history",
+      "call": { "path": ["v1", "issues", { "$value": "document_id" }, "history"] }
+    }
+  ],
+  "thread": {
+    "shape": "issue_thread",
+    "number_path": "$.key",
+    "title_path": "$.fields.summary",
+    "body_path": "$.fields.description",
+    "state_path": "$.fields.status",
+    "labels_path": "$.fields.labels[*]",
+    "author": { "name_path": "$.fields.reporter.name", "email_path": "$.fields.reporter.email" },
+    "opened_path": "$.fields.created",
+    "url_path": "$.url",
+    "comments": {
+      "items_path": "$.fields.comments[*]",
+      "author": { "name_path": "$.author.name", "email_path": "$.author.email" },
+      "created_path": "$.created",
+      "body_path": "$.body"
+    },
+    "events": {
+      "items_path": "$.follow_ups.history.values[*]",
+      "field_path": "$.field",
+      "from_path": "$.from",
+      "to_path": "$.to",
+      "actor": { "name_path": "$.author.name" },
+      "at_path": "$.created",
+      "id_path": "$.id"
+    },
+    "event_fields": ["status", "resolution", "assignee"]
+  }
+}
+```
+
+`shape`, `title_path` and `body_path` are required. `number_path`, `state_path`,
+`labels_path`, `container_path`, `opened_path` and `url_path` read the head fields, and a
+person (`author`, a comment's `author`, a change's `actor`) is read through `name_path`,
+`email_path` and `non_human_path`. `comments` and `events` name the list `items_path`
+reaches through its `[*]` and the paths each item is read through, from the item: a
+comment's `created_path` and `body_path` are required, and so are a change's
+`field_path` and `at_path`. Only `labels_path` and the two `items_path` read through
+`[*]`. `event_fields` names the fields whose changes leave the worker, up to 32 and
+`status`, `resolution` and `assignee` by default: a change to any other field is not read
+further. An issue with no `opened_path` value opens at the document's creation time, else
+at its modified time. Every time is sent in UTC, a number or a boolean read for the
+number, a change's field, values or id is sent as its JSON text, and a link off the
+mapping's `link_origins`, or one the issue's link rule refuses, is sent empty.
+
+A fetched issue without its title or opening, a comment without its time, a change
+without its field or a kept change without its time is not sent: the turn counts it
+`failed` under `shape_record_incomplete`. The thread's follow-ups count against the
+mapping's 16.
+
+### A table's thread
+
+A table profile's `thread` block maps the columns of a row that is an issue thread; the
+row's title, body, link, author and creation time are its `columns` as for any row:
+
+```json
+"thread": {
+  "shape": "issue_thread",
+  "number": "issue_key",
+  "state": "status",
+  "labels": "issue_labels",
+  "author_email": "reporter_email",
+  "comments": "comments_json",
+  "events": "changes_json",
+  "event_fields": ["status", "resolution", "assignee"]
+}
+```
+
+`number`, `state` and `author_email` are strings, `labels` an `Array(String)`, and
+`comments` and `events` a JSON array of the record's comments and changes, as text.
+Every column but `shape` may be left out. A profile with a thread maps `body`, or the
+worker refuses it when it starts (`shape_columns_missing`); its `body_format` is `text`,
+and it maps no `body_format` column and no field profile. The body, comments and changes
+take at most 4,000,000 bytes together, past which the row is `too_large`. A comments or
+changes value that is no JSON array of objects counts the row `failed` under
+`shape_column_invalid`, and a comment's or a change's `url` that the link rule refuses
+is sent empty. The record names no `container`: the `container` column is the source's
+item.
+
+### A pushed thread
+
+A push document names `shape` and its record as `thread`, with no `text` and no media
+type. A `title` of `""` leaves the copy's title to the record:
+
+```python
+await push.put(
+    {
+        "id": issue.key,
+        "title": "",
+        "revision": issue.updated_at,
+        "shape": "issue_thread",
+        "thread": {"number": issue.key, "title": issue.summary, "opened_at": issue.created},
+    }
+)
+```
+
+A session whose claim answer does not list `issue_thread_put` counts the document
+`refused["withheld_n1"]` (`refused.withheld_n1` in TypeScript) and sends nothing of it.
+`put()` raises for a record that is no object of JSON values.
+
+### An email thread's record
+
+The put's `mime_type` is `application/vnd.loom.email-thread+json`, and its text the
+record as JSON:
+
+| Key               | Value                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `mailbox`         | The address of the mailbox the thread was read from, one the source names. Required.         |
+| `conversation_id` | The upstream's id of the conversation, cut at 998 characters; the document's id without one. |
+| `messages`        | 1 to 10,000 messages. Required.                                                              |
+
+Each message is:
+
+| Key                         | Value                                                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `message_id`                | The message's id, cut at 998 characters. Required.                                                                 |
+| `sent_at`                   | When it was sent, ISO 8601 with an offset. Required.                                                               |
+| `in_reply_to`, `references` | The message it answers and the message ids before it, oldest first; the last 200 are kept.                         |
+| `subject`                   | Cut at 998 characters.                                                                                             |
+| `sender`, `to`, `cc`        | A person each, `name` (cut at 256 characters) and `email`; the first 500 of each list are kept.                    |
+| `url`                       | The message's `http` or `https` link.                                                                              |
+| `body_text`                 | The plain-text body.                                                                                               |
+| `headers`                   | The headers by name. Only those that mark automated mail are kept; the rest are dropped.                           |
+| `content_type`, `encrypted` | The message's own media type (`multipart/report` for a bounce), and an encrypted body flag.                        |
+| `attachments`               | Attachments, each `name` (cut at 256 characters) and `bytes`; the first 200 are kept. Their content is never sent. |
+
+A value the upstream holds never refuses the thread, so a reply whose References header
+no client trimmed is still stored: a text or a list past its bound is cut as above, each
+message id at 998 characters, and an `email` that is no address is left out, the person
+then known by name. A key the record does not name, a value of another type, a missing
+required value, a time without an offset or outside years 1 to 9999 once in UTC, a
+`mailbox` that is no address and a link of another scheme refuse it.
+
+Loom composes the record with the mail composer every mail source uses: a turn per
+message, the quoted history and signature of each reply left out (counted in the copy's
+`stripped_quotes`), automated mail left out (`automated_left_out`), and each sender and
+recipient by name and email, so erasing a person reaches the turns they sent. The copy's
+title is the document's `title`, else the first message's subject, `(no subject)` for
+none. A thread of more messages than `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX`, or
+whose messages span more than `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS`, is written in
+parts: part 0 is the document's copy and part n is the copy of `<document_id>#part-<n>`,
+titled `<title> (part <n+1>)`, which declares a `continues` link to the part before it.
+A later part's `source_author` and `source_created_at` are its own first message's, and
+a part holds the `mailbox` metadata only when one of its senders or visible recipients
+has that address: a person erasure finds a copy by the people its turn map names, so no
+part names anyone else. Every part keeps the document's id, and `stored` lists the
+thread once, as its first part, searchable only while every part is, at the first part's
+revision. A record composed into more than 50 parts answers `too_large` and writes
+nothing. The parts are written in turn, and the first that is neither stored nor
+unchanged ends the put with its status: the parts before it stay, and `stored` lists the
+thread not current, so the worker sends it again. Each part is a copy, so each takes one
+of the source's `max_documents` and of the claim's `remaining_documents`: a thread that
+gains a part on a source at its cap answers `over_cap` at that part, keeps the parts
+before it, and is sent again at every full turn until the cap is raised or copies are
+retired. A thread sent again in fewer parts retires the parts past its end before it
+writes any part, and a document reported gone or absent, or excluded by any part's
+address, retires every part. The share of a source one turn may retire as absent counts
+a thread once. A thread whose every message is automated mail writes nothing, retires
+every part an earlier put wrote, and answers `unchanged`. Such a thread, and a record of
+more than 50 parts, stores no copy, so `stored` never lists it: every full turn fetches
+it again, at the cost of its reads of the upstream, and a push session sends it at every
+session.
+
+The mailbox is checked before the thread is composed. A thread from a
+mailbox the source does not name, or one the [personal-mailbox guard](mail-sources.md#the-rules)
+holds pending or refuses, answers `mailbox_refused` with the rule as `reason`
+(`mailbox_unnamed`, `mailbox_pending`, `mailbox_unmapped` or a refused rule) and writes
+nothing; the turn and a push session count it `mailbox_refused`. A turn sends no thread
+from a mailbox its claim names withheld, and counts it so. A table profile and a push
+session ask no directory, so they report each mailbox with no type and no credential
+reach, and their threads are taken only once a person attests the mailbox and
+acknowledges the credential ([evidence from the worker](mail-sources.md#evidence-from-the-worker)).
+A record the format refuses answers `invalid_format` as an issue thread's does.
+
+A mapping's `fetch.thread` block of `shape: email_thread` names the mailbox, as a literal
+`mailbox` or a `mailbox_path`, the `conversation_id_path`, and the `messages` list:
+
+```json
+"thread": {
+  "shape": "email_thread",
+  "mailbox": "help@example.com",
+  "conversation_id_path": "$.id",
+  "messages": {
+    "items_path": "$.follow_ups.messages.values[*]",
+    "message_id_path": "$.internet_message_id",
+    "in_reply_to_path": "$.in_reply_to",
+    "references_path": "$.references[*]",
+    "subject_path": "$.subject",
+    "sender": { "name_path": "$.from.name", "email_path": "$.from.address" },
+    "to": { "items_path": "$.to[*]", "name_path": "$.name", "email_path": "$.address" },
+    "cc": { "items_path": "$.cc[*]", "name_path": "$.name", "email_path": "$.address" },
+    "sent_path": "$.sent",
+    "url_path": "$.link",
+    "body_path": "$.text",
+    "headers_path": "$.headers",
+    "content_type_path": "$.content_type",
+    "encrypted_path": "$.encrypted",
+    "attachments": { "items_path": "$.files[*]", "name_path": "$.name", "bytes_path": "$.size" }
+  }
+}
+```
+
+`messages.items_path`, `message_id_path` and `sent_path` are required, and so is one of
+`mailbox` and `mailbox_path`. `headers_path` reads an object of names to values, or a
+list of `{"name", "value"}` objects; the worker sends only the headers that mark automated
+mail. Only `references_path` and each list's `items_path` read through `[*]`. A thread
+with no mailbox or no message, or a message without its id or time, counts `failed`
+under `shape_record_incomplete`.
+
+A table profile's `thread` block of `shape: email_thread` reads each row as a thread
+whose `body` column holds its messages, a JSON array of the message objects above as
+text, and maps the `mailbox` column and, optionally, the `conversation_id` column, both
+strings:
+
+```json
+"thread": { "shape": "email_thread", "mailbox": "mailbox", "conversation_id": "conversation_id" }
+```
+
+A messages value that is no JSON array of objects counts the row `failed` under
+`shape_column_invalid`, and a row with no message or no mailbox under
+`shape_record_incomplete`. A push session sends one with `shape: "email_thread"` and the
+record as `thread`, only to a server that lists `email_thread_put`.
 
 ## Related
 

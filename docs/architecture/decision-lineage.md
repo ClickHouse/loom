@@ -89,13 +89,14 @@ hundred long addresses never exceed a field.
   with its read-back per slice of the stored edges that changed): a new edge, or a rewrite
   of the key's edge at this document's address when that edge names another row, is
   retired while the row is served, or is live with other quotes, section, revision or
-  source. The sync worker's `may_write` is asked before that write only when there is an
-  edge to write, so a run with none is not stopped by it. A row's own `kept` edge stays,
-  and so does its `retired` edge while the row is not served; a `refused` edge or one an
-  erasure stamped is never rewritten; an edge at another address is never touched. Before
-  it deletes its own row it drops the row's `live` edge, unless an erasure stamped it
-  (`drop_edges` keeps the stamp): a tombstone under a `live` edge naming the row reads as
-  a person's delete ([pull request descriptions](#pull-request-descriptions)). A drop that
+  source. The decision mining worker's `may_write` is asked before that write only when
+  there is an edge to write, so a run with none is not stopped by it. A row's own `kept`
+  edge stays, and so does its `retired` edge while the row is not served; a `refused`
+  edge or one an erasure stamped is never rewritten; an edge at another address is never
+  touched. Before it deletes its own row it drops the row's `live` edge, unless an
+  erasure stamped it (`drop_edges` keeps the stamp): a tombstone under a `live` edge
+  naming the row reads as a person's delete
+  ([pull request descriptions](#pull-request-descriptions)). A drop that
   fails leaves the row, reported as refused. A tombstone that does not land, because the
   row was deleted or rewritten since the read, puts the dropped edge back at the version
   read only when the key's newest version is a principal's delete of the row
@@ -1875,8 +1876,9 @@ namespace the caller does not read serves no title, address or link. A failed fa
 of a namespace leaves its sources their address and chat link, with no title or document
 link, and is named `decision_trust: item_facts_unread`; a failed read of the namespaces
 the caller reads serves no title, address or link for any source, and is named
-`decision_history: source_reach_unread`. The speaker, said time and offset are the edge's
-own copy and follow the decision; a version a person erasure scrubbed serves no speaker.
+`decision_history: source_reach_unread`. The speaker, said time, offset and the recording
+file the offset counts from are the edge's own copy and follow the decision; a version a
+person erasure scrubbed serves no speaker.
 
 A decision row with a `high` version is audited as its rows are: every served statement
 adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each

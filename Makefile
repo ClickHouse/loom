@@ -237,9 +237,10 @@ write-shapes:
 
 # Rewrites tests/fixtures/previous_release.json from the release tags' trees: the highest
 # version each first-party client was released at, which fixes its per-item entry
-# (server/core/client_build.py). By hand only, never in CI, so the entries stay fixed.
+# (server/core/client_build.py), and the last release's tag, whose plugins an integration
+# case runs. By hand only, never in CI, so the entries stay fixed.
 previous-release:
-	$(PYTHON) scripts/release/previous_release.py
+	$(PYTHON) -m scripts.release.previous_release
 
 # Write latency of the working tree against BASE (default the merge base with
 # origin/main), per op and mode, under each storage authority or the one AUTHORITY
@@ -529,9 +530,9 @@ bench-clickgap-replay:
 # typecheck). Every generated file with a --check (SDK tables, the refusal vectors,
 # the SDK's copy of the section split, the plugins' copy of the `loom pr decisions`
 # lines, Codex plugin copies, the served skills, the configuration and docs/reference
-# tables, the reach manifest, the plugin eval's tool definitions, the
-# invisible-character fixture, the stable-op vectors every SDK reads) must match its
-# source; regenerate with the script named in the failure.
+# tables, the reach manifest, the content shard schema, the plugin eval's tool
+# definitions, the invisible-character fixture, the stable-op vectors every SDK reads)
+# must match its source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -557,6 +558,7 @@ lint:
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/content_census.py --check
+	$(PYTHON) scripts/codegen/content_schema.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(PYTHON) scripts/codegen/coverage_words.py --check

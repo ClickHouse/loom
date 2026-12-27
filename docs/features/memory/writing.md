@@ -459,10 +459,10 @@ curl -sX POST http://localhost:7777/v1/memory.set \
 With a real embedder, writing `"Production deploys run Monday to Thursday."` to another
 key with `"wait_for_verdict": true` then answers `conflict_verdict: "conflict"`,
 `peers[0].memory_key: "deploy/window/prod"` and a `next` naming
-`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key under
-ClickHouse alone answers `pending`, and both rows read `conflicted` once the check lands.
-Over MCP the same write is the `loom_memory_set` tool, which waits for the verdict
-([who waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key answers
+`pending`, and both rows read `conflicted` once the check lands. Over MCP the same write is
+the `loom_memory_set` tool, which waits for the verdict ([who
+waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 ## Changing and retiring facts
 
@@ -2287,6 +2287,12 @@ differ. In one `memory.bulk_set`, a key that an earlier entry of the batch wrote
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no
 event; neither does a dry run or a refused write.
 
+A disclosure (`memory.update_by_id` with `disclosure`) that moves a labelled row from the
+namespace's derived shadow into the namespace sends `memory.revised` when the key's
+version there is live, or is the deletion the row's revision left unannounced, and
+`memory.written` otherwise. The disclosure of a kept row writes its copy through
+`memory.set` and sends that write's event.
+
 These writes send no event:
 
 - the summaries `memory.delete` retires with the row they were built from
@@ -2321,6 +2327,13 @@ These writes send no event:
 - entity backfills
 - typed records (`memory.record.*`) and saved chat messages (`conversation.*`). Neither is
   a memory row.
+- a write stored in the namespace's derived shadow: one labelled with what it was drawn
+  from, or drawn from documents read through their own access lists and kept for its
+  person or withheld for its writer
+  ([labels](../../architecture/labels.md#outcomes)), and the deletion of the key's version
+  in the namespace that such a revision leaves. No receiver was checked against the
+  row's label. Once a disclosure publishes the row to the namespace, it sends the event
+  above.
 
 A receiver that mirrors what Loom serves reads `memory.auto_retirements` for the rows the
 supersessions above retired: a write's own and the conflict resolver's.

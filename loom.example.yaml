@@ -4014,11 +4014,19 @@ settings:
   # Of those, builds of one org at once, 1 to 32. [live]
   # vector_index_builds_in_flight_per_org: 1
 
-  # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
-  # managed service, whose part limit counts every table, the service's active parts
-  # within 4 times this. A clustered copy gets partitions of its own only within it.
-  # [live]
+  # Active parts one vector index or coded copy table may take, 10 to 10,000, and a
+  # managed service's 4 times it; a new documents graph is held while every table is at
+  # it. [live]
   # vector_index_part_budget: 2500
+
+  # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
+  # the class's first tables. A namespace placed in a table stays there. [live]
+  # vector_index_tables_per_class: 4
+
+  # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold
+  # in a documents graph table before its new documents builds are held; 1.0 = no share.
+  # [live]
+  # vector_index_parts_per_org_max: 1.0
 
   # Live chunks from which a graph of a namespace's documents pays off: below it a scan
   # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
@@ -4480,6 +4488,12 @@ settings:
 
   # --- document sources ---
 
+  # The field changes, 10 to 5000, one issue document of a code host or tracker source,
+  # or an issue thread a worker or a push sends, keeps as History turns: the first and
+  # the latest, one line counting the others. A change applies at each issue's next
+  # write. [live]
+  # knowledge_issue_events_max: 500
+
   # OAuth client id for personal Drive connections; empty disables the provider.
   # [restart]
   # connect_gdrive_client_id: ""
@@ -4791,9 +4805,10 @@ settings:
   # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
   # knowledge_source_sync_held_interval_seconds: 60
 
-  # Seconds one sync pass may run before it is cancelled; it stops starting sources at
-  # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
-  # document's extraction and 30 for its writes before the deadline. [restart]
+  # Seconds one sync pass, and one decision mining pass, may run before it is cancelled;
+  # the sync stops starting sources at three quarters of it. At least 180: a mining
+  # pass's scans may take half of it, which leaves 60 of read time for one document's
+  # extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
@@ -4824,8 +4839,8 @@ settings:
   # Documents one sync turn fetches, writes or retires, at most (unchanged listed
   # documents do not count); the turn then ends with cut_reason `documents` and its next
   # turn goes on. Every turn has its own, and so has a pass's retirement of removed
-  # sources and its decision mining. Also the documents the turns sync requests start
-  # may handle in one sync interval, all of them together. [live]
+  # sources. Also the documents the turns sync requests start may handle in one sync
+  # interval, all of them together. [live]
   # knowledge_source_sync_documents_per_turn: 500
 
   # Sync turns one process runs at once. The sync worker runs on every workers pod under
@@ -4921,10 +4936,14 @@ settings:
   # Bytes of one file a sync downloads or exports; a larger file is not ingested. [live]
   # knowledge_source_sync_max_file_bytes: 67108864
 
-  # The share of a namespace's daily LLM cost cap the sync may spend mining changed
-  # documents for decisions, counted over its own calls; the rest stays for requests.
+  # The share of a namespace's daily LLM cost cap the decision mining worker may spend
+  # mining sources' documents, counted over its own calls; the rest stays for requests.
   # [live]
   # knowledge_source_sync_cap_share: 0.25
+
+  # Seconds a chat, issue or email thread waits after its last message before it is
+  # mined; 0 mines at once. A thread already waiting keeps its time. [live]
+  # knowledge_mining_quiet_period_seconds: 21600
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
@@ -5088,9 +5107,9 @@ settings:
   # [live]
   # knowledge_facet_count_max_values: 50
 
-  # The distinct access lists of mirrored items one facet count checks, 64 to 20,000;
-  # the items of the rest are left out, and coverage names leg `facet_counts` partial.
-  # [live]
+  # The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the
+  # largest that admit the reader; the items of the other lists that admit the reader
+  # are left out, and coverage names leg `facet_counts` partial. [live]
   # knowledge_facet_count_access_lists_max: 1000
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve
@@ -5299,30 +5318,29 @@ settings:
   # mcp_auth_mode: "required"
 
   # Which tools `tools/list` shows when a connection names no `?toolset=` (a request
-  # that names one gets that one instead). Rosters are the frozensets in
-  # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-  # "assistant", nor where "coding" lists the code tools alone); on every toolset but
-  # "assistant" this is visibility only and every op stays callable by name over MCP and
-  # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
-  # "context" refuses a direct call of any other op too. "core"      — (default)
-  # _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"    —
-  # _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with
-  # `?toolset=coding`. A connection bound to a repository lists the code tools alone
-  # when its URL carries `schema_profile=compact`. "tracker", "tasks" — the tracker
-  # plane and the task inbox rosters. "atomic"    — CRUD + scratchpad + run ledger
-  # (_MCP_ATOMIC_OPS), policy-shaped descriptions. "readonly"  — the "all" listing
-  # without the tools whose readOnlyHint is false; loom_op routes read ops only.
-  # "context"   — the typed read tools loom_search, loom_fetch and loom_query, each with
-  # its fixed set of options, and loom_op, which routes read ops only. It joins any
-  # curated roster: "core+context" and "coding+context" keep their other part's tools
-  # and route writes by role. "assistant" — MCP_ASSISTANT_OPS only, and only those are
-  # callable on a connection that resolves to it. Not a server-wide read-only switch: a
-  # request naming another toolset gets it, and the token is the boundary. "all"       —
-  # the stable ops plus the experimental ops the core or atomic roster lists; the other
-  # experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the
-  # two upload ops under mcp_code_upload_tools aside. An unknown value is "core". A
-  # 2026-07-28 connection's listen stream says when the change reaches its listing.
-  # [live]
+  # that names one gets that one instead). See server/operations/toolsets.py for the
+  # rosters. "assistant" and "recall" limit calls to their own reads. Both list
+  # loom_search from the registry and omit loom_activate and loom_op. "readonly" and
+  # "context" route reads only through loom_op. "context" also refuses direct calls to
+  # other ops. The toolset does not affect /v1/*. "core"      — (default) _MCP_CORE_OPS
+  # (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). "coding"    — _MCP_CODING_OPS +
+  # _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A
+  # connection bound to a repository lists the code tools alone when its URL carries
+  # `schema_profile=compact`. "tracker", "tasks" — the tracker plane and the task inbox
+  # rosters. "atomic"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS),
+  # policy-shaped descriptions. "readonly"  — the "all" listing without the tools whose
+  # readOnlyHint is false; loom_op routes read ops only. "context"   — the typed read
+  # tools loom_search, loom_fetch and loom_query, each with its fixed set of options,
+  # and loom_op, which routes read ops only. It joins any curated roster: "core+context"
+  # and "coding+context" keep their other part's tools and route writes by role.
+  # "recall"    — only loom_memory_get and loom_search. No startup memories or profile.
+  # "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
+  # that resolves to it. Not a server-wide read-only switch: a request naming another
+  # toolset gets it, and the token is the boundary. "all"       — the stable ops plus
+  # the experimental ops the core or atomic roster lists; the other experimental ops
+  # stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops
+  # under mcp_code_upload_tools aside. An unknown value is "core". A 2026-07-28
+  # connection's listen stream says when the change reaches its listing. [live]
   # mcp_toolset: "core"
 
   # MCP revisions served, comma-separated; empty serves all this build speaks. Leaving
@@ -5519,9 +5537,9 @@ settings:
   # memory_set_older_max: 5
 
   # How many writes of new keys a process may have answered, or be storing, before their
-  # verdict under ClickHouse alone: each counts from before its insert until its check
-  # ends. A write past it waits for its verdict, so a writer faster than the checks is
-  # slowed. 0: every write waits. [live]
+  # verdict: each counts from before its insert until its check ends. A write past it
+  # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
+  # waits. [live]
   # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
@@ -6689,8 +6707,9 @@ settings:
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
   # working-memory blocks neither reuses nor stores one, nor does an ask that shows
-  # source passages while memory_ask_exclude_unverified_external is on. A per-request
-  # precedents field overrides. [live]
+  # source passages while memory_ask_exclude_unverified_external is on, and an ask that
+  # read a raw session turn stores none. A per-request precedents field overrides.
+  # [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -7047,10 +7066,11 @@ settings:
   # scan slot. 0 = no limit. [live]
   # memory_search_slot_statements: 0
 
-  # Tier waterfall stop: a per-tier best similarity at or above this stops the search
-  # before lower-priority tiers. A control cutoff, not a return filter
-  # (memory_search_min_similarity still gates rows); keep it above the noise band
-  # (~0.10-0.25) or a middling hit hides a stronger one. [live]
+  # Tier waterfall stop: a per-tier best similarity at or above this stops the vector
+  # search of the question before lower-priority tiers; the legs that read every
+  # namespace go on. A control cutoff, not a return filter (memory_search_min_similarity
+  # still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides
+  # a stronger one. [live]
   # memory_search_tier_stop_similarity: 0.4
 
   # A key matches when it covers at least this share of the query's idf-weighted stems
@@ -8185,9 +8205,9 @@ settings:
   # with no turn of the thread left; ClickHouse-only keeps them. [restart]
   # retention_conversations_days: 0
 
-  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
-  # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
-  # use: a table TTL deletes rows a hold keeps. [restart]
+  # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and the document
+  # index tables) are kept; 0 = forever. Leave it unset while legal holds are in use: a
+  # table TTL deletes rows a hold keeps. [restart]
   # retention_chunks_days: 0
 
   # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.

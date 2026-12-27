@@ -483,6 +483,7 @@ async def _brought(
         {"agent": "b"},
         {"user_id": "u2"},
         {"session_id": "s2"},
+        {"run_id": "another-run"},
         {"tags": ["kind:summary"]},
         {"reviewed_only": True},
     ],

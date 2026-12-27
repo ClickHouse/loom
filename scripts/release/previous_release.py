@@ -1,11 +1,12 @@
-#!/usr/bin/env python3
 """Write `tests/fixtures/previous_release.json`: each first-party client's name and the
-highest version any release tag gives it, read from the tags' trees.
+highest version any release tag gives it, read from the tags' trees, and the tag of the
+highest final release (`tag`).
 
 `server/core/client_build.py` takes each client's per-item entry as the next minor above
 that version, and `tests/unit/test_client_build.py` recomputes the entries from this file.
-The file stays pinned so later servers keep the entries: run by hand (`make
-previous-release`), never in CI. Standard library only.
+`tests/integration/test_plugin_per_item.py` runs the coding-agent plugins of the tag's
+tree as earlier clients. The file stays pinned so later servers keep the entries: run by
+hand as a module (`make previous-release`), never in CI. Standard library only.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+from scripts.release import prepare
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "tests" / "fixtures" / "previous_release.json"
@@ -63,11 +66,10 @@ def _version_at(tag: str, path: str, pattern: re.Pattern[str]) -> str | None:
     return match["v"] if match else None
 
 
-def highest() -> dict[str, str]:
-    """Each client's highest version over every release tag that names one."""
-    tags = [t for t in _git("tag", "--list", "v*").split() if _TAG.fullmatch(t)]
+def highest(tags: list[str]) -> dict[str, str]:
+    """Each client's highest version over every release tag of `tags` that names one."""
     found: dict[str, str] = {}
-    for tag in tags:
+    for tag in (t for t in tags if _TAG.fullmatch(t)):
         for client, (path, pattern) in CLIENTS.items():
             version = _version_at(tag, path, pattern)
             held = found.get(client)
@@ -77,13 +79,17 @@ def highest() -> dict[str, str]:
 
 
 def main() -> int:
-    clients = highest()
+    tags = _git("tag", "--list", "v*").split()
+    clients, tag = highest(tags), prepare.highest_final(tags)
     if set(clients) != set(CLIENTS):
         print(f"no release tag names {sorted(set(CLIENTS) - set(clients))}", file=sys.stderr)
         return 1
+    if tag is None:
+        print("no final release tag", file=sys.stderr)
+        return 1
     held = json.loads(OUT.read_text()) if OUT.exists() else {}
-    OUT.write_text(json.dumps({**held, "clients": clients}, indent=2) + "\n")
-    print(f"wrote {OUT.relative_to(ROOT)}: {clients}")
+    OUT.write_text(json.dumps({**held, "clients": clients, "tag": tag}, indent=2) + "\n")
+    print(f"wrote {OUT.relative_to(ROOT)}: {clients}, {tag}")
     return 0
 
 

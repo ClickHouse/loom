@@ -51,8 +51,9 @@ _COMPARISON = re.compile(
 )
 _NUMBER = r"[0-9]+(?:\.[0-9]+)*"
 _OPERANDS = rf"(?:both )?(?P<left>{_NUMBER}) and (?P<right>{_NUMBER})"
+_KIND = r"(?:condition|constraint|format|pattern|requirement|rule|template)"
 _PATTERN = (
-    r"(?:the |an? )?(?:condition|constraint|format|pattern|requirement|rule|template) "
+    rf"(?:the |an? )?{_KIND} "
     r"(?P<pattern>(?:[0-9]+|[a-z*])(?:\.(?:[0-9]+|[a-z*]))+)"
 )
 _INPUTS = re.compile(
@@ -60,20 +61,41 @@ _INPUTS = re.compile(
     rf"(?P<verb>[a-z]+)(?: {_PATTERN})?"
 )
 _PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
+_OBSERVED = re.compile(
+    rf"{_OPERANDS} (?:match|satisfy) (?:(?:my|our|the|an?) )?"
+    rf"(?P<pattern>{_NUMBER}\.[x*]) {_KIND}\. "
+)
+_REPRESENT = re.compile(rf"how does {_ROLE} (?:encode|represent|store|record) {_DETAIL}")
+_DECIDE = re.compile(
+    rf"what does {_ROLE} use to (?:decide|determine) whether to (?:compare|check) {_DETAIL}"
+)
 _Key = tuple[str, str]
+_Variant = tuple[bytes, bytes, bytes]
+
+
+class _Request(NamedTuple):
+    first: str
+    second: str
+    left: str
+    right: str
+    decision: bool = False
 
 
 class Stage(NamedTuple):
     path: str
     words: frozenset[tuple[bytes, bytes]]
+    stored: frozenset[_Variant]
+    decisions: frozenset[tuple[_Variant, bytes]]
 
 
 def _compares(text: str, roles: tuple[str, str]) -> bool:
     if example := _COMPARISON.fullmatch(text):
         return _root(example[1]) + "er" in roles
     inputs = _INPUTS.fullmatch(text) or _PATTERN_FIRST.fullmatch(text)
-    if not inputs or _root(inputs["verb"]) + "er" not in roles:
-        return False
+    return bool(inputs and _root(inputs["verb"]) + "er" in roles and _fits(inputs))
+
+
+def _fits(inputs: re.Match[str]) -> bool:
     if inputs["left"] == inputs["right"]:
         return False
     if inputs["pattern"]:
@@ -102,7 +124,7 @@ def _bind(text: str, subject: str | None = None) -> tuple[str, str] | None:
     return None
 
 
-def _request(query: str) -> tuple[str, str, str, str] | None:
+def _request(query: str) -> _Request | None:
     if len(query) > 256:
         return None
     query = query.replace("’", "'")
@@ -111,7 +133,12 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
     lower = query.lower()
     text = " ".join(lower.split()).rstrip(".?")
     preface = ""
-    if text.startswith(("why ", "what ")):
+    observed = _OBSERVED.match(text)
+    if observed:
+        if not _fits(observed):
+            return None
+        text = text[observed.end() :]
+    elif text.startswith(("why ", "what ")):
         preface, _, text = text.partition("? ")
     command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
     if not command and not text.startswith("how "):
@@ -122,8 +149,16 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
     if start:
         text = text[start.end() :]
     for split in (_THROUGH if start else _JOIN).finditer(text):
-        a = _bind(text[: split.start()], start["detail"] if start else None)
-        b = _bind(text[split.end() :])
+        left, right = text[: split.start()], text[split.end() :]
+        if not observed:
+            a = _bind(left, start["detail"] if start else None)
+            b = _bind(right)
+        else:
+            origin, decision = _REPRESENT.fullmatch(left), _DECIDE.fullmatch(right)
+            if not origin or not decision or decision["role"] != "matcher" or command:
+                continue
+            a = origin["role"], _root(origin["detail"])
+            b = decision["role"], _root(decision["detail"])
         if not a or not b or a[0] == b[0] or a[1] == b[1]:
             continue
         if (
@@ -134,7 +169,7 @@ def _request(query: str) -> tuple[str, str, str, str] | None:
             or (preface and not _compares(preface, (a[0], b[0])))
         ):
             return None
-        return a[0], b[0], a[1], b[1]
+        return _Request(a[0], b[0], a[1], b[1], bool(observed))
     return None
 
 
@@ -153,6 +188,7 @@ def rust_package(catalog: FileCatalog) -> bool:
     files = catalog._modules
     return (
         3 <= len(files) <= 32
+        and any(m.path == _LIB for m in files)
         and all(m.path.endswith(".rs") for m in files)
         and sum(m.size_bytes or 0 for m in files) <= _BUDGET
     )
@@ -186,7 +222,7 @@ def can_stage(catalog: FileCatalog, query: str, paths: tuple[str, ...]) -> bool:
         return False
     entries = _entries(catalog)
     return (
-        any(role == request[0] and (owner, request[1]) in entries for owner, role in entries)
+        any(role == request.first and (owner, request.second) in entries for owner, role in entries)
         and _parser() is not None
     )
 
@@ -196,19 +232,28 @@ def stage_paths(
 ) -> tuple[str, ...]:
     if not stages or not (request := _request(query)):
         return ()
-    first, second, a, b = request
-    clues = {digest(a), digest(b)}
+    a, b = digest(request.left), digest(request.right)
     pairs = set()
+    verified = not request.decision
     for (owner, role), left in stages.items():
-        if role != first or (owner, second) not in stages:
+        if role != request.first or (owner, request.second) not in stages:
             continue
-        right = stages[owner, second]
+        right = stages[owner, request.second]
         if not left or not right or left.path == right.path:
             return ()
-        if not clues <= {word for word, _ in left.words & right.words}:
+        shared = left.words & right.words
+        if not {a, b} <= {word for word, _ in shared}:
             return ()
+        # Several owners can forward to the same files. One must supply
+        # both the stored variant and the decision on that exact field.
+        if not verified:
+            enums = [enum for word, enum in shared if word == a]
+            verified = len(enums) == 1 and any(
+                variant[:2] == (a, enums[0]) and (variant, b) in right.decisions
+                for variant in left.stored
+            )
         pairs.add((left.path, right.path))
-    return _locations(query, next(iter(pairs))) if len(pairs) == 1 else ()
+    return _locations(query, next(iter(pairs))) if verified and len(pairs) == 1 else ()
 
 
 def _text(node: Node | None) -> str:
@@ -216,6 +261,7 @@ def _text(node: Node | None) -> str:
 
 
 class _Module(NamedTuple):
+    path: str
     root: Node
     imports: dict[str, str]
     children: set[str]
@@ -257,7 +303,7 @@ def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module 
     if _conditional(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
-    result = _Module(root, {}, set(), {}, {}, {}, {})
+    result = _Module(path, root, {}, set(), {}, {}, {}, {})
     for item in _items(root):
         if item.type == "use_declaration":
             use = re.fullmatch(r"(?:pub )?use ((?:\w+::)+)(\w+|\{\w+(?:, \w+)*\});", _text(item))
@@ -457,15 +503,274 @@ def _linked(
     formals = _text(target.child_by_field_name("parameters"))[1:-1].split(", ")
     if expected != [p.partition(": ")[2] for p in formals]:
         return None
-    return _evidence(key, receiver, mod, root, digest)
+    return _evidence(key, owner, mod, root, digest)
+
+
+def _optional_fields(node: Node, left: str, right: str) -> set[str]:
+    """A present field must control a rejection against its peer on the other input."""
+    body = node.child_by_field_name("body")
+    fields = set()
+    if not body or _text(node.child_by_field_name("return_type")) != "bool":
+        return set()
+    for statement in _items(body):
+        text = " ".join(_text(statement).split())
+        if prior := re.fullmatch(r"if (\w+)\.(\w+) != (\w+)\.\2 \{ return false; \}", text):
+            if {prior[1], prior[3]} != {left, right}:
+                break
+            continue
+        check = re.fullmatch(
+            r"if let Some\((\w+)\) = (\w+)\.(\w+) \{ if "
+            r"(?:\1 != (\w+)\.\3|(\w+)\.\3 != \1) \{ return false; \} \}",
+            text,
+        )
+        if not check or check[1] in ("_", left, right) or check[2] != left:
+            break
+        if (check[4] or check[5]) != right:
+            break
+        fields.add(check[3])
+    return fields
+
+
+def _steps(fn: Node) -> list[Node]:
+    body = fn.child_by_field_name("body")
+    return list(_items(body)) if body else []
+
+
+def _variant(value: str, field: str, digest: Callable[[str], bytes]) -> _Variant:
+    enum, word = value.split("::")
+    # Bind the exact variant and field across files, even if two names stem alike.
+    return digest(_root(word)), digest(enum), digest(field + ":" + word)
+
+
+def _switch(
+    mod: _Module, key: str, seen: set[str], owner: str
+) -> tuple[str, Node, str, str] | None:
+    """Find a switch at the entry or one direct call on the original operands."""
+    params = _text(mod.functions[key].child_by_field_name("parameters"))
+    # An associated function can take the parsed value second and
+    # switch on a same-named field of the first argument.
+    args = re.fullmatch(rf"\((\w+): &{re.escape(owner)}, (\w+): &\w+\)", params)
+    if not args or args[1] == args[2]:
+        return None
+    left, right = args.groups()
+    for _ in range(2):
+        fn = mod.functions[key]
+        steps = _steps(fn)
+        if len(steps) != 1 or _text(fn.child_by_field_name("return_type")) != "bool":
+            return None
+        expr = steps[0]
+        if expr.type == "expression_statement":
+            branch = expr.named_children[0]
+            return (key, branch, left, right) if branch.type == "match_expression" else None
+        # The left operand must succeed before any other checks can run.
+        if expr.type == "binary_expression" and _text(expr.child_by_field_name("operator")) == "&&":
+            first = expr.child_by_field_name("left")
+            if not first:
+                return None
+            expr = first
+        call = re.fullmatch(rf"(\w+)\({left}, {right}\)", _text(expr))
+        if not call or call[1] not in seen or call[1] not in mod.facts[key][1]:
+            return None
+        key = call[1]
+        if params != _text(mod.functions[key].child_by_field_name("parameters")):
+            return None
+    return None
+
+
+def _decisions(
+    mod: _Module, key: str, seen: set[str], owner: str, digest: Callable[[str], bytes]
+) -> frozenset[tuple[_Variant, bytes]]:
+    """Bind a variant to the comparison helper in its own match arm."""
+    if not (switch := _switch(mod, key, seen, owner)):
+        return frozenset()
+    name, branch, left, right = switch
+    arms = branch.child_by_field_name("body")
+    subject = re.fullmatch(rf"{left}\.(\w+)", _text(branch.child_by_field_name("value")))
+    if not arms or not subject:
+        return frozenset()
+    params = _text(mod.functions[name].child_by_field_name("parameters"))
+    taken: set[str] = set()
+    found = set()
+    remaining = 32
+    checked: dict[str, set[str]] = {}
+    for arm in _items(arms):
+        pattern = _text(arm.child_by_field_name("pattern"))
+        if not re.fullmatch(r"\w+::\w+(?: \| \w+::\w+)*", pattern):
+            break
+        variants = set(pattern.split(" | ")) - taken
+        taken.update(variants)
+        value = _text(arm.child_by_field_name("value"))
+        call = re.fullmatch(rf"(\w+)\({left}, {right}\)", value)
+        if not call or call[1] not in mod.facts[name][1] or call[1] not in seen:
+            continue
+        target = mod.functions[call[1]]
+        if params != _text(target.child_by_field_name("parameters")):
+            continue
+        if call[1] not in checked:
+            checked[call[1]] = _optional_fields(target, left, right)
+        remaining -= len(checked[call[1]]) * len(variants)
+        if remaining < 0:
+            return frozenset()
+        for variant in variants:
+            for field in checked[call[1]]:
+                if (field, "") in mod.facts[call[1]][0]:
+                    found.add((_variant(variant, subject[1], digest), digest(_root(field))))
+    return frozenset(found)
+
+
+def _constructed(mod: _Module, key: str, seen: set[str]) -> tuple[Node, list[Node]] | None:
+    """Find the returned literal, possibly the first result of a partial parse."""
+    fn = mod.functions[key]
+    steps = _steps(fn)
+    if not steps:
+        return None
+    tail = steps.pop()
+    if tail.type == "struct_expression":
+        return tail, steps
+    result = re.fullmatch(r"Ok\((\w+)\)", _text(tail))
+    source = re.fullmatch(r"\((\w+): &str\)", _text(fn.child_by_field_name("parameters")))
+    if not result or not source:
+        return None
+    for i, step in enumerate(steps):
+        parse = re.fullmatch(
+            rf"let \({result[1]}, \w+(?:, \w+)?\) = (\w+)\({source[1]}\)\?;", _text(step)
+        )
+        if not parse or parse[1] not in seen or parse[1] not in mod.facts[key][1]:
+            continue
+        # A shadowing binding can replace the input before the call.
+        if i and (
+            i != 1
+            or not re.fullmatch(
+                rf"let {source[1]} = {source[1]}\.trim(?:_start|_end)?(?:\(\)|_matches\(' '\));",
+                _text(steps[0]),
+            )
+        ):
+            return None
+        if any(re.search(rf"\b{result[1]}\b", _text(s)) for s in steps[i + 1 :]):
+            return None
+        helper = _steps(mod.functions[parse[1]])
+        if len(helper) < 2 or not mod.facts[parse[1]][0]:
+            return None
+        success = re.fullmatch(r"Ok\(\((\w+), \w+(?:, \w+)?\)\)", _text(helper.pop()))
+        bind = helper.pop()
+        if (
+            success
+            and bind.type == "let_declaration"
+            and _text(bind.child_by_field_name("pattern")) == success[1]
+            and (literal := bind.child_by_field_name("value"))
+            and literal.type == "struct_expression"
+        ):
+            return literal, helper
+    return None
+
+
+def _can_assign_in(node: Node) -> bool:
+    """Follow simple branch results only. An enclosing exit discards the assignment."""
+    if node.type != "block":
+        return node.type in ("let_declaration", "expression_statement", "if_expression")
+    if not node.named_child_count:
+        return False
+    tail = node.named_children[-1]
+    if tail.type == "expression_statement":
+        return bool(
+            tail.named_children
+            and tail.named_children[0].type in ("if_expression", "assignment_expression")
+        )
+    return bool(re.fullmatch(r"None|\(None, \w+\)", _text(tail)))
+
+
+def _local_variants(steps: list[Node], fields: Node) -> dict[str, str]:
+    """Only the final field may use the local outside initialization and guarded writes."""
+    values: dict[str, str] = {}
+    bindings: dict[str, Node] = {}
+    mutable = set()
+    for step in steps:
+        if step.type != "let_declaration":
+            continue
+        if init := re.fullmatch(r"let (\w+) = (\w+::\w+);", _text(step)):
+            values[init[1]] = init[2]
+            bindings[init[1]] = step
+        elif step == steps[0] and (
+            pair := re.fullmatch(r"let \(mut (\w+), \w+\) = \w+\((\w+)\)\??;", _text(step))
+        ):
+            fn = step.parent.parent if step.parent else None
+            if fn and _text(fn.child_by_field_name("parameters")) == f"({pair[2]}: &str)":
+                mutable.add(pair[1])
+                bindings[pair[1]] = step
+    if not bindings:
+        return {}
+    uses: Counter[str] = Counter()
+    pending = [(step, True) for step in steps]
+    pending.append((fields, False))
+    while pending:
+        node, can_assign = pending.pop()
+        if node.type in ("identifier", "shorthand_field_identifier"):
+            name = _text(node).removeprefix("r#")
+            binding = bindings.get(name)
+            # The call in the initializer can name a helper shadowed by this binding.
+            if binding and not binding.start_byte <= node.start_byte < binding.end_byte:
+                uses[name] += 1
+            continue
+        if can_assign and node.type == "assignment_expression":
+            name = _text(node.child_by_field_name("left"))
+            value = _text(node.child_by_field_name("right"))
+            block = node.parent.parent if node.parent else None
+            if (
+                name in mutable
+                and node.start_byte >= bindings[name].end_byte
+                and re.fullmatch(r"\w+::\w+", value)
+                and block
+                and block.parent
+                and block.parent.type == "if_expression"
+                and block.named_child_count == 1
+                and values.get(name, value) == value
+            ):
+                values[name] = value
+                continue
+        can_assign = can_assign and _can_assign_in(node)
+        pending.extend((child, can_assign) for child in node.named_children)
+    # The caller requires a plain field initializer, accounting for the sole use.
+    return {name: value for name, value in values.items() if uses[name] == 1}
+
+
+def _stored(
+    mod: _Module, key: str, seen: set[str], owner: str, digest: Callable[[str], bytes]
+) -> frozenset[_Variant]:
+    if not (result := _constructed(mod, key, seen)):
+        return frozenset()
+    literal, steps = result
+    fields = literal.child_by_field_name("body")
+    if not fields or fields.named_child_count > 32:
+        return frozenset()
+    if _text(literal.child_by_field_name("name")) != owner:
+        return frozenset()
+    assigned = _local_variants(steps, fields)
+    values = set()
+    for item in _items(fields):
+        if item.type == "shorthand_field_initializer":
+            field = value = _text(item)
+        elif item.type == "field_initializer":
+            field = _text(item.child_by_field_name("field"))
+            value = _text(item.child_by_field_name("value"))
+        else:
+            return frozenset()
+        variant = assigned.get(value, value)
+        if re.fullmatch(r"\w+::\w+", variant):
+            values.add(_variant(variant, field, digest))
+    return frozenset(values)
 
 
 def _evidence(
-    key: str, receiver: str, mod: _Module, root: _Module, digest: Callable[[str], bytes]
+    key: str,
+    owner: str,
+    mod: _Module,
+    root: _Module,
+    digest: Callable[[str], bytes],
 ) -> Stage | None:
     """Check the target and at most two same-module calls beyond it."""
     seen = set()
     words = set()
+    has_variant = False
     todo = [key]
     for _ in range(3):
         following: list[str] = []
@@ -483,9 +788,15 @@ def _evidence(
                     mod.imports.get(enum) == "crate::" and word in root.types.get(enum, set())
                 ):
                     words.add((digest(_root(word)), digest(enum)))
+                    has_variant |= bool(enum)
             following.extend(calls)
         todo = following
-    return Stage("src/" + receiver + ".rs", frozenset(words))
+    return Stage(
+        mod.path,
+        frozenset(words),
+        _stored(mod, key, seen, owner, digest) if has_variant else frozenset(),
+        _decisions(mod, key, seen, owner, digest) if has_variant else frozenset(),
+    )
 
 
 ModuleLoader = Callable[[str], _Module | None]

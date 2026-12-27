@@ -3591,10 +3591,15 @@ class KnowledgeSettings(BaseModel):
     vector_index_builds_in_flight: Annotated[int, LIVE] = Field(default=2, ge=1, le=32)
     # Of those, builds of one org at once, 1 to 32.
     vector_index_builds_in_flight_per_org: Annotated[int, LIVE] = Field(default=1, ge=1, le=32)
-    # Active parts one vector index or coded copy table may take, 10 to 10,000; on a
-    # managed service, whose part limit counts every table, the service's active parts
-    # within 4 times this. A clustered copy gets partitions of its own only within it.
+    # Active parts one vector index or coded copy table may take, 10 to 10,000, and a
+    # managed service's 4 times it; a new documents graph is held while every table is at it.
     vector_index_part_budget: Annotated[int, LIVE] = Field(default=2_500, ge=10, le=10_000)
+    # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
+    # the class's first tables. A namespace placed in a table stays there.
+    vector_index_tables_per_class: Annotated[int, LIVE] = Field(default=4, ge=1, le=4)
+    # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold in
+    # a documents graph table before its new documents builds are held; 1.0 = no share.
+    vector_index_parts_per_org_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
     # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
     # the documents default, `hnsw`, has its graph's build queued within an hour of
@@ -3994,6 +3999,11 @@ class KnowledgeSettings(BaseModel):
     document_extractor_max_artifact_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ---- document sources ----
+    # The field changes, 10 to 5000, one issue document of a code host or tracker source,
+    # or an issue thread a worker or a push sends, keeps as History turns: the first and
+    # the latest, one line counting the others. A change applies at each issue's next
+    # write.
+    knowledge_issue_events_max: Annotated[int, LIVE] = Field(default=500, ge=10, le=5000)
     # OAuth client id for personal Drive connections; empty disables the provider.
     connect_gdrive_client_id: str = ""
     # Secret of that Drive OAuth registration; kept outside source rows.
@@ -4230,9 +4240,10 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes while an embedder or store outage holds the sync: the next
     # pass asks again soon after the hold's backoff (at most 300 s) ends.
     knowledge_source_sync_held_interval_seconds: int = Field(default=60, ge=10, le=300)
-    # Seconds one sync pass may run before it is cancelled; it stops starting sources
-    # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
-    # one document's extraction and 30 for its writes before the deadline.
+    # Seconds one sync pass, and one decision mining pass, may run before it is cancelled;
+    # the sync stops starting sources at three quarters of it. At least 180: a mining
+    # pass's scans may take half of it, which leaves 60 of read time for one document's
+    # extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
     # The smallest page a source's listing asks for after a page failed with a server error
     # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
@@ -4255,9 +4266,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
     # Documents one sync turn fetches, writes or retires, at most (unchanged listed documents
     # do not count); the turn then ends with cut_reason `documents` and its next turn goes
-    # on. Every turn has its own, and so has a pass's retirement of removed sources and its
-    # decision mining. Also the documents the turns sync requests start may handle in one
-    # sync interval, all of them together.
+    # on. Every turn has its own, and so has a pass's retirement of removed sources. Also
+    # the documents the turns sync requests start may handle in one sync interval, all of
+    # them together.
     knowledge_source_sync_documents_per_turn: Annotated[int, LIVE] = Field(default=500, ge=1)
     # Sync turns one process runs at once. The sync worker runs on every workers pod under
     # the Postgres authority, and on the leader alone otherwise; a source never runs two.
@@ -4336,9 +4347,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_sync_max_file_bytes: Annotated[int, LIVE] = Field(
         default=64 * 1024 * 1024, ge=1024 * 1024
     )
-    # The share of a namespace's daily LLM cost cap the sync may spend mining changed
-    # documents for decisions, counted over its own calls; the rest stays for requests.
+    # The share of a namespace's daily LLM cost cap the decision mining worker may spend
+    # mining sources' documents, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # Seconds a chat, issue or email thread waits after its last message before it is
+    # mined; 0 mines at once. A thread already waiting keeps its time.
+    knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
+        default=21_600, ge=0, le=604_800
+    )
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
@@ -4490,8 +4506,9 @@ class KnowledgeSettings(BaseModel):
     # The values a search's facet counts list per field, most frequent first, 1 to 1,000;
     # the rest sum in `other_count`. A larger `facet_values` is served at this value.
     knowledge_facet_count_max_values: Annotated[int, LIVE] = Field(default=50, ge=1, le=1_000)
-    # The distinct access lists of mirrored items one facet count checks, 64 to 20,000; the
-    # items of the rest are left out, and coverage names leg `facet_counts` partial.
+    # The distinct access lists of mirrored items one facet count holds, 64 to 20,000: the
+    # largest that admit the reader; the items of the other lists that admit the reader
+    # are left out, and coverage names leg `facet_counts` partial.
     knowledge_facet_count_access_lists_max: Annotated[int, LIVE] = Field(
         default=1_000, ge=64, le=20_000
     )
@@ -4810,12 +4827,11 @@ class McpSettings(BaseModel):
     mcp_auth_mode: Literal["required", "discovery_only", "open"] = "required"
 
     # Which tools `tools/list` shows when a connection names no `?toolset=` (a request that
-    # names one gets that one instead). Rosters are the frozensets in
-    # server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on
-    # "assistant", nor where "coding" lists the code tools alone); on every toolset but
-    # "assistant" this is visibility only and every op stays callable by name over MCP and
-    # /v1/*, except that loom_op on "readonly" and "context" routes read ops only, and
-    # "context" refuses a direct call of any other op too.
+    # names one gets that one instead). See server/operations/toolsets.py for the rosters.
+    # "assistant" and "recall" limit calls to their own reads. Both list loom_search
+    # from the registry and omit loom_activate and loom_op. "readonly" and "context"
+    # route reads only through loom_op. "context" also refuses direct calls to other ops.
+    # The toolset does not affect /v1/*.
     #   "core"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when
     #                 mcp_code_tools is on).
     #   "coding"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it
@@ -4832,6 +4848,7 @@ class McpSettings(BaseModel):
     #                 only. It joins any curated roster: "core+context" and
     #                 "coding+context" keep their other part's tools and route writes by
     #                 role.
+    #   "recall"    — only loom_memory_get and loom_search. No startup memories or profile.
     #   "assistant" — MCP_ASSISTANT_OPS only, and only those are callable on a connection
     #                 that resolves to it. Not a server-wide read-only switch: a request
     #                 naming another toolset gets it, and the token is the boundary.
@@ -5016,9 +5033,9 @@ class MemorySettings(BaseModel):
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
     # How many writes of new keys a process may have answered, or be storing, before their
-    # verdict under ClickHouse alone: each counts from before its insert until its check
-    # ends. A write past it waits for its verdict, so a writer faster than the checks is
-    # slowed. 0: every write waits.
+    # verdict: each counts from before its insert until its check ends. A write past it
+    # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
+    # waits.
     memory_set_verdict_steps_max: Annotated[int, LIVE] = Field(default=64, ge=0)
     # The conflict resolver: a leader-only worker that judges each write marked for it
     # (a live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -5971,8 +5988,8 @@ class MemoryAskSettings(BaseModel):
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
     # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
     # blocks neither reuses nor stores one, nor does an ask that shows source passages
-    # while memory_ask_exclude_unverified_external is on. A per-request precedents field
-    # overrides.
+    # while memory_ask_exclude_unverified_external is on, and an ask that read a raw
+    # session turn stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -6315,9 +6332,10 @@ class MemorySearchSettings(BaseModel):
     memory_search_slot_statements: Annotated[int, LIVE] = Field(default=0, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
-    # the search before lower-priority tiers. A control cutoff, not a return
-    # filter (memory_search_min_similarity still gates rows); keep it above
-    # the noise band (~0.10-0.25) or a middling hit hides a stronger one.
+    # the vector search of the question before lower-priority tiers; the legs
+    # that read every namespace go on. A control cutoff, not a return filter
+    # (memory_search_min_similarity still gates rows); keep it above the
+    # noise band (~0.10-0.25) or a middling hit hides a stronger one.
     memory_search_tier_stop_similarity: Annotated[float, LIVE] = 0.40
 
     # A key matches when it covers at least this share of the query's
@@ -8941,9 +8959,9 @@ class StorageSettings(BaseModel):
     # thread's title, metadata and run_id are deleted too, once unchanged for this long
     # with no turn of the thread left; ClickHouse-only keeps them.
     retention_conversations_days: int = 0
-    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and
-    # `loom.chunk_vectors`) are kept; 0 = forever. Leave it unset while legal holds are in
-    # use: a table TTL deletes rows a hold keeps.
+    # Days `loom.chunks` rows and their vector copies (`loom.chunk_ivf` and the document
+    # index tables) are kept; 0 = forever. Leave it unset while legal holds are in use: a
+    # table TTL deletes rows a hold keeps.
     retention_chunks_days: int = 0
     # Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it.
     # Leave it unset while legal holds are in use: a table TTL deletes rows a hold keeps.
@@ -10018,6 +10036,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.set_documents": 3000,
     "code.repo.set_pr_decisions": 3000,
     "code.repo.set_source": 3000,
+    # one remote read when a token is rotated, one claimed row read and write
+    "code.repo.update": 5000,
     # One sequentially consistent read of the org's groups (at most 201 rows), one
     # directory read and the admin checks of the members of the groups the caller reads
     # whole.
@@ -10630,7 +10650,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # extractions, then one bulk write: one priors read, one vector lookup and one
     # provider batch for up to 500 documents' windows, one chunks insert, one documents
     # commit and the turn's proof again around them. Priced at the extractions and the
-    # embedding call.
+    # embedding call. A batch that writes an issue thread is the shape `issue_thread`, one
+    # that writes an email thread `email_thread`.
     "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
@@ -11639,16 +11660,40 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "original": a put of a document original, extracted inside the call: the extractor's
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
     # put of a transcript, parsed, its turn map built and written as one document.
-    # "unfurl": a put whose source unfurls links also fetches them, side by side under one
-    # deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's or a
-    # transcript's put is held to the larger of its two budgets. Not measured.
-    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000, "unfurl": 33_000},
+    # "issue_thread": a put of an issue thread's record, parsed, composed with a turn per
+    # comment and per field change, and written as a transcript is. "email_thread": a put
+    # of an email thread's record, its mailbox decided, composed with a turn per message
+    # and written as its parts, each as a transcript is: its texts together stay within
+    # the put's text bound, so they embed no more than a transcript does, in a call a
+    # part. "unfurl": a put whose source unfurls links also fetches them, side by side
+    # under one deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's, a
+    # transcript's or a thread's put is held to the larger of its two budgets. Not
+    # measured.
+    "knowledge.source.worker.put": {
+        "original": 200_000,
+        "transcript": 30_000,
+        "issue_thread": 30_000,
+        "email_thread": 60_000,
+        "unfurl": 33_000,
+    },
     # "unfurl": a batch whose source unfurls links fetches for at most 40 s
     # (`unfurl.BATCH_UNFURL_S`): an entry with a link to fetch starts only while its whole
     # timeout fits before then, so every fetch ends by it; the batch's own 60 s follow,
-    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`). Not
+    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`).
+    # "issue_thread": a batch that writes issue threads, up to 20, each alone, as its put
+    # writes it: the composing, the speaker suppression and keep-out reads, a screen, an
+    # embedding call and the turn map's write of each. The texts of the call stay within
+    # its 32,000,000 bytes, so the threads together embed no more than one bulk write
+    # does, in up to 20 calls: 60 s more than the batch's own 60 s and the unfurl's 40 s,
+    # whose deadline the threads' fetches keep too, still under the worker's 180 s.
+    # "email_thread": a batch that writes email threads, as many as issue threads and
+    # within the same texts, each written as its put writes it, part by part. Not
     # measured.
-    "knowledge.source.worker.put_batch": {"unfurl": 100_000},
+    "knowledge.source.worker.put_batch": {
+        "unfurl": 100_000,
+        "issue_thread": 160_000,
+        "email_thread": 160_000,
+    },
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

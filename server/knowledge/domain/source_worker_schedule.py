@@ -83,6 +83,7 @@ _UNSENT = (
     "access_missing",
     "acl_stale",
     "withheld_n1",
+    "mailbox_refused",
     "profile_refused",
 )
 # The counts a reader's field profile adds to a turn's, as the sync block names them.
@@ -134,14 +135,18 @@ _CURSOR_HELD = "cursor_held"
 # failed, a text that is not UTF-8, or the server's refusal of its upload. A commit that
 # names another reason is refused whole, so a worker sends a reason added here only to a
 # server that lists a `server_features` word for it, as a new `error` code is sent
-# (`upstream_disabled`).
+# (`upstream_disabled`): an issue thread's three, a record the reader could not build
+# from its paths or columns and one the server's format refused, under `issue_thread_put`.
 FAILED_REASONS = (
     "checks_required",
     "denied",
     "follow_up_failed",
+    "invalid_format",
     "invalid_text",
     "not_found",
     "protocol",
+    "shape_column_invalid",
+    "shape_record_incomplete",
     "source_address_taken",
     "timeout",
     "upstream_unavailable",

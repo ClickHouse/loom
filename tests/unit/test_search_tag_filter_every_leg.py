@@ -623,7 +623,9 @@ def test_the_legs_carry_every_tag_and_the_excluded_tags() -> None:
     assert (
         EXCLUDED in parts
         and TAG not in parts
-        and params == {"ls_t0": "ns", "exclude_tags": ["wip"]}
+        and "tags" not in params
+        and params["ls_t0"] == "ns"
+        and params["exclude_tags"] == ["wip"]
     )
 
 

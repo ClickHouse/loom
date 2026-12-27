@@ -112,6 +112,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _mail_mailboxes_refused: Any = None
+_mail_threads: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -149,6 +150,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
@@ -994,8 +996,9 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 def _init_revalidation_instruments(meter: Any) -> None:
     """The instruments of the revalidation pass at the end of a source's sync turn and of
-    the change requests a sync writes, which that pass reads again while they are open."""
-    global _revalidation, _change_requests_written
+    the change requests a sync writes, which that pass reads again while they are open,
+    and of the field changes the issues a sync writes leave out."""
+    global _revalidation, _change_requests_written, _issue_events_folded
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
@@ -1005,6 +1008,12 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+    _issue_events_folded = meter.create_counter(
+        name="loom.knowledge.issue_events_folded_total",
+        description="Field changes the issue documents a source's sync wrote left out past "
+        "knowledge_issue_events_max",
         unit="1",
     )
 
@@ -1189,7 +1198,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck, _mail_mailboxes_refused
+    global _hidden_recheck, _mail_mailboxes_refused, _mail_threads
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1216,6 +1225,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         name="loom.knowledge.mail_mailboxes_refused",
         description="Mailboxes of mail sources a turn's claim withheld as refused by the "
         "personal-mailbox guard, by rule, counted at each claim",
+        unit="1",
+    )
+    _mail_threads = meter.create_counter(
+        name="loom.knowledge.mail_threads",
+        description="Email threads a worker, a mapped or table reader or a push sent, by "
+        "outcome: written, unchanged, mailbox_refused, invalid_format, or a put status "
+        "that wrote none",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -1461,9 +1477,10 @@ def _init_run_instruments(meter: Any) -> None:
         unit="1",
     )
     # Writes drawn from per-item reads, by outcome (`labelled`, `kept`, `withheld`,
-    # `refused`) and writer kind: a rising `kept` share means writers draw on items their
-    # targets' readers may not open. A write is counted as its item set is stored, before
-    # the checks after it (a precondition, a quota, a conflict), so one those refuse counts.
+    # `refused`, `disclosed`) and writer kind: a rising `kept` share means writers draw on
+    # items their targets' readers may not open. A write is counted as its item set is
+    # stored, before the checks after it (a precondition, a quota, a conflict), so one those
+    # refuse counts; a disclosure is counted once its row is published.
     _write_derived_from_mirror = meter.create_counter(
         name="loom.write.derived_from_mirror",
         description=(
@@ -1614,14 +1631,14 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the source sync's extraction leg holds back, by why."""
+    """Unmined chat documents the decision mining worker holds back, by why."""
     global _mining_held
-    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
-    # stops running the sync.
+    # A level, set by the mining pass of the process that runs the sharded workers'
+    # deployment-wide part, 0 on every other and on one that stops running the worker.
     _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
-        description="Unmined chat documents the last sync pass's extraction leg held back, "
-        "by reason (notice, no_entry)",
+        description="Unmined chat documents waiting for their channel's notice after the "
+        "last decision mining pass, by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -4159,6 +4176,17 @@ def record_change_request_written() -> None:
         pass
 
 
+@public_only
+def record_issue_events_folded(count: int) -> None:
+    """Add the field changes an issue document a source's sync wrote left out past its
+    event bound. No attribute. Never raises."""
+    try:
+        if _issue_events_folded is not None and count > 0:
+            _issue_events_folded.add(count)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 BOARD_ITEM_STATES = frozenset({"member", "withheld"})
 
 
@@ -4388,6 +4416,19 @@ def record_mail_mailbox_refused(*, rule: str) -> None:
         return
     try:
         _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mail_thread(*, outcome: str) -> None:
+    """One email thread a source's put answered: `written` for `stored`, else the put's
+    status. Never a mailbox, org or namespace."""
+    if _mail_threads is None:
+        return
+    try:
+        label = "written" if outcome == "stored" else str(outcome)[:24]
+        _mail_threads.add(1, attributes={"outcome": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5179,8 +5220,9 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
 
 
 def set_mining_held(*, notice: int, no_entry: int) -> None:
-    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
-    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    """`loom.knowledge.source.mining_held` from a decision mining pass of the process that
+    runs the deployment-wide part of the sharded workers: the unmined documents of the
+    chat sources it mined that wait for their channel, by reason: `notice` (their
     channel's members were not told that a model reads it) or `no_entry` (the source
     records no entry for their channel). Never raises."""
     if _mining_held is None:
@@ -5204,7 +5246,7 @@ def set_tier_held(n: int) -> None:
 
 
 def clear_mining_held() -> None:
-    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more mining passes, and
     a gauge keeps exporting its last value. Never raises."""
     set_mining_held(notice=0, no_entry=0)
 

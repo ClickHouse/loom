@@ -6374,7 +6374,7 @@ async def test_the_authors_of_the_runs_rows_are_read_sequentially(monkeypatch) -
 async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
     """Fails when an edge the run could not write counts as a refused write, which makes
     the sync mine the document again with a full model run that cannot repair it."""
-    from server.knowledge.app.source_sync import _counts_as_try
+    from server.knowledge.app.decision_mining import counts_as_try
     from server.memory.store import decision_sources
 
     c = _candidate()
@@ -6389,7 +6389,7 @@ async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
     report = await _run()
     assert [r.action for r in report.records] == ["written"] and report.refused == []
     assert report.edges_unwritten == [f"{_key(c)}: failed: TimeoutError"]
-    assert report.edges_moved == [] and not _counts_as_try(report)
+    assert report.edges_moved == [] and not counts_as_try(report)
 
 
 @pytest.mark.asyncio

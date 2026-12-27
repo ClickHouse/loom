@@ -1131,10 +1131,11 @@ async def heads_by_ids(
 
 
 async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> set[str]:
-    """The ids of `record_ids` whose head the request may not read (`_hidden`), which
-    memory.record.history serves no version of: the label a version was published with
-    is that of its writer's row at the time, and a version published before its writer's
-    row took a removal lacks it."""
+    """The ids of `record_ids`, as the caller spelled them, whose head the request may not
+    read (`_hidden`), which memory.record.history serves no version of: the label a
+    version was published with is that of its writer's row at the time, and a version
+    published before its writer's row took a removal lacks it. An id is matched as a UUID,
+    so an uppercase or unhyphenated spelling of a hidden one is in the answer too."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return set()
@@ -1147,7 +1148,8 @@ async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> s
         f"AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) AND {hidden}",
         *args,
     )
-    return {str(r["rid"]) for r in rows}
+    found = {UUID(str(r["rid"])) for r in rows}
+    return {v for v in record_ids if _uuid(v) in found}
 
 
 async def heads_of_pairs(
@@ -1209,14 +1211,16 @@ async def namespaces_holding(
     return [str(r["namespace"]) for r in rows]
 
 
+def _uuid(value: str) -> UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
 def _uuids(values: Iterable[str]) -> list[UUID]:
-    out = set()
-    for v in values:
-        try:
-            out.add(UUID(str(v)))
-        except ValueError:
-            continue
-    return sorted(out)
+    return sorted({u for u in map(_uuid, values) if u is not None})
 
 
 # ---------------------------------------------------------------- retirement

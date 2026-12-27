@@ -195,6 +195,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.vector_search_set",
             "knowledge.vector_search_status",
             "memory.search",
+            "memory.set",
+            "memory.update_by_id",
             "memory_schema.register",
             "namespace.register",
             "namespace.register_ontology",

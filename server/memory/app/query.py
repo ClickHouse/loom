@@ -17,10 +17,11 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import audit_label, label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
+from server.core.per_item_scope import OwnKept
 from server.core.read_envelope import Coverage, continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
@@ -39,6 +40,7 @@ from server.memory.api.models_crud import (
     MemoryStatusesOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import (
@@ -46,7 +48,15 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import decision_filters, labels, private_notes, scope_ended, serve_line
+from server.memory.app import (
+    decision_filters,
+    disclosure,
+    labels,
+    per_item_marks,
+    private_notes,
+    scope_ended,
+    serve_line,
+)
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import PEOPLE_WIRE, apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
@@ -54,6 +64,7 @@ from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals,
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.read_receipts import note_row, note_served_rows
 from server.memory.app.restore_marks import mark_restore_refused
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
@@ -66,6 +77,7 @@ from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow as MemoryRow
+from server.memory.store.sql import own_kept_read, user_sql
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
@@ -351,6 +363,7 @@ async def _hidden_under_prefix(
         include_superseded=True,
         include_proposed=True,
         scope=request_scope(),
+        own_kept=per_item_scope.current().own_kept,
         **ids,
     )
     if every <= total:
@@ -387,6 +400,14 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
     )
 
 
+async def _label_views(org: str, rows: Sequence[MemoryRow]) -> dict[str, LabelView | None]:
+    """Each row's label view by memory id, the page's disclosure facts read together first
+    (`disclosure.prime_row_facts`)."""
+    lapses: labels.Lapses = {}
+    await disclosure.prime_row_facts(org, rows)
+    return {str(r.memory_id): await labels.view_of(org, r, lapses, disclosable=True) for r in rows}
+
+
 async def _handle_memory_list(
     input: MemoryListInput,
     decision_filter: DecisionFilter | None,
@@ -398,7 +419,8 @@ async def _handle_memory_list(
 
     sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
     an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
-    tombstoned rows. `truncated` flags that more rows would have returned.
+    tombstoned rows. `truncated` flags that more rows would have returned. An automatic
+    read lists the caller's own kept rows beside a user it names (`PerItemScope.own_kept`).
     """
     import server.memory.store as memory_repo
     from server.operations import read_projection
@@ -488,6 +510,7 @@ async def _handle_memory_list(
             **_served,
             **ids,
             scope=scope,
+            own_kept=per_item_scope.current().own_kept,
         )
     # Sampled before the rows so a poller never misses a write, and again after: a write in
     # between leaves rows newer than the version, so none is served (a pager reads it as moved).
@@ -501,7 +524,11 @@ async def _handle_memory_list(
     # A row whose located version was gone before its preview was read is left out, after
     # the page's own figures are taken: the next read lists it at its head.
     rows = [r for r in rows if not r.value_unread]
-    rows = await _served_by_authority(input, rows, _served)
+    # Another principal's per-item rows among those served mark the answer.
+    rows = await per_item_marks.served(
+        input.org, input.namespace, await _served_by_authority(input, rows, _served)
+    )
+    note_served_rows(rows)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
     refs = await _instruction_refs(
@@ -511,8 +538,7 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
-    lapses: labels.Lapses = {}
-    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
+    label_views = await _label_views(input.org, rows)
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -569,9 +595,8 @@ async def _handle_memory_list(
         truncated=truncated,
         rows_read=rows_read,
     )
-    want = wanted_trust_fields(input.fields)
     pairs = list(zip(out.entries, rows, strict=True))
-    await apply_page_trust(input.org, pairs, want=want)
+    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
@@ -591,8 +616,10 @@ _AFTER_MARKS_S = 0.05
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     """The memory.list op: `_list_op`, with what a list of the present covered
-    (`present_read_coverage`), the same on the team's part."""
-    out = await _list_op(input)
+    (`present_read_coverage`), the same on the team's part. Its answer counts the per-item
+    rows its label scopes leave out (`per_item_scope.counting_rows`)."""
+    with per_item_scope.counting_rows():
+        out = await _list_op(input)
     if out.coverage is None:
         out.coverage = _list_coverage(out)
         if (team := private_notes.team_part(out)) is not out:
@@ -700,9 +727,11 @@ async def _list_counts(
     # The rows the request may read (the counts' own load answers from the request's memo):
     # two readers of one namespace and filters count different rows once removals lapse.
     label = await label_scope.scope(input.org, [input.namespace])
+    own_kept = per_item_scope.current().own_kept
     filters = (
         scope,  # a frozen dataclass: its repr is its scope, user and session
         label.cache_key,
+        own_kept,  # the caller's own kept rows counted beside the user
         input.agent,
         input.user_id,
         input.session_id,
@@ -756,6 +785,7 @@ async def _list_counts(
             **_served,
             **ids,
             scope=scope,
+            own_kept=own_kept,
         )
         total = await count()
         # "Today" = created since UTC midnight. CH stores naive-UTC DateTimes, so
@@ -838,38 +868,28 @@ async def _list_by_score(
 ) -> MemoryListOutput:
     """sort_by="score": the most helpful first (`usage_score.helped_sql`), then the newest,
     with the optional per-memory_type `quotas` cap, of the rows that pass `decision_filter`;
-    tags match in any case."""
+    tags match in any case. A user it names takes the caller's own kept rows beside it, as
+    the recency path reads them."""
+    import server.memory.store as memory_repo
+
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
         "lim": input.limit + 1,
     }
-    # `*` on an identity axis drops that axis from WHERE, the rule the recency path
-    # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
-    # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
-    # read can tell whose row each entry is, as the recency entries do.
-    # The fold's table has no session column, so its join is narrowed by the writer's
-    # predicates alone.
-    scope = request_scope()
-    writer = user_where(scope, params)
-    sessions = session_where(scope, params)
-    for axis, pname, predicates in (
-        ("agent", "agent", writer),
-        ("user_id", "uid", writer),
-        ("session_id", "sid", sessions),
-    ):
-        val = getattr(input, axis)
-        if val != "*":
-            predicates.append(f"{axis} = {{{pname}:String}}")
-            params[pname] = val
-    # `ns` stays bound for the usage fold's join, whose table holds no label column.
+    # The writer columns are selected so a wildcard read can tell whose row each entry is,
+    # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
+    writer, statement, sessions, own_kept = _score_identity(input, params, label)
+    # `ns` stays bound for the usage fold's join, whose table holds no label column.
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        # The caller's own per-item rows, under own or of a set a collection limit refuses,
+        # are listed, as by recency.
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "tombstoned_at IS NULL",
         "status != 'rejected'",
-        *writer,
+        *statement,
         *sessions,
     ]
     _score_filters(where, params, input, tag_filter, served, ids, decision_filter, label)
@@ -881,7 +901,7 @@ async def _list_by_score(
     # The ORDER BY reads the score as last folded, from the writer's rows of the fold's
     # table; the rows served are raised to their usage totals, or under Postgres take
     # their heads' counter rows.
-    sql = f"""
+    rows_sql = f"""
         SELECT
             memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by,
@@ -889,26 +909,34 @@ async def _list_by_score(
             tags, entities, files, source_trace, sensitivity,
             verified_by, verified_sha256, verified_at, verified_via, confirmed_at,
             content_sha256, agent, user_id, session_id, actor, source_class, redacted_at,
+            namespace, label_set_id, input_namespaces, reach_removed,
             value_preview AS value,
-            value_len > 2048 AS value_truncated
+            value_len > 2048 AS value_truncated,
+            {usage_score.helped_sql()} AS helped
         FROM loom.memory FINAL
         {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
-        ORDER BY {usage_score.helped_sql()} DESC, created_at DESC
-        LIMIT {{lim:UInt64}}
     """
-    rows_dict = await get_client().query_all(sql, params=params)
+    if own_kept is not None:
+        rows_sql = memory_repo.one_per_key(rows_sql)
+    rows_dict = await get_client().query_all(
+        f"{rows_sql} ORDER BY helped DESC, created_at DESC LIMIT {{lim:UInt64}}", params=params
+    )
     if input.quotas:
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
     rows_read = min(len(rows_dict), input.limit)
-    page = rows_dict[: input.limit]
-    rows_dict = await _counted_page(
-        input, [{**r, "org": input.org, "namespace": input.namespace} for r in page]
-    )
+    # Each row keeps the namespace it is stored under, a shadow's included, which the
+    # authority's head of it is keyed by.
+    page = await _counted_page(input, [{**r, "org": input.org} for r in rows_dict[: input.limit]])
+    # Marked once the authority's check has dropped the rows it no longer serves, as the
+    # recency path marks its page.
+    rows_dict = await per_item_marks.served(input.org, input.namespace, page)
+    note_served_rows(rows_dict)
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
+    counted = "count()" if own_kept is None else memory_repo.KEYS_COUNTED
     _total_row = await get_client().query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
+        f"SELECT {counted} AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
         params=params,
     )
     score_total = int(_total_row["n"]) if _total_row else 0
@@ -923,6 +951,38 @@ async def _list_by_score(
     )
 
 
+def _score_identity(
+    input: MemoryListInput, params: dict[str, Any], label: label_scope.LabelScope
+) -> tuple[list[str], list[str], list[str], OwnKept | None]:
+    """The score list's identity predicates, their values bound in `params`: the writer's,
+    which narrow the usage fold's join; the statement's, the same with the caller's own
+    kept rows beside a user it names (`PerItemScope.own_kept`) where the read reads them
+    (`own_kept_read`); the session's; and those kept rows, None when none are read.
+
+    `*` on an identity axis drops that axis from WHERE, the rule the recency path
+    (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
+    0 rows for every namespace-wide caller. The fold's table has no session column, so its
+    join is narrowed by the writer's predicates alone, and the kept rows sit in the derived
+    shadow, which the join does not read."""
+    scope = request_scope()
+    writer = user_where(scope, params)
+    statement = list(writer)
+    sessions = session_where(scope, params)
+    own_kept = None
+    if input.agent != "*":
+        writer.append("agent = {agent:String}")
+        statement.append("agent = {agent:String}")
+        params["agent"] = input.agent
+    if input.user_id != "*":
+        own_kept = own_kept_read(per_item_scope.current().own_kept, label, input.namespace)
+        writer.append("user_id = {uid:String}")
+        statement.append(user_sql(input.user_id, input.namespace, own_kept, params))
+    if input.session_id != "*":
+        sessions.append("session_id = {sid:String}")
+        params["sid"] = input.session_id
+    return writer, statement, sessions, own_kept
+
+
 async def _score_entries(
     input: MemoryListInput,
     rows: list[dict[str, Any]],
@@ -930,9 +990,16 @@ async def _score_entries(
     *,
     code_states: bool,
 ) -> list[_MemoryListEntry]:
-    """The score list's entries, a decision's with its trust fields and, with
-    `code_states`, each with the state of the code it is linked to."""
-    entries = [_score_entry(r, refs.get(str(r["memory_id"]), [])) for r in rows]
+    """The score list's entries, each with its label (`labels.view_of`), a decision's with
+    its trust fields and, with `code_states`, each with the state of the code it is
+    linked to."""
+    lapses: labels.Lapses = {}
+    entries = [
+        _score_entry(
+            r, refs.get(str(r["memory_id"]), []), await labels.view_of(input.org, r, lapses)
+        )
+        for r in rows
+    ]
     pairs = list(zip(entries, rows, strict=True))
     await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
     await mark_protected(input.org, pairs)
@@ -975,13 +1042,16 @@ def _within_quotas(
     return kept
 
 
-def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEntry:
-    """One score-ordered list row and its instruction-file refs. A 'high' row's value, hash
-    and entities are readable by key only, through an audited read."""
+def _score_entry(
+    r: dict[str, Any], refs: list[InstructionRef], label: LabelView | None
+) -> _MemoryListEntry:
+    """One score-ordered list row, its instruction-file refs and its label. A 'high' row's
+    value, hash and entities are readable by key only, through an audited read."""
     high = r.get("sensitivity") == "high"
     return _MemoryListEntry(
         memory_key=r["memory_key"],
         memory_id=str(r.get("memory_id") or ""),
+        label=label,
         memory_type=r["memory_type"],
         confidence=float(r.get("confidence") or 0.0),
         version=int(r.get("version") or 0),
@@ -1218,7 +1288,6 @@ async def _bulk_get_at(
     A key is read literally: a chunk id has no version history of its own."""
     from server.memory.app import past_time
     from server.memory.app.get_output import past_output
-    from server.memory.app.read_receipts import note_row
 
     read = await past_time.read_keys(
         input.org,
@@ -1229,9 +1298,10 @@ async def _bulk_get_at(
         stated_dates_only=input.stated_dates_only,
         widen=False,
     )
+    answers = await past_time.served_answers(input.org, input.namespace, read.answers, instants)
     results: dict[str, MemoryGetOutput] = {}
     served: list[tuple[str, MemoryRow]] = []
-    for key, answer in read.answers.items():
+    for key, answer in answers.items():
         out = past_output(answer, None)
         out._projection = keep
         results[key] = out
@@ -1241,12 +1311,12 @@ async def _bulk_get_at(
         input.org,
         input.namespace,
         input.agent,
-        [(key, row) for key, row in served if read.answers[key].high],
+        [(key, row) for key, row in served if answers[key].high],
     )
     if served:
         _record_read_exposure("memory.bulk_get", input, [key for key, _ in served])
     for key, row in served:
-        note_row(row, high=read.answers[key].high)
+        note_row(row, high=answers[key].high)
     missing = [k for k in input.memory_keys if not results[k].found]
     return MemoryBulkGetOutput(results=results, missing=missing, coverage=read.coverage)
 
@@ -1273,7 +1343,6 @@ def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[
     `memory.bulk_get` notes its own: their keys in the exposure ledger, and each row at its
     version for the request's read receipts (`note_row`). Never raises."""
     import server.memory.store as memory_repo
-    from server.memory.app.read_receipts import note_row
 
     if not rows:
         return
@@ -1342,7 +1411,13 @@ async def handle_memory_bulk_get(
     # Like memory.list, a bulk read serves a row past `expires_at` until the expiry sweep
     # tombstones it (memory.get does not), so the export lists and reads the same rows. The
     # read leaves out a 'high' row past its retention window: the window is why it has one.
-    rows = await memory_repo.get_many_by_keys(identity, wanted, scope=request_scope())
+    rows = await per_item_marks.served(
+        input.org,
+        input.namespace,
+        await memory_repo.get_many_by_keys(
+            identity, wanted, scope=request_scope(), own_kept=per_item_scope.current().own_kept
+        ),
+    )
     if _wants_usage(keep) and reads_usage_totals():
         rows = await memory_repo.overlay_usage_totals_many(rows)
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
@@ -1351,7 +1426,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
-    lapses: labels.Lapses = {}
+    label_views = await _label_views(input.org, rows)
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1360,7 +1435,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
-            label=await labels.view_of(input.org, r, lapses),
+            label=label_views[str(r.memory_id)],
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)
@@ -1405,7 +1480,6 @@ async def handle_memory_bulk_get(
     _record_read_exposure(
         "memory.bulk_get", input, list(dict.fromkeys(r.memory_key for r in answered.values()))
     )
-    from server.memory.app.read_receipts import note_row
 
     for r in answered.values():
         note_row(r)

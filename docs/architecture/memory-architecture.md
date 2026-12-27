@@ -258,9 +258,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
-    does) runs this phase after its answer, once its search document is stored, against the
-    rows stored before it and pinned rows, and lands the verdict on its stored row
+    An ordinary new key whose call does not wait (a call over MCP does) runs this phase
+    after its answer, once its search document is stored, against the rows stored before it
+    and pinned rows, and lands the verdict on its stored row
     (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
     answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
@@ -1234,8 +1234,8 @@ reads the rows those links name from `loom.memory` by that whole sort key, where
 link's value. The rows read are the rows the links name: they do not grow with the
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
-key. A link with no key names no row and supports nothing. The relink worker writes
-each link stored without a key again with its row's key
+key. A link with no key names no row and supports nothing. The first relink sweep a
+build begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which
@@ -3339,7 +3339,8 @@ the step again. A legal hold's release runs it for the released documents
 ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
-scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+scope's rows of the document graph tables (`loom.chunk_vectors` and the three a
+namespace's index can be placed in instead) by dropping partitions: those of
 the named namespaces, or, for a user, those of every namespace that holds a row of the
 user. A row of another user that leaves with such a partition is a copy of a vector
 `loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
@@ -3364,7 +3365,7 @@ namespace's state rows, which the census lists under `STEP_ONLY_TABLES`. A write
 finds its document erased, whether an add, a move or a restore, withdraws its chunks and
 reads the state again, since index rows the write inserted first may remain: it writes a
 `reset` for the namespace when the namespace has an index, and drops the namespace's
-partitions of `loom.chunk_vectors` when it has none, as after the erasure of the
+partitions of every document graph table when it has none, as after the erasure of the
 namespace itself. After such a drop it reads the state once more, and writes the `reset`
 when the namespace has an index by then. A namespace whose method was turned off and
 whose index the build has still to drop keeps its partitions for that drop, which waits

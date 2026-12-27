@@ -181,6 +181,256 @@ def _package(name: str, **changes: Any) -> dict[str, Any]:
     return result
 
 
+def _rate_limit_preview(opening: str, extension: str) -> dict[str, Any]:
+    preview = _preview(
+        ("src/limits." + extension, "src.limits::RateLimits"),
+        ("src/backend.ts", "src.backend::enforceRateLimits"),
+        ("src/clock.ts", "src.clock::now"),
+    )
+    limits, backend, clock = preview["results"]
+    limits.update(kind="class_skeleton", body=f"1\t{opening}\n2\t  capacity: number;\n3\t}}\n")
+    backend.update(
+        kind="function",
+        end_line=3,
+        body=(
+            "1\texport function enforceRateLimits(amount: number, capacity: number) {\n"
+            "2\t  return amount <= capacity;\n3\t}\n"
+        ),
+    )
+    clock.update(
+        kind="function",
+        end_line=3,
+        body="1\texport function now() {\n2\t  return Date.now();\n3\t}\n",
+    )
+    return preview
+
+
+@pytest.mark.parametrize(
+    ("opening", "extension"),
+    [
+        ("export interface RateLimits {", "ts"),
+        ("export type RateLimits = {", "tsx"),
+        ("export default interface RateLimits<T> {", "mts"),
+        ("declare type RateLimits = {", "cts"),
+    ],
+)
+@pytest.mark.parametrize("report", ["", "Requests always succeed after a burst. "])
+async def test_a_type_opening_cannot_settle_a_behavior_question_by_filename(
+    opening, extension, report
+):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview(opening, extension)
+    agent = _agent(preview)
+    query = report + "Where does the token bucket enforce rate limits?"
+    answer = await CodeClient(agent).file_selection(query, namespace="code-lib")
+    assert answer.preview is preview
+    agent.transport.post.assert_awaited_once()
+    # The preview shows an alternative, but its name alone cannot prove the action.
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+    preview["results"].pop(1)
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize(
+    ("opening", "query"),
+    [
+        ("export interface RateLimits {", "Where is the rate limits interface declared?"),
+        (
+            "export interface RateLimits {",
+            "Show the rate limits interface that I need to implement",
+        ),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface implemented by the gateway declared?",
+        ),
+        (
+            "export interface RateLimits {",
+            "Show the declaration of the rate limits interface I implemented.",
+        ),
+        (
+            "export interface RateLimits {",
+            "Show the definition of the rate limits interface used by this implementation.",
+        ),
+        ("export interface RateLimits {", "Show the rate limits interface I implemented."),
+        ("export interface RateLimits {", "Where is the rate limits interface I implemented?"),
+        (
+            "export interface RateLimits {",
+            "Where is the rate limits interface that the gateway implemented?",
+        ),
+        ("export type RateLimits = {", "Where is the rate limits type defined?"),
+        ("export interface RateLimits {", "rate limits"),
+        ("export class RateLimits {", "Where does the token bucket enforce rate limits?"),
+    ],
+)
+async def test_a_type_question_or_a_concrete_class_can_keep_the_filename(opening, query):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview(opening, "ts")
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == ("src/limits.ts",)
+    assert tool_files(query, "code-lib", preview) == (None, answer.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where is RateLimits implemented?", ()),
+        ("Where is RateLimits declared?", ("src/limits.ts",)),
+        ("Where is RateLimits?", ("src/limits.ts",)),
+        ("Which file implements the rate limits interface?", ()),
+        ("Which class implements RateLimits?", ()),
+        ("Where is the rate limits interface implemented?", ()),
+        ("Where is the rate limits interface I implemented?", ("src/limits.ts",)),
+        (
+            "Where is the rate limits interface that the gateway implemented?",
+            ("src/limits.ts",),
+        ),
+        ("Show the declaration of the rate limits interface I implemented.", ("src/limits.ts",)),
+        (
+            "Show the definition of the rate limits interface used by this implementation.",
+            ("src/limits.ts",),
+        ),
+    ],
+)
+async def test_a_single_type_preview_still_needs_the_right_declaration(query, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"] = preview["results"][:1]
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Where is Decoder?", ("src/decoder.ts",)),
+        ("Where is `Decoder`?", ("src/decoder.ts",)),
+        ("Where is Decoder implemented?", ()),
+        ("Where does Decoder live?", ("src/decoder.ts",)),
+    ],
+)
+async def test_a_simple_type_name_is_a_location_request(query, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Decoder {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/decoder.ts", symbol="src.decoder::Decoder")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(query, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize("name", ["implementation.RateLimits", "src.implementation::RateLimits"])
+async def test_implementation_in_the_package_name_is_not_a_request(name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::RateLimits")
+    preview["results"] = [row]
+    query = f"Where is {name} declared?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert answer.shortlist == ("src/implementation.ts",)
+    assert tool_files(query, "code-lib", preview) == ("src/implementation.ts", answer.shortlist)
+
+
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("Where does the token bucket enforce limits?", "formatTokenBucket"),
+        ("Where does the token bucket enforce rate limits?", "formatRateLimits"),
+    ],
+)
+async def test_rejecting_a_type_cannot_promote_a_different_operation(query, name):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}(n: number) {{\n2\t  return n.toString();\n3\t}}\n",
+    )
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
+@pytest.mark.parametrize(("verb", "expected"), [("format", ()), ("enforce", ("src/backend.ts",))])
+async def test_a_concrete_function_needs_more_than_the_words_in_the_type(verb, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface BudgetLimits {", "ts")
+    preview["results"][0].update(symbol="src.limits::BudgetLimits")
+    function = verb + "BudgetLimits"
+    preview["results"][1].update(
+        symbol="src.backend::" + function,
+        body=f"1\texport function {function}(n: number) {{\n2\t  return n <= 3;\n3\t}}\n",
+    )
+    query = "Where does the token bucket enforce budget limits?"
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+    # An explicit request for the function still needs a matching declaration.
+    preview["results"] = preview["results"][1:2]
+    answer = await CodeClient(_agent(preview)).file_selection(
+        "Where is enforceBudgetLimits declared?", namespace="code-lib"
+    )
+    assert answer.shortlist == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Where is the Implementation interface declared?", ("src/implementation.ts",)),
+        ("Show the interface Implementation.", ("src/implementation.ts",)),
+        ("Where is the `Implementation` type defined?", ("src/implementation.ts",)),
+        ("Show me the Implementation implementation.", ()),
+    ],
+)
+async def test_an_implementation_type_keeps_its_own_name(question, expected):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface Implementation {", "ts")
+    row = preview["results"][0]
+    row.update(path="src/implementation.ts", symbol="src.implementation::Implementation")
+    preview["results"] = [row]
+    answer = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert answer.shortlist == expected
+    first = expected[0] if expected else None
+    assert tool_files(question, "code-lib", preview) == (first, expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("batchLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the batch importer enforce rate limits?"),
+        ("batchRateLimits", "Where does the importer enforce batch rate limits?"),
+        ("defaultRateLimits", "Where does the gateway enforce default rate limits?"),
+    ],
+)
+async def test_an_incidental_noun_cannot_promote_another_function(name, query):
+    from loom.file_selection import tool_files
+
+    preview = _rate_limit_preview("export interface RateLimits {", "ts")
+    preview["results"][1].update(
+        symbol=f"src.backend::{name}",
+        body=f"1\texport function {name}() {{\n2\t  return {{ maxBatchSize: 100 }};\n3\t}}\n",
+    )
+    answer = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert not answer.shortlist
+    assert tool_files(query, "code-lib", preview) == (None, ())
+
+
 @pytest.mark.parametrize("name", ["/.stream::Read", "src.io-core::Reader.Read"])
 async def test_exact_package_preview_can_suggest_a_file_without_another_read(name: str):
     answer = _package(name)
@@ -450,6 +700,62 @@ async def test_file_selection_prefers_one_module_function_over_a_method() -> Non
     assert result.shortlist == ("pkg/io.py",)
     assert result.preview is preview and result.path is None
     assert preview["results"][0]["path"] == "pkg/cache.py"
+
+
+@pytest.mark.parametrize(
+    ("subject", "other", "expected"),
+    [
+        ("dispatch", "group_parcels", ()),
+        ("dispatch", "groupGroup", ("pkg/dispatch.py",)),
+        ("dispatch", "group_with", ("pkg/dispatch.py",)),
+        ("dispatch", "group_dispatch", ("pkg/dispatch.py",)),
+        ("dispatch_routes", "group_parcels", ("pkg/dispatch.py",)),
+    ],
+)
+async def test_one_rival_declaration_can_explain_the_action(subject, other, expected) -> None:
+    from loom.file_selection import tool_files
+
+    preview = _python_preview(
+        ("pkg/dispatch.py", f"pkg.dispatch::{subject}", f"def {subject}():"),
+        ("pkg/worker.py", f"pkg.worker::{other}", f"def {other}():"),
+    )
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == expected
+    assert result.preview is preview and result.path is None
+    assert tool_files(query, "code-lib", preview) == (None, expected)
+
+
+@pytest.mark.parametrize(
+    ("path", "symbol", "opening", "supported"),
+    [
+        (
+            "pkg/dispatch.py",
+            "pkg.dispatch::DeliveryRoutes::dispatch",
+            "    def dispatch(self):",
+            True,
+        ),
+        ("pkg/dispatch.py", "pkg.dispatch::DeliveryRoutes::dispatch", "def dispatch():", False),
+        ("routes/dispatch.py", "routes.dispatch::dispatch", "def dispatch():", False),
+        ("pkg/dispatch.go", "pkg.routes::Dispatch", "func Dispatch() {", False),
+        (
+            "pkg/dispatch.go",
+            "pkg.app::DeliveryRoutes::Dispatch",
+            "func (r *DeliveryRoutes) Dispatch() {",
+            True,
+        ),
+    ],
+)
+async def test_a_method_owner_can_support_the_subject_but_a_package_cannot(
+    path: str, symbol: str, opening: str, supported: bool
+) -> None:
+    preview = _preview((path, symbol), ("pkg/worker.py", "pkg.worker::group_parcels"))
+    first, other = preview["results"]
+    first.update(kind="function", body=f"1\t{opening}\n")
+    other.update(kind="function", body="1\tdef group_parcels():\n")
+    query = "How does dispatch group parcels with matching routes?"
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == ((path,) if supported else ())
 
 
 @pytest.mark.parametrize(
@@ -1642,3 +1948,63 @@ async def test_the_module_may_repeat_the_first_word_of_a_joined_name(path, leaf,
     )
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == (target,)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Find tests for read_frame and send_frame.",
+        "Who calls read_frame and send_frame?",
+        "Where are read_frame and send_frame used?",
+        "Find callers of read_frame and send_frame.",
+        "Locate the documentation for read_frame and send_frame.",
+    ],
+)
+async def test_the_implementation_pair_is_not_the_requested_artifact(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The documentation is outdated. Where are read_frame and send_frame implemented?",
+        "Where are read_frame and send_frame defined? I saw them used together.",
+    ],
+)
+async def test_a_report_does_not_replace_the_two_requested_definitions(question: str) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(question, namespace="code-lib")
+    assert result.preview is preview
+    assert result.shortlist == ("pkg/frames.py", "pkg/utils.py")
+
+
+@pytest.mark.parametrize(
+    "query,wants_files",
+    [
+        (
+            "The tests call read_frame and send_frame. Where are read_frame and send_frame implemented?",
+            True,
+        ),
+        ("I saw read_frame and send_frame. Where are their tests?", False),
+    ],
+)
+async def test_request_roles_in_a_report_also_apply_to_the_preview(
+    query: str, wants_files: bool
+) -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::read_frame", "def read_frame(stream):"),
+        ("pkg/utils.py", "pkg.utils::send_frame", "def send_frame(data):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.preview is preview
+    expected = ("pkg/frames.py", "pkg/utils.py") if wants_files else ()
+    assert result.shortlist == expected

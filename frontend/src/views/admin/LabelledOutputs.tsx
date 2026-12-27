@@ -9,6 +9,7 @@ import {
   labelledWaiting,
   listsSince,
   type DeclaredRow,
+  type DisclosureRow,
   type ExternalCount,
   type LabelledCount,
   type LabelledNamespace,
@@ -19,6 +20,7 @@ import { PageLink } from "../../components/PageLink";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toastError } from "../../components/Toast";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { DeclassifyDialog, type DeclassifySelection } from "../../flows/DeclassifyDialog";
@@ -31,12 +33,13 @@ import { useIdentity, useStore } from "../../lib/state";
 
 /** The lists, each read for one namespace: a label namespace's for the first two, a
  *  target's for the others. */
-type Segment = "rows" | "removal_lapsed" | "declared_complete" | "external_content";
+type Segment = "rows" | "removal_lapsed" | "declared_complete" | "external_content" | "disclosures";
 const SEGMENTS: { value: Segment; label: string }[] = [
   { value: "rows", label: "Rows" },
   { value: "removal_lapsed", label: "Removal lapsed" },
   { value: "declared_complete", label: "Declared complete" },
   { value: "external_content", label: "External content" },
+  { value: "disclosures", label: "Disclosures" },
 ];
 const BY_LABEL = (s: Segment) => s === "rows" || s === "removal_lapsed";
 
@@ -250,6 +253,8 @@ function SegmentList({
   const [rows, setRows] = useState<LabelledRow[]>([]);
   const [declared, setDeclared] = useState<DeclaredRow[]>([]);
   const [external, setExternal] = useState<ExternalCount[]>([]);
+  const [disclosures, setDisclosures] = useState<DisclosureRow[]>([]);
+  const [degraded, setDegraded] = useState<string[]>([]);
   const [counts, setCounts] = useState<LabelledCount | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -278,12 +283,14 @@ function SegmentList({
           setRows(a.rows);
           setDeclared(a.declared);
           setExternal(a.external);
+          setDisclosures(a.disclosures);
+          setDegraded(a.degraded);
           setCursor(a.next_cursor);
           setLoaded(true);
         },
         (e: unknown) => live() && setError(e),
       );
-      if (!byLabel && targetAdmin && drill === null)
+      if (!byLabel && targetAdmin && drill === null && view !== "disclosures")
         labelledList(scope, "target_counts", { signal }).then(
           (a) => live() && setCounts(a.counts[0] ?? null),
           () => {},
@@ -304,6 +311,8 @@ function SegmentList({
       if (!mounted.current) return;
       setRows((held) => [...held, ...a.rows]);
       setDeclared((held) => [...held, ...a.declared]);
+      setDisclosures((held) => [...held, ...a.disclosures]);
+      setDegraded((held) => [...held, ...a.degraded]);
       setCursor(a.next_cursor);
     } catch (e) {
       if (mounted.current) toastError("Couldn't load more rows", e, { read: true });
@@ -384,6 +393,32 @@ function SegmentList({
             </li>
           ))}
         </ul>
+        {page}
+      </div>
+    );
+
+  if (view === "disclosures")
+    return (
+      <div className="space-y-2">
+        <DegradedNotes notes={degraded} />
+        {disclosures.length === 0 ? (
+          <p className="m-0 text-sm text-text-muted">
+            No disclosure published to {namespace} in the last {LISTS_DAYS} days.
+          </p>
+        ) : (
+          <ul className="m-0 list-none space-y-3 p-0" aria-label="Disclosures">
+            {disclosures.map((d) => (
+              <li key={`${d.memory_id}/${d.disclosed_at}`} className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <span className="font-mono text-xs break-all">{d.memory_id}</span>
+                  <span className="text-xs text-text-muted">published by {d.person}</span>
+                  <ListTime time={d.disclosed_at} quiet />
+                </div>
+                <DisclosedItems row={d} />
+              </li>
+            ))}
+          </ul>
+        )}
         {page}
       </div>
     );
@@ -473,5 +508,32 @@ function SegmentList({
       )}
       {page}
     </div>
+  );
+}
+
+/** What a disclosure published: each item by title for a viewer every item's list admits,
+ *  else how many items came from each source, never an item's name. Items whose source the
+ *  server cannot name (erased, no longer served, from a source no longer registered, or
+ *  unread) come under ''. */
+export function DisclosedItems({ row }: { row: DisclosureRow }) {
+  if (row.items !== null)
+    return (
+      <ul className="m-0 list-none space-y-0.5 pl-4 text-xs" aria-label="Items published">
+        {row.items.map((i) => (
+          <li key={i.id} className="break-words">
+            {i.title || i.id}
+          </li>
+        ))}
+      </ul>
+    );
+  return (
+    <p className="m-0 pl-4 text-xs text-text-muted">
+      {row.sources
+        .map((s) => {
+          const items = `${fmtInt(s.count)} item${s.count === 1 ? "" : "s"}`;
+          return s.source ? `${items} from ${s.source}` : `${items} whose source cannot be named`;
+        })
+        .join(", ")}
+    </p>
   );
 }

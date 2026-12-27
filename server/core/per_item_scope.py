@@ -7,7 +7,8 @@ for the caller's own rows, `true` for every one the caller's per-item check admi
 transport resolves the request once (`resolve`), from the op's census class
 (`server.operations.content.CENSUS`), the field, the client's build
 (`server.core.client_build`) and the automatic mark, and binds the answer for the call
-(`bind`). Every read takes it from `current()` and never reads the field itself.
+(`bind`). Every read takes it from `current()` and never reads the field itself, and
+every label scope render of the request is bounded by its rows (`rows_served`).
 
 | sent    | bulk               | read                   | recall             |
 |---------|--------------------|------------------------|--------------------|
@@ -30,15 +31,27 @@ own, else the deployment default) is `any`, `people` or `off`, and a read the li
 refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
 answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
+An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
+reads as a person carries that person's kept rows of the caller's writer actor
+(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
+so a framework store that reads under another user, or under none, would not read its own
+save back. A kept row's label carries the items it was drawn from, so a read that checks
+none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
+those rows of the namespace's derived shadow whatever user they name, and so do the reads
+built on them (`procedure.list`, a procedure's value); every other read leaves the field
+unread.
+
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
 `applied`: the items and rows it served, and how many the caller's per-item check admits
 that it left out, 0 when none, so an answer reads the same whether or not unreadable
 content matched (`applied_entry`), and no number when a count failed or a read that
-counts did not finish (`note_uncounted`, `counting`). The entry also names the caller's
-own profile sections that carry per-item entries and that the request served
-(`note_own_sections`): serving one is a per-item read, whose items the caller's later
-writes carry.
+counts did not finish (`note_uncounted`, `counting`). A row a label scope leaves out is
+counted by the documents it carries (`note_rows_left_out`, `left_out_key`), which reach
+the answer of a read that counts those rows (`counting_rows`) or of any other read of the
+request that counts. The entry also names the caller's own profile sections that carry
+per-item entries and that the request served (`note_own_sections`): serving one is a
+per-item read, whose items the caller's later writes carry.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -123,6 +136,16 @@ class Rows(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class OwnKept:
+    """The rows a caller's writes kept for its person leave in a target's derived shadow:
+    written by `actor`, with the person's kept entry in their label
+    (`label_scope.kept_entry`), whatever user the write named."""
+
+    person: str
+    actor: str
+
+
+@dataclass(frozen=True, slots=True)
 class RequestFacts:
     """What a request says beside its body."""
 
@@ -137,6 +160,9 @@ class RequestFacts:
     own_actor: str = ""
     # An export of the data held about one person, which no collection limit bounds.
     persons_export: bool = False
+    # The rows the caller's writes kept for the person it reads as leave; None for a caller
+    # that reads as no person or has no writer actor.
+    own_kept: OwnKept | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +176,9 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
+    # The caller's own kept rows, carried by every automatic read that checks items
+    # (`Items.ADMITTED`); None for any other read.
+    own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
     # (`checking_rows`): `source_access.prepare` marks no mirror, and
     # `namespace_labels._note_taken` notes only the sets that carry no items; the read
@@ -179,6 +208,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
+            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -267,16 +297,23 @@ class _Bound:
     clamped: set[str] = field(default_factory=set)
     # A count of the request failed (`note_uncounted`).
     uncounted: bool = False
-    # What the request left out that the caller's per-item check admits, each once.
+    # What the request left out that the caller's per-item check admits, each once: in
+    # the answer once a read of the request counts (`counted`).
     left_out: set[Hashable] = field(default_factory=set)
     # The read of each collection's limits the request made, by (org, collection)
     # (`limits_read`).
     limits: dict[tuple[str, str], LimitsRead] = field(default_factory=dict)
     # The labels of the caller's own profile sections with per-item entries it served.
     own_sections: set[str] = field(default_factory=set)
+    # The sets of documents label scopes left out that `left_out` holds already
+    # (`note_rows_left_out`).
+    noted: set[frozenset[Hashable]] = field(default_factory=set)
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
+# Inside a read whose answer counts the per-item rows its label scopes leave out
+# (`counting_rows`).
+_rows_counted: ContextVar[bool] = ContextVar("loom_per_item_rows_counted", default=False)
 
 
 def bind(scope: PerItemScope) -> None:
@@ -292,12 +329,24 @@ def clear() -> None:
 
 @contextmanager
 def bound(scope: PerItemScope) -> Iterator[None]:
-    """Bind `scope` inside the block only."""
-    token = _bound.set(_Bound(scope))
+    """Bind `scope` inside the block only. What the block counted or left out, the limits
+    it named and a count of it that failed carry to the binding around it, as that binding
+    counts: a read a request makes under a scope of its own (a profile's sections, a
+    snapshot) counts for the request's answer. The block reads the collection limits the
+    binding around it read, and keeps what it reads there, so a request reads each once."""
+    outer = _bound.get()
+    held = _Bound(scope) if outer is None else _Bound(scope, limits=outer.limits)
+    token = _bound.set(held)
     try:
         yield
     finally:
         _bound.reset(token)
+        if (outer := _bound.get()) is not None:
+            outer.uncounted |= held.uncounted
+            if outer.scope.counts:
+                outer.counted |= held.counted
+                outer.left_out |= held.left_out
+                outer.clamped |= held.clamped & outer.scope.clamp
 
 
 def current() -> PerItemScope:
@@ -308,14 +357,15 @@ def current() -> PerItemScope:
 
 @contextmanager
 def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[None]:
-    """Inside the block, check every admitted item under no collection limit and count
-    nothing, for a read that then serves its rows as the request's scope says. Under a
-    scope that serves no document this sets `PerItemScope.checks_rows`; `sets`, when
-    given, limits the check to those label sets."""
+    """Inside the block, check every admitted item under no collection limit, read every
+    row the check admits (`rows_served`) and count nothing, for a read that then serves its
+    rows as the request's scope says. Under a scope that serves no document this sets
+    `PerItemScope.checks_rows`; `sets`, when given, limits the check to those label sets."""
     scope = current()
     checked = replace(
         scope,
         items=Items.ADMITTED,
+        rows=Rows.ADMITTED,
         clamp=frozenset(),
         counts=False,
         checks_rows=scope.items is Items.NONE,
@@ -323,6 +373,14 @@ def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[No
     )
     with bound(checked):
         yield
+
+
+def rows_served() -> Rows:
+    """The per-item rows the bound request serves (`PerItemScope.rows`), which bounds every
+    label scope render of the request; `ADMITTED` outside one, where a render reads as its
+    own `per_item` asks."""
+    held = _bound.get()
+    return held.scope.rows if held is not None else Rows.ADMITTED
 
 
 def limits_read() -> dict[tuple[str, str], LimitsRead]:
@@ -344,6 +402,45 @@ def note_left_out(items: Iterable[Hashable] = ()) -> None:
     if held is not None and held.scope.counts:
         held.counted = True
         held.left_out.update(items)
+
+
+def note_rows_left_out(items: frozenset[Hashable]) -> None:
+    """Count `items` among what this request leaves out: the documents of the label sets
+    whose rows a read's label scope leaves out, which the caller's per-item check admits
+    (`namespace_labels._note_taken`). Inside a read whose answer counts those rows
+    (`counting_rows`) as `note_left_out` counts them; elsewhere they join the count only
+    when another read of the request counts, so a read that counts nothing (`knowledge.get`)
+    answers no entry, and the count of one that does (a search's documents) holds them.
+    A scope's set is added once however many reads take it. Nothing when the scope does
+    not count."""
+    held = _bound.get()
+    if held is None or not held.scope.counts:
+        return
+    held.counted |= _rows_counted.get()
+    # A frozenset keeps its hash, and a set finds the same object by identity first: a
+    # repeat costs no pass over its items.
+    if items not in held.noted:
+        held.noted.add(items)
+        held.left_out |= items
+
+
+@contextmanager
+def counting_rows() -> Iterator[None]:
+    """Around a read whose answer counts the per-item rows its label scopes leave out
+    (`note_rows_left_out`), or names no count when one left rows out unchecked
+    (`note_uncounted`): `memory.list` and `context.pack`."""
+    token = _rows_counted.set(True)
+    try:
+        yield
+    finally:
+        _rows_counted.reset(token)
+
+
+def left_out_key(mirror: str, source_uri: str) -> tuple[str, str]:
+    """The key a per-item document is counted by among what a request leaves out, its
+    copy's mirror and source URI: the same whether its copy or a row that carries it was
+    left out, so each counts once."""
+    return (mirror, source_uri)
 
 
 @contextmanager
@@ -372,10 +469,16 @@ def note_clamped(limit: str) -> None:
 def note_uncounted() -> None:
     """Record that a count of what this request's scope leaves out failed, or that a read
     left per-item content out without counting it: the answer's entry then names no count,
-    since a partial one would read as exact. Nothing when the scope does not count."""
+    since a partial one would read as exact. Inside a read whose answer counts the rows its
+    label scopes leave out (`counting_rows`) it marks the request counted too: a label
+    scope whose load left rows out unchecked gives that answer an entry with no count,
+    never no entry. A scope that does not count answers no entry, and records it all the
+    same for the binding around it (`bound`)."""
     held = _bound.get()
-    if held is not None and held.scope.counts:
+    if held is not None:
         held.uncounted = True
+        if held.scope.counts:
+            held.counted |= _rows_counted.get()
 
 
 def note_own_sections(labels: Iterable[str]) -> None:

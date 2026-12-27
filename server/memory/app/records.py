@@ -67,6 +67,7 @@ from server.memory.domain.record_values import FIELD_RE, _check_record_fields, c
 from server.memory.store import (
     ActiveRecord,
     key_write_lock,
+    label_heads_by_identity_keys,
     next_version,
     pg_records,
     record_query,
@@ -738,14 +739,16 @@ async def write_record(
     *,
     retire_unless_live: bool = False,
     raise_pending: bool = True,
-    removals: Sequence[str] = (),
+    removals: Sequence[str] | None = None,
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
     record that names no stated field keeps its writer's stated status. `removals`: those
     its writer's row at the key carries (`reach_removed`), stored on the record and its
     field rows, so a read that leaves the row out leaves the record out too; such a record
-    writes no conflict row, which every reader of the namespace reads.
+    writes no conflict row, which every reader of the namespace reads. With None, which
+    memory.record.write passes since it writes no row, a keyed write on ClickHouse reads
+    them from that row (`_writer_removals`).
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head holds no label column: its reads
@@ -785,7 +788,7 @@ async def write_record(
             key_source=key_source,
             retire_unless_live=retire_unless_live,
             raise_pending=raise_pending,
-            removals=removals,
+            removals=removals or (),
         )
         return await _linked(out, finding)
     write = functools.partial(
@@ -814,13 +817,16 @@ async def _write_in_clickhouse(
     field_map: dict[str, dict[str, Any]],
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
-    removals: Sequence[str],
+    removals: Sequence[str] | None,
 ) -> MemoryRecordWriteOutput:
     """`write_record` on ClickHouse: the record folded onto the key's active record it is
     served, and every active record of the key under its target and the target's derived
-    shadow superseded; the record and its field rows carry `removals`."""
+    shadow superseded; the record and its field rows carry `removals`, those of the
+    writer's row at the key when None."""
     ch = get_client()
     pair: Pair[ActiveRecord] | None = None
+    if removals is None:
+        removals = await _writer_removals(input, memory_key, ch)
     if memory_key:
         with traced("records.prior"):
             pair = await labels.record_pair(
@@ -923,6 +929,23 @@ async def _write_in_clickhouse(
         memory_key=memory_key,
         key_source=key_source,
     )
+
+
+async def _writer_removals(
+    input: MemoryRecordWriteInput, memory_key: str, ch: Any
+) -> Sequence[str]:
+    """The removals of the writer's memory row at `memory_key`, deleted or not, as a
+    Postgres record write reads that row's label (`pg_records._WRITER_LABEL`): the record
+    is served to no reader the row is not. Read from the row's label head alone, as a
+    decision statement, since it decides which readers the record reaches. Empty for a
+    record with no key, or for a writer with no row there."""
+    if not memory_key:
+        return ()
+    ident = (input.org, input.namespace, input.agent, input.user_id, input.session_id, memory_key)
+    with traced("records.writer_row"):
+        found = await label_heads_by_identity_keys([ident], include_tombstoned=True, ch=ch)
+    head = found.get(ident)
+    return () if head is None else tuple(head["reach_removed"] or ())
 
 
 async def _linked(out: MemoryRecordWriteOutput, finding: Finding | None) -> MemoryRecordWriteOutput:
@@ -1504,8 +1527,12 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    if pg.enabled() and await pg_records.hidden_heads(org, namespace, record_ids):
-        return []  # history reads one record: its head's writer's row hides it
+    if pg.enabled():
+        # No version of a record whose head's writer's row the request may not read.
+        hidden = await pg_records.hidden_heads(org, namespace, record_ids)
+        record_ids = [r for r in record_ids if r not in hidden]
+        if not record_ids:
+            return []
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a

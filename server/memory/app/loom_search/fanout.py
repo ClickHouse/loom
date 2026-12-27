@@ -60,6 +60,7 @@ from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass, shap
 from server.knowledge.api.models_live_search import LiveSourceRef
 from server.knowledge.app import (
     catalog_section,
+    citation_prior,
     coverage_sources,
     coverage_tally,
     hit_copies,
@@ -68,6 +69,7 @@ from server.knowledge.app import (
     repo_docs,
     source_publication,
 )
+from server.knowledge.app.hit_marks import served_key
 from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverage
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
@@ -99,9 +101,13 @@ from server.memory.app.loom_search.answer_first import (
     HELD_BACK,
     TURNS_BESIDE_A_LEAD,
     Lead,
+    answer_candidate,
     answer_first,
+    apply_precision_floor,
     held_back_of,
+    named_facts,
 )
+from server.memory.app.loom_search.plan import memory_address
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.section_audience import label_sections
 from server.memory.app.loom_search.sections import (
@@ -121,8 +127,9 @@ from server.memory.app.loom_search.sections import (
 from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.app.search_pages import keep_visible_history
 from server.memory.app.serve_line import drop_off_line_search_hits
-from server.memory.app.served_superseded import replaced_facts
+from server.memory.app.served_superseded import replaced_facts, supports_history
 from server.memory.app.type_filter import EntityTypesUnread, OntologyUnread
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
@@ -298,12 +305,19 @@ def floor_mode() -> _FloorMode:
     return "drop"
 
 
-def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
+def drop_flagged_hits(
+    memory: dict[str, Any],
+    *,
+    named: frozenset[int] = frozenset(),
+    beside: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
     """The memory section without the rows the calibration flagged `below_threshold`,
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
-    ignore those, so the agent surface does not serve them. A flagged replaced fact whose
+    ignore those. An exact key or verified match keeps its flag. The cosine
+    still tells the caller how closely the text matches the query.
+    A flagged replaced fact whose
     successor stays is served last (`replaced_facts`) without the flag: it is what the
     question asks for, not a weak hit to ignore. The reader block loses the dropped rows'
     paragraphs when `search_sections` renders the block from the final rows. When
@@ -312,13 +326,20 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
-    if not kept or len(kept) == len(hits):
+    kept = [
+        h for h in hits if id(h) in named or not (isinstance(h, dict) and h.get("below_threshold"))
+    ]
+    if len(kept) == len(hits) or (not kept and not beside):
         return memory
-    replaced = replaced_facts(hits, kept)
-    for h in replaced:
+    # A warned answer can support a predecessor without clearing its
+    # warning. An unrelated strong match on this page does not change that.
+    strong = tuple(h for h in beside if not h.get("history_row", {}).get("kept_warning"))
+    linked = replaced_facts(hits, kept, strong)
+    for h in linked:
         del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
-    kept += replaced
+    if not kept:
+        return memory
+    kept += linked if len(strong) == len(beside) else replaced_facts(hits, kept, beside)
     return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
@@ -375,7 +396,8 @@ class _Knowledge(NamedTuple):
     hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
     repository's documents were dropped from it (`_repo_dropped`), the first search's
     facet counts leg and whether they lost the mirrored copies, and how the served
-    search's vector leg ranked each namespace; the section carries none of them."""
+    search's vector leg ranked each namespace, and the hits an open mark ranked lower;
+    the section carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -392,6 +414,13 @@ class _Knowledge(NamedTuple):
     facet_leg: LegCoverage | None = None
     facet_mirrors_unread: bool = False
     vector: tuple[VectorLeg, ...] = ()
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
+
+
+def _lowered(found: KnowledgeSearchOutput) -> frozenset[tuple[str, str, int]]:
+    """The hits of `found` an open mark ranked lower (`hit_marks.apply`), by served key:
+    a dump drops the mark, and a render under private work notes none on the request."""
+    return frozenset(served_key(h) for h in found.results if h._lowered_by is not None)
 
 
 async def _filtered_knowledge(
@@ -459,6 +488,7 @@ async def _filtered_knowledge(
         facet_leg=first._facet_leg,
         facet_mirrors_unread=first._facet_mirrors_unread,
         vector=tuple(served._vector),
+        lowered=_lowered(served),
     )
 
 
@@ -618,11 +648,17 @@ SEEN_TURNS_NOTE = "Every past-session turn that matched is in `exclude`."
 
 
 def _searched(
-    name: str, value: Any, unread: Sequence[str] = (), reason: str = "fanout_limit"
+    name: str,
+    value: Any,
+    unread: Sequence[str] = (),
+    reason: str = "fanout_limit",
+    ended_before: Sequence[str] = (),
 ) -> SectionResult:
     """Section `name` serving `value`: searched, or partly searched when a namespace limit
-    left the readable `unread` names out, for `reason`."""
-    return SectionResult(name, value, fanout_leg(name, unread, reason=reason))
+    left the readable `unread` names out, for `reason`, or the vector search of the
+    question ended before the readable `ended_before` names (`fanout_leg`)."""
+    leg = fanout_leg(name, unread, reason=reason, ended_before=ended_before)
+    return SectionResult(name, value, leg)
 
 
 def _skipped(name: str, reason: str) -> LegCoverage:
@@ -640,9 +676,7 @@ def memory_home(plan: SearchPlan) -> str:
     past the memory limit) the set's first name. A memory search also reads its addressed
     namespace by itself (its term leg, its graph seeds), so it is addressed to one its leg
     reads."""
-    if plan.named and plan.namespace not in plan.namespaces:
-        return plan.named[0]
-    return plan.namespace
+    return memory_address(plan.namespace, plan.named, plan.namespaces)
 
 
 def _memory_input(plan: SearchPlan) -> MemorySearchInput:
@@ -680,6 +714,9 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
+    query = str(plan.parked[2].get("query") or "") if plan.parked else asked.query
+    asked._answer_candidate = answer_candidate(asked.namespace, query.strip())
+    asked._include_scoped = plan.input.include_scoped
     asked._private_notes = asked._names_replaced = asked._follow_replaced = True
     asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
@@ -808,7 +845,8 @@ class _MemorySection:
     audience label. Its value is the search's output, which `search_sections` renders
     after the answer-first rules. Its leg names the namespaces the fan-out's limit left
     unread, then those its search left past the scope ceiling, which name the reason when
-    the limit left none."""
+    the limit left none, then those the vector search of the question ended before at a
+    tier (`Looked.tier_stopped`), which name it when no limit left any."""
 
     name = "memory"
 
@@ -834,7 +872,8 @@ class _MemorySection:
             await label_memory_hits(plan.org, memory_home(plan), served_reads.served_hits(found))
         fanned = list(plan.namespaces_skipped)
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
-        result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
+        limit = "fanout_limit" if fanned else "scope_ceiling"
+        result = _searched(self.name, found, unread, limit, found._looked.tier_stopped)
         result.withheld = tally.counts()
         result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
@@ -939,6 +978,7 @@ async def _knowledge_result(
         literal=knowledge.literal,
         documents_folded=knowledge.documents_folded,
         looked=Looked(knowledge.unreached, repo_dropped=knowledge.repo_dropped),
+        lowered=knowledge.lowered,
     )
     if knowledge.facet_leg is not None:
         result.legs.append(knowledge.facet_leg)
@@ -1337,7 +1377,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             and isinstance(tracker.value, dict)
         ):
             payload["tracker"] = tracker.value
-        payload["memory"], models, settled, moved = _served_memory(plan, results.get("memory"))
+        memory_result = results.get("memory")
+        memory = _served_memory(plan, memory_result)
+        payload["memory"] = memory.section
         _serve_the_others(plan, results, payload)
 
         home = memory_home(plan)
@@ -1345,7 +1387,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload,
             home,
             explain=plan.input.explain,
-            moved=moved,
+            named=memory.named,
+            moved=memory.moved,
+            earlier=memory.earlier,
             keep_conversations=None if _exact_text(plan) else TURNS_BESIDE_A_LEAD,
         )
         held: dict[str, dict[str, int]] = payload.pop(HELD_BACK, {})
@@ -1354,27 +1398,32 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         # The memory, document, catalogue and tracker hits carry their labels from their legs.
         await label_sections(plan.org, payload, namespace=plan.namespace)
-        read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
+        # After every step that drops hits: the prior reorders only the served ones.
+        await _apply_citation_prior(plan, knowledge, payload["knowledge"], deadline)
+        read_in = _served_models(payload, memory.models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
-        _serve_kinds_first(payload, models, [] if page else plan.input.kinds_first, lead)
+        _serve_kinds_first(payload, memory.models, [] if page else plan.input.kinds_first, lead)
         _note_code_of_served(payload["memory"])
         _note_marks_of_served(payload["knowledge"])
         _note_folds_of_served(payload["knowledge"], knowledge)
-        if settled is not None:
-            _render_reader(payload, read_in, plan, settled.query)
-        payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        if memory.settled is not None:
+            _render_reader(payload, read_in, plan, memory.settled.query)
+        payload[SERVED_MEMORY_HITS] = _served_models(payload, memory.models)
+        if memory.earlier and any(h.superseded_by for h in payload[SERVED_MEMORY_HITS]):
+            payload[SERVED_HISTORY] = [item["history_row"] for item in memory.earlier]
         if payload["memory"].get("private_results"):
             payload[SERVED_PRIVATE_HITS] = results["memory"].value.private_results
-        if (memory := results.get("memory")) is not None and memory.leg.state in SERVED_STATES:
-            payload[SERVED_PASS_TYPE_CHECK] = memory.value._pass_type_check
-        payload[SERVED_APPLIED] = [
-            a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
-        ]
-        payload[SERVED_PAST] = [
-            r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
-        ]
-        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
+        if memory_result is not None and memory_result.leg.state in SERVED_STATES:
+            payload[SERVED_PASS_TYPE_CHECK] = memory_result.value._pass_type_check
+            payload[SERVED_RANKED_HISTORY] = await keep_visible_history(
+                plan.input,
+                home,
+                memory_result.value,
+                payload["memory"],
+                payload[SERVED_MEMORY_HITS],
+            )
+        _note_legs(payload, results.values())
         if knowledge is not None:
             # The rechecks are named for the hits the answer serves, after every step
             # above that leaves hits out.
@@ -1417,20 +1466,103 @@ def _render_reader(
     memory.update(fields(rows))
 
 
+async def _apply_citation_prior(
+    plan: SearchPlan, knowledge: SectionResult | None, section: dict[str, Any], deadline: Deadline
+) -> None:
+    """The knowledge section's served hits reordered by the request's citation prior, the
+    hits an open mark ranked lower keeping their slots; untouched at a prior of 0. The
+    credits are read within what is left of the search's `deadline`: past it, the
+    served order stands."""
+    prior = plan.input.citation_prior
+    if prior > 0 and knowledge is not None and (hits := section.get("results")):
+        section["results"] = await citation_prior.apply_to_dicts(
+            plan.org, hits, prior, lowered=knowledge.lowered, within_s=deadline.left()
+        )
+
+
 # Each dumped memory row and its search model, by the row's id. Holding the row keeps its
 # id from being reused, so a step that copied a row would fail the lookup.
 _Models = dict[int, tuple[dict[str, Any], _MemorySearchHit]]
 
 
-def _served_memory(
-    plan: SearchPlan, result: SectionResult | None
-) -> tuple[dict[str, Any], _Models, MemorySearchInput | None, frozenset[int]]:
-    """The memory section as the payload carries it, each decision row with where its
-    quote was said (`decision_quote`), its rows' search models, the input the search ran
-    (the block renders with its sanitized query, as memory.search does; None when the
-    section served no search) and the ids of the rows the search moved for stale code."""
+class _ServedMemory(NamedTuple):
+    section: dict[str, Any]
+    models: _Models
+    settled: MemorySearchInput | None
+    moved: frozenset[int]
+    named: frozenset[int]
+    earlier: tuple[dict[str, Any], ...] = ()
+
+
+async def cut_memory(
+    served: list[tuple[int, _MemorySearchHit]],
+    asked: SearchInput,
+    home: str,
+    earlier: Sequence[_MemorySearchHit] = (),
+) -> list[tuple[int, _MemorySearchHit]]:
+    """Check the current scope and relevance of a reply cut. Earlier answers
+    can qualify a predecessor but cannot return as hits on this page."""
+    if not served:
+        return []
+    hits = [*earlier, *(hit for _, hit in served)]
+    await drop_off_line_search_hits(asked.org, home, hits, asked.include_scoped)
+    if any(h.superseded_by for h in hits):
+        check = answer_candidate(home, asked.query.strip())
+        qualified = [hit for hit in hits if supports_history(hit, check, explain=asked.explain)]
+        # As on a ranked page, a reply of weak hits can still give
+        # evidence. Keep warnings unless a current answer explains the hit.
+        visible = {id(hit) for hit in hits}
+        remaining = [hit for _, hit in served if id(hit) in visible]
+        # A recovered lookup cannot turn a decision already shown
+        # with a warning into strong evidence for a predecessor.
+        strong = [hit for hit in qualified if not hit._kept_warning]
+        unmarked = [hit for hit in hits if not hit._kept_warning]
+        linked = {id(hit) for hit in replaced_facts(unmarked, strong)}
+        if remaining and all(hit.below_threshold for hit in remaining):
+            known = {id(hit) for hit in qualified}
+            for hit in remaining:
+                if hit.superseded_by and id(hit) not in linked and id(hit) not in known:
+                    hit._kept_warning = True
+                    if supports_history(hit, check, explain=asked.explain):
+                        qualified.append(hit)
+        # Match the uncut reply. A predecessor included for its link
+        # to an answer is history the reader asked for.
+        for predecessor in replaced_facts(hits, qualified):
+            if id(predecessor) in linked:
+                predecessor.below_threshold = None
+            elif predecessor.below_threshold:
+                predecessor._kept_warning = True
+            qualified.append(predecessor)
+        visible = {id(hit) for hit in qualified}
+        return [(at, hit) for at, hit in served if id(hit) in visible]
+    visible = {id(hit) for hit in hits}
+    served = [(at, hit) for at, hit in served if id(hit) in visible]
+    marked = {
+        at: (hit.model_dump(), hit._code_settled)
+        for at, hit in served
+        if hit.score_components.get("named_match")
+        and not (asked.explain and hit.status == "active")
+    }
+    if not marked:
+        return served
+    section = {"results": [row for row, _ in marked.values()]}
+    matches = frozenset(id(row) for row, stale in marked.values() if not stale)
+    named = named_facts(section, matches, frozenset(), asked.query.strip(), home)
+    apply_precision_floor({"memory": section}, home, named=named)
+    kept = {id(row) for row in section["results"]}
+    return [
+        (at, hit)
+        for at, hit in served
+        if at not in marked
+        or (id(marked[at][0]) in kept and (hit.status == "active" or not hit.below_threshold))
+    ]
+
+
+def _served_memory(plan: SearchPlan, result: SectionResult | None) -> _ServedMemory:
+    """Keep each served row with its search model and the input the leg used.
+    Track stale rows and exact matches by the same row ids through trimming."""
     if result is None or result.leg.state not in SERVED_STATES:
-        return _unserved(plan, result), {}, None, frozenset()
+        return _ServedMemory(_unserved(plan, result), {}, None, frozenset(), frozenset())
     found = result.value
     dumped = found.model_dump()
     dumped.pop("coverage", None)  # at another time, the answer's coverage merges it
@@ -1445,7 +1577,43 @@ def _served_memory(
     section = memory_section(
         dumped, plan.query, memory_home(plan), plan.named or (), request=plan.input
     )
-    return drop_flagged_hits(section), models, found._settled_input, moved
+    settled = found._settled_input
+    # Use the match recorded before bodies="none" cleared the excerpts.
+    named: frozenset[int] = frozenset()
+    query = settled.query if settled is not None else found._page_query
+    if query and plan.instants is None:
+        matches = frozenset(
+            i
+            for i, (_, m) in models.items()
+            if m.score_components.get("named_match") and not m._code_settled
+        )
+        named = named_facts(section, matches, moved, query.strip(), memory_home(plan))
+    earlier = found._page_successors
+    # A page of an entirely flagged ranking keeps the warnings the
+    # reader would have seen with both decisions on the same page.
+    if not all(model._kept_warning for _, model in models.values()):
+        section = drop_flagged_hits(section, named=named, beside=earlier)
+    # A linked decision can become an independent warning when the
+    # stronger answer was withheld. Only the final page knows this.
+    newly_warned = set()
+    for row in section.get("results") or ():
+        if row.get("below_threshold") and id(row) not in named:
+            model = models[id(row)][1]
+            if model.superseded_by and not model._kept_warning:
+                newly_warned.add(id(model))
+            model._kept_warning = True
+    if newly_warned:
+        found._history_warned.update(
+            i for i, h in found._page_positions.items() if id(h) in newly_warned
+        )
+    return _ServedMemory(
+        section,
+        models,
+        settled,
+        moved,
+        named,
+        earlier,
+    )
 
 
 def memory_section(
@@ -1478,6 +1646,26 @@ def memory_section(
             arguments.update(shaping_arguments(request))
             if request.entity_type:
                 arguments["entity_type"] = request.entity_type
+            # This page re-enters the memory leg. Its output and which scope
+            # the caller explicitly asked for still come from the request.
+            arguments.update(
+                request.model_dump(
+                    mode="json",
+                    include={
+                        "bodies",
+                        "body_budget_tokens",
+                        "explain",
+                        "top_k",
+                        "reviewed_only",
+                        "include_scoped",
+                        "include_superseded",
+                        "tags",
+                        "tags_every",
+                        "exclude_tags",
+                    },
+                    exclude_defaults=True,
+                )
+            )
         cut = Cut(reason="limit", next=NextCall(op="search.query", arguments=arguments))
         out["cut"] = cut.model_dump(exclude_none=True)
     return out
@@ -1596,6 +1784,9 @@ def _first_matched_by(section: Any) -> Sequence[str]:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# Earlier answers that explain a historical result when the reply is cut.
+SERVED_HISTORY = "_memory_history"
+SERVED_RANKED_HISTORY = "_ranked_history"
 # The same for the caller's private notes beside them (`SearchOutput._private_hits`).
 SERVED_PRIVATE_HITS = "_private_hits"
 # The same for the type check of the memory search's own pass
@@ -1653,6 +1844,16 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_legs(payload: dict[str, Any], results: Iterable[SectionResult]) -> None:
+    """Set what the served sections applied and their past-time blocks, and what of its
+    scope each section did not read (`SectionResult.looked`)."""
+    results = list(results)
+    served = [r for r in results if r.leg.state in SERVED_STATES]
+    payload[SERVED_APPLIED] = [a for r in served for a in r.applied]
+    payload[SERVED_PAST] = [r.past for r in served if r.past]
+    payload[SERVED_LOOKED] = {r.name: r.looked for r in results}
 
 
 def _note_folds_of_served(knowledge: dict[str, Any], result: SectionResult | None) -> None:

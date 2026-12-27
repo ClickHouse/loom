@@ -2,7 +2,7 @@
 
 A listing's tool schema holds the op's input fields minus a hidden list. Every name on the
 list comes from a declaration: the identity the server fills, a field's `MCP_HIDDEN` mark,
-the dashboard-only fields, the assistant toolset's argument tables, the `context` fixed
+the dashboard-only fields, the assistant and recall argument tables, the `context` fixed
 sets, the cuts of the tiers that list fewer options (`mcp_tools._UNLISTED_FIELDS`), and
 the list below of what the hand-written `loom_search` schema leaves out.
 `tests/unit/test_mcp_stable_parity.py` holds every listing that carries an op with a
@@ -25,6 +25,7 @@ from server.operations.toolsets import (
     ASSISTANT_FORCED_ARGS,
     CONTEXT_TOOLSET,
     MCP_TOOLSETS,
+    RECALL_TOOLSET,
     SYNTHETIC_TOOL_OPS,
     is_assistant,
     namespace_from_connection,
@@ -33,7 +34,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _LOOM_SEARCH_TOOL_NAME
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS, _HIDDEN_OP_PROPS
-from server.transport.mcp_tools import _unlisted, listed_tool_names
+from server.transport.mcp_tools import RECALL_FIELDS, _unlisted, listed_tool_names
 
 # Per hand-written tool, the input fields its schema leaves out on every listing. A
 # declaration, never applied to the schema: a name the schema lists and this list holds
@@ -46,6 +47,7 @@ SYNTHETIC_HIDDEN: Mapping[str, frozenset[str]] = {
             "block_types",
             "body_budget_tokens",
             "brute_force",
+            "citation_prior",
             "collapse_documents",
             "collapse_sections",
             "contains_whole",
@@ -98,9 +100,11 @@ def listed_tool(op: Operation, toolset: str) -> str | None:
 def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     """The op's input fields the tool on `toolset` does not list, computed from
     declarations: the identity rule, field marks, the dashboard-only fields, the assistant
-    argument tables, and the declared synthetic, tier and context lists."""
+    and recall argument tables, and the declared synthetic, tier and context lists."""
     wire = wire_fields(op.input_model)
     fields = frozenset(wire)
+    if toolset == RECALL_TOOLSET:
+        return fields - RECALL_FIELDS[op.name]
     hidden = set(_HIDDEN_IDENTITY_PROPS)
     parts = toolset_parts(toolset)
     context = CONTEXT_TOOLSET in parts

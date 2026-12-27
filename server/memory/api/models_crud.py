@@ -24,6 +24,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass, copied_class
+from server.core.label_scope import ItemRef
 from server.core.naming import SENTINEL, present
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
@@ -51,6 +52,8 @@ from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import (
     DerivedFrom,
+    DisclosureAnswer,
+    DisclosureFields,
     LabelFields,
     LabelReply,
     PerItemApplied,
@@ -149,10 +152,10 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
-    # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
-    # and what marks a private note when set. A labelled row's answer also keeps its
-    # `label`. With a time field it also keeps `verdict`, `coverage`, `withheld` and
-    # `since`. An unknown name is a 422. Empty (the default) = every field.
+    # `unchanged`, `coverage` and `source_class`, and `resolved_from`, `next`, `searched`,
+    # `audience` and what marks a private note when set. A labelled row's answer also keeps
+    # its `label`. With a time field it also keeps `verdict`, `withheld` and `since`. An
+    # unknown name is a 422. Empty (the default) = every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -679,7 +682,9 @@ Fact = tuple[_FactSubject, _FactRelation, _FactObject]
 MAX_PROPOSAL_CITATIONS = 10  # not a setting: the wire contract's bound
 
 
-class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
+class MemorySetInput(
+    LabelFields, _Identity, PerItemInput, AudienceInput, PerItemOutcomeField, DisclosureFields
+):
     namespace: str = Field(description="The namespace to write to; MCP fills your default one.")
     # The key to write; a write to a key that already holds a row adds a new version.
     memory_key: str
@@ -893,6 +898,11 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput, PerIte
     # Not on the wire: where the verdict's check leaves the identities and similarities of its
     # nearest candidates, for `older_notes`; None notes nothing.
     _near: list[Any] | None = PrivateAttr(default=None)
+    # Not on the wire: the items a disclosure of this write was decided on, set by the
+    # call that decided it: the write stores its label without them or a kept entry once
+    # it is settled over the version it revises, retires no kept row, and is refused when
+    # that version brought another item (`disclosure.settled`). None for any other write.
+    _disclosed: tuple[ItemRef, ...] | None = PrivateAttr(default=None)
 
     @property
     def input_namespaces(self) -> tuple[str, ...]:
@@ -940,7 +950,7 @@ def ontology_notes_field() -> Any:
     return Field(default_factory=list, exclude_if=lambda notes: not notes)
 
 
-class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
+class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, DisclosureAnswer):
     version: int  # nanosecond version assigned by the server
     # True when the stored row is pinned: a write with `pinned=true`, or a restatement
     # of a pinned row.
@@ -1054,7 +1064,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied):
 
 class MemoryDeleteInput(_Identity):
     # The key to delete: tried under this identity, then the same user's row under
-    # any agent.
+    # any agent. A person's token also deletes its own row of the key kept for that person
+    # under this agent and session, whatever user it is filed under.
     memory_key: str
 
 
@@ -1989,7 +2000,7 @@ class MemoryGetByIdOutput(
     _entity_types_read: bool = PrivateAttr(default=False)
 
 
-class MemoryUpdateByIdInput(BaseModel):
+class MemoryUpdateByIdInput(DisclosureFields):
     """Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
     That refusal writes no memory version; read the current row before retrying."""
 
@@ -2040,18 +2051,30 @@ class MemoryUpdateByIdInput(BaseModel):
             "its items admit; auto leaves its label as it is. Default auto."
         ),
     )
+    dry_run: bool = Field(
+        default=False,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Preview the disclosure sent beside it and store nothing; refused without "
+            "disclosure. Default false."
+        ),
+    )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical
     # entity (`write_notes.for_writes`), which the revision stores; None when it sent none
     # or its namespace's vocabulary is unread or accepts no type.
     _types: dict[str, str] | None = PrivateAttr(default=None)
 
 
-class MemoryUpdateByIdOutput(PerItemRow):
+class MemoryUpdateByIdOutput(PerItemRow, DisclosureAnswer):
     # False when memory_id has no live row in a namespace the caller can write that is
     # not soft-deleted, or the caller can write more than one holding a live row of it
-    # (a restored namespace keeps the ids; use memory.update by key there).
+    # (a restored namespace keeps the ids; use memory.update by key there). A confirmed
+    # disclosure answers true once the row is published: rewritten in place without its
+    # items, or a kept row copied into its target; false for a row the caller does not
+    # read.
     updated: bool
-    # Nanosecond version of the written row; 0 when nothing was written.
+    # Nanosecond version of the written row; 0 when nothing was written, and for a
+    # disclosure, which answers no version.
     new_version: int = 0
     content_sha256: str = ""  # SHA-256 of the just-written value
     # The semantic conflict verdict on the new value, as
@@ -2072,6 +2095,8 @@ class MemoryUpdateByIdOutput(PerItemRow):
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote
     # nothing (a replay).
     ontology_notes: list[OntologyNote] = ontology_notes_field()
+    # True when the call was a dry run, which stored nothing.
+    dry_run: bool = False
     # Not on the wire: whether the revision states its `relations` on its row
     # (`graph_holders.states_graph_facts`); its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)

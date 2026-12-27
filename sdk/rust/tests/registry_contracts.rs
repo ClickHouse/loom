@@ -43,6 +43,11 @@ fn memory_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["disclosure_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:disclosure_preview"
+    );
+    assert_eq!(
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.set:applied"
@@ -191,6 +196,11 @@ fn memory_pin() {
     let value: clickhouse_loom::MemorySetOutput = serde_json::from_str("{\"version\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["disclosure_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:disclosure_preview"
+    );
     assert_eq!(
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -3168,6 +3178,11 @@ fn memory_update_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["disclosure_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.update_by_id:disclosure_preview"
+    );
+    assert_eq!(
         encoded["withheld"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.update_by_id:withheld"
@@ -3211,6 +3226,11 @@ fn memory_update_by_id() {
         encoded["ontology_notes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.update_by_id:ontology_notes"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.update_by_id:dry_run"
     );
 }
 #[test]
@@ -4903,6 +4923,11 @@ fn governance_labelled_list() {
         encoded["external"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "governance.labelled_list:external"
+    );
+    assert_eq!(
+        encoded["disclosures"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:disclosures"
     );
     assert_eq!(
         encoded["next_cursor"],
@@ -7562,6 +7587,11 @@ fn knowledge_source_inspect() {
         encoded["bot_threads"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:bot_threads"
+    );
+    assert_eq!(
+        encoded["disclosure"],
+        serde_json::from_str::<serde_json::Value>("\"declassify_role\"").unwrap(),
+        "knowledge.source.inspect:disclosure"
     );
     assert_eq!(
         encoded["participants"],
@@ -23123,6 +23153,36 @@ fn code_repo_add_branch() {
         encoded["skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.repo.add_branch:skipped"
+    );
+}
+#[test]
+fn code_repo_update() {
+    let value: clickhouse_loom::CodeRepoUpdateInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoUpdateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"repo\":\"sample\",\"effective_within_s\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:changed"
+    );
+    assert_eq!(
+        encoded["applies_at_once"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:applies_at_once"
+    );
+    assert_eq!(
+        encoded["applies_next_pass"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.update:applies_next_pass"
+    );
+    assert_eq!(
+        encoded["refresh_pending"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.repo.update:refresh_pending"
     );
 }
 #[test]

@@ -454,15 +454,19 @@ async def test_a_commit_locks_every_org_of_its_keys_shared_before_their_insert(
 
 async def test_a_commit_whose_org_has_no_wrap_fails_naming_the_org() -> None:
     """No write leaves an org's retirement row without a wrap, but a partial restore can:
-    the key insert finds no wrap to wrap under, and the commit fails naming the org."""
+    the key insert finds no wrap to wrap under, and the commit fails naming the org
+    between quotes, or counting the orgs when a name is too long to list."""
 
     class _NoWrap(_Conn):
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             self.sent.append((sql, args))
             return []
 
-    with pytest.raises(RuntimeError, match=r"\['b'\] have no wrap"):
+    with pytest.raises(RuntimeError, match="^no wrap in loom.content_key_wraps for 'b'$"):
         await content_keys.keys_for(_NoWrap(), [("b", "n", UUID(int=1))])
+    long = [("b" * 4000, "n", UUID(int=1)), ("c", "n", UUID(int=2))]
+    with pytest.raises(RuntimeError, match="wraps for 2 of the call's orgs$"):
+        await content_keys.keys_for(_NoWrap(), long)
 
 
 def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() -> None:
@@ -476,7 +480,7 @@ def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() ->
     assert f"decrypt(ck.key, (SELECT ckw.key FROM loom.content_key_wraps ckw {probe}, " in (
         seal.unwrapped_key_sql("true")
     )
-    assert f"decrypt(k.key, {seal.wrap_key_sql('k')}, " in content_keys._READ_KEYS
+    assert f"decrypt(k.key, {seal.wrap_key_sql('k', 'wrap')}, " in content_keys._READ_KEYS
     for sql in (seal.unwrapped_key_sql("true"), content_keys._READ_KEYS):
         assert "JOIN loom.content_key_wraps" not in sql
     readers = sorted(
@@ -875,10 +879,11 @@ def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
     """A module that uses the seal primitives (`seal_content`, `seal_fields`) declares the
     tables it seals for the boot (`SealedTable`), and the boot seals every table declared. A
     store that seals through such a module's helpers (`seal_document`, `sealed_rows`) is not
-    checked itself: that module's declared tables stand for it."""
+    checked itself: that module's declared tables stand for it. The content shards' sealing
+    is not the boot's: their rows are in ClickHouse, and no build stored them plain."""
     declared: set[str] = set()
     for path in (ROOT / "server").rglob("*.py"):
-        if path == ROOT / "server/core/seal.py":
+        if path in (ROOT / "server/core/seal.py", ROOT / "server/knowledge/domain/content_seal.py"):
             continue
         tree = ast.parse(path.read_text())
         seals = _uses_seal_primitives(tree)

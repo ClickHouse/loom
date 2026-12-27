@@ -2449,14 +2449,16 @@ async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
-    the build (`vector_index.drop_to_come`): a search may still read that one."""
-    return await index_vector_steps.drop_partitions_by_namespace(org, namespace)
+    the build (`vector_index.drop_to_come`): a search may still read that one. Every
+    graph table of the index: the write put its rows in the one the namespace's state
+    named."""
+    return await index_vector_steps.drop_graph_partitions(org, namespace)
 
 
 async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
-    """Every partition of the namespace in the index table and its staging table, for
-    the index build: before it copies the namespace's chunks again, once the method is
-    turned off, and for a namespace that holds index rows and no method row. The build
+    """Every partition of the namespace in each document graph table and their staging
+    table, for the index build: before it copies the namespace's chunks again, once the
+    method is turned off, and for a namespace that holds index rows and no method row. The build
     waits out its own fill statements before it calls this; the rows are copies of
     chunks `loom.chunks` still holds."""
     return await index_vector_steps.drop_index_by_namespace(
@@ -2467,10 +2469,10 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 async def drop_vector_partitions_of_build(
     org: str, namespace: str, table: str, keep: Collection[str]
 ) -> int:
-    """The namespace's partitions of `table`, an index table or its staging table, but
+    """The namespace's partitions of `table`, a graph table or a staging table, but
     those whose id `keep` names, for the index build: a staging table's rows it no
-    longer needs, and the index table's partitions that the staging table's parts do
-    not replace."""
+    longer needs, the graph table's partitions that the staging table's parts do not
+    replace, and the rows a graph table holds of a namespace whose index is in another."""
     return await index_vector_steps.drop_partitions_by_namespace(
         org, namespace, table=table, keep=keep
     )
@@ -2576,6 +2578,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
     ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
     ("decision_strata.delete", ledger_steps.delete_decision_strata_by_namespace),
+    ("decision_mining.delete", ledger_steps.delete_decision_mining_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),

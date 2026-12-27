@@ -47,6 +47,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import (
     after_write,
+    disclose_row,
     graph_holders,
     graph_write_marks,
     labels,
@@ -253,6 +254,9 @@ async def handle_memory_update_by_id(
     )
     from server.operations.base import Role
 
+    if input.disclosure is not None:
+        return await disclose_row.handle_disclosure_by_id(input, input.disclosure)
+    disclose_row.refuse_without_disclosure(input)
     ch = get_client()
     if share.asks_share(input):
         share.refuse_changes(input)
@@ -829,7 +833,8 @@ async def row_verdict(
     committed before the check (`wait_searchable`, PROJECTION_BEHIND past
     LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
     its peers: those peers' vectors agree with the heads the check reads, except a parked
-    revision's and, on self-managed replicas, an unconfirmed one's."""
+    revision's, on self-managed replicas an unconfirmed one's, and one whose vectors follow
+    its answer, which ClickHouse lacks until its writer's step inserts its document."""
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit

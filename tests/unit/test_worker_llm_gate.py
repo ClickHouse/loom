@@ -45,6 +45,7 @@ LLM_WORKERS = {
     "code_summary",
     "conflict_resolver",
     "conversation_titler",
+    "decision_mining",
     "link_suggestions",
     "observe_extract",
     "profile_consolidation",

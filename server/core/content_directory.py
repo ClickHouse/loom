@@ -43,7 +43,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import ch, grant_cache, leases, naming, pg, pg_generations
+from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
@@ -233,13 +233,6 @@ def _ranges(value: Any) -> tuple[ShardRange, ...]:
 # -- routing to a shard -------------------------------------------------------------------
 
 
-def statement_settings() -> dict[str, Any]:
-    """What every content-shard statement here and in `content_placement` sends: the
-    condition cache off and sequential consistency, since what it reads decides what a read
-    may serve."""
-    return {**ch.decision_settings(), "select_sequential_consistency": 1}
-
-
 def _endpoint(name: str) -> tuple[str, int] | None:
     host, sep, port = name.rpartition(":")
     if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
@@ -272,12 +265,10 @@ _HELD = (
 )
 
 
-async def held(c: Any, org_id: int, ns_ids: Sequence[int]) -> bool:
+async def held(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> bool:
     """Whether the shard behind client `c` holds a `placement` row of any of `ns_ids`, or of
     `org_id` (0 for none)."""
-    found = await c.query_all(
-        _HELD, {"org_id": org_id, "ns_ids": list(ns_ids)}, settings=statement_settings()
-    )
+    found = await c.query_all(_HELD, {"org_id": org_id, "ns_ids": list(ns_ids)})
     return bool(found and int(found[0]["n"]))
 
 
@@ -433,7 +424,8 @@ async def _draw(conn: Any, sequence: str, count: int) -> list[int]:
 
 
 async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
-    """`org`'s numeric id, drawn for an org with none; and whether it was drawn now."""
+    """`org`'s numeric id, drawn for an org with none, which also gets its speaker key; and
+    whether it was drawn now."""
     found = await conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org)
     if found is not None:
         return int(found), False
@@ -445,6 +437,7 @@ async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
         drawn,
     )
     if inserted is not None:
+        await content_keys.make_speaker_key(conn, org)
         return drawn, True
     # Another transaction drew it first and has committed: its row stands.
     return int(

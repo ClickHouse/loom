@@ -79,44 +79,21 @@ A turn of a kind whose listing cannot report a removal, a move or a child record
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
 revalidator its oldest-checked copies and retires nothing.
 
-After the sync, the extraction leg mines into decision rows in the same namespace
-(`decision_extract.extract_document`, as `loom decisions extract` does) each of a
-namespace source's documents (a mirror's, and those of a source with `mine_decisions`
-off, are never mined) whose stored revision is not the one last mined for it. The
-registration is read again before each document, so mining turned off during a pass
-stops before the next one. The mined revision is kept per document in the source's sync
-state and written only after that document's extraction settled, so a document a turn
-wrote is mined on a later pass whatever stopped this one. A native document is written
-with a hash of its title and text, which its mined key carries, so a copy written again
-at its mined revision with other text (a reconversion, or its redo after a cut write) is
-mined again. The leg holds the source's lease and bills its model calls to the
-namespace. A namespace whose own spend on this leg reached
-`knowledge_source_sync_cap_share` of its daily cost cap (read before each document; a
-cap that cannot be read counts as reached), an org whose model calls are switched off
-and a namespace whose calls are held are left for a later pass. A document whose
-extraction fails waits like a file: it is tried again for `failures.GIVE_UP_PASSES`
-passes on the same revision, then left until it is written again. One whose decisions'
-label can be neither stored nor read yet (a live build that does not keep its removals,
-or label state that cannot be read), or that was written again while the run read it,
-waits with no try counted, and stops the source's turn when the wait is of the label
-its namespace gives every document, as every document of the namespace waits with it
-then. Its model reads stop shortly before the pass's deadline (a try, nothing
-written; one that had a whole pass's read time is given up on at once). Each decision's
-writes run whole with their audit row, and the run stops writing before the next one
-once the pass is stopped or the source's lease is lost.
+The decisions of a source's documents are mined apart from the sync, by the
+`decision_mining` worker (`decision_mining`): a sync turn writes the documents, and that
+worker's next scan finds what it wrote.
 
 `knowledge_source_sync_documents_per_turn` bounds the files one turn of a namespace
 source fetches and the documents it retires; every turn has its own. The pass's
-retirement of removed sources and its mining share one more of the same size. Mirrored
+retirement of removed sources has one more of the same size. Mirrored
 sources have the separate `knowledge_source_mirror_documents_per_pass` bound.
 
 A sync request for a namespace source also leaves a marker
 (`store.source_requests`), from which the `knowledge_source_requests` worker starts
 the same turn within a minute (`source_requests`, `_prompt_start`): a prompt turn. It
-holds the same lease, writes as the same actor and records the same state; it mines
-nothing: the source's next turn in a pass mines what it wrote, and a prompt turn does not
-make that turn wait half a sync interval on a workers pod (`_turned_lately`), so the
-next pass to reach the source runs it. A pass's turn clears
+holds the same lease, writes as the same actor and records the same state. A prompt turn
+does not make the source's next turn in a pass wait half a sync interval on a workers pod
+(`_turned_lately`), so the next pass to reach the source runs it. A pass's turn clears
 the marker of the source it starts on, so one request starts one turn. A verified change
 notification leaves the same marker (`source_push.request_sync`); one that arrives during
 the turn its request started renews the request when the turn ends, and a turn that
@@ -150,7 +127,7 @@ from collections.abc import (
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import Any, Literal, overload
 from uuid import UUID
 
 from server.auth.directory import ClassificationUnavailable
@@ -167,7 +144,6 @@ from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
     LegalHoldError,
-    LLMDisabledError,
     OverloadedError,
     QuotaExceededError,
     ValidationError,
@@ -227,15 +203,14 @@ from server.knowledge.domain import (
     source_fields,
     transcripts,
 )
-from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
+from server.knowledge.domain.kinds.issues import EVENT_FIELDS_KEY
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
-from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
@@ -262,6 +237,7 @@ from server.knowledge.domain.sources import (
     FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
+    ISSUE_EVENTS_MIGRATION,
     LAST_OK_AT,
     SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
@@ -281,7 +257,6 @@ from server.knowledge.domain.sources import (
     json_object,
     linear_mirrored,
     media_kind_of,
-    mines,
     mirror_synced,
     mirror_uri,
     owner_only,
@@ -306,11 +281,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, cost_accumulator, metrics
 from server.settings import settings
 from server.workers import leader, pass_context
-from server.workers.holds import Held, hold_seconds
 from server.workers.status import set_worker_identity
-
-if TYPE_CHECKING:
-    from server.memory.app.decision_extract import ExtractReport
 
 log = logging.getLogger("loom.knowledge.source_sync")
 # A slack source's channel waiting longest for its notice; a mirrored source's namespace
@@ -327,9 +298,6 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # How a file whose write a required regression suite holds is counted.
 CHECKS_HELD_REASON = "write_refused:CHECKS_REQUIRED"
-# The `ingested_format`s the extraction leg never mines: a meeting's summary is the store's
-# machine-written account of a transcript that is mined itself.
-UNMINED_FORMATS = frozenset({SUMMARY_FORMAT})
 # The sync-state keys of a waiting sync request (`source_ops._asked`): a mirrored source's
 # namespace row keeps them and its turn reads them beside the mirror's own state, and the
 # complete turn that served the request clears them.
@@ -341,16 +309,6 @@ _CHECKS_AT_ONCE = 10  # not a setting: a bound on one turn's requests at once
 # How far behind the listing's start the stamp stays: a file the store stamps just
 # before the listing but indexes just after it is listed again next turn.
 STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
-# How long before the pass's deadline a document's model reads stop, so its writes,
-# their audit rows and the turn's state write finish inside the pass.
-_MINE_MARGIN_S = 30.0  # not a setting: time for the writes after the last read
-# A document is not started with less read time than this left: the try would be spent
-# on a run cut short. The pass counts as spent instead.
-_MIN_MINE_S = 60.0  # not a setting: a small document's read and support check
-# A document whose reads run out with at least this share of a pass's read time will not
-# finish in any pass: the sync before the leg rarely takes more than a quarter of the
-# read time.
-_FULL_READ_SHARE = 0.75  # not a setting: a bound on how much of a pass one document may need
 # Seconds a concurrent turn's start and its state write wait for the namespace's sources
 # lease, which every process that syncs takes: up to knowledge_source_sync_concurrency
 # turns of one namespace on each of them start together, and their state writes queue on
@@ -382,9 +340,6 @@ _FORMAT_OF_MIME = {
 # tab only). The media type picks the extractor route, so the check and the extraction
 # of a format resolve to the same service.
 _EXPORTED = {GDRIVE_MIME_TYPES["sheets"]: ("xlsx", GDRIVE_MIME_TYPES["xlsx"])}
-# Namespaces whose model calls are held, each until its hold ends: the extraction leg
-# leaves their documents pending.
-_HELD: Held[tuple[str, str]] = Held()
 
 
 class SourceGone(Exception):
@@ -412,21 +367,16 @@ class NoPromptTurn(Exception):
 
 
 class SourcesFailed(RuntimeError):
-    """A leg of the pass failed for most of what it handled (sources, or, for the mining,
-    the documents tried) in most of the orgs it serves: its one failure note. A source's
+    """A leg of a pass failed for most of what it handled (sources, or, for the decision
+    mining, the documents tried) in most of the orgs it serves: its one failure note. A source's
     failure is in its sync state, and one org's failures are its own unless most orgs'
     fail; a retirement, which no tenant fails, serves only the orgs it retired for."""
-
-
-# not a setting: one document tried tells nothing of the model, so a pass's mining is
-# judged from two (or from a source that failed whole)
-_LEAST_TRIES = 2
 
 
 @dataclass
 class SourceTally:
     """Per org, what one leg of a pass handled and what of it failed (sources for the
-    sync and retirement legs, documents tried for mining), and the kinds of the
+    sync and retirement legs, documents tried for the decision mining), and the kinds of the
     failures, each weighed by its failed units."""
 
     ran: Counter[str] = field(default_factory=Counter)
@@ -817,39 +767,25 @@ class PassResult:
     skipped: int = 0
     # Documents of removed sources retired at an admin's request.
     retired: int = 0
-    # Documents the extraction leg mined, rows it tagged source-changed, documents it
-    # gave up on, and sources whose pending documents it left for a later pass.
-    extracted: int = 0
-    flagged_pinned: int = 0
-    unextracted: int = 0
-    extract_deferred: int = 0
-    # Unmined Slack documents the extraction leg held back: their channel's members were
-    # not told that a model reads it (`notice`), or the source records no entry for it
-    # (`no_entry`; `slack.mining_hold`). Counted once a pass, whatever their quiet time.
-    mining_held_notice: int = 0
-    mining_held_no_entry: int = 0
     # Active sources whose tier differs from the deployment's with no override for the
     # pair, counted by a pass over every source; None from any other pass.
     tier_held: int | None = None
-    # Sources whose turn ended with a status other than ok or failed outright, plus one
-    # for each document's failed extraction try.
+    # Sources whose turn ended with a status other than ok or failed outright.
     failed: int = 0
     # Files a required regression suite holds in the synced sources once their turns are
     # recorded: the sum of what each source's status counts.
     checks_held: int = 0
     # Per leg, what it handled and failed: sync turns that ran to an end (mirrored ones
-    # included), the documents mining tried, and retirement. Each notes at most one
+    # included) and retirement. Each notes at most one
     # failure for the pass (`SourceTally.note`). Not in the pass summary
     # (`workers.source_sync.outcome`).
     turns: SourceTally = field(default_factory=SourceTally)
-    mining: SourceTally = field(default_factory=SourceTally)
     retiring: SourceTally = field(default_factory=SourceTally)
     # Orgs with a turn whose credential the provider refused, a turn left out of the
     # tally: only its org can rotate it, however many orgs hold one (dormant accounts), so
     # it tells nothing of the worker. Neither does a copied source's turn whose owner
     # disconnected the worker account (`TurnResult.owner_revoked`), left out the same way.
-    # An org whose every turn was left out counts only in a leg that ran for it (mining
-    # the documents it stored before, say).
+    # An org whose every turn was left out counts only in a leg that ran for it.
     refused_orgs: set[str] = field(default_factory=set)
     # Sources this process left to another copy: one held the source's turn lease, turned
     # it within half the sync interval on a workers pod (`_turned_lately`), held its
@@ -888,7 +824,7 @@ class Pass:
     service it is routed to whether that service serves it (None: the service could not
     be read this pass, yet answered its check), and the source workers that gave a watch
     call no answer. `left` is a turn's own document budget (`_turn_pass`), or the pass's
-    for its retirements and mining."""
+    for its retirements."""
 
     budget: PassBudget
     left: int
@@ -947,16 +883,15 @@ async def run_sync(
     `namespace`, and `only` one source by name). `full` records a full sync request
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
     embedder or store outage holds this process (`dependency_holds`), the pass stops after
-    its retirements (`_held`): it reads no source, registry or state, no turn, mirrored
-    leg or mining starts, and the freshness it last published stands. A source whose
+    its retirements (`_held`): it reads no source, registry or state, no turn or mirrored
+    leg starts, and the freshness it last published stands. A source whose
     upstream its last turn held waits out the hold unless a sync request other than the
     one that turn read was recorded (`_upstream_held`, judged again on the state its turn
     reads fresh), and one whose upstream turned its API off waits for an admin
     (`disabled_released`). A file whose extractor service is held waits for it while the
     turns go on, and the pass keeps its interval, which by default outlasts a service's
     longest hold (`failures.HOLD_MAX_S`). A pass over every source publishes their
-    freshness from the states it read (`source_freshness.publish`). The mining leg reads
-    only the sources whose turn ran on this process."""
+    freshness from the states it read (`source_freshness.publish`)."""
     result = PassResult()
     run = Pass(
         budget=_budget(),
@@ -1017,20 +952,15 @@ async def run_sync(
     order, rest, lately = _queue([s for s in usable if not _mirrored(s)], details)
     result.left_to_others |= lately
     result.sources = len(order) + len(mirrored)
-    turned = await _sync_order(order, rest, run, result)
+    await _sync_order(order, rest, run, result)
     # Orgs whose every turn was left out of the tally (`PassResult.refused_orgs`).
     left_out = result.refused_orgs - set(result.turns.ran)
     # The sync serves the orgs with a source the pass did not leave to another copy, those
-    # the bound left for the next pass included; the mining, which reads only the sources
-    # this process turned (another pod mines its own), those sources' orgs.
+    # the bound left for the next pass included.
     synced = {s.org for s in serving if _cursor_of(s) not in result.left_to_others}
     result.turns.note("sync", synced - left_out)
     if (hold := dependency_holds.held_shared()) is not None:
         return _held(result, hold)
-    await _extract_pending(turned, run, result)
-    result.mining.note(
-        "mining", {s.org for s in turned} - left_out, unit="documents", least=_LEAST_TRIES
-    )
     # A source an upstream hold kept out turns again at the next pass, not the idle one, and
     # so does one another copy turned lately. Nor is a pass idle that left work to the
     # deployment lease's holder: its loop runs on should the lease move to this pod, and its
@@ -1080,6 +1010,11 @@ async def _holder_work(ready: list[KnowledgeSource], details: dict[str, dict[str
     return any(served(s) for s in await store.pending_delete_sources())
 
 
+def _pass_end(run: Pass) -> float:
+    """The pass's deadline (time.monotonic()), where the supervisor cuts it."""
+    return run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
+
+
 def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
     """A pass a shared dependency's hold stopped. Marked behind, never idle, so the next
     pass comes after `knowledge_source_sync_held_interval_seconds`, never the interval or
@@ -1127,20 +1062,15 @@ def _upstream_held(detail: dict[str, Any], now: datetime) -> bool:
 
 async def _sync_order(
     order: list[KnowledgeSource], rest: list[KnowledgeSource], run: Pass, result: PassResult
-) -> list[KnowledgeSource]:
+) -> None:
     """Each source's turn in `order`, up to knowledge_source_sync_concurrency at once, each
     with its own document budget (`_turn_pass`). Once the pass's time is spent nothing more
     starts, and the cursor names the first source that did not start, so every source
     turns once per sweep of the rotation. Once a turn set a shared dependency's hold,
-    nothing more starts either, and the cursor names the next source. The sources whose
-    turn ran to an end on this process, in `order` whichever ended first, for the mining
-    leg."""
-    turned: set[str] = set()
+    nothing more starts either, and the cursor names the next source."""
 
     async def one(src: KnowledgeSource) -> None:
-        turn = await _sync_one(src, _turn_pass(run), result, lease_wait_s=TURN_STATE_LEASE_WAIT_S)
-        if turn is not None:
-            turned.add(_cursor_of(src))
+        await _sync_one(src, _turn_pass(run), result, lease_wait_s=TURN_STATE_LEASE_WAIT_S)
 
     async def starts(turns: InFlight) -> None:
         for i, src in enumerate(order):
@@ -1158,7 +1088,6 @@ async def _sync_order(
             turns.start(one(src))
 
     await InFlight(int(settings.knowledge_source_sync_concurrency)).run(starts)
-    return [s for s in order if _cursor_of(s) in turned]
 
 
 def _turn_pass(run: Pass) -> Pass:
@@ -1351,9 +1280,9 @@ def as_source(src: KnowledgeSource, worker: str = WORKER) -> Iterator[None]:
     """`worker`'s work for the source, under whatever lease its caller holds: the source's
     tenant for the embedding calls, and the worker's actor for every write. The work's
     queries and spend are attributed to `worker`, and its queries are tagged by
-    `_source_tag` until the turn's ledger row (`_turn_row`) or a mining leg tags them with
-    its turn id, which that row joins to the source; private work (a mirrored turn) sends
-    none."""
+    `_source_tag` until the turn's ledger row (`_turn_row`) or a decision mining batch
+    tags them with its turn id, which that row joins to the source; private work (a
+    mirrored turn) sends none."""
     pass_context.set_namespace(src.namespace)
     set_worker_identity(worker, org=src.org, namespace=src.namespace)
     with (
@@ -1516,8 +1445,8 @@ def _turned_lately(detail: Mapping[str, Any]) -> bool:
     that runs sync turns (`leader.runs_shards`), the source's last turn ended within half
     the sync interval, no sync was asked for, and its last turn was neither held by a
     dependency (a held source turns once its hold ends; a hold stored beside another
-    status is not read, `dependency_hold_of`) nor a prompt turn (which mined nothing: the
-    pass's turn mines what it wrote). Elsewhere one process syncs, whose passes reach a
+    status is not read, `dependency_hold_of`) nor a prompt turn, which the next pass
+    follows with its own. Elsewhere one process syncs, whose passes reach a
     source an interval apart, and `loom knowledge sync` turns it whatever its last turn. A
     last turn whose time cannot be read is not recent."""
     if not leader.runs_shards() or detail.get("requested_at") or dependency_hold_of(detail):
@@ -2139,6 +2068,15 @@ async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, s
     if released:
         detail["checks_released"] = released
     return {**state, "detail": json.dumps(detail)}
+
+
+async def issue_history_fields(src: KnowledgeSource) -> tuple[str, ...]:
+    """The fields of each issue's history a tracker source's turn reads: its
+    `issue_event_fields`, and none before every live process writes event turns."""
+    fields = tuple(kinds.option(src, EVENT_FIELDS_KEY))
+    if fields and await instances.fleet_at_cached(ISSUE_EVENTS_MIGRATION):
+        return fields
+    return ()
 
 
 def full_due(detail: dict[str, Any]) -> bool:
@@ -5215,537 +5153,10 @@ async def _defer_source_retired(
     return True
 
 
-def _mined_of(detail: dict[str, Any]) -> dict[str, str]:
-    """The revision each of a source's documents was last mined at: address -> revision."""
-    stored = detail.get("mined")
-    if not isinstance(stored, dict):
-        return {}
-    return {k: v for k, v in stored.items() if isinstance(v, str)}
-
-
-def _extract_waits(detail: dict[str, Any]) -> dict[str, list[Any]]:
-    """Documents whose extraction failed: address -> [revision, failed tries, reason]."""
-    stored = detail.get("extract_waits")
-    if not isinstance(stored, dict):
-        return {}
-    return {k: v for k, v in stored.items() if isinstance(v, list) and len(v) == 3}
-
-
-def _mined_revision(doc: dict[str, str]) -> str:
-    """The revision a document is mined at: its source revision, with the hash of its
-    text when its metadata records one (`text_sha256`: a page store's page and a
-    folder's native document), since such a copy can be written again at the same
-    revision with other text. Every other document's key is the source revision
-    alone."""
-    text = doc.get("text_sha256") or ""
-    return f"{doc['source_revision']}@{text}" if text else doc["source_revision"]
-
-
-def _unmined(
-    docs: list[dict[str, str]],
-    detail: dict[str, Any],
-    *,
-    ripe: Callable[[dict[str, str]], bool] | None = None,
-) -> list[dict[str, str]]:
-    """The documents whose stored revision is not the one last mined, and that are `ripe`
-    when it is given: one whose last try ran out of read time first, so it gets the most
-    of the next pass, then oldest first. A copy of a format in UNMINED_FORMATS is never
-    mined."""
-    mined, waits = _mined_of(detail), _extract_waits(detail)
-
-    def order(d: dict[str, str]) -> tuple[bool, str, str]:
-        wait = waits.get(d["source_uri"]) or ["", 0, ""]
-        late = wait[0] == _mined_revision(d) and wait[2] == "out_of_time"
-        return not late, d["source_revision"], d["source_uri"]
-
-    todo = [
-        d
-        for d in docs
-        if mined.get(d["source_uri"]) != _mined_revision(d)
-        and d.get("ingested_format") not in UNMINED_FORMATS
-        and (ripe is None or ripe(d))
-    ]
-    return sorted(todo, key=order)
-
-
-def _ripe_of(
-    src: KnowledgeSource, now: datetime, held: Collection[str] = ()
-) -> Callable[[dict[str, str]], bool] | None:
-    """Which of a source's documents may be mined now: a Slack thread or channel-day only
-    once its last message is six hours old, so a conversation still going is mined once
-    it settles, and none whose address is `held` (`_held_of`). None for every other kind:
-    all of them."""
-    if src.kind != "slack":
-        return None
-    return lambda d: (
-        d["source_uri"] not in held and slack_domain.quiet_enough(d["source_revision"], now)
-    )
-
-
-def _held_of(
-    src: KnowledgeSource, docs: list[dict[str, str]], detail: dict[str, Any]
-) -> dict[str, slack_domain.MiningHold]:
-    """The source's unmined documents the extraction leg holds back, address -> why
-    (`slack.mining_hold_of`, from the sync state's `detail`): a Slack document whose
-    channel's members were not told that a model reads it. {} for every other kind."""
-    if src.kind != "slack":
-        return {}
-    hold = slack_domain.mining_hold_of(detail, source_mines=mines(src))
-    mined = _mined_of(detail)
-    return {
-        d["source_uri"]: why
-        for d in docs
-        if mined.get(d["source_uri"]) != _mined_revision(d)
-        and (why := hold(slack_domain.channel_of(d["source_uri"])))
-    }
-
-
-@dataclass
-class _Mined:
-    """What the extraction leg did to one source's documents."""
-
-    waits: dict[str, list[Any]]
-    # Documents settled at a revision: mined, or given up on.
-    settled: dict[str, str] = field(default_factory=dict)
-    # Documents whose extraction was tried and came back (mined or failed), not held.
-    tries: int = 0
-    extracted: int = 0
-    flagged: int = 0
-    unextracted: int = 0
-    # Each failed document's reason (a code, never a text).
-    reasons: Counter[str] = field(default_factory=Counter)
-    # The first failed document's reason.
-    error: str = ""
-    # Why the turn left documents for a later pass (`over_cap`, `held:<code>`,
-    # `label:<reason>`, `pass_bound`, `no_model`).
-    deferred: str = ""
-    # What stops the whole leg: `held:<code>` for a hold on every org's calls, `no_model`
-    # for LOOM_LLM_PROVIDER=none applied mid-leg, or `stopped` when the pass was stopped
-    # mid-write.
-    stop: str = ""
-    # The run stopped writing because the source's lease was lost: this source's turn
-    # ends with nothing recorded, and the leg goes on to the next source.
-    lease_lost: bool = False
-
-    @property
-    def failures(self) -> int:
-        return sum(self.reasons.values())
-
-
-async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: PassResult) -> None:
-    """The extraction leg: mine each source's unmined documents while the pass has
-    budget left, and keep each source's `pending_extract` count and, when it waits,
-    the reason current."""
-    from server.memory.app.decision_extract import no_model_error
-
-    # A mirrored document is shown only to the readers its list admits, and a decision
-    # row to every reader of the namespace: nothing of a mirror is mined. Nor is a
-    # source whose mining is off.
-    order = [s for s in order if mines(s)]
-    with sequential_reads():
-        # What this pass's turns just wrote.
-        states = await _states(order, maps=True)
-        queues = []
-        for src in order:
-            detail = json_object(states.get(_cursor_of(src), {}).get("detail", ""))
-            try:
-                docs = await store.source_revisions(src.org, *home(src))
-            except Exception as e:  # noqa: BLE001 — one source's failed read must not stop the others
-                result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
-                result.failed += 1
-                result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
-                continue
-            held = _held_of(src, docs, detail)
-            reasons = Counter(held.values())
-            result.mining_held_notice += reasons["notice"]
-            result.mining_held_no_entry += reasons["no_entry"]
-            todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
-            # A source with nothing to mine and no stale count to clear needs no write.
-            if todo or detail.get("pending_extract"):
-                queues.append((src, docs, todo))
-    if not queues:
-        return
-    stop = ""
-    if error := no_model_error():
-        # Under LOOM_LLM_PROVIDER=none the operator chose no model, and the queue never
-        # empties: a warning would repeat on every pass. A missing key is a fault.
-        level = logging.INFO if settings.llm_disabled() else logging.WARNING
-        log.log(level, "knowledge_source_sync: no decisions mined: %s", error)
-        stop = "no_model"
-    off: frozenset[str] = frozenset()
-    try:
-        off = await customer.switched_off_orgs()
-    except customer.SwitchUnread as e:
-        # Fail closed: no org's documents are mined until the switch is read.
-        log.info("knowledge_source_sync: no decisions mined: %s", e)
-        stop = stop or "switch_unread"
-    for src, docs, todo in queues:
-        if stop == "stopped":
-            return  # the pass was stopped: nothing more is written
-        why = (stop if todo else "") or _not_now(src, todo, off, run)
-        if why:
-            if todo:
-                result.extract_deferred += 1
-            if why == "pass_bound":
-                # The leg also stops with too little read time left, before either bound.
-                result.cut_on(run.cut_by() or CUT_TIME)
-            try:
-                await _write_mined(src, None, docs, pending=len(todo), waiting=why)
-            except Exception as e:  # noqa: BLE001 — one source's failed write must not stop the others
-                result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
-                result.failed += 1
-                log.warning("knowledge_source_sync: recording %s failed: %s", _cursor_of(src), e)
-                result.mining.handled(src, kind=type(e).__name__, failed_whole=True)
-            continue
-        stop = await _extract_source(src, docs, run, result)
-
-
-def _not_now(
-    src: KnowledgeSource, todo: list[dict[str, str]], off: frozenset[str], run: Pass
-) -> str:
-    """Why the source's documents are not mined now; '' when they are."""
-    if not todo:
-        return "nothing"
-    if src.org in off:
-        return "switched_off"
-    if _HELD.left((src.org, src.namespace)) > 0:
-        return "held"
-    if not _time_for_one(run):
-        return "pass_bound"
-    return ""
-
-
-def _pass_end(run: Pass) -> float:
-    """The pass's deadline (time.monotonic()), where the supervisor cuts it."""
-    return run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
-
-
-def _read_deadline(run: Pass) -> float:
-    """When a document's model reads stop: shortly before the pass's deadline."""
-    return _pass_end(run) - _MINE_MARGIN_S
-
-
-def _full_read_s() -> float:
-    """The read time a document has when the leg starts it early in a pass: one that
-    runs out of it will not fit in any pass."""
-    read_s = float(settings.knowledge_source_sync_max_pass_seconds) - _MINE_MARGIN_S
-    return read_s * _FULL_READ_SHARE
-
-
-def _time_for_one(run: Pass) -> bool:
-    return not run.spent() and _read_deadline(run) - time.monotonic() >= _MIN_MINE_S
-
-
-async def _over_cap(src: KnowledgeSource) -> bool:
-    """Whether the leg's own spend in the namespace reached its share of the cap, or the
-    whole cap is spent; a cap that cannot be read counts as reached. The calls finished
-    so far are flushed first, so the read sees them."""
-    from server.observability.budget import namespace_over_cap
-    from server.observability.events import get_emitter
-
-    await get_emitter().flush_now()
-    return await namespace_over_cap(
-        src.org,
-        src.namespace,
-        operation=f"worker.{WORKER}",
-        share=float(settings.knowledge_source_sync_cap_share),
-        fail_open=False,
-    )
-
-
-async def _extract_source(
-    src: KnowledgeSource, docs: list[dict[str, str]], run: Pass, result: PassResult
-) -> str:
-    """Mine one source's unmined documents and record what was settled; what stops the
-    leg (`_Mined.stop`), else ''. A pass stopped or cancelled records nothing: the
-    documents it did not settle are unmined still."""
-    mined = _Mined(waits={})
-    raised = ""
-    try:
-        async with source_turn(src) as lease:
-            # The documents' rows carry the source and the leg's own turn id, which its
-            # statements' CPU joins by. No mirror's document is mined (`_extract_pending`).
-            with source_context.for_source(src.source_id, operation=f"worker.{WORKER}"):
-                with sequential_reads():
-                    states = await store.read_states(
-                        src.org, src.namespace, {src.name: src.source_id}, maps=True
-                    )
-                detail = json_object((states.get(src.name) or {}).get("detail", ""))
-                mined.waits = _extract_waits(detail)
-                held = _held_of(src, docs, detail)
-                todo = _unmined(docs, detail, ripe=_ripe_of(src, datetime.now(UTC), held))
-
-                def may_write() -> bool:
-                    return lease.held and not pass_context.stop_requested()
-
-                try:
-                    await _extract_all(src, todo, run, result, mined, may_write)
-                except Exception:
-                    # What was settled before the failure stays settled.
-                    await _write_mined(src, mined, docs, pending=len(todo) - len(mined.settled))
-                    raise
-                if mined.stop == "stopped":
-                    return mined.stop  # the pass was stopped: it writes nothing more
-                if mined.lease_lost:
-                    return ""  # the lease is lost: the copy that holds it now records the turn
-                await _write_mined(src, mined, docs, pending=len(todo) - len(mined.settled))
-    except (leases.LeaseBusy, leases.LeaseLost, SourceGone):
-        # Busy or lost: the copy holding the lease records the turn; a removed source has
-        # none to record.
-        return ""
-    except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
-        result.errors.append(f"{_cursor_of(src)}: extraction {type(e).__name__}")
-        result.failed += 1
-        log.warning("knowledge_source_sync: mining %s failed: %s", _cursor_of(src), e)
-        raised = type(e).__name__
-    # The documents it tried, and those that failed; a raise fails the source's whole try.
-    if raised:
-        result.mining.handled(src, max(mined.tries, 1), kind=raised, failed_whole=True)
-    elif mined.tries:
-        result.mining.handled(src, mined.tries)
-        for reason, n in mined.reasons.items():
-            result.mining.fail(src, n, kind=reason)
-    result.extracted += mined.extracted
-    result.flagged_pinned += mined.flagged
-    result.unextracted += mined.unextracted
-    result.failed += mined.failures
-    if mined.failures:
-        result.errors.append(f"{_cursor_of(src)}: extraction {mined.error}")
-    if mined.deferred:
-        result.extract_deferred += 1
-    if mined.deferred.startswith("held:"):
-        result.errors.append(f"{_cursor_of(src)}: extraction {mined.deferred}")
-    return mined.stop
-
-
-async def _extract_all(
-    src: KnowledgeSource,
-    todo: list[dict[str, str]],
-    run: Pass,
-    result: PassResult,
-    mined: _Mined,
-    may_write: Callable[[], bool],
-) -> None:
-    for doc in todo:
-        if settings.llm_disabled():
-            # LOOM_LLM_PROVIDER=none applied mid-pass: the rest waits, as at the leg's
-            # start, with no try spent and no later source mined
-            mined.deferred = mined.stop = "no_model"
-            return
-        if not _time_for_one(run):
-            result.cut_on(run.cut_by() or CUT_TIME)
-            mined.deferred = "pass_bound"
-            return
-        if await _over_cap(src):
-            mined.deferred = "over_cap"
-            return
-        if not await _extract_one(src, doc, run, mined, may_write):
-            return
-
-
-def _counts_as_try(report: ExtractReport) -> bool:
-    """Whether the run failed in a way a later run may not: it could not run, a window
-    or a retire step was refused or lost, or a write was refused for a reason of the
-    moment. A refusal every run gets (a blacklisted decision, a pinned peer) is not:
-    the document is settled with the rest of its decisions written."""
-    transient = [d for d in report.dropped if d.refused and not d.permanent]
-    return bool(report.error or report.refused or transient)
-
-
-async def _extract_one(
-    src: KnowledgeSource,
-    doc: dict[str, str],
-    run: Pass,
-    mined: _Mined,
-    may_write: Callable[[], bool],
-) -> bool:
-    """Mine one document; False when a hold, a label wait of its namespace, a lost lease or
-    mining turned off stops the source's turn."""
-    uri, revision = doc["source_uri"], _mined_revision(doc)
-    if not mines(await require_current(src)):
-        return False  # turned off since the pass read the source: no later document
-    pass_context.check_stop()  # a stopped pass or a lost worker's lease writes nothing
-    run.left -= 1
-    read_s = _read_deadline(run) - time.monotonic()
-    try:
-        report = await asyncio.create_task(_mine(src, uri, _read_deadline(run), may_write))
-    except LLMDisabledError:
-        report = None  # its client refused under a `none` applied since the leg's check
-    except Exception as e:  # noqa: BLE001 — one document's failure must not stop the others
-        log.warning("knowledge_source_sync: mining %s failed: %s", uri, e)
-        mined.tries += 1
-        _extract_failed(mined, uri, revision, f"failed:{type(e).__name__}")
-        return True
-    if report is None or (report.error and settings.llm_disabled()):
-        mined.deferred = mined.stop = "no_model"  # a wait, not a try: the document is unmined
-        return False
-    if report.label_wait:
-        # A wait, not a try: the label its decisions take can be neither stored nor read
-        # yet, or the document moved while it was read, so it stays unmined. The source's
-        # turn stops unless the wait is the document's own: one of the label its namespace
-        # gives every document holds for every document.
-        mined.deferred = f"label:{report.label_wait}"
-        return report.label_wait_own
-    if report.held is not None or report.write_stopped:
-        # A wait, not a try: the document stays unmined, what it wrote stays, and the
-        # counts of the last turn that tried one stand.
-        if report.write_stopped and pass_context.stop_requested():
-            mined.stop = "stopped"
-        elif report.write_stopped:
-            mined.lease_lost = True
-        elif isinstance(report.held, customer.GROUP_HOLDS):
-            mined.deferred = f"held:{report.held.code}"
-            _HELD.hold([(src.org, src.namespace)], hold_seconds(report.held))
-        elif report.held is not None:
-            mined.deferred = mined.stop = f"held:{report.held.code}"
-        return False
-    mined.tries += 1
-    if report.out_of_time and read_s >= _full_read_s():
-        # It had all the read time a pass gives and did not finish: no pass will do.
-        _give_up_mining(mined, uri, revision, "too_large_for_pass")
-    elif _counts_as_try(report):
-        log.warning(
-            "knowledge_source_sync: mining %s: %s",
-            uri,
-            report.error or "; ".join(report.refused + [d.reason for d in report.dropped]),
-        )
-        reason = "out_of_time" if report.out_of_time else "not_run" if report.error else "refused"
-        _extract_failed(mined, uri, revision, reason)
-    else:
-        mined.settled[uri] = revision
-        mined.waits.pop(uri, None)
-        mined.extracted += 1
-        mined.flagged += len(report.flagged)
-    return True
-
-
-async def _mine(
-    src: KnowledgeSource, uri: str, read_deadline: float, may_write: Callable[[], bool]
-) -> ExtractReport:
-    """`extract_document` on one document, its spend billed to the source's namespace,
-    which the cap reads. Run as its own task, so the cost accumulator it binds leaves
-    the pass's own as it was. Once its writes finished, the decisions it recorded from a
-    held document that quote a person a speaker erasure keeps out go
-    (`speaker_saga.after_mined`): memory is not held."""
-    from server.core.background import TaskSet
-    from server.erasure.app import speaker_saga  # it imports this plane's app modules
-    from server.memory.app.decision_extract import extract_document, finish_writes
-    from server.workers.cost_event import emit_worker_cost_event_for
-
-    started = time.monotonic()
-    cost_accumulator.begin_op()
-    writes = TaskSet()
-    try:
-        report = await extract_document(
-            src.org,
-            src.namespace,
-            uri,
-            dry_run=False,
-            read_deadline=read_deadline,
-            may_write=may_write,
-            writes=writes,
-            # `_extract_source` left out the documents the channels' notices hold back.
-            notice_checked=True,
-        )
-    finally:
-        try:
-            # A write unit a cancel left running bills to this accumulator (its task
-            # copied this context): wait for this run's, so their spend is in the row.
-            await finish_writes(writes)
-        finally:
-            emit_worker_cost_event_for(
-                org=src.org,
-                namespace=src.namespace,
-                operation=f"worker.{WORKER}",
-                started=started,
-            )
-    await speaker_saga.after_mined(src.org, src.namespace, uri)
-    return report
-
-
-def _give_up_mining(mined: _Mined, uri: str, revision: str, reason: str) -> None:
-    """The revision counts as settled though not mined: it is tried again only once the
-    sync writes a new one."""
-    mined.waits.pop(uri, None)
-    mined.settled[uri] = revision
-    mined.unextracted += 1
-    mined.reasons[reason] += 1
-    mined.error = mined.error or reason
-
-
-def _extract_failed(mined: _Mined, uri: str, revision: str, reason: str) -> None:
-    """One more failed try on the document's revision; given up after
-    `failures.GIVE_UP_PASSES`."""
-    entry = mined.waits.get(uri)
-    tries = int(entry[1]) + 1 if entry and entry[0] == revision else 1
-    if tries >= failures.GIVE_UP_PASSES:
-        _give_up_mining(mined, uri, revision, reason)
-        return
-    mined.waits[uri] = [revision, tries, reason]
-    mined.reasons[reason] += 1
-    mined.error = mined.error or reason
-
-
-async def _write_mined(
-    src: KnowledgeSource,
-    mined: _Mined | None,
-    docs: list[dict[str, str]],
-    *,
-    pending: int,
-    waiting: str = "",
-) -> None:
-    """Record the leg's turn in the source's sync state, under the namespace's sources
-    lease: the revisions it settled, the waits, the pending count, the counts of a turn
-    that tried a document, and why documents wait (`waiting`, or the turn's own reason)
-    as `extract_error`. Nothing is written when none of it changed."""
-    async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            if await source_ops.current_native_source(src) is None:
-                return
-            states = await store.read_states(
-                src.org, src.namespace, {src.name: src.source_id}, maps=True
-            )
-        current = states.get(src.name) or {}
-        detail = json_object(current.get("detail", ""))
-        before = dict(detail)
-        detail["pending_extract"] = pending
-        if waiting == "nothing":
-            detail["extract_error"] = ""  # nothing waits: no reason stands
-        elif waiting:
-            detail["extract_error"] = waiting
-        if mined is not None:
-            live = {d["source_uri"] for d in docs}
-            # Documents no longer the source's are dropped, so the map stays its size.
-            known = {u: r for u, r in {**_mined_of(detail), **mined.settled}.items() if u in live}
-            detail["mined"] = known
-            detail["extract_waits"] = {u: w for u, w in mined.waits.items() if u in live}
-            if mined.tries:
-                detail.update(
-                    last_extracted_at=_now_iso(),
-                    extracted=mined.extracted,
-                    flagged_pinned=mined.flagged,
-                    unextracted=mined.unextracted,
-                    extract_error=mined.error,
-                )
-            if mined.deferred:
-                detail["extract_error"] = mined.error or mined.deferred
-        if detail == before:
-            return
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=current.get("state_value", ""),
-            detail=detail,
-        )
-
-
 __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "STAMP_SKEW_S",
-    "UNMINED_FORMATS",
     "WORKER",
     "NoPromptTurn",
     "Pass",
@@ -5764,6 +5175,7 @@ __all__ = [
     "hold_for_checks",
     "hold_for_quota",
     "index_with_room",
+    "issue_history_fields",
     "listed_size",
     "mark_refetch",
     "mirror_state",

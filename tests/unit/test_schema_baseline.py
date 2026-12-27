@@ -24,6 +24,7 @@ from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
+from server.knowledge.domain.mining import DECISION_MINING_MIGRATION
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
@@ -588,6 +589,16 @@ def test_the_journal_files() -> None:
         "476_citation_credits.sql",
         "477_kept_sides_gate.sql",
         "478_oauth_state_consent.sql",
+        "479_discussion_turn_kind.sql",
+        "480_code_repo_entry_settings.sql",
+        "481_issue_thread_shape_gate.sql",
+        "482_chunk_vector_tables.sql",
+        "483_source_disclosure.sql",
+        "484_relink_window_indexes.sql",
+        "485_group_members_by_member.sql",
+        "486_sql_history_shadowed_keys.sql",
+        "487_email_thread_shape_gate.sql",
+        "488_decision_mining.sql",
     ]
 
 
@@ -623,6 +634,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -777,10 +789,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly sixteen migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors, loom.memory_vectors, loom.memory_chunk_vectors and each vector
-    class's loom.<class>_hnsw and of their staging tables, one index each, and the schema
-    holds those alone: every other vector search is a cosineDistance scan."""
+    """Exactly nineteen migration statements declare an HNSW index, the CREATEs of the
+    four document graph tables, loom.memory_vectors, loom.memory_chunk_vectors and each
+    vector class's loom.<class>_hnsw and of their staging tables, one index each, and the
+    schema holds those alone: every other vector search is a cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -794,7 +806,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 16
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 19
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

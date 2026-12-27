@@ -5,7 +5,8 @@ makes the whole answer unverified, the gate is asked about every namespace at on
 the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
 copy by its address checks it. The plan takes no collection limit: under a clamped scope,
 the admitted items of a collection whose limit refuses the caller are answered apart, as
-clamped, and a failed read of the limits fails the check."""
+clamped, and a failed read of the limits fails the check. What a disclosure reads of the
+items (`sources_of`) reads their documents in statements that each fit one form field."""
 
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, per_item_scope
+from server.core import ch, ch_params, per_item_scope
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
@@ -179,8 +180,9 @@ async def test_an_item_a_limit_refuses_is_answered_apart_as_clamped(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The items of a collection whose limit refuses the caller are admitted by their
-    lists all the same, so a row the caller wrote that carries them is still read; an
-    item the list refuses is refused whatever the limit."""
+    lists all the same, each with the limit's name, so a row the caller wrote that carries
+    them is still read and the answer names the limit; an item the list refuses is refused
+    whatever the limit."""
     world.reach["ops"] = True
     world.plan.admitted = {E1, O1}
     asked: list[list[str]] = []
@@ -196,7 +198,7 @@ async def test_an_item_a_limit_refuses_is_answered_apart_as_clamped(
     _limits(monkeypatch, limits_for)
     with per_item_scope.bound(_recall()):
         got = await item_check.check(ORG, [E1, E2, O1])
-    assert got == ItemsChecked(frozenset({O1}), frozenset({E1}))
+    assert got == ItemsChecked(frozenset({O1}), {E1: per_item_scope.RECALL_LIMIT})
     # The limits of the collections whose items the lists admit, read once.
     assert asked == [["eng", "ops"]]
 
@@ -227,3 +229,50 @@ async def test_a_failed_read_of_the_limits_fails_the_check(
     _limits(monkeypatch, limits_for)
     with per_item_scope.bound(_recall()), pytest.raises(RuntimeError):
         await item_check.check(ORG, [E1])
+
+
+async def test_a_wide_read_of_the_items_documents_is_cut_to_fit_a_field(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a disclosure reads of a row's items binds every document address in
+    one parameter: past one form field ClickHouse refuses the read, so a row with that
+    many items could be neither disclosed nor listed by source. The documents are read in
+    statements whose addresses each fit one field, and every item is answered."""
+    sid = "5" * 8 + "-0000-4000-8000-" + "0" * 12
+    items = [
+        ItemRef(ENG, f"https://docs.example.com/{'p' * 80}/{n:05d}#{sid}") for n in range(1_500)
+    ]
+    sent: list[list[tuple[str, str]]] = []
+
+    class Documents:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params["pairs"])
+            return [
+                {
+                    "org": ORG,
+                    "namespace": mirror,
+                    "source_uri": uri,
+                    "tags": [f"source-id:{sid}"],
+                    "title": "Page",
+                    "superseded_at": None,
+                }
+                for mirror, uri in params["pairs"]
+            ]
+
+    async def active_sources(org: str, namespaces: Any) -> list[dict[str, Any]]:
+        return [{"namespace": "eng", "source_id": sid, "name": "wiki"}]
+
+    async def no_controls(org: str, keys: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(item_check.pg, "enabled", lambda: False)
+    monkeypatch.setattr(item_check.store, "_default_client", Documents)
+    monkeypatch.setattr(item_check.store, "active_sources", active_sources)
+    monkeypatch.setattr(item_check.controls_store, "read_controls_across", no_controls)
+    found = await item_check.sources_of(ORG, items)
+    assert set(found) == set(items)
+    assert all(s.source == "wiki" and s.discloses for s in found.values())
+    assert len(sent) > 1 and all(ch_params.fits(part) for part in sent)
+    assert sorted(p for part in sent for p in part) == sorted(
+        (i.mirror, i.source_uri) for i in items
+    )

@@ -129,6 +129,7 @@ OpName = Literal[
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -765,6 +766,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.set_documents",
     "code.repo.set_pr_decisions",
     "code.repo.set_source",
+    "code.repo.update",
     "code.repo_group.delete",
     "code.repo_group.list",
     "code.repo_group.set",
@@ -2154,6 +2156,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         3000,
+        True,
+        False,
+    ),
+    "code.repo.update": OpSpec(
+        "code.repo.update",
+        "CodeRepoUpdateInput",
+        "CodeRepoUpdateBody",
+        "CodeRepoUpdateOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -9297,6 +9311,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.push_configure": {"scheme": ""},
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
+        "disclosure": "",
         "repo": "",
         "config": "",
         "members_notified": "",
@@ -9420,6 +9435,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
+        "citation_prior": "",
         "collapse_documents": "",
         "contains_whole": "",
         "date": "",
@@ -9553,6 +9569,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "per_item_outcome": "",
+        "disclosure": "",
+        "preview_sha256": "",
         "entity_types": "",
         "only_for": "",
         "private": "",
@@ -9587,7 +9605,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "value": "",
     },
     "memory.update": {"entity_types": ""},
-    "memory.update_by_id": {"entity_types": "", "per_item_outcome": ""},
+    "memory.update_by_id": {
+        "entity_types": "",
+        "per_item_outcome": "",
+        "disclosure": "",
+        "preview_sha256": "",
+        "dry_run": "dry_run",
+    },
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -9649,6 +9673,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "bodies": "",
         "body_budget_tokens": "",
         "brute_force": "",
+        "citation_prior": "",
         "collapse_sections": "",
         "coverage": "",
         "dedupe": "",
@@ -10614,6 +10639,7 @@ NO_DEFAULT_NAMESPACE_OPS: frozenset[str] = frozenset(
         "code.repo.set_documents",
         "code.repo.set_pr_decisions",
         "code.repo.set_source",
+        "code.repo.update",
         "code.repo_group.delete",
         "code.repo_group.list",
         "code.repo_group.set",
@@ -15252,6 +15278,15 @@ class CodeRepoAddInput(TypedDict, total=False):
     include_contrib: NotRequired[bool]
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
+    forge: NotRequired[Literal["", "forgejo", "git"]]
+    depends_on: NotRequired[list[str]]
+    scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    scip_ts_projects: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -15276,6 +15311,15 @@ class CodeRepoAddBody(TypedDict, total=False):
     include_contrib: NotRequired[bool]
     include_contrib_paths: NotRequired[list[str]]
     ignore_file: NotRequired[Optional[str]]
+    forge: NotRequired[Literal["", "forgejo", "git"]]
+    depends_on: NotRequired[list[str]]
+    scip_extra_producers: NotRequired[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    scip_ts_projects: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[str]
     branches: NotRequired[list[str]]
     indexer: NotRequired[Literal["local", "external"]]
     index_namespace: NotRequired[str]
@@ -15304,6 +15348,15 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     namespace: Required[str]
     branch: Required[str]
     inherits_trunk_access: NotRequired[bool]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -15313,6 +15366,15 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     namespace: NotRequired[str]
     branch: Required[str]
     inherits_trunk_access: NotRequired[bool]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    embed_reuse_from: NotRequired[Optional[str]]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):
@@ -15689,6 +15751,67 @@ class CodeRepoSetSourceOutput(TypedDict, total=False):
     effective_within_s: Required[int]
     not_covering: NotRequired[list[str]]
     warning: NotRequired[str]
+
+
+class CodeRepoUpdateInput(TypedDict, total=False):
+    "Change what a repository added from the page (a registry entry) says about itself"
+
+    org: Required[str]
+    namespace: Required[str]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[Optional[bool]]
+    access_token: NotRequired[Optional[str]]
+    scip_producer: NotRequired[Optional[Literal["", "go", "typescript", "clang", "python", "jvm"]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    path_prefixes: NotRequired[Optional[list[str]]]
+    exclude: NotRequired[Optional[list[str]]]
+    exclude_generated: NotRequired[Optional[bool]]
+    embed_exclude: NotRequired[Optional[list[str]]]
+    include_contrib: NotRequired[Optional[bool]]
+    include_contrib_paths: NotRequired[Optional[list[str]]]
+    ignore_file: NotRequired[Optional[str]]
+
+
+class CodeRepoUpdateBody(TypedDict, total=False):
+    "Change what a repository added from the page (a registry entry) says about itself"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    forge: NotRequired[Optional[Literal["", "forgejo", "git"]]]
+    depends_on: NotRequired[Optional[list[str]]]
+    org_readable: NotRequired[Optional[bool]]
+    access_token: NotRequired[Optional[str]]
+    scip_producer: NotRequired[Optional[Literal["", "go", "typescript", "clang", "python", "jvm"]]]
+    scip_extra_producers: NotRequired[
+        Optional[list[Literal["go", "typescript", "clang", "python", "jvm"]]]
+    ]
+    scip_ts_projects: NotRequired[Optional[list[str]]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    path_prefixes: NotRequired[Optional[list[str]]]
+    exclude: NotRequired[Optional[list[str]]]
+    exclude_generated: NotRequired[Optional[bool]]
+    embed_exclude: NotRequired[Optional[list[str]]]
+    include_contrib: NotRequired[Optional[bool]]
+    include_contrib_paths: NotRequired[Optional[list[str]]]
+    ignore_file: NotRequired[Optional[str]]
+
+
+class CodeRepoUpdateOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    repo: Required[str]
+    changed: NotRequired[list[str]]
+    applies_at_once: NotRequired[list[str]]
+    applies_next_pass: NotRequired[list[str]]
+    effective_within_s: Required[int]
+    refresh_pending: NotRequired[bool]
 
 
 class CodeRepoGroupDeleteInput(TypedDict, total=False):
@@ -18250,6 +18373,7 @@ class Turn(TypedDict, total=False):
     turn_id: Required[int]
     speaker: NotRequired[str]
     author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
+    turn_kind: NotRequired[Literal["message", "event"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
@@ -19465,9 +19589,7 @@ class CredentialEntry(TypedDict, total=False):
     sealed_at: NotRequired[Optional[str]]
     age_days: NotRequired[Optional[int]]
     overdue: NotRequired[bool]
-    root: NotRequired[
-        Optional[Literal["sealing", "sealing_previous", "jwt", "jwt_previous", "none"]]
-    ]
+    root: NotRequired[Optional[Literal["sealing", "sealing_previous", "none"]]]
     uses: NotRequired[list["CredentialUse"]]
     uses_total: NotRequired[int]
 
@@ -22404,6 +22526,7 @@ class GovernanceLabelledListInput(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22432,6 +22555,7 @@ class GovernanceLabelledListBody(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22452,6 +22576,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
             "target_counts",
             "declared_complete",
             "external_content",
+            "disclosures",
         ]
     ]
     namespaces: NotRequired[list["LabelledNamespace"]]
@@ -22459,6 +22584,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
     counts: NotRequired[list["LabelledCount"]]
     declared: NotRequired[list["DeclaredRow"]]
     external: NotRequired[list["ExternalCount"]]
+    disclosures: NotRequired[list["DisclosureRow"]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -22527,6 +22653,27 @@ class ExternalCount(TypedDict, total=False):
     writer: Required[str]
     day: Required[str]  # date as ISO-8601 text
     writes: Required[int]
+
+
+class DisclosureRow(TypedDict, total=False):
+    memory_id: Required[str]
+    from_memory_id: NotRequired[str]
+    op: Required[str]
+    person: Required[str]
+    disclosed_at: Required[str]  # date-time as ISO-8601 text
+    item_count: Required[int]
+    items: NotRequired[Optional[list["DisclosedItem"]]]
+    sources: NotRequired[list["DisclosedSource"]]
+
+
+class DisclosedItem(TypedDict, total=False):
+    id: Required[str]
+    title: NotRequired[str]
+
+
+class DisclosedSource(TypedDict, total=False):
+    source: Required[str]
+    count: Required[int]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -26111,6 +26258,9 @@ class LabelView(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     person_only: NotRequired[bool]
     lapsed: NotRequired[list["LapsedEntry"]]
+    can_disclose: NotRequired[bool]
+    disclosure_target: NotRequired[Optional[str]]
+    can_share: NotRequired[bool]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -28895,6 +29045,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
     expand: NotRequired[Optional["ExpandRequest"]]
     facets: NotRequired[Optional[dict[str, Any]]]
     facet_counts: NotRequired[Optional[list[str]]]
@@ -28997,6 +29148,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
     expand: NotRequired[Optional["ExpandRequest"]]
     facets: NotRequired[Optional[dict[str, Any]]]
     facet_counts: NotRequired[Optional[list[str]]]
@@ -29034,7 +29186,9 @@ class SearchHit(TypedDict, total=False):
     created_at: NotRequired[Optional[str]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     evidence: NotRequired[Literal["discovery", "complete", "partial"]]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
+    matched_by: NotRequired[
+        list[Literal["literal", "words", "meaning", "key", "title", "filter", "citation_prior"]]
+    ]
     text_range: NotRequired[Optional["TextRange"]]
     rerank_score: NotRequired[Optional[float]]
     ranked_by: NotRequired[Optional[str]]
@@ -29288,6 +29442,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     archived: NotRequired[Optional[Literal["keep", "retire"]]]
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
+    issue_event_fields: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -30204,6 +30359,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     secret_allow_pattern_count: NotRequired[int]
     exclude_authors: NotRequired[Optional[list[str]]]
     bot_threads: NotRequired[Optional["KnowledgeSourceBotThreads"]]
+    disclosure: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
@@ -30927,6 +31083,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     secret_allow_pattern_count: NotRequired[int]
     exclude_authors: NotRequired[Optional[list[str]]]
     bot_threads: NotRequired[Optional["KnowledgeSourceBotThreads"]]
+    disclosure: NotRequired[str]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     missing_scopes: NotRequired[list["KnowledgeSourceMissingScope"]]
@@ -31641,6 +31798,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     unfurl: NotRequired[Optional["UnfurlInput"]]
+    disclosure: NotRequired[Optional[Literal["declassify_role", "off"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31754,6 +31912,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
     unfurl: NotRequired[Optional["UnfurlInput"]]
+    disclosure: NotRequired[Optional[Literal["declassify_role", "off"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32127,6 +32286,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
+    mailbox_refused: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
     redactions_mask: NotRequired[int]
@@ -34084,6 +34244,8 @@ class ScopeStatus(TypedDict, total=False):
     built_at: NotRequired[Optional[str]]
     verified_at: NotRequired[Optional[str]]
     replicas: NotRequired[list["ReplicaWarmth"]]
+    table: NotRequired[Optional[str]]
+    part_budget: NotRequired[Optional["VectorPartBudget"]]
     ivf: NotRequired[Optional["VectorIvfStatus"]]
     refused: NotRequired[dict[str, str]]
     warnings: NotRequired[list["ScopeWarning"]]
@@ -34096,6 +34258,15 @@ class ReplicaWarmth(TypedDict, total=False):
     warm: Required[bool]
     warmed_at: NotRequired[Optional[str]]
     warmup_seconds: NotRequired[Optional[float]]
+
+
+class VectorPartBudget(TypedDict, total=False):
+    "The active parts of the index table that holds, or would hold, the namespace's"
+
+    table: Required[str]
+    parts: Required[int]
+    budget: Required[int]
+    share: Required[float]
 
 
 class VectorIvfStatus(TypedDict, total=False):
@@ -36343,7 +36514,7 @@ class SuccessorRef(TypedDict, total=False):
 
 
 class KeepCall(TypedDict, total=False):
-    "A ready memory.link call that keeps the served row resting on its upstream."
+    "The memory.link operation and arguments a writer can use to reaffirm an upstream edge."
 
     op: NotRequired[Literal["memory.link"]]
     arguments: Required["KeepCallArguments"]
@@ -38675,6 +38846,7 @@ class LineageOut(TypedDict, total=False):
     said_at: NotRequired[Optional[str]]
     link: NotRequired[str]
     offset_ms: NotRequired[Optional[int]]
+    recording_file: NotRequired[int]
     address: NotRequired[str]
     stance: NotRequired[str]
 
@@ -39964,6 +40136,8 @@ class OwnerUsageRow(TypedDict, total=False):
 
 
 class MemorySetInput(TypedDict, total=False):
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -40010,7 +40184,16 @@ class MemorySetInput(TypedDict, total=False):
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
+class Disclosure(TypedDict, total=False):
+    "A person's publication of a row to readers its items' lists do not admit."
+
+    target: Required[str]
+    disclose_items: NotRequired[list[str]]
+
+
 class MemorySetBody(TypedDict, total=False):
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -40058,6 +40241,7 @@ class MemorySetBody(TypedDict, total=False):
 
 
 class MemorySetOutput(TypedDict, total=False):
+    disclosure_preview: NotRequired[Optional["DisclosurePreview"]]
     applied: NotRequired[Optional[list["Applied"]]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
@@ -40087,6 +40271,17 @@ class MemorySetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     recorded_conversation_note: NotRequired[str]
+
+
+class DisclosurePreview(TypedDict, total=False):
+    "What a disclosure would widen: the items it publishes and who would read them."
+
+    items: NotRequired[Optional[list[str]]]
+    item_count: Required[int]
+    target_readers: NotRequired[Optional[int]]
+    newly_reading: NotRequired[Optional[int]]
+    readers_over: NotRequired[Optional[int]]
+    preview_sha256: Required[str]
 
 
 class OlderNote(TypedDict, total=False):
@@ -42306,6 +42501,8 @@ class MemoryUpdateCandidate(TypedDict, total=False):
 class MemoryUpdateByIdInput(TypedDict, total=False):
     "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     org: Required[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -42319,11 +42516,14 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     per_item_outcome: NotRequired[Literal["auto", "labelled"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
     "Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call."
 
+    disclosure: NotRequired[Optional["Disclosure"]]
+    preview_sha256: NotRequired[Optional[str]]
     org: NotRequired[str]
     memory_id: Required[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -42337,9 +42537,11 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
     per_item_outcome: NotRequired[Literal["auto", "labelled"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):
+    disclosure_preview: NotRequired[Optional["DisclosurePreview"]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
     updated: Required[bool]
@@ -42350,6 +42552,7 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     duplicate_of: NotRequired[str]
     idempotent_replay: NotRequired[str]
     ontology_notes: NotRequired[list["OntologyNote"]]
+    dry_run: NotRequired[bool]
 
 
 class MemoryUserCorrectionsAcceptInput(TypedDict, total=False):
@@ -49280,6 +49483,7 @@ class SearchQueryInput(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[
             list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
@@ -49359,6 +49563,7 @@ class SearchQueryBody(TypedDict, total=False):
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[
             list[Literal["memory", "knowledge", "profile", "conversations", "tracker", "catalog"]]
@@ -49481,7 +49686,9 @@ class CatalogSearchHit(TypedDict, total=False):
     state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown", "failed"]]
     source_uri: NotRequired[str]
     ref: NotRequired[str]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title", "filter"]]]
+    matched_by: NotRequired[
+        list[Literal["literal", "words", "meaning", "key", "title", "filter", "citation_prior"]]
+    ]
     probe_state: NotRequired[Optional[Literal["ok", "failing", "unknown"]]]
     evidence: NotRequired[Literal["discovery"]]
     next: NotRequired[Optional["NextCall"]]

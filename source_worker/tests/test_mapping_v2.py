@@ -77,6 +77,7 @@ _VALUES: dict[str, Any] = {
     "fetch.media_type": "text/markdown",
     "fetch.follow_ups": [_FOLLOW_UP],
     "fetch.tombstone": {"path": "$.archived", "equals": [True]},
+    "fetch.thread": {"shape": "issue_thread", "title_path": "$.title", "body_path": "$.body"},
     "list.created_path": "$.created",
     "list.author_path": "$.owner.name",
     "list.date_format": "epoch_s",
@@ -166,8 +167,10 @@ def test_each_version_2_key_loads(dotted: str) -> None:
     """Fails when a key version 2 adds is refused under version 2, or loads without
     changing the digest."""
     plain = json_fetch(v2())
-    mapping = _load(_set(copy.deepcopy(plain), dotted, _VALUES[dotted]))
-    assert digest(mapping) != digest(_load(plain))
+    raw = _set(copy.deepcopy(plain), dotted, _VALUES[dotted])
+    if dotted == "fetch.thread":
+        del raw["fetch"]["text_path"]  # a thread's body is its text
+    assert digest(_load(raw)) != digest(_load(plain))
 
 
 @pytest.mark.parametrize(("owner", "http"), [("fetch", _HTTP_FETCH), ("list", _HTTP_LIST)])

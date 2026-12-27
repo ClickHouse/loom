@@ -1623,6 +1623,20 @@ session reach (`server/knowledge/app/session_reach.py`):
 - `memory.evidence` links an item to its session and turn only from turns in reach
   (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
   fails links nothing instead of refusing the read.
+- `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
+  turns of an ordering question's window and of the not-recorded second reading are
+  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
+  batch still waiting for extraction, are read inside the caller's session reach and the
+  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
+  first are also those of the user the ask names, and a waiting batch's writer is the owner
+  stored when it was queued, else its enqueuer, as the replay stamps its turns, under either
+  storage authority; a batch queued before the retention window's start is not read. The deep
+  pass opens the source turns of the memories in the ask's pool, the evidence of memories the
+  caller reads. A namespace directory that cannot be read gives the ask none of the turns its
+  reach decides, and the answer's `degraded` names the drop, instead of refusing the ask. An ask
+  that read a raw turn on any of these paths stores no answer for reuse: a stored answer is
+  keyed by the question and the request's shape, not by whose turns its caller reads, so it
+  would be served to a caller who reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -1863,6 +1877,19 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The audit rows of a document move and of a declassification name other namespaces by
+  the same rule, with each distinct name checked once per answer. A move is audited
+  twice (`knowledge.move`): by the op's own row where the documents were, which names
+  where they went in `to_namespace`, and by a row where they went, which names where
+  they came from in `from_namespace`. `audit.list`, `erasure.export` and a snapshot's
+  audit tail answer that name only to a caller who reads the namespace and blank to any
+  other, as `knowledge.restore` names where a moved document went
+  ([moving documents](../features/knowledge.md#moving-documents)). The row of a
+  declassification (`governance.declassified`) names in `dropped` only the namespaces
+  the caller reads, in stored order, with the others counted in `dropped_hidden`, and a
+  row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
+  entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
+  that fails withholds the name and marks the request.
 
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
@@ -1929,14 +1956,15 @@ than its flags. This build enforces all four flags:
   request, is still served.
 - `grants_only`: before anything is read or provisioned for the call, the bot's content
   read is refused in the words of a namespace that does not exist, with no reason, join
-  hint or next step that would tell the two apart; `grants.list`, `grants.resolve`,
-  `grants.create` and `grants.revoke` are served, and every other op, the person erasure's
-  preview, request and export included, and any route outside the op endpoint, 403
-  `grants_only`. Two routes stay open to it: `/v1/whoami`, which describes the token
-  alone, and `/v1/health`, which gives it the view a caller without a token gets. The bot
-  grants and revokes for persons only (an account under any spelling, or `user:<id>`),
-  never above `grants_only_max_role`, and never takes or writes over a grant wider than
-  that: the live row is checked again under the grant's claim.
+  hint or next step that would tell the two apart, and a `<repository>@<branch>` name it
+  gives is not resolved; `grants.list`, `grants.resolve`, `grants.create` and
+  `grants.revoke` are served, and every other op, the person erasure's preview, request
+  and export included, and any route outside the op endpoint, 403 `grants_only`. Two
+  routes stay open to it: `/v1/whoami`, which describes the token alone, and `/v1/health`,
+  which gives it the view a caller without a token gets. The bot grants and revokes for
+  persons only (an account under any spelling, or `user:<id>`), never above
+  `grants_only_max_role`, and never takes or writes over a grant wider than that: the live
+  row is checked again under the grant's claim.
 - `acting_for: strict`: a trusted caller acting for a person (`X-Loom-On-Behalf-Of`) reads
   and writes as a token that person delegated, bounded by the bot's own roles: each call
   needs the bot's role and the person's live grant there, so a revoked grant ends it at
@@ -5066,9 +5094,10 @@ and request id. Every memory write leaves a hash-only row; ops that declare `aud
 leave one per successful call. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure. `audit.list` answers a
-row's `row_hash` beside the subject it covers, or beside that subject without its labels
-alone: a row whose answered subject leaves a name, a count or an error's text out answers
-`row_hash` as `''` ([the row](../features/observability/audit.md#the-row)).
+row's `row_hash` beside the subject it covers, or beside that subject without the labels of
+the rows it names (`row_labels`) alone: a row whose answered subject leaves a name, a count
+or an error's text out answers `row_hash` as `''`
+([the row](../features/observability/audit.md#the-row)).
 
 The `audit_verifier` worker recomputes the hash of every row once its window has
 closed, oldest window first under a durable watermark, and seals closed windows into

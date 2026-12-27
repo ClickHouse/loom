@@ -1283,6 +1283,7 @@ test("SessionStart asks for collections only on eligible endpoint rosters and mo
     ["toolset=coding", true, true],
     ["toolset=readonly", true, false],
     ["toolset=assistant", false, false],
+    ["toolset=recall", false, false],
     ["toolset=unknown", true, true],
     ["toolset=coding&mode=code", false, false],
   ]) {
