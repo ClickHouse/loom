@@ -174,14 +174,20 @@ def render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     count = int(answer.get("count") or 0)
     if not answer.get("dry_run"):
         if args.reviewed:
-            return [f"marked {count} Declared complete writes of run {_line(args.run)} reviewed"]
+            # A review marks a bounded number of writes, the oldest first, and none of the
+            # last minute: the answer does not say whether it left any.
+            return [
+                f"marked {count} Declared complete writes of run {_line(args.run)} reviewed",
+                "writes past the review's bound or from the last minute wait for the next "
+                "review: run --dry-run again to see them",
+            ]
         moved = int(answer.get("moved_to_target") or 0)
         done = int(answer.get("declassified") or 0)
         lines = [f"declassified {done} of {count} rows ({moved} moved to the target)"]
         if done < count:
             lines.append(
-                f"{count - done} rows changed since the selection was read and were left as "
-                "they were: run --dry-run again"
+                f"{count - done} rows changed since the selection was read, or another write "
+                "held them, and were left as they were: run --dry-run again"
             )
         return lines
     lines = [f"{count} Declared complete writes of this run" if args.reviewed else f"{count} rows"]

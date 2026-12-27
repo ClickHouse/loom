@@ -806,6 +806,73 @@ async def test_an_interrupted_repair_past_the_queue_limit_matches_a_clean_index(
         assert await _importer_edges(repo, cfg, path, "b") == expected
 
 
+async def _graph(repo: Any, cfg: Any, paths: list[str]) -> dict[str, Any]:
+    """Each path's live edges and declined sites, without write times or the revision of an
+    unchanged row."""
+    fields = (*_EDGE_FIELDS[:-1], "from_symbol_id")
+    graph = {}
+    for path in paths:
+        rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+        declined = await _declined(repo, cfg, path)
+        graph[path] = (
+            {tuple(row[key] for key in fields) for row in rows},
+            {site[:3] for site in declined},
+        )
+    return graph
+
+
+async def test_a_step_too_big_for_its_record_leaves_the_edges_its_lookups_would(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same change runs through saved lookups in one namespace and, with no room for a
+    lookup in the record, through a lap in another. Once each is drained, every file's edges
+    and declined sites match a clean index at the head."""
+    from dataclasses import replace
+
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    files = _reexport_files("ts", "a")
+    body = files.pop("src/app.ts")
+    callers = [f"src/app{i}.ts" for i in range(4)]
+    files.update(dict.fromkeys(callers, body))
+    first = _commit(work, files)
+    lookups, lap = cfg, replace(cfg, namespace=f"{cfg.namespace}-lap")
+    with git_text_source(cfg.git_dir, first):
+        for scope in (lookups, lap):
+            await _index(repo, scope, embedder, first, list(files))
+
+    files["src/lib/index.ts"] = _reexport_files("ts", "b")["src/lib/index.ts"]
+    head = _commit(work, files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(files))
+    await _reconcile(repo, lookups, head)
+    _, saved = await dependents.read_pending(repo, lookups.org, lookups.namespace)
+    assert saved["scans"] and saved["rederive"] is None
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "_SCAN_BYTES", 200)  # no room for a lookup
+        await _reconcile(repo, lap, head)
+    _, lapped = await dependents.read_pending(repo, lap.org, lap.namespace)
+    assert not lapped["scans"] and lapped["rederive"] is not None
+    for scope in (lookups, lap):
+        for _ in range(len(files) + 2):
+            if not await _owes(repo, scope, head):
+                break
+            await _drain(repo, scope, head)
+        assert not await _owes(repo, scope, head), "drained"
+    expected = await _graph(repo, clean, list(files))
+    for path in callers:  # each caller calls b's save, so the graphs compared hold the change
+        await _importer_edges(repo, lap, path, "b")
+    assert await _graph(repo, lookups, list(files)) == expected
+    assert await _graph(repo, lap, list(files)) == expected
+
+
 async def test_a_full_closure_read_repairs_the_remaining_callers(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

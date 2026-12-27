@@ -1131,9 +1131,9 @@ class NamespaceNotFoundError(LoomServerError):
 
 
 class UnknownBranchError(LoomServerError):
-    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
-    branch the caller can read. `branches` lists the ones the caller can read; retry
-    with one of them."""
+    """404 — a code call, `knowledge.vector_search_set` or `knowledge.vector_search_status`
+    named `<repository>@<branch>` and the repository indexes no such branch the caller can
+    read. `branches` lists the ones the caller can read; retry with one of them."""
 
     code = "UNKNOWN_BRANCH"
     status_code = 404

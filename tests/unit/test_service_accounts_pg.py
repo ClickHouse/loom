@@ -1143,6 +1143,8 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
         companion_writer="",
         declares_derivation=False,
         isolates_contexts=False,
+        public_client=False,
+        client_id_url="",
         replace=False,
         clear_flags=False,
     )

@@ -67,17 +67,17 @@ def row_fields(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> 
         "authority_class": row.get("authority_class") or "",
         "from_types": list(row.get("from_types") or ()),
         "to_types": list(row.get("to_types") or ()),
-        "attributes": _parsed(row.get("attributes")),
+        "attributes": parsed(row.get("attributes")),
         "aliases": list(row.get("aliases") or ()),
         "parent_type": row.get("parent_type") or "",
-        "entity": _parsed(row.get("entity_spec")),
-        "derived": _parsed(row.get("derived_json")),
+        "entity": parsed(row.get("entity_spec")),
+        "derived": parsed(row.get("derived_json")),
         "code_refs": list(refs),
         "code_refs_hidden": hidden,
     }
 
 
-def _parsed(text: object) -> Any:
+def parsed(text: object) -> Any:
     """A stored JSON column's value; None for none, and text this build cannot parse as
     its text."""
     if not text:

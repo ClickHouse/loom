@@ -15,6 +15,7 @@ from server.core.datetimes import to_naive_utc_second
 from server.core.tag_sql import excluded_where, required_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.memory_vector_leg import ChunkPlan, chunk_candidates
+from server.memory.app.retrieval.pool import SetRowsAhead
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
 from server.memory.domain.passage_trim import trim_chunk_excerpt
@@ -46,10 +47,10 @@ log = logging.getLogger("server.memory.app.retrieval")
 _ENTITY_RANK_BOOSTS = [0.40, 0.25, 0.15, 0.08, 0.04]
 
 
-def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = False) -> str:
+def _chunk_candidates_sql(limit: int, agent_pred: str) -> str:
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
-    FINAL and no JOIN — returning only the chunk identity, its parent key and
+    FINAL and no JOIN — returning only the chunk identity, its writer, its parent key and
     its distance. `agent_pred` carries the whole namespace condition
     (`_chunk_identity_pred`), not the names alone, so a chunk the condition hides takes no
     candidate place; stage 2 re-reads each candidate under FINAL with it, so a version
@@ -61,14 +62,16 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     `max_threads` pin: on a no-FINAL scan the threads follow the marks
     and a pin of 4 cost 40% (106 -> 150-183 ms). The parent
     key rides along (lazily materialised for the LIMIT rows only) so stage 2
-    can key its parent-date read instead of merging the namespace. With `with_writer`
-    (under Postgres) the chunk's agent and user ride along too: the parent's head is
+    can key its parent-date read instead of merging the namespace. The chunk's agent and
+    user ride along too: the rows behind the set chunks among the candidates are read by
+    writer beside stage 2 (`pool.SetRowsAhead`), and under Postgres the parent's head is
     read by the whole identity (`_ParentHeads`).
     """
-    writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
-            {writer}c.session_id AS session_id,
+            c.agent AS agent,
+            c.user_id AS user_id,
+            c.session_id AS session_id,
             c.chunk_index AS chunk_index,
             c.parent_memory_key AS parent_memory_key,
             cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance
@@ -84,7 +87,7 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     """
 
 
-def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
+def _chunk_graph_sql(agent_pred: str) -> str:
     """Stage 1 over the chunk rows a graph proposed (`memory_vector_leg.chunk_candidates`):
     the scan's rows, terms and order (`_chunk_candidates_sql`), keyed to the proposed
     rows' keys (`{g_sess}`, `{g_idx}`, `{g_sha}`), each ranked by the distance the graph
@@ -92,10 +95,11 @@ def _chunk_graph_sql(agent_pred: str, *, with_writer: bool = False) -> str:
     since its index row was written has a new key, so the old row's distance names no
     live row. It reads no vector. `agent_pred` names those chunks (`_GRAPH_CHUNKS`) to
     the reads of their parents."""
-    writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
-            {writer}c.session_id AS session_id,
+            c.agent AS agent,
+            c.user_id AS user_id,
+            c.session_id AS session_id,
             c.chunk_index AS chunk_index,
             c.parent_memory_key AS parent_memory_key,
             transform(concat(toString(c.session_id), '\\x1f', toString(c.chunk_index),
@@ -738,7 +742,7 @@ async def _stage_one(
     while True:
         rows = await _chunk_query(
             ch,
-            _chunk_candidates_sql(limit, pred, with_writer=True),
+            _chunk_candidates_sql(limit, pred),
             {**params, "chunk_limit": limit},
         )
         try:
@@ -777,7 +781,7 @@ async def _graph_stage_one(
         "g_ident": [f"{s}\x1f{i}\x1f{sha}" for s, i, sha, _d in chunks],
         "g_dist": list(distances),
     }
-    rows = await _chunk_query(ch, _chunk_graph_sql(pred, with_writer=heads is not None), keyed)
+    rows = await _chunk_query(ch, _chunk_graph_sql(pred), keyed)
     if heads is not None:
         try:
             rows = await heads.keep(rows)
@@ -1036,6 +1040,7 @@ async def _search_memory_chunks(
     ch: _CHClient,
     q: SearchQuery,
     parent_params: dict[str, Any],
+    ahead: SetRowsAhead | None = None,
 ) -> list[SearchHit]:
     """Cosine + rank-decayed entity-overlap boost + neighbor expansion.
 
@@ -1048,7 +1053,8 @@ async def _search_memory_chunks(
          so multi-chunk passages stay together, re-ranked by token density.
 
     Returns hits with memory_key prefix 'chunk:{session}:{idx}'. Empty on
-    empty table, or on a CH error that outlives the fresh-part retry.
+    empty table, or on a CH error that outlives the fresh-part retry. With `ahead`, the
+    rows behind the set chunks among the stage 1 candidates are read beside stage 2.
     """
     chunk_params = {
         "q": parent_params["q"],
@@ -1108,6 +1114,8 @@ async def _search_memory_chunks(
     ]
     if not candidates:
         return []
+    if ahead is not None:
+        ahead.start(ch, q, candidates)
     chunk_params["cand_sess"] = [str(r["session_id"]) for r in candidates]
     chunk_params["cand_idx"] = [int(r["chunk_index"]) for r in candidates]
     # Stage 2 never touches `c.embedding` for a candidate. Stage 1 already

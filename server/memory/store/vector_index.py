@@ -340,6 +340,15 @@ CANDIDATES = (
     "GROUP BY agent, user_id, session_id, memory_key "
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
+# The same read of a write's conflict check, one row per index row with its leg, unfolded:
+# the check weighs value vectors alone, so it keeps each key's nearest value row itself
+# (`memory_vector_leg.peer_keys`), outside the graph statement as above.
+LEG_ROWS = (
+    "SELECT agent, user_id, session_id, memory_key, toString(leg) AS leg_name, "
+    "cosineDistance(embedding, {q:Array(Float32)}) AS distance "
+    f"FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
+    "ORDER BY distance ASC LIMIT {c:UInt32}"
+)
 
 # The settings of a search's filter count (`kept_count`): the source's, the text index's
 # direct read off as on the fact statement, whose identity `PREWHERE` it shares, and the
@@ -351,14 +360,21 @@ FILTER_COUNT_SETTINGS: dict[str, Any] = {
     **index_store.COUNT_TIME,
 }
 
-# The value rows of one scope's partition of the index table, dead ones included until
-# the audit: one a version, the rows its graph proposes keys from, which a search weighs
-# the share its narrowing terms keep against. It reads the partition's `leg` column
-# alone, where a count of the scope's heads would read the scope's rows through FINAL.
-SCOPE_ROWS = (
-    f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
-    f"AND leg = 'value' {index_store.settings_clause(index_store.COUNT_TIME)}"
-)
+
+def _scope_rows(terms: Sequence[str] = ()) -> str:
+    """The value rows of one scope's partition of the index table that every one of
+    `terms` keeps, dead ones included until the audit: one a version, the rows its graph
+    proposes keys from, which a search weighs the share its narrowing terms keep
+    against, and a write's conflict read the share its writer's user or session keeps.
+    It reads the partition's `leg` column and the terms' own, where a count of the
+    scope's heads would read the scope's rows through FINAL."""
+    kept = "".join(f" AND {t}" for t in terms)
+    return (
+        f"SELECT count() AS n FROM {_INDEX} WHERE {_OF_INDEX} AND scope = {{scope:String}} "
+        f"AND leg = 'value'{kept} {index_store.settings_clause(index_store.COUNT_TIME)}"
+    )
+
+
 # The rows a namespace's graph of a model and width holds once built: a value row for
 # each servable head, and a key row beside it for a key vector of that width, in both
 # scopes. A dry run of `hnsw` prices the graph by them.
@@ -721,14 +737,7 @@ async def candidates(
     through the scope's graph (`index_store.graph_read`)."""
     return await index_store.graph_read(
         CANDIDATES,
-        {
-            "org": org,
-            "ns": namespace,
-            "model": model,
-            "scope": scope,
-            "q": list(vector),
-            "c": count,
-        },
+        _nearest_params(org, namespace, model, scope, vector, count),
         count=count,
         candidate_list=candidate_list,
         seconds=seconds,
@@ -736,12 +745,60 @@ async def candidates(
     )
 
 
+async def leg_rows(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    vector: Sequence[float],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The scope's `count` index rows nearest to `vector` themselves, nearest first, each
+    with its leg and its exact distance (`LEG_ROWS`): a write's conflict read through the
+    scope's graph, as a search reads it."""
+    return await index_store.graph_read(
+        LEG_ROWS,
+        _nearest_params(org, namespace, model, scope, vector, count),
+        count=count,
+        candidate_list=candidate_list,
+        seconds=seconds,
+        ch=ch,
+    )
+
+
+def _nearest_params(
+    org: str, namespace: str, model: str, scope: str, vector: Sequence[float], count: int
+) -> dict[str, Any]:
+    """The parameters of a read of the scope's `count` index rows nearest to `vector`."""
+    return {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "scope": scope,
+        "q": list(vector),
+        "c": count,
+    }
+
+
 async def scope_rows(
-    org: str, namespace: str, *, model: str, scope: str, ch: _Reads | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    scope: str,
+    terms: Sequence[str] = (),
+    params: Mapping[str, Any] | None = None,
+    ch: _Reads | None = None,
 ) -> int:
-    """The value rows of the scope's partition of the index table (`SCOPE_ROWS`)."""
-    params = {"org": org, "ns": namespace, "model": model, "scope": scope}
-    return await index_store.count(SCOPE_ROWS, params, ch)
+    """The value rows of the scope's partition of the index table that every one of
+    `terms` keeps, with the `params` they name: every value row with no term
+    (`_scope_rows`)."""
+    bound = {**(params or {}), "org": org, "ns": namespace, "model": model, "scope": scope}
+    return await index_store.count(_scope_rows(terms), bound, ch)
 
 
 async def kept_count(

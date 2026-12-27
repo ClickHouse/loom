@@ -112,7 +112,9 @@ _CONFIG_OPS: Final = (
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
     "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
     "namespace.plan_ontology", "namespace.apply_ontology",
-    "org.model_calls",
+    "org.model_calls", "org.register_ontology", "org.list_ontology",
+    "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
+    "org.apply_ontology",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip

@@ -64,6 +64,8 @@ _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"
 _REVIEW_FIELDS = {
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",
@@ -92,6 +94,7 @@ _NOT_ON_A_PLAIN_READ = {
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
     *PEOPLE_SERVED,  # only on a decision
+    "lineage_folded",  # only on a decision with a source folded past the lineage limit
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",

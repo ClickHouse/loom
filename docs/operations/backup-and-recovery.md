@@ -2134,11 +2134,11 @@ writes one `governance.restore_not_reapplied` audit event for each row of it (wi
   keep-out entry's document digests. The report names every member an event counts under
   `members` for the operator to put back, except keys, URIs, label mappings and document
   digests, which are values. It names the change in plain words (`label`), the dashboard
-  control that makes it again (`control`, `—` where none does) and how (`redo`). Audit log
-  → Events prints it as "Not re-applied after a restore", with how to redo it. A change
-  whose restored row cannot be read by its key (a Postgres head keyed apart from its
-  record) has `checked` false, and both say "not checked: confirm before redoing": the
-  restored store may hold it.
+  control that makes it again (`control`, `—` where no page of the sidebar does) and how
+  (`redo`). Audit log → Events prints it as "Not re-applied after a restore", with how to
+  redo it. A change whose restored row cannot be read by its key (a Postgres head keyed
+  apart from its record) has `checked` false, and both say "not checked: confirm before
+  redoing": the restored store may hold it.
 - A change is one write: its records share the write's id (`write_id` in each body). The
   widening part of a change that also restricted is `widening part`: a bot whose ceiling
   lost one namespace and gained another has its loss made again and its gain listed, and a

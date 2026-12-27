@@ -335,6 +335,13 @@ async def orgs() -> list[str]:
     return [str(r["org"]) for r in await pg.fetch(pg.skip_scan_sql(TABLE))]
 
 
+async def orgs_holding(conn: Any, namespace: str, *, limit: int) -> list[str]:
+    """The orgs whose head holds a row of `namespace`, whatever its state, in order, at
+    most `limit` of them, on `conn`: a diagnostic's read across every org."""
+    sql = f"SELECT org FROM {TABLE} WHERE namespace = $1 ORDER BY org LIMIT $2"
+    return [str(r["org"]) for r in await conn.fetch(sql, namespace, limit)]
+
+
 async def count(where: str, *args: Any) -> int:
     """How many head rows match `where`, its arguments read as `select` reads them."""
     bound = _storable(args)
