@@ -688,6 +688,8 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
     expect(await screen.findByText(message)).toBeVisible();
+    const summary = screen.getByText("No verified updates to review in bulk.").closest('[role="status"]');
+    expect(summary).toHaveTextContent(/^No verified updates to review in bulk\.$/);
     expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
     expect(resolveConflict).not.toHaveBeenCalled();
@@ -1246,19 +1248,24 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it("offers refresh for a missing flagged memory even when the pair count matches", async () => {
+  it.each([1, 2])("can recheck a missing peer when the count sees %i flagged memories", async (total) => {
     const pair = pairOf("a", "b", 10);
     vi.mocked(listConflicts)
       .mockResolvedValueOnce({ rows: pair.slice(0, 1), next_before_version: null })
       .mockResolvedValue({ rows: pair, next_before_version: null });
-    vi.mocked(countReview).mockResolvedValue({ total: 2, open_conflicts: 1 });
+    vi.mocked(countReview).mockResolvedValue({ total, open_conflicts: 1 });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await screen.findByText("value of a", {}, WAIT);
-    expect(screen.queryByText("1 of 1 loaded")).toBeNull();
-    expect(screen.getByText("Flagged memories · 1 of 2 loaded")).toBeVisible();
-    expect(screen.getByText(/Use Refresh conflicts to check for the other side/)).toBeVisible();
+    if (total === 2) {
+      expect(screen.queryByText("1 of 1 loaded")).toBeNull();
+      expect(screen.getByText("Flagged memories · 1 of 2 loaded")).toBeVisible();
+      expect(screen.getByText(/Use Refresh conflicts to check for the other side/)).toBeVisible();
+    } else {
+      expect(screen.getByText(/the queue has no matching flag from B/)).toBeVisible();
+      expect(screen.getByRole("button", { name: "Keep A in all conflicts" })).toBeEnabled();
+    }
     await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
     expect(await screen.findByRole("button", { name: "a and b" }, WAIT)).toBeVisible();
     expect(vi.mocked(listConflicts).mock.calls.map(([, opts]) => !!opts?.fresh)).toEqual([false, true]);

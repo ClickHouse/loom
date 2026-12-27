@@ -1716,9 +1716,9 @@ function noUpdates(queued: QueuedConflict[], manual: Map<string, ManualReason>):
     else totals.individual++;
   }
   if (!pairs) return "None of the loaded memories flag each other. Review them one at a time.";
-  if (pairs === totals.missing)
-    return "The resolver has no saved comparisons for these pairs. Compare the two memories below.";
-  if (pairs === 1) return "Check both memories before deciding.";
+  // The comparison itself explains a single pair.
+  if (pairs === 1) return "";
+  if (pairs === totals.missing) return "The resolver has no saved comparisons for these pairs.";
   const parts = [
     totals.missing && `${fmtInt(totals.missing)} without a saved comparison`,
     totals.unchanged && `${fmtInt(totals.unchanged)} with no update to apply`,
@@ -2628,7 +2628,10 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   const missingMemories = (total?.memories ?? 0) > rows.length;
   const missingConflicts = (total?.conflicts ?? 0) > queued.length;
+  // Both the count and the list can see A before B reaches the queue.
+  const absentPeer = unpaired && !!peerId && !byId.has(peerId);
   const missing = missingMemories || missingConflicts;
+  const refreshBesideWarning = unpaired && next === null && (missingMemories || absentPeer);
   const held =
     missingMemories && !missingConflicts
       ? null
@@ -2983,11 +2986,14 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
               </>
             ) : missingMemories && next === null ? (
               "Some flagged memories are missing from this list. Use Refresh conflicts to check for the other side. A decision here covers all open conflicts involving A."
+            ) : absentPeer ? (
+              "Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed. A decision here covers all open conflicts involving A."
             ) : (
               "The queue has no matching pair for A. A decision here covers all open conflicts involving A."
             )}
           </p>
         )}
+        {!staleResults && refreshBesideWarning && <div className="mb-3">{refreshConflicts}</div>}
         {multiple && (
           <div className="mb-3 text-sm">
             <p className="m-0">
@@ -3160,7 +3166,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
               ? `Flagged memories · ${rows.length} of ${total?.memories} loaded`
               : `${queued.length} loaded`
         }
-        actions={!staleResults && next === null && missing && refreshConflicts}
+        actions={!staleResults && next === null && missing && !refreshBesideWarning && refreshConflicts}
       />
       <div ref={queueBox}>
         <div ref={queueNav}>

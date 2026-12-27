@@ -47,7 +47,10 @@ export function useNamesReplaced({ org, namespace }: { org: string; namespace: s
         .then((r) => {
           if (!live()) return;
           if (r.failed) setError(U.NAMES_NOT_READ);
-          else setPage(r);
+          else {
+            setError(null);
+            setPage(r);
+          }
         })
         .catch((e: unknown) => {
           if (live()) setError(e);
@@ -58,8 +61,9 @@ export function useNamesReplaced({ org, namespace }: { org: string; namespace: s
   return {
     page,
     error,
-    none: page !== null && page.entries.length === 0 && !page.cut && !page.unknownKind,
+    none: error === null && page !== null && page.entries.length === 0 && !page.cut && !page.unknownKind,
     retry: () => {
+      setPage(null);
       setError(null);
       setReads((n) => n + 1);
     },
@@ -97,14 +101,31 @@ export function NamesReplacedList({
     focus(next ? openTarget(next) : heading ? groupTarget(heading) : "empty");
   });
 
-  if (page === null)
+  if (page === null || (error !== null && groups.length === 0))
     return error === null ? (
       <TableSkeleton label={U.NAMES_LOADING} />
     ) : (
       <ListState kind="error" things={U.NAMES_THINGS} error={error} onRetry={retry} />
     );
   if (page.unknownKind) return <p className="m-0 text-sm text-text-muted">{U.UNKNOWN_KIND}</p>;
-  if (groups.length === 0) return page.cut ? <p className="m-0 text-sm text-text-muted">{U.NAMES_CUT_SHORT}</p> : null;
+  if (groups.length === 0)
+    return page.cut ? (
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="m-0 max-w-2xl text-sm text-text-muted">
+          {U.NAMES_CUT_SHORT}
+        </p>
+        <Button
+          type="secondary"
+          htmlType="button"
+          onClick={() => {
+            focus("empty");
+            retry();
+          }}
+        >
+          Check again
+        </Button>
+      </div>
+    ) : null;
   return (
     <>
       <p className="m-0 max-w-2xl text-sm text-text-muted">

@@ -270,6 +270,20 @@ describe("DuplicatesPanel", () => {
     expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
   });
 
+  it("does not report an empty memory list while refreshing after a document decision", async () => {
+    let finish: (value: { clusters: never[] }) => void = () => {};
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    render(<DuplicatesPanel />);
+    const empty = "No duplicate memory groups to review.";
+    expect(await screen.findByText(empty)).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Retire copy: b.md" }));
+    await waitFor(() => expect(screen.queryByText(empty)).toBeNull());
+    finish({ clusters: [] });
+    expect(await screen.findByText(empty)).toBeVisible();
+  });
+
   it("keeps documents available while duplicate memories catch up and retries the memory list", async () => {
     vi.mocked(api.listMemoryDuplicates).mockRejectedValueOnce(
       new ApiError({
@@ -280,7 +294,7 @@ describe("DuplicatesPanel", () => {
     );
     render(<DuplicatesPanel />);
     expect(await screen.findByText(/Earlier writes are still being published/)).toBeVisible();
-    expect(screen.queryByText("No pair waits for a decision.")).toBeNull();
+    expect(screen.queryByText("No duplicate memory groups to review.")).toBeNull();
     expect(await screen.findByText("Runbook")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
     expect(await screen.findByRole("button", { name: "user_city" })).toBeVisible();
@@ -614,7 +628,7 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "Keep both: user_city" })).toBeDisabled();
     answer({ clusters: [] });
-    expect(await screen.findByText("No pair waits for a decision.")).toBeInTheDocument();
+    expect(await screen.findByText("No duplicate memory groups to review.")).toBeInTheDocument();
   });
 
   it("shows the memory pairs when the document read fails", async () => {
