@@ -373,7 +373,7 @@ def test_a_projected_list_entry_keeps_kind_state() -> None:
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
     )
-    # Named by no reader, so no older replica answers it with a 422, as `stage` is.
+    # No reader names it, as none names `stage`: a replica without the field refuses the name.
     assert e.model_dump(mode="json")["kind_state"] == {
         "kind": "hypothesis",
         "status": "refuted",
@@ -415,7 +415,7 @@ def test_a_projection_keeps_the_label_of_a_labelled_row(
         return out.model_dump(mode="json")
 
     labelled = served(LabelView(namespaces=["hr"]))
-    # Named by no reader, so no older replica answers it with a 422, as `stage` is.
+    # No reader names it, as none names `stage`: a replica without the field refuses the name.
     assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
     assert "value" in labelled and "tags" not in labelled
     assert lean_results.lean(labelled)["label"] == {"namespaces": ["hr"], "person_only": False}

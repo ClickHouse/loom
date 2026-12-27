@@ -70,9 +70,9 @@ GET_ALWAYS: frozenset[str] = frozenset(
 # `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "withheld", "since"}
 # `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`,
-# `restore_refused`, `instruction_refs`, `label`, the `fact_scope*` fields and the code
-# state come with every list entry rather than by name: a reader that asked for one by name
-# would get a 422 from a replica still on a build without the field.
+# `restore_refused`, `instruction_refs`, the `fact_scope*` fields and the code state come
+# with every list entry rather than by name: a reader that asked for one by name would get
+# a 422 from a replica still on a build without the field.
 # `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
 # `kind_state`, beside `stage`, stays left out of an entry of no kind.
 # `source_class` comes with every entry too, so the prompt fence tells a copied memory's

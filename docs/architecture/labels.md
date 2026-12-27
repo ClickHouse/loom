@@ -2904,9 +2904,10 @@ backlog; the next pass starts a new sweep.
 `declassifies: true` only to a caller with labelled outputs to review.
 
 A read served a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`,
-`memory.bulk_get`, `knowledge.get`) answers its `label`: the label namespaces, whether
-the label holds a person's entry, and the lapsed removals whose namespace the reader
-reads, each with why; one that takes `fields` keeps it whatever they name.
+`memory.bulk_get`, `knowledge.get`) answers its `label`: the label namespaces, whether the
+label holds a person's entry, and the lapsed removals whose namespace the reader reads,
+each with why; a read that takes `fields` keeps the `label` its answer carries, whether or
+not they name it.
 
 ## Erasure
 
