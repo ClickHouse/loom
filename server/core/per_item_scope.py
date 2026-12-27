@@ -35,13 +35,15 @@ An automatic read that serves the caller's own per-item rows (`Rows.OWN`, as `"o
 does, or `Rows.ADMITTED`, as `true` does) by a caller that reads as a person carries that
 person's kept rows of the caller's writer actor (`PerItemScope.own_kept`): a write kept
 for its person is filed under the person's user, so a framework store that reads under
-another user, or under none, would not read its own save back. So does such a read that
-an earlier release's client sends over HTTP with no field (no build at or above its
-client's entry), as that release's stores read, which mark none. A kept row's label
-carries the items it was drawn from, so a read that serves no per-item row could serve no
-such row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the
-namespace's derived shadow whatever user they name, and so do the reads built on them
-(`procedure.list`, a procedure's value); every other read leaves the field unread.
+another user, or under none, would not read its own save back. A `memory.get`,
+`memory.list` or `memory.bulk_get` that sends no field over HTTP from no build at or
+above its client's entry carries them too (`client_build.EARLIER_STORE_READS`): an
+earlier release's stores send such reads, and mark none. A kept row's label carries the
+items it was drawn from, so a read that serves no per-item row could serve no such row.
+`memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
+derived shadow whatever user they name, and so do the reads built on them
+(`procedure.list`, a procedure's value) under an automatic request; every other read
+leaves the field unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
@@ -179,13 +181,14 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
-    # The caller's own kept rows, carried by every automatic read, or earlier client's read
-    # that sends no field, that serves the caller's own per-item rows (`Rows.OWN` or
-    # `Rows.ADMITTED`); None for any other read.
+    # The caller's own kept rows, carried by every automatic read, and every earlier store
+    # read that sends no field (`client_build.EARLIER_STORE_READS`), that serves the
+    # caller's own per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`), or while a request that serves its own rows alone checks the
-    # items of the sets holding them (`namespace_labels._readable_item_sets`):
+    # (`checking_rows`), or while a request that serves its own per-item rows alone
+    # (`Rows.OWN`) checks the items of the sets holding them
+    # (`namespace_labels._readable_item_sets`):
     # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
     # only the sets that carry no items; the read notes what it serves.
     checks_rows: bool = False
@@ -259,9 +262,12 @@ def _earlier_build(facts: RequestFacts) -> bool:
 
 
 def _reads_back_own_saves(sent: Sent, facts: RequestFacts) -> bool:
-    """An automatic read, or an HTTP read with no field from no build at or above its
-    client's entry."""
-    return facts.automatic or (sent is None and _earlier_build(facts))
+    """An automatic read, or an earlier store's read: one of
+    `client_build.EARLIER_STORE_READS` sent over HTTP with no field from no build at or
+    above its client's entry."""
+    return facts.automatic or (
+        sent is None and facts.op in client_build.EARLIER_STORE_READS and _earlier_build(facts)
+    )
 
 
 def served_limit(stored: object) -> StoredLimit:

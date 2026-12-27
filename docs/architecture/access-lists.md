@@ -447,8 +447,11 @@ Two request headers change how a call resolves:
   `conversation.threads`) is served every item its check admits and only its own rows,
   and counts what that left out. Over HTTP, a `memory.get`, `memory.list` or
   `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
-  earlier release's stores read, takes the token's own kept rows under any user as an
-  automatic read at `"own"` does (below).
+  earlier release's stores read (`client_build.EARLIER_STORE_READS`), takes the token's
+  own kept rows under any user as an automatic read at `"own"` does (below). No other
+  op takes them that way, the reads built on those three (`procedure.list`, a
+  procedure's value) included. The same read that sends `"own"` is served as this
+  release's clients send it: it takes those rows only when it is marked automatic.
 
 An MCP tool call reads neither header: a model chose to make it, so it is never
 automatic and never an earlier client's read.
@@ -551,7 +554,10 @@ row: one at `"own"` serves the caller's own per-item rows alone and one at `fals
 so neither is marked by this rule. A read at `true` that checks a row's per-item entries
 against the mirrors that hold its items is marked by that check, whoever wrote the row;
 this rule ties the mark to the row served, and marks nothing for a principal's own kept
-or labelled rows. Each entry of those reads carries its row's `label`, as `memory.get`
+or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
+as an earlier client's read that serves items and only its own rows, checks the items of
+the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
+mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads carries its row's `label`, as `memory.get`
 answers it ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's

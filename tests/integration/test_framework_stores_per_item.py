@@ -814,10 +814,11 @@ async def test_a_collection_limit_leaves_another_writer_s_save_out_of_the_stores
     _unmarked_below_true(sent)
 
 
-def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch, build: str | None) -> None:
-    """Every op request from here on goes as the previous release's client sends it: with
-    neither the read mark nor `include_per_item`, and `build` as its `X-Loom-SDK` (None for
-    none, as the Java client sends)."""
+def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every op request from here on goes as the previous release's Python SDK sends it:
+    with neither the read mark nor `include_per_item`, and that release's build as its
+    `X-Loom-SDK`."""
+    build = previous_build("loom-py")
     send = httpx.AsyncClient.send
 
     async def previous(
@@ -827,7 +828,7 @@ def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch, build: str | None
         if request.method == "POST" and "/v1/" in request.url.path and json_body:
             dropped = {"x-loom-read", "x-loom-sdk", "content-length"}
             headers = {k: v for k, v in request.headers.items() if k.lower() not in dropped}
-            headers |= {"X-Loom-SDK": build} if build else {}
+            headers["X-Loom-SDK"] = build
             body = json.loads(request.content)
             body.pop("include_per_item", None)
             request = httpx.Request(
@@ -842,32 +843,25 @@ def _sent_as_previous_release(monkeypatch: pytest.MonkeyPatch, build: str | None
     monkeypatch.setattr(httpx.AsyncClient, "send", previous)
 
 
-# The previous release's client builds that read memory rows on their own: the Python
-# SDK's (its stores), the TypeScript SDK's (its stores and the n8n Chat Memory sub-node's)
-# and none, as the Java SDK sends. The server scopes a read by its op, the build and what
-# it sent, so each reads through the LangGraph store's requests.
-PREVIOUS_CLIENTS = ["loom-py", "loom-ts", None]
-
-
-@pytest.mark.parametrize("client", PREVIOUS_CLIENTS)
 async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_another_writer_s(
-    client: str | None,
     sent: list[_Sent],
     tmp_path: Path,
     mint_test_token: Callable[..., str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A previous release's client sends neither the setting nor the mark: its `memory.get`
-    and `memory.search` are an earlier client's reads and its `memory.list` and
+    """The previous release's Python SDK sends neither the setting nor the mark: its
+    `memory.get` and `memory.search` are an earlier client's reads and its `memory.list` and
     `memory.bulk_get` bulk reads that send no setting, each served the caller's own kept
     and labelled rows, the kept ones under any user, and none another writer drew from the
     copy, unmarked; two more turns of reads and saves on one session protection then save
-    and read back kept rows the same way, and set nothing. The sessions' and the Java chat
-    memories' transcripts are conversation turns, which carry no label, and a session's
-    pack, a recall read that sends no setting, serves no per-item row."""
+    and read back kept rows the same way, and set nothing. The server reads every earlier
+    build the same way, and a request with none (`tests/unit/test_per_item_scope.py`). The
+    sessions' and the Java chat memories' transcripts are conversation turns, which carry no
+    label, and a session's pack, a recall read that sends no setting, serves no per-item
+    row."""
     async with _world("stores-previous", mint_test_token) as world:
         await _saves(world, tmp_path)
-        _sent_as_previous_release(monkeypatch, previous_build(client) if client else None)
+        _sent_as_previous_release(monkeypatch)
         before = len(sent)
         holds = _holds(world, tmp_path)
         # The store's setting goes unsent, so its reads set no session protection.

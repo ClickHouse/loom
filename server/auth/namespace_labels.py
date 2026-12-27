@@ -1714,25 +1714,26 @@ async def _readable_item_sets(
     of those, one an item of which a collection limit of the request's clamp refuses is
     read on the reader's own rows alone. Only the items of whole sets are checked. The
     items of the sets read are answered only `with_items`: a read under `own` leaves the
-    other writers' rows of them out and counts them. With `own_rows`, for a request that
-    serves its own per-item rows and no per-item document (`_own_rows_alone`), each item is
-    checked as for a request that serves items and checks rows' items alone
-    (`PerItemScope.checks_rows`), which marks no mirror read and counts what the check
-    counts for the request (`per_item_scope.bound`), and every set the check admits is read
-    on the reader's own rows alone: its own rows carry what it may read, and no other row
-    of those sets is served."""
+    other writers' rows of them out and counts them. A request that serves its own
+    per-item rows alone (`Rows.OWN`), whether or not it serves per-item documents (an
+    earlier client's read does), checks each item as for a request that serves items and
+    checks rows' items alone (`PerItemScope.checks_rows`), which marks no mirror read, as
+    the rows it serves are its writer's own, and counts what the check counts for the
+    request (`per_item_scope.bound`); a document it serves marks the read that serves it.
+    With `own_rows`, for a request that serves no per-item document (`_own_rows_alone`),
+    every set the check admits is read on the reader's own rows alone: its own rows carry
+    what it may read, and no other row of those sets is served."""
     if not any(s.item_count > 0 for s in sets):
         return ItemSetsRead()
     memo = _memo()
+    scope = per_item_scope.current()
     async with memo.lock:
         loaded = await _load_item_sets(org, memo, sets)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         wanted = {i for items in whole.values() for i in items}
         with (
-            per_item_scope.bound(
-                replace(per_item_scope.current(), items=Items.ADMITTED, checks_rows=True)
-            )
-            if own_rows
+            per_item_scope.bound(replace(scope, items=Items.ADMITTED, checks_rows=True))
+            if scope.rows is Rows.OWN
             else nullcontext()
         ):
             admitted, clamped = await _checked(org, wanted)

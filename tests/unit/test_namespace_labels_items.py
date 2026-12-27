@@ -8,8 +8,9 @@ a set whose lists admit the request and an item of which a collection limit refu
 read on the reader's own rows alone, bound to the request's writer, and a read that takes
 such a scope counts the items the limit refuses and names it; a read that serves its own
 rows alone checks only the sets that hold one, or every set when it cannot tell which do,
-under a scope that marks no mirror read; an unverified answer (marked the server's), a failed check,
-no check and a set past the request's item bound admit nothing, and a set past the bound
+under a scope that marks no mirror read, as an earlier client's read that serves items
+and its own rows alone checks them; an unverified answer (marked the server's), a failed
+check, no check and a set past the request's item bound admit nothing, and a set past the bound
 is not loaded. The bound counts the item rows a request loaded, once a load succeeds, and
 a set that does not fit refuses itself alone; a shadow lets in at most
 `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
@@ -398,6 +399,36 @@ async def test_a_count_of_what_a_request_leaves_out_reads_every_admitted_set_unm
     assert scope.shadows == {SHADOW: (21, 22, 24)}
     assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
     assert world.own_asked == []
+
+
+async def test_an_earlier_client_s_read_checks_the_items_of_its_own_rows_unmarked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an earlier release's read, which serves items as the check admits and only
+    its caller's own rows, checks the items of the sets those rows carry as a read of a
+    mirror: the mark stops its session's automatic reads and saves though it served rows
+    its own writer stored. Each set the check admits is read as before, and the other
+    writers' rows of it are left out and counted."""
+    marks: list[bool] = []
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        marks.append(not per_item_scope.current().checks_rows)
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.get", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    assert (request.items, request.rows) == (Items.ADMITTED, Rows.OWN)
+    with per_item_scope.bound(request):
+        scope = await _read()
+        assert per_item_scope.current() == request
+    assert marks == [False] and world.check.asked == [[A, B, C]]
+    assert scope.shadows == {SHADOW: (21, 22, 24)}
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
+    assert scope.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
 
 
 @pytest.mark.parametrize(("own_read_by", "asked"), [("human:x", 1), ("human:y", 2)])

@@ -204,13 +204,17 @@ def test_an_automatic_read_that_serves_its_own_per_item_rows_carries_its_kept_ro
 def test_an_earlier_client_s_read_that_sends_no_field_carries_its_kept_rows() -> None:
     """An earlier release's store marks no read and sends no field: its reads of its own rows
     read its kept saves back as this release's automatic reads do. Fails when a read of this
-    release's build, an MCP tool call, a read that sends the field or one that serves no
-    per-item row takes the term."""
+    release's build, an MCP tool call, a read that sends the field, one that serves no
+    per-item row or a deliberate read of another op takes the term."""
     earlier = {"automatic": False, "build": parse("loom-py/1.4.2")}
     assert _own_kept(BULK, None, **earlier) == ANA
+    assert _own_kept(BULK, None, op="memory.bulk_get", **earlier) == ANA
     assert _own_kept(READ, None, op="memory.get", **earlier) == ANA
     # No build, as the Java SDK sends.
     assert _own_kept(BULK, None, automatic=False) == ANA
+    # A read built on the store's reads is one the caller chose to make.
+    assert _own_kept(READ, None, op="procedure.list", **earlier) is None
+    assert _own_kept(BULK, None, op="memory.keys", **earlier) is None
     current = parse(f"loom-py/{PER_ITEM_RELEASE['loom-py']}")
     assert _own_kept(BULK, None, automatic=False, build=current) is None
     assert _own_kept(READ, None, op="memory.get", automatic=False, transport="mcp") is None
