@@ -1214,8 +1214,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # search in time. Over MCP an abstaining search says it too. Left out otherwise.
     searched: str = Field(default="", exclude_if=operator.not_)
     # What the answer covers and may leave out: the memory leg, partly searched with the
-    # readable namespaces a limit left unread, and one sentence. An answer to a request
-    # that sent a time field carries the past-time block instead.
+    # readable namespaces a limit left unread or the vector search of the question ended
+    # before at a tier, and one sentence. An answer to a request that sent a time field
+    # carries the past-time block instead.
     coverage: Coverage | None = None
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
