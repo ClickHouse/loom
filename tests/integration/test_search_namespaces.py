@@ -2,7 +2,9 @@
 caller may read, the memory section in the request's order and no further than a close
 match; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
-alike, neither naming one in its answer or in a statement it ran (`system.query_log`).
+alike, neither naming one in its answer. Each name is checked as a read of its own: the
+grant lookup of that check is the one statement of a search that names an unread name
+(`system.query_log`).
 
 Telling an unreadable name from a readable one needs a server that checks bearers
 (`LOOM_AUTH_REQUIRED=true`); with auth off every name is readable and the cases that
@@ -66,8 +68,8 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when a section reads a name the caller cannot read, when an unreadable or
-    unknown name is named in the answer or in the text of a statement the search ran,
-    or when the answer tells the two apart."""
+    unknown name is named in the answer or in the text of a statement the search ran
+    other than its read check's grant lookup, or when the answer tells the two apart."""
     if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, tag = unique_org("named-set"), uuid.uuid4().hex[:6]
@@ -120,8 +122,15 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
         requests += [asked, asked_again]
     ran = statements_by_call(ch_client, "search.query", requests)
     assert all(ran.values()), "each search runs statements under its request's tag"
-    texts = [statement.query for statements in ran.values() for statement in statements]
-    assert [name for name in unread if any(name in text for text in texts)] == []
+    # Each name is checked as a read of its own, and that check's grant lookup names it:
+    # a statement that names a namespace the search leaves unread reads the grants alone.
+    named = [
+        statement
+        for statements in ran.values()
+        for statement in statements
+        if any(name in statement.query for name in unread)
+    ]
+    assert [s.query for s in named if s.tables != {"loom.namespace_grants"}] == []
 
 
 async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
