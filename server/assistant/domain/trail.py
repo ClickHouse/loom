@@ -1,5 +1,6 @@
 """The quality trail of one assistant answer: five figures its ledger row carries once its
-checks ran (docs/architecture/assistant.md, "Quality trail"). Pure."""
+checks ran, as answer facts, each `out_<key>` (docs/architecture/assistant.md, "Quality
+trail"). Pure."""
 
 from __future__ import annotations
 
@@ -10,13 +11,7 @@ from server.assistant.domain import citations
 from server.assistant.domain.support import NONE, SUPPORTED, UNCHECKED, UNSUPPORTED
 
 LONG_SENTENCE_WORDS: Final = 30  # not a setting: the trail's fixed readability bar
-TRAIL_KEYS: Final = (
-    "out_support",
-    "out_abstain",
-    "out_check_failed",
-    "out_words",
-    "out_long_sentences",
-)
+TRAIL_KEYS: Final = ("support", "abstain", "check_failed", "words", "long_sentences")
 _GRADES: Final = frozenset({SUPPORTED, UNSUPPORTED, UNCHECKED, NONE})
 # Fenced code (an unclosed fence runs to the end) and citations (`citations.strip`) are
 # not prose.
@@ -36,9 +31,9 @@ def trail_args(answer: str, *, support: str, abstained: bool, check_failed: bool
     prose = citations.strip(_FENCE.sub("\n", answer))
     counts = [len(_WORD.findall(s)) for s in _BREAK.split(prose)]
     return {
-        "out_support": support if support in _GRADES else UNCHECKED,
-        "out_abstain": "true" if abstained else "false",
-        "out_check_failed": "true" if check_failed else "false",
-        "out_words": str(sum(counts)),
-        "out_long_sentences": str(sum(n > LONG_SENTENCE_WORDS for n in counts)),
+        "support": support if support in _GRADES else UNCHECKED,
+        "abstain": "true" if abstained else "false",
+        "check_failed": "true" if check_failed else "false",
+        "words": str(sum(counts)),
+        "long_sentences": str(sum(n > LONG_SENTENCE_WORDS for n in counts)),
     }

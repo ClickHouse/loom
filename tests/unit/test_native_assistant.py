@@ -2,36 +2,48 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import inspect
 import json
 from typing import Any
 
 import httpx
 import pytest
 
-from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.api.models import AskOptions
+from server.assistant.app import agent, evidence, ledger_facts, runtime, service, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
-from server.assistant.domain import context, history
+from server.assistant.domain import context, history, instructions
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
 from server.core import request_work
+from server.core.diagnostics import private_work
 from server.core.errors import AssistantUpstreamError, classified
 from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
-from server.observability import cost_accumulator, ledger
-from server.observability.event_args import request_work_columns
+from server.observability import cost_accumulator, events, ledger
+from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
 from server.transport.reply_budget import HTTP_MEASURE, fit_reply, shape_of
 from tests.unit import _decision_reads as decision_reads
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, unlabelled
+from tests.unit._assistant_script import (
+    ScriptedModel,
+    Turn,
+    citations_of,
+    passing_check,
+    run_answer,
+    tool_call,
+    unlabelled,
+)
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -73,6 +85,7 @@ def run(question: str = "our deployment policy") -> tuple[agent.State, list[dict
                 [{"role": "user", "content": question}],
                 state,
                 reader_digest="reader",
+                check=passing_check,
             )
         ]
         return state, chunks
@@ -213,7 +226,14 @@ def _first_request(monkeypatch: pytest.MonkeyPatch, history: list[dict[str, str]
     async def answer() -> None:
         admitted = runtime.admitted_messages(history)
         async for _ in agent.run(
-            "org", "ns", "answer-token", "viewer", admitted, agent.State(), reader_digest="reader"
+            "org",
+            "ns",
+            "answer-token",
+            "viewer",
+            admitted,
+            agent.State(),
+            reader_digest="reader",
+            check=passing_check,
         ):
             pass
 
@@ -1229,6 +1249,7 @@ def test_cancellation_closes_the_model_and_accounts_once(
             [{"role": "user", "content": "policy"}],
             state,
             reader_digest="reader",
+            check=passing_check,
         )
         with runtime.private_work() if mirrored else contextlib.nullcontext():
             async with contextlib.aclosing(stream):
@@ -1567,9 +1588,9 @@ def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
             1,
         )
     ]
-    verified, forged = evidence.verify("[memory:policy@v7] [memory:forged@v8]", receipts)
+    verified, forged = citations_of("[memory:policy@v7] [memory:forged@v8]", receipts)
     assert verified.verified and not forged.verified
-    assert not evidence.verify("[memory:policy@v6]", receipts)[0].verified
+    assert not citations_of("[memory:policy@v6]", receipts)[0].verified
 
 
 @pytest.mark.parametrize(
@@ -1615,10 +1636,8 @@ def test_citation_evidence_is_from_results_not_untrusted_text() -> None:
 def test_each_citation_kind_requires_actual_evidence(
     text: str, op: str, result: dict, args: dict
 ) -> None:
-    assert evidence.verify(text, [Receipt(op, args, result, "model_tool", 1)])[0].verified
-    assert not evidence.verify(text, [Receipt("memory.search", {}, {}, "host_context", 1)])[
-        0
-    ].verified
+    assert citations_of(text, [Receipt(op, args, result, "model_tool", 1)])[0].verified
+    assert not citations_of(text, [Receipt("memory.search", {}, {}, "host_context", 1)])[0].verified
 
 
 def test_export_conversion_preserves_identity_and_owner_scope() -> None:
@@ -1680,7 +1699,7 @@ def test_missing_document_cannot_validate_a_citation():
             1,
         )
     ]
-    assert not evidence.verify("[doc:missing]", receipts)[0].verified
+    assert not citations_of("[doc:missing]", receipts)[0].verified
 
 
 def test_full_document_citation_matches_its_returned_revision() -> None:
@@ -1690,7 +1709,7 @@ def test_full_document_citation_matches_its_returned_revision() -> None:
         found=True, source_uri="operations.md", revision=2, content="## Backups\nKeep a copy."
     )
     receipt = Receipt("knowledge.get", {}, doc.model_dump(mode="json"), "model_tool", 1)
-    citations = evidence.verify(
+    citations = citations_of(
         "[doc:operations.md] [doc:operations.md, revision 2] "
         "[doc:operations.md, revision 1] [doc:operations.md § Backups]",
         [receipt],
@@ -1701,7 +1720,7 @@ def test_full_document_citation_matches_its_returned_revision() -> None:
 def test_section_citation_matches_its_returned_revision() -> None:
     result = {"results": [{"source_uri": "operations.md", "section": "Backups", "revision": 2}]}
     receipt = Receipt("knowledge.search", {}, result, "model_tool", 1)
-    citations = evidence.verify(
+    citations = citations_of(
         "[doc:operations.md § Backups, revision 2] [doc:operations.md § Backups, revision 1]",
         [receipt],
     )
@@ -1792,6 +1811,7 @@ def test_reported_usage_is_charged_once_even_when_the_provider_cuts_the_answer(
                     [{"role": "user", "content": "policy"}],
                     state,
                     reader_digest="reader",
+                    check=passing_check,
                 )
             ]
         assert acc.llm_calls == 1 and acc.llm_input_tokens == 127 and acc.llm_output_tokens == 10
@@ -1828,7 +1848,9 @@ def _whole_answer(
 ) -> tuple[runtime.Answer, list[bytes]]:
     """An answer of `text` to `question`, read as the whole-answer route and
     `assistant.ask` read it (no live events), mirrored when asked: the answer and the
-    frames it sent."""
+    frames it sent. Its ticket holds the bag bound when it opens, as `open_answer` takes
+    it."""
+    work = request_work.current()
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
@@ -1846,7 +1868,15 @@ def _whole_answer(
             frame
             async for frame in runtime.stream(
                 runtime.Ticket(
-                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
+                    "org",
+                    "ns",
+                    "t",
+                    1,
+                    "viewer",
+                    ALONE,
+                    mirrored,
+                    reader_digest="reader",
+                    work=work,
                 ),
                 [{"role": "user", "content": question}],
                 answer,
@@ -1910,8 +1940,8 @@ def _trailed(
     mirrored: bool = False,
 ) -> tuple[runtime.Answer, request_work.RequestWork, list[dict[str, str]]]:
     """An answer of `text` run inside a request's work bag, as `assistant.ask` runs it, each
-    read returning `found` when given: the answer, the bag and its `loom.answer.support`
-    ticks."""
+    read returning `found` when given, the bag marked as a mirrored answer's is: the answer,
+    the bag and its `loom.answer.support` ticks."""
     ticks = _support_ticks(monkeypatch)
     if found is not None:
 
@@ -1921,14 +1951,40 @@ def _trailed(
         monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     bag = request_work.RequestWork()
     with request_work.bind(bag):
+        if mirrored:
+            assert request_work.mark_mirrored()
         answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)
     assert received[-1] == b"data: [DONE]\n\n"
     return answer, bag, ticks
 
 
+# The ledger columns of the trail's figures.
+TRAIL_COLUMNS = tuple(f"out_{key}" for key in TRAIL_KEYS)
+
+
 def _trail(bag: request_work.RequestWork) -> dict[str, str]:
     """The trail figures the bag puts on the answer's ledger row."""
-    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_COLUMNS}
+
+
+def _answer_row(
+    monkeypatch: pytest.MonkeyPatch, bag: request_work.RequestWork, **ended: Any
+) -> Any:
+    """The ledger row the answer's request writes with `bag` current, as the ledger builds
+    it, held at its dispatch; `ended` is how the request ended."""
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    identity = {"org": "org", "namespace": "ns", "agent": "-", "user_id": "-", "session_id": "-"}
+    with request_work.bind(bag):
+        ledger.emit_agent_event(
+            op_name=runtime.ASSISTANT_OP,
+            identity=identity,
+            request_id="r-1",
+            latency_ms=1,
+            **ended,
+        )
+    (row,) = rows
+    return row
 
 
 def test_a_verified_answer_writes_its_trail(offline, monkeypatch):
@@ -1966,13 +2022,55 @@ def test_an_unverified_citation_or_an_unknown_name_is_on_the_trail(offline, monk
 
 
 def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch):
-    """A mirrored answer's checks run as private work: the row's bag takes nothing from them
-    and the counter, which drops what private work records, does not tick."""
+    """A mirrored answer's row is marked and keeps none of its facts, the trail among them;
+    its checks run as private work, and the counter, which drops what private work
+    records, does not tick."""
     answer, bag, ticks = _trailed(
         monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
     )
     assert answer.mirrored and answer.support == "unsupported"
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert ticks == []
+    # The trail reaches the bag; the row's marking alone keeps it off the row written.
+    assert _trail(bag).keys() == set(TRAIL_COLUMNS)
+    event = _answer_row(monkeypatch, bag, success=True, error_code=None)
+    assert event.mirror_marked is True
+    inserted: list[dict[str, Any]] = []
+
+    class Private:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
+            inserted.extend(rows)
+
+    async def commit() -> None:
+        with private_work():
+            await events.write_marked_request_event(event)
+
+    monkeypatch.setattr(events, "get_client", lambda: Private())
+    asyncio.run(commit())
+    (row,) = inserted
+    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_COLUMNS)
+
+
+def _keys_stored(function: Any) -> set[str]:
+    """Each constant key `function`'s source stores a value under, bare or after a prefix
+    (`out[RESULT_PREFIX + "key"]`)."""
+    keys: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(function))):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = node.slice.right if isinstance(node.slice, ast.BinOp) else node.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                keys.add(key.value)
+    return keys
+
+
+def test_no_ledger_fact_takes_a_trail_figures_name() -> None:
+    """Fails when an answer's ledger fact is named as a trail figure: both ride the bag's
+    facts, so the one written last would replace the other on the row. Every key `facts`
+    can write is read from its source, the coverage block's among them, so a fact only
+    some answers carry is compared too."""
+    keys = _keys_stored(ledger_facts.facts) | _keys_stored(coverage_columns)
+    # Among them, facts only some answers carry.
+    assert {"charts_dropped", "history_used", "composite_part_states", "coverage_legs"} <= keys
+    assert not keys & set(TRAIL_KEYS)
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):
@@ -1991,26 +2089,9 @@ def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offlin
     """A client that leaves once the checks ran: its error row carries the trail, which
     rides the request's bag and not the result."""
     _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
-    rows: list[Any] = []
-    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
-    with request_work.bind(bag):
-        ledger.emit_agent_event(
-            op_name=runtime.ASSISTANT_OP,
-            identity={
-                "org": "org",
-                "namespace": "ns",
-                "agent": "-",
-                "user_id": "-",
-                "session_id": "-",
-            },
-            request_id="r-1",
-            latency_ms=1,
-            success=False,
-            error_code="HTTP_499",
-        )
-    (row,) = rows
+    row = _answer_row(monkeypatch, bag, success=False, error_code="HTTP_499")
     assert (row.success, row.error_code) == (False, "HTTP_499")
-    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert {k: row.args[k] for k in TRAIL_COLUMNS} == _trail(bag)
     assert row.args["out_check_failed"] == "true"
 
 
@@ -2020,7 +2101,7 @@ def test_an_answer_that_fails_before_its_checks_has_no_trail(offline, monkeypatc
     request = httpx.Request("POST", "https://provider.invalid/v1/responses")
     with request_work.bind(bag):
         _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
-    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+    assert _trail(bag) == {} and ticks == []
 
 
 def test_a_trail_that_cannot_be_noted_never_fails_the_answer(offline, monkeypatch, caplog):
@@ -2044,11 +2125,14 @@ def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict
             yield ""
 
     monkeypatch.setattr(model, "model_for", lambda *_: Fails())
+    work = request_work.current()
 
     async def scenario() -> AssistantUpstreamError:
         with pytest.raises(AssistantUpstreamError) as raised:
             async for _ in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket(
+                    "org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader", work=work
+                ),
                 [{"role": "user", "content": "policy"}],
                 runtime.Answer(ALONE),
             ):
@@ -2152,14 +2236,14 @@ def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support
     assert text == quoted
     # The repeated citation is marked: its source was not read in this answer.
     assert [(c.ref, c.verified) for c in answer.citations] == [(key, False)]
-    assert answer.citations == evidence.verify(text, receipts)
+    assert answer.citations == citations_of(text, receipts)
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
 
     answer, received = asyncio.run(asked(cited=False))
     text, receipts = read(answer)
     assert text == fact
-    assert answer.citations == [] and evidence.verify(text, receipts) == []
+    assert answer.citations == [] and citations_of(text, receipts) == []
     assert answer.support == evidence.support(text, receipts, []) != "supported"
     assert received[-1] == b"data: [DONE]\n\n"
 
@@ -2302,7 +2386,7 @@ def test_code_citations_require_the_complete_delivered_source_span(
     unit.update(change)
     container = "definitions" if operation == "code.symbol" else "results"
     receipt = Receipt(operation, {}, {container: [unit]}, "model_tool", 1)
-    (citation,) = evidence.verify(f"[code:app.py:{line}]", [receipt])
+    (citation,) = citations_of(f"[code:app.py:{line}]", [receipt])
     assert citation.verified is verified
 
 
@@ -2315,7 +2399,7 @@ def test_code_citation_metadata_without_a_body_does_not_count_as_a_source_read(o
     assert delivered["body"] == "" and delivered["elided"] is True
     container = "definitions" if operation == "code.symbol" else "results"
     receipt = Receipt(operation, {}, {container: [delivered]}, "model_tool", 1)
-    assert not evidence.verify("[code:app.py:9]", [receipt])[0].verified
+    assert not citations_of("[code:app.py:9]", [receipt])[0].verified
 
 
 @pytest.mark.parametrize("origin", ["host_context", "model_tool"])
@@ -2405,7 +2489,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
 )
 def test_successful_receipt_support_uses_delivered_found_signals(reads, text, expected):
     receipts = [Receipt(op, {}, result, "model_tool", 1) for op, result in reads]
-    citations = evidence.verify(text, receipts)
+    citations = citations_of(text, receipts)
     assert evidence.support(text, receipts, citations) == expected
 
 
@@ -2515,7 +2599,7 @@ def test_prior_value_question_reads_and_cites_authoritative_history(offline, mon
         "loom_knowledge_search",
         "loom_memory_history",
     ]
-    citations = evidence.verify(text, state.receipts)
+    citations = citations_of(text, state.receipts)
     assert len(citations) == 2 and all(citation.verified for citation in citations)
     assert evidence.support(text, state.receipts, citations) == "supported"
     assert [receipt.origin for receipt in state.receipts] == [
@@ -2551,8 +2635,8 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
         del row["value"]
     receipt = Receipt("memory.history", {"memory_key": "policy"}, {"rows": [row]}, "model_tool", 1)
     text = f"A historical claim [memory:{key}@v{version}]."
-    assert evidence.verify(text, [receipt])[0].verified is expected
-    assert not evidence.verify(text, [])[0].verified
+    assert citations_of(text, [receipt])[0].verified is expected
+    assert not citations_of(text, [])[0].verified
 
 
 def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -> None:
@@ -2560,7 +2644,7 @@ def test_a_verified_citation_beside_an_unread_one_keeps_the_answer_supported() -
     head = {"found": True, "version": 7, "version_text": "7", "value": "weekly"}
     receipts = [Receipt("memory.get", {"memory_key": "kept"}, head, "model_tool", 1)]
     text = "It is weekly [memory:kept@v7], set by the platform team [memory:unread@v1]."
-    cited = evidence.verify(text, receipts)
+    cited = citations_of(text, receipts)
     assert [c.verified for c in cited] == [True, False]
     assert evidence.support(text, receipts, cited) == "supported"
 
@@ -2595,18 +2679,18 @@ def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
     ]
     # The control: the head the authority serves is a verified citation of these receipts.
     current = f"It reads as first written [memory:kept@v{served}]."
-    assert [c.verified for c in evidence.verify(current, receipts)] == [True]
-    assert evidence.support(current, receipts, evidence.verify(current, receipts)) == "supported"
+    assert [c.verified for c in citations_of(current, receipts)] == [True]
+    assert evidence.support(current, receipts, citations_of(current, receipts)) == "supported"
 
     for cited in (f"[memory:kept@v{lost}]", f"[memory:gone@v{born}]"):
         text = f"It was rewritten {cited}."
-        citations = evidence.verify(text, receipts)
+        citations = citations_of(text, receipts)
         assert [(c.text, c.verified) for c in citations] == [(cited, False)]
         assert citations[0].reason == "this answer did not read this source"
         assert evidence.support(text, receipts, citations) != "supported"
     # A verified citation beside it does not verify the lost one.
     both = f"{current} It was rewritten [memory:kept@v{lost}]."
-    assert [c.verified for c in evidence.verify(both, receipts)] == [True, False]
+    assert [c.verified for c in citations_of(both, receipts)] == [True, False]
 
 
 @pytest.mark.parametrize("rows", [[], [{"version": 1, "value": "prior value"}]])
@@ -2722,7 +2806,7 @@ def test_inventory_cannot_forge_a_memory_citation():
         "model_tool",
         1,
     )
-    assert not evidence.verify("A claim [memory:private@v7].", [receipt])[0].verified
+    assert not citations_of("A claim [memory:private@v7].", [receipt])[0].verified
 
 
 def _two_conflicts_wait() -> dict[str, Any]:
@@ -2777,18 +2861,16 @@ def _two_conflicts_wait() -> dict[str, Any]:
 def test_a_worklist_row_is_not_a_memory_citation():
     receipt = Receipt("namespace.worklist", {"limit": 5}, _two_conflicts_wait(), "host_context", 1)
     # The row names a key and a version and carries no value: the answer did not read it.
-    assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
+    assert not citations_of("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
 
 
-# The most lines the worklist paragraph of the instructions holds: every answer pays for
-# each of them.
+# The most lines the worklist paragraph of the instructions holds: every answer offered the
+# worklist pays for each of them.
 _WORKLIST_PARAGRAPH_LINES = 16
 
 
 def _worklist_paragraph() -> str:
-    return next(
-        p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
-    )
+    return instructions.WORKLIST_INSTRUCTION
 
 
 def test_the_instructions_give_a_worklist_row_no_citation_form():
@@ -2889,10 +2971,12 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     async def scenario():
         return [
             frame
+            # No correction turn: the model replays the worklist read alone.
             async for frame in runtime.stream(
                 runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
                 [{"role": "user", "content": "What waits for a decision here?"}],
                 answer,
+                options=AskOptions(citation_retry=False),
             )
         ]
 
@@ -2923,22 +3007,23 @@ def _cited_decision(
     row: dict[str, Any],
     searched: dict[str, Any] | None = None,
     *,
+    read: str = "loom_memory_get",
     question: str = "When does the rollout ship?",
     answer: str = "It ships on Monday",
 ) -> tuple[dict[str, Any], str]:
     """The one checked citation of an answer to `question` that reads the decision `row`
-    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
-    event sends it, and the system block the model was sent. The planned
-    loom_memory_search before it answers `searched`, else no results."""
+    with `read` and cites its version 7 after `answer`, as the stream's citations event
+    sends it, and the system block the model was sent. The planned loom_memory_search
+    before it answers `searched`, else no results."""
 
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
-        if name == "loom_memory_get":
+        if name == read:
             return row
         return searched if name == "loom_memory_search" and searched else {"results": []}
 
     played = ScriptedModel(
         [
-            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(calls=[(read, {"memory_key": DECISION_KEY})]),
             Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
         ]
     )
@@ -2988,6 +3073,47 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
         )
 
 
+def test_a_decision_version_read_in_its_history_cites_its_latest_source_and_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model reads the decision's history and cites the memory version its current
+    version holds, though no row of the history names an origin: the citation carries the
+    source that said the version last, with its title, and the version's state."""
+    said = {"speaker": "Ana Diaz", "said_at": SAID, "link": RECORDING, "offset_ms": 754_000}
+    earlier = {**said, "speaker": "Sam", "said_at": "2026-03-02T09:00:00+00:00"}
+    history = decision_reads.history(
+        [decision_reads.history_row(7, "Ship the rollout on Monday.")],
+        [
+            decision_reads.decision_version(
+                version_id="rec-2",
+                said_at=SAID,
+                current=True,
+                lineage=[
+                    decision_reads.lineage(origin="chat", source_title="#rollout", **earlier),
+                    decision_reads.lineage(
+                        origin="meeting", source_title="Weekly planning", **said
+                    ),
+                ],
+                memory_versions=["7"],
+            )
+        ],
+    )
+    cited, _ = _cited_decision(monkeypatch, history, read="loom_memory_history")
+    decision = cited["decision"]
+    # A source states no link kind, so its recording link opens at the start.
+    assert (cited["title"], cited["link"], cited["date"]) == ("Weekly planning", RECORDING, SAID)
+    assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms", "state")} == {
+        "origin": "meeting",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+        "state": "current",
+    }
+    assert decision["line"] == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    )
+
+
 def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3020,8 +3146,9 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         question="Who owns the rollout?",
         answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
     )
-    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
-        system.split()
+    assert (
+        "Name a decision maker or owner only as a loom_memory_get row or a loom_memory_chain "
+        "seed_decision gives them" in " ".join(system.split())
     )
     decision = cited["decision"]
     assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
@@ -3030,3 +3157,253 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         False,
     )
     assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')
+
+
+# A company decision and a later revision of it in a private namespace of one reader.
+COMPANY, PRIVATE = "acme-handbook", "acme-ops"
+REVISED = "decision:9f8e7d"
+COMPANY_ROW = {
+    "memory_key": DECISION_KEY,
+    "namespace": COMPANY,
+    "version": 1,
+    "origin": "meeting",
+    "owner": "Ana Diaz",
+    "owner_basis": "stated",
+}
+
+
+def _owned(owner: str, said_at: str, value: str) -> dict[str, Any]:
+    quote = decision_reads.quote(text=value, speaker=owner, said_at=said_at)
+    return decision_reads.got(
+        version=1, value=value, origin="meeting", quote=quote, owner=owner, owner_basis="stated"
+    )
+
+
+def _decision_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[str, dict[str, Any]]],
+    text: str,
+    results: dict[str, dict[str, Any]],
+    answer_set: AnswerSet,
+) -> tuple[ScriptedModel, list[tuple[str, dict[str, Any]]], dict[str, Any], str]:
+    """An answer that makes `calls`, one a turn, then answers `text`, each tool answering
+    as `results` names it (else no results): the model, the calls its tools were sent, the
+    stream's citations event and every event the client read, as JSON."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, arguments))
+        return results.get(name, {"results": []})
+
+    played = ScriptedModel([*(Turn(calls=[call]) for call in calls), Turn(text)])
+    _, events = run_answer(
+        monkeypatch,
+        "Who owns the rollout?",
+        agent_model=played,
+        tools_answer=tools_answer,
+        progress=True,
+        answer_set=answer_set,
+    )
+    checked = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    return played, sent, checked, json.dumps(events)
+
+
+def test_who_owns_a_decision_answers_from_the_revision_its_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of both namespaces follows the chain from the company decision to its later
+    revision, reads it where its node names and cites its owner; the chain is offered with
+    its namespace over the set, and the instructions say to answer from the latest."""
+    chained = decision_reads.chain(
+        DECISION_KEY,
+        COMPANY_ROW,
+        edges=[
+            {
+                "from_key": REVISED,
+                "to_key": DECISION_KEY,
+                "relation": "revises",
+                "from_namespace": PRIVATE,
+            }
+        ],
+        linked=[(REVISED, PRIVATE)],
+    )
+    played, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_get", {"memory_key": REVISED, "namespace": PRIVATE}),
+        ],
+        f"Bo Chen owns it since the revision [memory:{REVISED}@v1].",
+        {
+            "loom_memory_chain": chained,
+            "loom_memory_get": _owned("Bo Chen", "2026-03-09T09:00:00Z", "Bo owns it."),
+        },
+        AnswerSet(COMPANY, (COMPANY, PRIVATE)),
+    )
+    # The model's calls, after the searches the answer plans for itself.
+    assert [(n, a.get("namespace")) for n, a in sent if not n.endswith("_search")] == [
+        ("loom_memory_chain", COMPANY),
+        ("loom_memory_get", PRIVATE),
+    ]
+    assert "loom_memory_chain" in played.offered[0]
+    system = " ".join(played.requests[0][0]["content"].split())
+    assert "follow loom_memory_chain with direction both" in system
+    (cited,) = checked["citations"]
+    assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, PRIVATE, REVISED)
+    assert (cited["decision"]["owner"], checked["decision_history"]) == ("Bo Chen", [])
+    assert [s["label"] for s in checked["steps"] if s["op"] == "memory.chain"] == [
+        "Following links"
+    ]
+
+
+def test_the_chain_from_a_decision_of_another_member_reads_in_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = (COMPANY, PRIVATE)
+    (listed,) = tools.Tools("acme", COMPANY, "t", "r", members).descriptors({"memory.chain"})
+    offered = listed["function"]["parameters"]["properties"]["namespace"]
+    assert (offered["enum"], offered["default"]) == (list(members), COMPANY)
+    _, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": REVISED, "namespace": PRIVATE, "direction": "why"})],
+        "Nothing links to it.",
+        {"loom_memory_chain": decision_reads.chain(REVISED)},
+        AnswerSet(COMPANY, members),
+    )
+    assert [a["namespace"] for n, a in sent if n == "loom_memory_chain"] == [PRIVATE]
+    assert [s["ok"] for s in checked["steps"] if s["op"] == "memory.chain"] == [True]
+
+
+def test_a_revision_its_reader_cannot_read_leaves_no_trace_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of the company namespace alone: the chain serves no edge, node or count of
+    the revision, and the answer cites the company decision's owner with no trace of it."""
+    chained = decision_reads.chain(DECISION_KEY, COMPANY_ROW)
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"})],
+        f"Ana Diaz owns it [memory:{DECISION_KEY}@v1].",
+        {"loom_memory_chain": chained},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (cited,) = checked["citations"]
+    assert cited["verified"] and cited["decision"]["owner"] == "Ana Diaz"
+    assert checked["decision_history"] == []
+    assert REVISED not in events and PRIVATE not in events
+
+
+# A decision said three times: each version a memory version of one key.
+VERSIONS = [
+    (1, "2026-03-02T09:00:00Z", "Ship on Monday."),
+    (2, "2026-03-06T09:00:00Z", "Ship on Tuesday."),
+    (3, "2026-03-12T09:00:00Z", "Ship on Friday."),
+]
+
+
+def _history(*versions: tuple[int, str, str]) -> dict[str, Any]:
+    """A memory.history read of the decision's `versions`, each `(version, said_at,
+    statement)` stated in a chat when it was said; each row's value is its statement."""
+    newest = max(v for v, _, _ in versions)
+    return decision_reads.history(
+        [decision_reads.history_row(v, text) for v, _, text in reversed(versions)],
+        [
+            decision_reads.decision_version(
+                version_id=f"r{v}",
+                said_at=said,
+                current=v == newest,
+                superseded=v != newest,
+                statement=text,
+                lineage=[
+                    decision_reads.lineage(
+                        origin="chat", speaker="Sam", said_at=said, stance="states"
+                    )
+                ],
+                memory_versions=[str(v)],
+            )
+            for v, said, text in versions
+        ],
+    )
+
+
+def test_how_a_decision_changed_lists_each_version_cited_in_the_order_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer cites each version the history read lists; its decision history holds
+    them in the order they were said, the first two superseded. A linked decision the
+    chain does not serve leaves no trace."""
+    chained = decision_reads.chain(DECISION_KEY, {**COMPANY_ROW, "version": 3})
+    cites = " ".join(f"[memory:{DECISION_KEY}@v{v}]" for v in (3, 1, 2))
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_history", {"memory_key": DECISION_KEY}),
+        ],
+        f"It moved from Monday to Tuesday, then to Friday {cites}.",
+        {"loom_memory_chain": chained, "loom_memory_history": _history(*VERSIONS)},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    assert [c["verified"] for c in checked["citations"]] == [True, True, True]
+    (history,) = checked["decision_history"]
+    assert [(v["citation"], v["version"], v["state"]) for v in history["versions"]] == [
+        (2, "1", "superseded"),
+        (3, "2", "superseded"),
+        (1, "3", "current"),
+    ]
+    assert history["versions"][0]["line"] == (
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026'
+    )
+    assert REVISED not in events and PRIVATE not in events
+
+
+def test_a_version_said_again_after_its_successor_keeps_its_place_in_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Version 1, said again in a meeting after version 2 was said, is still the first
+    version, dated when it was stated."""
+    history = _history(*VERSIONS[:2])
+    first = history["decision_versions"][0]
+    first["lineage"].append(
+        decision_reads.lineage(
+            origin="meeting", speaker="Lee Park", said_at="2026-03-08T09:00:00Z", stance="restates"
+        )
+    )
+    cites = f"[memory:{DECISION_KEY}@v2] [memory:{DECISION_KEY}@v1]"
+    _, _, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_history", {"memory_key": DECISION_KEY})],
+        f"It moved from Monday to Tuesday {cites}.",
+        {"loom_memory_history": history},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (history_read,) = checked["decision_history"]
+    assert [v["line"] for v in history_read["versions"]] == [
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+        'Version 2, current: Decision, chat, said by "Sam" on 6 Mar 2026',
+    ]
+
+
+def test_two_citations_of_one_decision_are_one_history_named_by_their_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_history", {"memory_key": DECISION_KEY})]),
+            Turn(f"Friday [memory:{DECISION_KEY}@v2], first Monday [memory:{DECISION_KEY}@v1]."),
+        ]
+    )
+    history = _history(*VERSIONS[:2])
+    answer, events = run_answer(
+        monkeypatch,
+        "How did the ship date change?",
+        agent_model=played,
+        tools_answer=lambda name, _: history if name == "loom_memory_history" else {"results": []},
+    )
+    assert not any(isinstance(e, dict) and e.get("object") == "error" for e in events)
+    (group,) = answer.decision_history
+    assert [v.version for v in group.versions] == ["1", "2"]
+    for v in group.versions:
+        cited = answer.citations[v.citation - 1]
+        assert (v.memory_key, v.namespace) == (cited.ref, cited.namespace)
+        assert cited.decision is not None and cited.decision.version == v.version

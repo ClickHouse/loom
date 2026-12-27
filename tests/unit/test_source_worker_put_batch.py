@@ -502,8 +502,9 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an entry at an address another writer holds does not end the batch
-    with its put's code, when an entry before it is not stored, or when an entry after it
-    is written or answered anything but `not_attempted`."""
+    with its put's code and that code's class, when an entry before it is not stored, or
+    when an entry after it is written or answered anything but `not_attempted`. Only the
+    failed entry carries a class."""
     src = world.assign()
     claim = ops._claim().claim
     taken = assigned_uri(src.source_id, "page-2")
@@ -521,6 +522,11 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     failed = answer.results[1]
     assert (failed.error_code, failed.source_uri) == ("SOURCE_ADDRESS_TAKEN", "")
+    assert [(r.category, r.retryable) for r in answer.results] == [
+        ("", False),
+        ("input", False),
+        ("", False),
+    ]
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
     assert lane.docs[taken] == dict(theirs)
 
@@ -538,6 +544,22 @@ def test_an_invalid_entry_ends_the_batch_without_repeating_its_payload(
     assert answer.results[1].error_code == "VALIDATION_FAILED"
     assert "page-2" not in answer.model_dump_json()
     assert lane.writes == 2  # the first entry's chunks and its row
+
+
+def test_a_text_past_the_live_bound_is_too_large_whatever_its_fields(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose text is past the live bound and whose tag is the
+    server's ends the batch VALIDATION_FAILED, where a put of it answers `too_large`: a
+    put inflates its text before it checks the fields."""
+    world.assign()
+    claim = ops._claim().claim
+    for module in (turns, ingest_lane):
+        monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    text = "# page-1\n\n" + "High water at the quay. " * 60
+    entry = _entry("page-1", text, tags=["source:other"])
+    assert ops._put(claim, entry).status == "too_large"
+    assert _statuses(_batch(claim, entry, _entry("page-2"))) == ["too_large", "stored"]
 
 
 def test_a_derived_batch_reads_its_card_only_for_an_entry_that_declares_nothing(
@@ -633,8 +655,9 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an embedder's length refusal of a batch of several entries is not
-    answered BATCH_SPLIT at its first entry, or of a batch of one entry otherwise than
-    VALIDATION_FAILED `too_large`; nothing is written either way."""
+    answered BATCH_SPLIT at its first entry, with no class, or of a batch of one entry
+    otherwise than VALIDATION_FAILED `too_large`, the caller's to fix; nothing is written
+    either way."""
     world.assign()
     claim = ops._claim().claim
 
@@ -644,9 +667,11 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     lane.embedder.during = too_long
     several = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(several) == ["failed", "not_attempted"]
-    assert several.results[0].error_code == "BATCH_SPLIT"
+    split = several.results[0]
+    assert (split.error_code, split.category, split.retryable) == ("BATCH_SPLIT", "", False)
     one = _batch(claim, _entry("page-1"))
     assert (one.results[0].error_code, one.results[0].reason) == ("VALIDATION_FAILED", "too_large")
+    assert (one.results[0].category, one.results[0].retryable) == ("input", False)
     assert lane.writes == 0
 
 
@@ -662,8 +687,9 @@ def test_a_provider_down_answers_its_code_with_a_wait(
     world: ops._World, lane: ops._Library, failure: LoomServerError, code: str
 ) -> None:
     """Fails when an embedder a background pass holds on (`failures.dependency_of`),
-    one that did not answer or that has no key, ends the batch without its code or
-    without a wait the worker can honour."""
+    one that did not answer or that has no key, ends the batch without its code, without
+    a wait the worker can honour, or with a class that does not send the entry again
+    after it."""
     world.assign()
     claim = ops._claim().claim
 
@@ -675,6 +701,7 @@ def test_a_provider_down_answers_its_code_with_a_wait(
     assert _statuses(answer) == ["failed", "not_attempted"]
     failed = answer.results[0]
     assert (failed.error_code, failed.retry_after_s) == (code, 30)
+    assert (failed.category, failed.retryable) == ("dependency", True)
     assert lane.writes == 0
 
 
@@ -737,6 +764,50 @@ def test_a_document_type_no_extractor_takes_is_answered_and_the_batch_goes_on(
         "EXTRACTOR_UNAVAILABLE",
         13,
     )
+
+
+def test_a_document_type_whose_title_the_screen_masks_is_extracted_once(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type sent again with the same bytes is extracted again
+    because the screen masked part of its title: its copy holds the masked title, which
+    the title as sent never equals, and each resend would cost an extraction."""
+    src = world.assign()
+    claim = ops._claim().claim
+    entry = _document("file-1", title=f"Tide tables {CLOUD}")
+    assert _statuses(_batch(claim, entry)) == ["stored"]
+    assert CLOUD not in lane.docs[assigned_uri(src.source_id, "file-1")]["title"]
+    writes = lane.writes
+    assert _statuses(_batch(claim, entry)) == ["unchanged"]
+    assert (len(extractor.calls), lane.writes) == (1, writes)
+
+
+def test_a_document_type_whose_copy_cannot_fit_is_not_extracted(
+    world: ops._World, lane: ops._Library, extractor: _Extractor
+) -> None:
+    """Fails when a document type of a source at its cap, or at an address another writer
+    holds, is sent to the extractor before it is refused, as a put of the original is
+    refused before its extraction: each resend would cost one."""
+    src = world.assign(max_documents=1)
+    claim = ops._claim().claim
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    assert _statuses(_batch(claim, _document("file-1"), _entry("page-2"))) == ["over_cap"] * 2
+    taken = assigned_uri(src.source_id, "file-2")
+    lane.docs[taken] = dict(
+        documents_repo.build_document_row(
+            prior=None,
+            org=ops.ORG,
+            namespace=ops.HOME,
+            source_uri=taken,
+            content="A member's own.",
+            actor="human:wes",
+            version=1,
+        )
+    )
+    held = _batch(claim, _document("file-2"), _entry("page-1", "# page-1\n\nNew."))
+    assert _statuses(held) == ["failed", "not_attempted"]
+    assert held.results[0].error_code == "SOURCE_ADDRESS_TAKEN"
+    assert extractor.calls == []
 
 
 @pytest.mark.parametrize(
@@ -917,6 +988,31 @@ def test_an_entry_a_keep_out_holds_is_unchanged_from_one_read_and_its_copy_retir
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-2")]
 
 
+def test_a_copy_the_keep_out_retires_leaves_its_room_to_a_document_type(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a new document type of a source at its cap is answered `over_cap`
+    though the keep-out read retires a copy of the same batch, as a put of that copy and
+    then of the original stores the original: the worker would fetch no new document for
+    the rest of the turn. Fails too when one is extracted while no erasure holds a copy
+    of the batch."""
+    src = world.assign(max_documents=1)
+    lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, ())
+    claim = ops._claim().claim
+    full = _batch(claim, _entry("page-1", "# page-1\n\nNew."), _document("file-1"))
+    assert _statuses(full) == ["stored", "over_cap"] and extractor.calls == []
+    _erased_among(monkeypatch, (kept._worker_entry(src, "page-1"),))
+    named = "Questions go to ana@acme.com"
+    answer = _batch(claim, _entry("page-1", named, revision="r2"), _document("file-1"))
+    assert _statuses(answer) == ["unchanged", "stored"]
+    assert len(extractor.calls) == 1
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "file-1")]
+
+
 def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -929,6 +1025,28 @@ def test_an_unreadable_keep_out_ends_the_turn_before_any_entry(
         _batch(claim, _entry("page-1"), _entry("page-2"))
     assert refused.value.to_detail()["code"] == "CLAIM_LOST"
     assert world.leases == {} and lane.copies(src.source_id) == []
+
+
+def test_an_unreadable_keep_out_ends_the_turn_on_a_document_type_past_the_cap(
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new document type of a source at its cap, sent before a copy the source holds,
+    while the keep-out list cannot be read. Fails when the batch stores a copy, answers a
+    status, or keeps the turn's lease: the room the keep-out read may free cannot be
+    read, so the document type is planned, and the keep-out read after the plan ends the
+    turn."""
+    src = world.assign(max_documents=1)
+    held = lane.seed(src.source_id, "page-1")
+    _erased_among(monkeypatch, RuntimeError("store down"))
+    claim = ops._claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _batch(claim, _document("file-1"), _entry("page-1", revision="r2"))
+    assert refused.value.to_detail()["code"] == "CLAIM_LOST"
+    assert len(extractor.calls) == 1
+    assert world.leases == {} and lane.copies(src.source_id) == [held]
 
 
 def _uris(src: Any, *document_ids: str) -> list[str]:
@@ -1207,7 +1325,7 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
 ) -> None:
     """Fails when the holds are read for an entry that keeps every source tag of its
     prior row, or when an entry that drops a held one refuses the whole batch rather than
-    ending it at that entry."""
+    ending it at that entry with the class of its code, the caller's to fix."""
     src = world.assign()
     held = lane.seed(src.source_id, "page-3", tags=["source:harbour"])
     claim = ops._claim().claim
@@ -1222,7 +1340,12 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
     answer = _batch(claim, *_five())
     assert _statuses(answer) == ["stored", "stored", "failed", "not_attempted", "not_attempted"]
-    assert answer.results[2].error_code == "LEGAL_HOLD"
+    refused = answer.results[2]
+    assert (refused.error_code, refused.category, refused.retryable) == (
+        "LEGAL_HOLD",
+        "input",
+        False,
+    )
     assert read == [[held]]
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2", "page-3")
     assert lane.docs[held]["tags"] == ["source:harbour"]

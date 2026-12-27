@@ -20,7 +20,7 @@ import {
 } from "./knowledgeSources";
 import { holdErrorCopy, openHoldAction } from "./legalHolds";
 import { notApplied } from "./notApplied";
-import { isOpAbsentNotMissing } from "./opAbsent";
+import { isOpAbsent } from "./opAbsent";
 import { documentRule, rulesErrorLine } from "./sourceRules";
 
 /** Excluding a document, or letting an excluded one back in. */
@@ -31,9 +31,9 @@ export type ExclusionAction = "exclude" | "let-in";
 function refusalCause(err: unknown, source: string, action: ExclusionAction): string {
   const code = err instanceof ApiError ? err.code : "";
   const reason = err instanceof ApiError && code === "VALIDATION_FAILED" ? err.detail.reason : undefined;
-  // A path the server does not serve answers 404 with no code of its own; a 404 that
-  // carries one is the server's answer about the source or the namespace.
-  if (isOpAbsentNotMissing(err) && code !== "SOURCE_NOT_FOUND") return EXCLUSION_REFUSALS.behind[action];
+  // A 404 that carries a code of its own is the server's answer about the source or the
+  // namespace, never an op it does not serve.
+  if (isOpAbsent(err)) return EXCLUSION_REFUSALS.behind[action];
   if (action === "exclude" && (code === "SOURCE_NOT_FOUND" || reason === "not_a_copy"))
     return EXCLUSION_REFUSALS.notACopy(source);
   if (action === "exclude" && reason === "list_full") return EXCLUSION_REFUSALS.listFull;
@@ -92,7 +92,7 @@ export interface DocumentRuleProbe {
  *  kind that takes no rule yet (`kind_not_ready`), a server without the op, and a caller
  *  the server finds is no admin (`knowledge.source.exclude` is a writer's op). */
 function takesNoRule(e: unknown): boolean {
-  if (isOpAbsentNotMissing(e)) return true;
+  if (isOpAbsent(e)) return true;
   if (!(e instanceof ApiError)) return false;
   const reason = e.detail.reason;
   return (

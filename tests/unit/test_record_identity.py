@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from server.memory.domain.record_identity import canonical_record_key, canonical_value, is_name_like
+from tests.unit.memory_rows import projection_row
 
 
 def test_name_like_fields_agree_across_articles_possessives_case_and_separators() -> None:
@@ -97,9 +98,12 @@ def test_punctuation_alone_has_no_key() -> None:
 
 
 class _CH:
-    def __init__(self) -> None:
+    def __init__(self, row_removals: tuple[str, ...] = ()) -> None:
         self.executes: list[dict[str, Any]] = []
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        # The removals of the writer's memory row at the key: no row when there are none.
+        self.row_removals = row_removals
+        self.row_reads: list[list[tuple[str, ...]]] = []
 
     async def execute(self, sql, params=None):
         self.executes.append(params or {})
@@ -111,14 +115,33 @@ class _CH:
         return None  # no active record for the key: nothing to fold onto
 
     async def query_all(self, sql, params=None):
-        """The key's active records under each name: `query_one`'s, under the target."""
+        """The writer's memory row at the key (`keys`), or the key's active records under
+        each name: `query_one`'s, under the target."""
+        if "keys" in params:
+            self.row_reads.append(params["keys"])
+            return [self._writer_row(*k) for k in params["keys"] if self.row_removals]
         row = await self.query_one(sql, params)
         if row is None:
             return []
         return [{**row, "namespace": params["names"][0], "version": 1}]
 
+    def _writer_row(self, org, namespace, agent, user_id, session_id, key):
+        return projection_row(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=key,
+            reach_removed=list(self.row_removals),
+        )
 
-def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any, _CH]:
+
+def _write(
+    fields: dict[str, dict[str, Any]], memory_key: str = "", removals: tuple[str, ...] = ()
+) -> tuple[Any, _CH]:
+    """memory.record.write of `fields`, or the record write of a writer whose row carries
+    `removals`."""
     from server.memory.api.models_records import MemoryRecordWriteInput
     from server.memory.app import records as h
 
@@ -164,7 +187,10 @@ def _write(fields: dict[str, dict[str, Any]], memory_key: str = "") -> tuple[Any
         patch.object(h, "_schema_fields", new=schema_fields),
         patch.object(h, "get_client", return_value=ch),
     ):
-        out = asyncio.run(h.handle_memory_record_write(inp))
+        if removals:
+            out = asyncio.run(h.write_record(inp, removals=removals))
+        else:
+            out = asyncio.run(h.handle_memory_record_write(inp))
     return out, ch
 
 
@@ -190,6 +216,20 @@ def test_write_without_key_derives_it_and_supersedes_on_it() -> None:
     assert again.memory_key == out.memory_key, (
         "a second extraction of the same invoice lands on the same key"
     )
+
+
+def test_a_record_carries_the_removals_of_its_writers_row() -> None:
+    """Fails when a record whose writer's row carries removals is stored without them, on
+    its row or its field rows: a reader the row's removal leaves out would be served the
+    record."""
+    removed = ("k#3:default_label",)
+    _, ch = _write(
+        {"invoice_number": {"value": "X"}, "vendor_name": {"value": "Y"}}, removals=removed
+    )
+    (records, [record]), (fields, rows) = ch.inserts
+    assert (records, fields) == ("loom.memory_records", "loom.memory_record_fields")
+    assert record["reach_removed"] == list(removed)
+    assert len(rows) == 2 and all(r["reach_removed"] == list(removed) for r in rows)
 
 
 def test_caller_key_wins_and_missing_identity_is_rejected() -> None:
@@ -238,8 +278,12 @@ class _KindCH(_CH):
     """Holds each writer's active record at the key, by (agent, user_id, session_id), all
     written at WRITTEN."""
 
-    def __init__(self, records: dict[tuple[str, str, str], dict[str, Any]]) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        records: dict[tuple[str, str, str], dict[str, Any]],
+        row_removals: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(row_removals)
         self.records = records
         self.reads: list[dict[str, Any]] = []
 
@@ -343,6 +387,24 @@ def test_a_record_write_keeps_the_writers_stated_status(stated_at: str, kept_at:
     assert stored == {"name": "x", "claim": "c2", **kept}
     fields = {r["field_name"]: r["value_string"] for r in ch.inserts[1][1]}
     assert {n: fields[n] for n in STATED} == kept
+
+
+def test_a_record_write_carries_the_removals_of_its_writers_memory_row() -> None:
+    """memory.record.write names no removals: on ClickHouse it reads those of its writer's
+    memory row at the key and stores them on the record and its field rows, which hold the
+    stated status kept from the writer's record. Fails when the record is stored without
+    them, which serves that status to the readers the row's removal leaves out."""
+    removed = ("k#3:default_label",)
+    prior = {"name": "x", "claim": "c", "stated_status": "refuted", "stated_by": "user:maya"}
+    ch = _KindCH({("agent-a", "-", "-"): prior}, row_removals=removed)
+    _kind_write("hypothesis", "agent-a", {"name": "x", "claim": "c2"}, ch, [*HYP_FIELDS, *STATED])
+    assert ch.row_reads == [[("o", "n", "agent-a", "-", "-", "hyp:x")]]
+    (records, [record]), (fields, rows) = ch.inserts
+    assert (records, fields) == ("loom.memory_records", "loom.memory_record_fields")
+    assert json.loads(record["record_json"])["stated_status"] == "refuted"
+    assert record["reach_removed"] == list(removed)
+    assert {r["field_name"] for r in rows} >= {"claim", "stated_status"}
+    assert all(r["reach_removed"] == list(removed) for r in rows)
 
 
 def test_a_stated_status_is_kept_only_from_the_writers_own_record() -> None:

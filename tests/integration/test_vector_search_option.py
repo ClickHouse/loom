@@ -8,7 +8,14 @@ A defect these fail on: a set that writes no method row, a build that finds noth
 do after the set, a status that says a graph serves while searches scan, a dry run that
 writes or answers no figure, a refusal that writes, a `brute_force` set that leaves
 searches on the index or does not name the scan it resolved to, a partition left behind
-once the method is off, and a scope listed for a call's latency reading.
+once the method is off, a scope listed for a call's latency reading, a fallback set that
+writes no row, writes it twice or is not read back, a cold graph whose `exact` fallback
+is not what ranks its search, a graph whose copy holds the scan threshold's rows and
+that did not serve when its first clusters build was queued read before a generation of
+its clusters is verified, a clusters build of such a graph that writes the graph's build
+row, never verifies a generation or does not mark a graph that served `graph_kept`, a
+cold graph of such a copy whose `copy` fallback reads the whole copy rather than the
+clusters it probes, and a `codes_first` namespace whose copy is clustered.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -16,7 +23,11 @@ build's turns run in the test's process.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import os
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -26,13 +37,16 @@ import pytest
 from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.knowledge.app import vector_copy_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import events_stream
+from server.settings import settings
 from tests.integration import _in_process, _vector_index
-from tests.integration._eventually import overrides_adopted
+from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._vector_search import (
     NS,
     PLACES,
@@ -46,6 +60,15 @@ from tests.integration._vector_search import (
 pytestmark = pytest.mark.oldest_clickhouse
 
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
+# The documents' scan threshold, set at its least for the case that needs a copy past it.
+THRESHOLD, SCAN_ROWS = "vector_method_threshold_documents", 10_000
+# A request's finished statements on the coded copy, by its id, which the query tag of
+# each of its statements names.
+_COPY_READS = (
+    "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
+    "AND event_date >= yesterday() AND position(log_comment, {rid:String}) > 0 "
+    "AND has(tables, 'loom.chunk_ivf')"
+)
 
 
 def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
@@ -70,6 +93,27 @@ async def http(control_plane_url: str) -> AsyncIterator[httpx.AsyncClient]:
             )
             assert cleared.status_code == 200, cleared.text
             await overrides_adopted()
+
+
+@contextlib.asynccontextmanager
+async def _setting(http: httpx.AsyncClient, name: str, value: Any) -> AsyncIterator[None]:
+    """The deployment's `name` set to `value` on every server process, cleared after."""
+    made = await http.post("/v1/admin/settings.set", json={"name": name, "value": value})
+    assert made.status_code == 200, made.text
+    await overrides_adopted()
+    try:
+        yield
+    finally:
+        cleared = await http.post("/v1/admin/settings.set", json={"name": name, "clear": True})
+        assert cleared.status_code == 200, cleared.text
+        await overrides_adopted()
+
+
+async def _state_read_since(written: float) -> None:
+    """Wait until every server process reads the org's state written at `written`
+    (`time.monotonic()`): none keeps a read past `vi.STATE_CACHE_SECONDS`. A poll would
+    show the state of the one process that answers it, and the server runs several."""
+    await asyncio.sleep(max(0.0, written + vi.STATE_CACHE_SECONDS - time.monotonic()))
 
 
 async def _index_rows(org: str) -> int:
@@ -121,7 +165,10 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     held = whole_scope(before)
     assert (held["configured"], held["source"]) == ("hnsw", "default"), before
     assert held["serving"] in ("exact", "codes_first") and held["refused"] == {}, before
-    assert held["rows"] == chunks and held["reason"] == "default_not_built", before
+    # No discovery has run: the namespace that follows the class default reads below the
+    # graph minimum until the build's hourly discovery finds it past it.
+    assert held["rows"] == chunks and held["reason"] == "below_min_size", before
+    assert held["phase"] == "below_minimum", before
     (documents,) = [c for c in before["classes"] if c["vector_class"] == "documents"]
     assert documents["embedding_model"] == added["embedding_model"]
     scan = held["serving"]
@@ -230,3 +277,185 @@ async def test_a_call_over_its_budget_lists_no_scope(
         ch_client.insert("loom.events", [list(reading.values())], column_names=list(reading))
         status = await ns.op("knowledge.vector_search_status")
     assert [block["scopes"] for block in status["classes"]] == [[]] * len(VECTOR_CLASSES), status
+
+
+async def test_a_fallback_set_alone_is_read_back_and_ranks_a_cold_graph_by_the_exact_scan(
+    http: httpx.AsyncClient, mint_test_token: Any
+) -> None:
+    """A set that names the fallback alone writes it, answers `changed` once, leaves the
+    method and the ready build as they were, and the status reads the word back. Where
+    the namespace's graph is cold, as after a restart, its search is ranked by the
+    full-precision scan, which the answer names, with the rows brute force ranks."""
+    ns = Namespace(http, "vs-fallback", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    query = document_text("herons", "salt marsh")
+    exact = await ns.search(query, brute_force=True)
+    assert (await ns.op("knowledge.vector_search_set", method="hnsw"))["changed"] is True
+    async with _in_process.stores():
+        await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
+        # Before any search reads the ready build: no process keeps a warm read of it.
+        await _vector_index.restarted(ns.org, NS)
+
+    set_to = await ns.op("knowledge.vector_search_set", fallback="exact")
+    assert (set_to["changed"], set_to["applied"]) == (True, []), set_to
+    chosen = whole_scope(set_to)
+    assert (chosen["configured"], chosen["fallback"]) == ("hnsw", "exact"), set_to
+    again = await ns.op("knowledge.vector_search_set", fallback="exact")
+    assert again["changed"] is False, again
+    asked = time.monotonic()
+    async with _in_process.stores():
+        state = await index_state.build_state(DOCUMENT_INDEX, ns.org, NS)
+    assert (state.method, state.build) == (vi.HNSW, vi.READY), state
+
+    # Every process reads the row the set wrote, and the restarted build's, once the
+    # state it keeps is renewed: only the process that answered the set reads it at once.
+    await _state_read_since(asked)
+    read_back = whole_scope(await ns.op("knowledge.vector_search_status"))
+    assert (read_back["configured"], read_back["fallback"]) == ("hnsw", "exact"), read_back
+    cold = await ns.search(query, coverage="full")
+    assert cold["vector_index_skipped"] == [{"namespace": NS, "reason": "cold"}], cold
+    vector = [v for leg in cold["coverage"]["legs"] for v in leg.get("vector") or []]
+    assert vector == [{"namespace": NS, "method": "exact", "skipped": "cold"}], vector
+    assert cold["vector_methods"] == ["brute_force"] and "degraded" not in cold
+    assert _rows(cold) == _rows(exact)
+
+
+async def test_a_graph_whose_copy_holds_the_scan_threshold_waits_for_verified_clusters(
+    http: httpx.AsyncClient, mint_test_token: Any
+) -> None:
+    """A namespace whose method is `hnsw`, whose copy, as its count says, holds the scan
+    threshold's rows, and whose graph did not serve when its first clusters build was
+    queued serves no graph though its build is ready: the status names that build's phase
+    `clustering`, its progress and `copy_not_clustered`, and its searches are ranked by its
+    scan, with the rows brute force ranks. Once its `generation` row names a generation,
+    as the clusters' build writes it after their recall check passed, the graph serves.
+    The copy's row is written as the daily count writes it over that many rows, and the
+    clusters row as a build that moved a quarter of the copy's rows writes it, with no
+    `graph_kept`, under a threshold at its least."""
+    ns = Namespace(http, "vs-gate", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    model = added["embedding_model"]
+    query = document_text("herons", "salt marsh")
+    exact = await ns.search(query, brute_force=True)
+    assert (await ns.op("knowledge.vector_search_set", method="hnsw"))["changed"] is True
+    async with _in_process.stores():
+        await _vector_index.build_until_ready(ns.org, NS, model=model)
+        detail = vector_copy_state.counted("", {}, model=model, rows=SCAN_ROWS)
+        await vector_copy_state.write_ready(
+            ns.org, NS, detail, actor=DOCUMENT_INDEX.actor, stamp=(vi.READY_AT,)
+        )
+        await index_state.write_slot(
+            DOCUMENT_INDEX,
+            ns.org,
+            NS,
+            methods.CLUSTERS_SLOT,
+            vi.CLUSTERING,
+            detail=json.dumps({"method": vi.IVF, "rows": 4, "rewritten": 1}),
+            actor=DOCUMENT_INDEX.actor,
+        )
+    counted = time.monotonic()
+
+    async with _setting(http, THRESHOLD, SCAN_ROWS):
+        await _state_read_since(counted)
+        held = whole_scope(await ns.op("knowledge.vector_search_status"))
+        assert (held["configured"], held["phase"], held["progress"]) == ("hnsw", "clustering", 25)
+        assert held["reason"] == "copy_not_clustered" and held["serving"] != "hnsw", held
+        scanned = await ns.search(query)
+        assert scanned["vector_methods"] == ["brute_force"], scanned
+        assert scanned["vector_index_skipped"] == [{"namespace": NS, "reason": "building"}]
+        assert _rows(scanned) == _rows(exact)
+
+        async with _in_process.stores():
+            await index_state.write_slot(
+                DOCUMENT_INDEX,
+                ns.org,
+                NS,
+                methods.GENERATION_SLOT,
+                methods.generation_value(1, "a1b2c3d4"),
+                detail="{}",
+                actor=DOCUMENT_INDEX.actor,
+            )
+        await _state_read_since(time.monotonic())
+        through = await ns.search(query)
+        assert through["vector_methods"] == ["hnsw"], through
+        assert through["vector_index_skipped"] == [] and _rows(through) == _rows(exact)
+        served = whole_scope(await ns.op("knowledge.vector_search_status"))
+        assert (served["serving"], served["phase"], served["reason"]) == ("hnsw", "ready", "")
+
+
+async def test_a_cold_graph_past_the_scan_threshold_reads_the_clusters_its_build_verified(
+    http: httpx.AsyncClient, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace set to `hnsw` whose copy's count reaches the scan threshold has its copy
+    clustered and checked by the worker's `ivf` pass, which leaves the graph's build row
+    as it was and marks the clusters row `graph_kept`, since the graph served when that
+    build was queued; its graph then waits only for the replicas. While the graph is cold,
+    as after a restart, its `copy` fallback reads the clusters nearest the query: the
+    answer names the clustered read `cold`, with the rows brute force ranks, and each of
+    the request's reads of the copy names the clusters it probes, so it reads those and
+    the fresh tier, never the whole copy. A namespace set to `codes_first` whose copy
+    counts as many rows gets no clusters, pass after pass. Each copy's row is written as
+    the daily count writes it over that many rows, under a threshold at its least: in
+    this process for the passes, on the server for its reads."""
+    monkeypatch.setattr(settings, THRESHOLD, SCAN_ROWS)
+    ns = Namespace(http, "vs-clusters", mint_test_token)
+    scan = Namespace(http, "vs-clusters-scan", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    model = added["embedding_model"]
+    query = document_text("herons", "salt marsh")
+    exact = await ns.search(query, brute_force=True)
+    assert (await ns.op("knowledge.vector_search_set", method="hnsw"))["changed"] is True
+    counted = vector_copy_state.counted("", {}, model=model, rows=SCAN_ROWS)
+    slots = [methods.GENERATION_SLOT, methods.CLUSTERS_SLOT]
+    async with _in_process.stores():
+        await _vector_index.set_method(scan.org, NS, vi.CODES_FIRST)
+        graph = await _vector_index.build_until_ready(ns.org, NS, model=model)
+        for org in (ns.org, scan.org):
+            await vector_copy_state.write_ready(
+                org, NS, counted, actor=DOCUMENT_INDEX.actor, stamp=(vi.READY_AT,)
+            )
+        await _vector_index.clusters_until_ready(ns.org, NS, also=[(scan.org, NS)])
+        for _ in range(3):
+            await _vector_index.ivf_pass((ns.org, NS), (scan.org, NS))
+        held = await index_state.build_state(DOCUMENT_INDEX, ns.org, NS)
+        served = await index_state.read_slots(DOCUMENT_INDEX, slots, org=ns.org)
+        unclustered = await index_state.read_slots(DOCUMENT_INDEX, slots, org=scan.org)
+        # Before any search reads the clustered copy: no process keeps a warm read of it.
+        await _vector_index.restarted(ns.org, NS)
+    restarted = time.monotonic()
+
+    assert (held.build, held.detail) == (vi.READY, graph.detail), held
+    by_slot = {r["slot"]: r for r in served}
+    assert methods.generation_of(by_slot[methods.GENERATION_SLOT]["value"]) > 0, served
+    clusters = by_slot[methods.CLUSTERS_SLOT]
+    assert clusters["value"] == vi.READY and clusters["detail"][vi.GRAPH_KEPT] is True, served
+    assert unclustered == [], unclustered
+
+    async with _setting(http, THRESHOLD, SCAN_ROWS):
+        await _state_read_since(restarted)
+        status = whole_scope(await ns.op("knowledge.vector_search_status"))
+        assert (status["phase"], status["reason"]) == ("warming", "warming"), status
+        cold = await ns.post(
+            "knowledge.search",
+            query=query,
+            namespace_scope="this",
+            search_mode="semantic",
+            collapse_sections=False,
+            top_k=5,
+            coverage="full",
+        )
+    assert cold.status_code == 200, cold.text[:300]
+    answer = cold.json()
+    assert answer["vector_index_skipped"] == [{"namespace": NS, "reason": "cold"}], answer
+    vector = [v for leg in answer["coverage"]["legs"] for v in leg.get("vector") or []]
+    assert vector == [{"namespace": NS, "method": "ivf", "skipped": "cold"}], vector
+    assert answer["vector_methods"] == ["ivf"] and _rows(answer) == _rows(exact)
+
+    async with _in_process.stores() as ch:
+
+        async def logged() -> list[dict[str, Any]]:
+            await ch.execute("SYSTEM FLUSH LOGS query_log")
+            return await ch.query_all(_COPY_READS, {"rid": cold.headers["X-Request-Id"]})
+
+        reads = await eventually(logged, max_wait=30.0, interval=1.0, description="copy reads")
+    assert all("cid IN" in r["query"] for r in reads), reads

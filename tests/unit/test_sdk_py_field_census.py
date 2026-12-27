@@ -31,7 +31,7 @@ from typing import get_type_hints
 from loom import ops
 from loom.client import OpsClient
 
-from scripts.codegen.op_reach_census import _SDK_DIR, _files, _sdk_index
+from scripts.codegen.op_reach_census import _SDK_DIR, _files, sdk_index
 from scripts.codegen.sdk_py_client_gen import split_op
 from scripts.gates import ratchet
 from server.core.paths import REPO_ROOT
@@ -113,7 +113,7 @@ def missing_rows(
 ) -> set[str]:
     """One `<op>::<field>` for every input field of an op that no hand-written
     method posting the op can send."""
-    classes, _ = _sdk_index(root)
+    classes, _ = sdk_index(root)
     sendable: dict[str, set[str]] = {}
     forwarded: set[str] = set()
     package = root / _SDK_DIR
@@ -181,7 +181,7 @@ def test_the_baseline_lists_every_field_no_hand_written_method_can_send() -> Non
     """Fails when an op gains an input field no hand-written method can send, or when
     a row outlives the field or the gap it records."""
     # An index that finds nothing would pass against an emptied baseline.
-    assert _sdk_index(REPO_ROOT)[0]["MemoryClient"]["set"] == {"memory.set"}
+    assert sdk_index(REPO_ROOT)[0]["MemoryClient"]["set"] == {"memory.set"}
     message = difference(missing_rows(REPO_ROOT), set(ratchet.load_baseline(BASELINE)))
     assert not message, message
 

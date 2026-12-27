@@ -16,6 +16,7 @@ from server.code.app.index import erasing
 from server.core import pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import ErasureRunningError
+from server.erasure.api.erasure import _check_user_scope
 from server.erasure.app import ledger_reads
 from server.erasure.store import pg_ledger
 from server.knowledge.app import sources
@@ -81,6 +82,23 @@ async def test_a_reaching_fence_reads_postgres_from_the_start_less_the_margin(
     assert args == (ORG, datetime.fromtimestamp(999_940, UTC), False, NS, None)
 
 
+async def test_a_fence_that_counts_no_user_names_a_user_no_user_scope_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read with `users=False` still takes a user's scopes: it names a user an
+    erasure request is refused for, so no user scope matches it, in either ledger."""
+    store = _postgres(monkeypatch, [])
+    assert await ledger_reads.unfinished_reaching(ORG, NS, "u1", 1_000_000, 60, users=False) == []
+    ((_, args),) = store.reads
+    with pytest.raises(ValueError, match="names no user"):
+        _check_user_scope("user_id", args[-1])
+    _no_postgres(monkeypatch)
+    ch = RecordingCH().on("FROM loom.erasure_requests FINAL", []).install(monkeypatch)
+    await ledger_reads.unfinished_reaching(ORG, NS, None, 1_000_000, 60, users=False)
+    (read,) = ch.statements("FROM loom.erasure_requests FINAL")
+    assert (read.params["any_user"], read.params["uid"]) == (False, args[-1])
+
+
 async def test_an_org_fence_reads_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     row = {"erasure_id": "e", "scope_type": "namespace", "scope_value": NS, "state": "failed"}
     store = _postgres(monkeypatch, [row])
@@ -88,7 +106,18 @@ async def test_an_org_fence_reads_postgres(monkeypatch: pytest.MonkeyPatch) -> N
     assert await ledger_reads.unfinished_since(ORG, 1_000_000, 60, limit=1) == [row]
     assert ch.calls == []
     ((_, args),) = store.reads
-    assert args == (ORG, datetime.fromtimestamp(999_940, UTC), 1)
+    assert args == (ORG, datetime.fromtimestamp(999_940, UTC), 1, False)
+
+
+async def test_an_org_fence_can_leave_an_abandoned_postgres_row_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The flag reaches Postgres's read; the rows it leaves out are in
+    tests/integration/test_erasure_ledger_fences_pg.py."""
+    store = _postgres(monkeypatch, [])
+    assert await ledger_reads.unfinished_since(ORG, 1_000_000, 60, skip_abandoned=True) == []
+    ((_, args),) = store.reads
+    assert args == (ORG, datetime.fromtimestamp(999_940, UTC), None, True)
 
 
 async def test_a_source_add_waits_for_an_open_postgres_row(

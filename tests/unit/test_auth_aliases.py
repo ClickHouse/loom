@@ -422,7 +422,7 @@ async def test_under_postgres_a_verified_alias_names_its_persons_account_spellin
     monkeypatch.setattr(pg, "fetch", _head(rows, asked, held))
     admitted: list[list[tuple[str, str]]] = []
 
-    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+    async def admit(org: str, pairs: Any, ch: Any, **_: Any) -> dict[tuple[str, str], str]:
         admitted.append(list(pairs))
         return {p: "jdoe" for p in pairs if p[0] == "jdoe"}
 
@@ -464,7 +464,7 @@ async def test_under_postgres_a_subject_two_accounts_hold_names_neither(
     )
     monkeypatch.setattr(pg, "fetch", _head(rows, [], held))
 
-    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+    async def admit(org: str, pairs: Any, ch: Any, **_: Any) -> dict[tuple[str, str], str]:
         return {p: p[0] for p in pairs}
 
     monkeypatch.setattr(alias_rows, "admitted", admit)
@@ -512,6 +512,60 @@ async def test_verified_tie_reads_a_deactivated_account_only_when_asked(
         == tied
     )
     assert [active in sql for sql in sent] == [True, False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_verified_ties_read_deactivated_accounts_only_when_asked(
+    monkeypatch, authority: str
+) -> None:
+    """A list's ties keep to active accounts and their aliases, unless the caller keys
+    departed people: then every statement leaves the active condition out, in either
+    store, and the alias admission takes a deactivated account's aliases too."""
+    from server.auth import alias_rows, pg_alias_rows
+    from server.core import mode_steps, pg
+
+    sent: list[str] = []
+    row = {
+        "tie_key": "frank@example.com",
+        "owner_email": "u-frank",
+        "contact_email": "frank@example.com",
+        "alias": False,
+    }
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch = AsyncMock()
+
+    async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch.query_all.side_effect = query_all
+    admitted: list[bool] = []
+
+    async def admit(
+        org: str, pairs: Any, ch: Any, *, include_inactive: bool = False
+    ) -> dict[tuple[str, str], str]:
+        admitted.append(include_inactive)
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_alias_rows.STEP})
+    monkeypatch.setattr(alias_rows, "admitted", admit)
+    active = "AND n.active" if authority == "postgres" else "AND ifNull(active, true) = true"
+    tied = {"frank@example.com": ["frank@example.com", "u-frank"]}
+    assert await al.verified_ties("acme", ["frank@example.com"], ch=ch) == tied
+    # The list's statement, then the one for the handle found that was not asked.
+    assert [active in sql for sql in sent] == [True, True]
+    sent.clear()
+    found = await al.verified_ties("acme", ["frank@example.com"], ch=ch, include_inactive=True)
+    assert found == tied
+    assert [active in sql for sql in sent] == [False, False]
+    assert admitted == [False, True]
 
 
 # ---- every grant read the dashboard and the MCP identity make ----------------

@@ -36,6 +36,20 @@
           }
         },
         {
+          "field": "citation_retry",
+          "body": {
+            "question": "x",
+            "citation_retry": true
+          }
+        },
+        {
+          "field": "clarify",
+          "body": {
+            "question": "x",
+            "clarify": true
+          }
+        },
+        {
           "field": "effort",
           "body": {
             "question": "x",
@@ -93,6 +107,13 @@
           }
         },
         {
+          "field": "require_quotes",
+          "body": {
+            "question": "x",
+            "require_quotes": true
+          }
+        },
+        {
           "field": "turn_key",
           "body": {
             "question": "x",
@@ -112,6 +133,7 @@
             "text": "x",
             "verified": true,
             "reason": "x",
+            "quote": "x",
             "ref": "x",
             "anchor": "x",
             "title": "x",
@@ -186,6 +208,7 @@
               "owner_basis": "stated",
               "owner_resolved": true,
               "version": "x",
+              "state": "current",
               "line": "x"
             }
           }
@@ -341,6 +364,35 @@
           {
             "title": "x",
             "reason": "unknown_receipt"
+          }
+        ],
+        "clarification": {
+          "choices": [
+            {
+              "label": "Production",
+              "value": "When do production deploys freeze?"
+            },
+            {
+              "label": "Staging",
+              "value": "When do staging deploys freeze?"
+            }
+          ],
+          "question": "Which deploys do you mean?",
+          "recommended": 0
+        },
+        "decision_history": [
+          {
+            "versions": [
+              {
+                "citation": 1,
+                "memory_key": "x",
+                "namespace": "x",
+                "version": "x",
+                "said_at": "x",
+                "state": "current",
+                "line": "x"
+              }
+            ]
           }
         ],
         "completion": {
@@ -1560,6 +1612,62 @@
           }
         },
         {
+          "field": "per_item_outcome",
+          "body": {
+            "entries": [
+              {
+                "derived_from_run": "x",
+                "labels": [
+                  "x"
+                ],
+                "derived_from_complete": true,
+                "content": "x",
+                "source_uri": "x",
+                "title": "x",
+                "description": "x",
+                "tags": [
+                  "x"
+                ],
+                "metadata": {
+                  "k": "x"
+                },
+                "source_link": "x",
+                "source_modified_at": "x",
+                "expected_revision": 1,
+                "derived_from": [
+                  {
+                    "namespace": "x",
+                    "source_uri": "x",
+                    "revision": 1
+                  }
+                ],
+                "replaces": [
+                  "x"
+                ],
+                "change_note": "x",
+                "expected_draft_sha256": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "author_kind": "bot",
+                "evidence_class": "firsthand",
+                "access": {
+                  "emails": [
+                    "x"
+                  ],
+                  "groups": [
+                    "x"
+                  ],
+                  "domains": [
+                    "x"
+                  ],
+                  "anyone": true,
+                  "checked_at": "2001-02-03T04:05:06Z",
+                  "discoverability": "owner"
+                }
+              }
+            ],
+            "per_item_outcome": "auto"
+          }
+        },
+        {
           "field": "replace",
           "body": {
             "entries": [
@@ -1673,9 +1781,43 @@
         }
       ],
       "response": {
+        "applied": [
+          {
+            "field": "x",
+            "requested": "x",
+            "served": "x",
+            "setting": "x",
+            "reason": "x",
+            "left_out": 1
+          }
+        ],
         "audience": "x",
         "written": [
           {
+            "withheld": {
+              "reason": "derived_from_mirror",
+              "message": "x",
+              "kept_in": {
+                "namespace": "x",
+                "user_id": "x"
+              },
+              "ways_forward": [
+                {
+                  "route": "isolates_contexts",
+                  "change": "x",
+                  "link": "x"
+                }
+              ],
+              "items": [
+                "x"
+              ],
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
+            },
+            "withheld_from_readers": 1,
             "source_uri": "x",
             "doc_id": "x",
             "chunks_created": 1
@@ -1699,6 +1841,30 @@
         ],
         "outcomes": [
           {
+            "withheld": {
+              "reason": "derived_from_mirror",
+              "message": "x",
+              "kept_in": {
+                "namespace": "x",
+                "user_id": "x"
+              },
+              "ways_forward": [
+                {
+                  "route": "isolates_contexts",
+                  "change": "x",
+                  "link": "x"
+                }
+              ],
+              "items": [
+                "x"
+              ],
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
+            },
+            "withheld_from_readers": 1,
             "label_checked": true,
             "input_namespaces": [
               "x"
@@ -3803,6 +3969,7 @@
               "turn_id": 1,
               "speaker": "x",
               "author_kind": "person",
+              "turn_kind": "message",
               "offset_start_ms": 1,
               "offset_end_ms": 1,
               "recording_file": 1,
@@ -4701,6 +4868,7 @@
                   "turn_id": 1,
                   "speaker": "x",
                   "author_kind": "person",
+                  "turn_kind": "message",
                   "offset_start_ms": 1,
                   "offset_end_ms": 1,
                   "recording_file": 1,
@@ -6455,12 +6623,116 @@
             ],
             "include_per_item": true
           }
+        },
+        {
+          "field": "per_item_outcome",
+          "body": {
+            "entries": [
+              {
+                "derived_from_run": "x",
+                "labels": [
+                  "x"
+                ],
+                "derived_from_complete": true,
+                "memory_key": "x",
+                "memory_type": "x",
+                "value": {
+                  "k": "x"
+                },
+                "confidence": 1.0,
+                "source_trace": "x",
+                "source_class": "x",
+                "evidence_class": "firsthand",
+                "ttl_seconds": 1,
+                "tags": [
+                  "x"
+                ],
+                "stage": "decided",
+                "only_for": "session",
+                "entities": [
+                  "x"
+                ],
+                "relations": [
+                  [
+                    "x",
+                    "x",
+                    "x"
+                  ]
+                ],
+                "entity_types": {
+                  "x": "x"
+                },
+                "derived": [
+                  {
+                    "k": "x"
+                  }
+                ],
+                "temporal_anchor": "x",
+                "temporal_confidence": 1.0,
+                "valid_at": "2001-02-03T04:05:06Z",
+                "valid_to": "2001-02-03T04:05:06Z",
+                "char_limit": 1,
+                "pinned": true,
+                "files": [
+                  "x"
+                ],
+                "concepts": [
+                  "x"
+                ],
+                "topics": [
+                  "x"
+                ],
+                "question_topic": "x",
+                "evidence": "x",
+                "grounding": "x",
+                "sensitivity": "low",
+                "derived_from": [
+                  "memory:notes/plan"
+                ]
+              }
+            ],
+            "per_item_outcome": "auto"
+          }
         }
       ],
       "response": {
+        "applied": [
+          {
+            "field": "x",
+            "requested": "x",
+            "served": "x",
+            "setting": "x",
+            "reason": "x",
+            "left_out": 1
+          }
+        ],
         "audience": "x",
         "written": [
           {
+            "withheld": {
+              "reason": "derived_from_mirror",
+              "message": "x",
+              "kept_in": {
+                "namespace": "x",
+                "user_id": "x"
+              },
+              "ways_forward": [
+                {
+                  "route": "isolates_contexts",
+                  "change": "x",
+                  "link": "x"
+                }
+              ],
+              "items": [
+                "x"
+              ],
+              "items_total": 1,
+              "shared_unchanged": {
+                "memory_id": "x",
+                "key": "x"
+              }
+            },
+            "withheld_from_readers": 1,
             "label_checked": true,
             "input_namespaces": [
               "x"
@@ -6805,6 +7077,16 @@
           }
         },
         {
+          "field": "per_item_outcome",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "per_item_outcome": "auto"
+          }
+        },
+        {
           "field": "pinned",
           "body": {
             "memory_key": "x",
@@ -6963,6 +7245,40 @@
         }
       ],
       "response": {
+        "applied": [
+          {
+            "field": "x",
+            "requested": "x",
+            "served": "x",
+            "setting": "x",
+            "reason": "x",
+            "left_out": 1
+          }
+        ],
+        "withheld": {
+          "reason": "derived_from_mirror",
+          "message": "x",
+          "kept_in": {
+            "namespace": "x",
+            "user_id": "x"
+          },
+          "ways_forward": [
+            {
+              "route": "isolates_contexts",
+              "change": "x",
+              "link": "x"
+            }
+          ],
+          "items": [
+            "x"
+          ],
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
+        },
+        "withheld_from_readers": 1,
         "audience": "x",
         "label_checked": true,
         "input_namespaces": [
@@ -7836,6 +8152,7 @@
                     "turn_id": 1,
                     "speaker": "x",
                     "author_kind": "person",
+                    "turn_kind": "message",
                     "offset_start_ms": 1,
                     "offset_end_ms": 1,
                     "recording_file": 1,
@@ -8065,6 +8382,7 @@
                     "turn_id": 1,
                     "speaker": "x",
                     "author_kind": "person",
+                    "turn_kind": "message",
                     "offset_start_ms": 1,
                     "offset_end_ms": 1,
                     "recording_file": 1,
@@ -8560,9 +8878,49 @@
               "x"
             ]
           }
+        },
+        {
+          "field": "per_item_outcome",
+          "body": {
+            "per_item_outcome": "auto"
+          }
         }
       ],
       "response": {
+        "applied": [
+          {
+            "field": "x",
+            "requested": "x",
+            "served": "x",
+            "setting": "x",
+            "reason": "x",
+            "left_out": 1
+          }
+        ],
+        "withheld": {
+          "reason": "derived_from_mirror",
+          "message": "x",
+          "kept_in": {
+            "namespace": "x",
+            "user_id": "x"
+          },
+          "ways_forward": [
+            {
+              "route": "isolates_contexts",
+              "change": "x",
+              "link": "x"
+            }
+          ],
+          "items": [
+            "x"
+          ],
+          "items_total": 1,
+          "shared_unchanged": {
+            "memory_id": "x",
+            "key": "x"
+          }
+        },
+        "withheld_from_readers": 1,
         "label_checked": true,
         "input_namespaces": [
           "x"

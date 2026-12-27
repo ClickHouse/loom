@@ -389,10 +389,11 @@ ui:
 - An answer posted more than `late_reply_after_s` seconds (10 to 3,600) after its
   question starts with how many messages were posted since, such as "3 messages were
   posted since you asked." For a question asked by an edit, both count from the edit.
-- In a direct conversation, editing a message to add the app's mention within
-  `edit_window_s` seconds (10 to 3,600) of sending it asks it, once. In a channel an
-  edit asks nothing: the app subscribes to mentions there, and the platform sends none
-  for an edit.
+- In a direct conversation every message asks, so an edit asks nothing more: an edit
+  that adds the app's mention within `edit_window_s` seconds (10 to 3,600) of sending
+  the message asks it only when the message itself never reached the app, and then
+  once. In a channel an edit asks nothing: the app subscribes to mentions there, and the
+  platform sends none for an edit.
 - An answer that goes to the asker's direct conversation starts with their question and
   a link to it, and a reply under it there is a follow-up of that question.
 
@@ -483,7 +484,11 @@ under `Sources`:
 - `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
 
 Both URLs must be http or https with no user name, query, fragment or white space, or
-the config is refused with `invalid_value`; a trailing `/` is dropped.
+the config is refused with `invalid_value`; a trailing `/` is dropped. A replica of the
+previous build refuses a config naming `ui.docs_base_url`, `ui.dashboard_url`,
+`ui.show_statements`, `ui.owner_line` or `ui.cost_footer` (`unknown_key`): set them only
+once no replica of that build runs, and take them out of the config before rolling back
+to it.
 
 ### Charts, feedback and Delete
 
@@ -571,19 +576,24 @@ Opening the app's Home shows the welcome text and the person's sources as `sourc
 lists them; a person the app does not answer reads why instead, as a question of theirs
 would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
 bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
-`refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A person
-starting a conversation with the app in the agent view gets `ui.suggested_prompts`, at
-most four, each a title of at most 40 characters and a message of at most 300, and the
-welcome text, once per conversation. The prompts and the welcome ask Loom nothing.
+`refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A Home
+whose person Loom could not confirm logs a `grant_check_failed` warning with the reason,
+since it is not tried again as a question is, and an error line when Loom refused the
+app's own setup, as a question does. A person starting a conversation with the app in the
+agent view gets `ui.suggested_prompts`, at most four, each a title of at most 40
+characters and a message of at most 300, and the welcome text, once per conversation.
+The prompts and the welcome ask Loom nothing.
 
 The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
 most 3,000 characters, its links kept. Without it the app says "Ask me about your
 organisation's sources. I answer with dated citations." The help command posts the text
 in one message with one line more, so it holds one block fewer than a message of the
 platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
-platform, and at most one table, of at most 20 rows and 20 columns there. A file that
-cannot be read is refused with `home_markdown_unreadable`, a longer one, or one that
-does not fit one message, with `home_markdown_too_long`.
+platform, each within the platform's characters a block and all of them, with that
+line, within its characters a message (3,000 and 12,000 there), and at most one table, of
+at most 20 rows and 20 columns there. A file that cannot be read is refused with
+`home_markdown_unreadable`, a longer one, or one that does not fit one message, with
+`home_markdown_too_long`.
 
 With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside
 the config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets
@@ -593,6 +603,11 @@ the key. A new text rolls the Pods.
 homeMarkdown: |
   Ask me about the **handbook** and the runbooks. I answer with dated citations.
 ```
+
+A replica of the previous build refuses a config naming `ui.commands`,
+`ui.suggested_prompts` or `ui.home_markdown_file` (`unknown_key`), and so the config the
+chart writes for `homeMarkdown`: set them only once no replica of that build runs, and
+take them out before rolling back to it.
 
 A replica keeps each person's sources for 10 minutes and never shows them to anyone
 else, so a source a person gains or loses, or a channel an admin confirms, shows within
@@ -702,9 +717,9 @@ again cannot change, such as `auth_invalid` when Loom refuses the app's token or
 bot's key.
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
-person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
-for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
-the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
+person, their question or a limit; a rise in `queue_wait` or `per_person` says the limits
+are too tight for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight`
+show how full the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
 did not read them for the audience the app sent, as from a Loom too old to read one:
 upgrade Loom. `loom.chat_app.audience_map_fallback` counts answers in a mapped channel
 made under another rule.

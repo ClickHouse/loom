@@ -19,6 +19,7 @@ from bench.relied_on_sweep import (
     compare_kinds,
     ips_recall,
     kinds_of,
+    load_runs,
     main,
     per_question,
     questions_digest,
@@ -138,9 +139,17 @@ def _saved(
     path: Path, ranks: list[tuple[str, str, int | None]], gold: str = "g", **report: Any
 ) -> str:
     """A saved `--out` report whose baseline arm answered (query, kind, gold rank), each
-    question with the one gold key `gold`."""
+    question with the one gold key `gold`, returned at that rank."""
     rows = [
-        {"query": q, "kind": kind, "hit_rank": rank, "rr": 0.0, "returned": [], "error": ""}
+        {
+            "query": q,
+            "kind": kind,
+            "hit_rank": rank,
+            "rr": 0.0,
+            "returned": [f"{q}-other"] * (rank - 1) + [gold] if rank else [],
+            "ranks": list(range(1, rank + 1)) if rank else [],
+            "error": "",
+        }
         for q, kind, rank in ranks
     ]
     digest = questions_digest(
@@ -150,6 +159,8 @@ def _saved(
         "dataset": "ds.json",
         "questions_sha256": digest,
         "top_k": 10,
+        "op": "memory.search",
+        "namespace_scope": "this",
         "n": len(rows),
         "arms": [{"arm": {}, "rows": rows}],
     }
@@ -186,12 +197,15 @@ def test_compare_runs_gates_each_kind_beside_the_overall_bound(
     assert "GATE: last arm" not in printed and "GATE: paraphrase" not in printed
     assert "freshness: n=12 below --min-kind-n; reported, not gated" in printed
     report = json.loads(out.read_text())
-    # the saved rows carry their kind, and each arm its scores by kind
+    # the saved rows carry their kind and returned keys with their ranks, and each arm its
+    # scores by kind
     assert {r["kind"] for r in report["arms"][1]["rows"]} == {
         "identifier",
         "paraphrase",
         "freshness",
     }
+    saved_row = report["arms"][1]["rows"][0]
+    assert (saved_row["returned"], saved_row["ranks"]) == (["identifier-0-other", "g"], [1, 2])
     treated = report["arms"][1]["kinds"]
     assert treated["identifier"]["vs_baseline"]["mrr"]["lb"] == -0.5
     assert treated["freshness"] == {"n": 12, "mrr": 0.5, "hit@10": 1.0}
@@ -216,9 +230,57 @@ def test_compare_runs_pairs_runs_by_their_questions_not_the_dataset_path(
         )
     assert main(["--compare-runs", base, _saved(tmp_path / "k.json", ranks, top_k=5)]) == 2
     assert "runs read --top-k 10 and 5; use one" in capsys.readouterr().err
+    # search.query ranks each section apart: its ranks do not pair with memory.search's
+    assert (
+        main(["--compare-runs", base, _saved(tmp_path / "o.json", ranks, op="search.query")]) == 2
+    )
+    assert "runs read --op memory.search and search.query; use one" in capsys.readouterr().err
+    scoped = _saved(tmp_path / "s.json", ranks, namespace_scope="all_mine")
+    assert main(["--compare-runs", base, scoped]) == 2
+    assert "runs read --namespace-scope this and all_mine; use one" in capsys.readouterr().err
     # the same questions read from another path pair
     moved = _saved(tmp_path / "m.json", ranks, dataset=str(tmp_path / "ds.json"))
     assert main(["--compare-runs", base, moved]) == 0
+
+
+def test_compare_runs_names_what_a_report_does_not_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ranks = _questions("identifier", 3, 1)
+    base = _saved(tmp_path / "base.json", ranks)
+    bare = json.loads(Path(base).read_text())
+    for key in ("questions_sha256", "op", "namespace_scope"):
+        del bare[key]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(bare))
+    assert main(["--compare-runs", base, str(old)]) == 2
+    assert capsys.readouterr().err == (
+        f"--compare-runs: {old} records no questions_sha256, op, namespace_scope: sweep again "
+        "with this checkout's --out to save a report that pairs\n"
+    )
+
+
+def test_compare_runs_refuses_a_report_whose_rows_keep_no_ranks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a report whose rows keep no ranks stops the comparison with a bare key
+    name instead of the report that cannot pair and how to save one that can."""
+    base = _saved(tmp_path / "base.json", _questions("identifier", 2, 1))
+    bare = json.loads(Path(base).read_text())
+    for row in bare["arms"][0]["rows"]:
+        del row["ranks"]
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps(bare))
+    assert main(["--compare-runs", str(old), base]) == 2
+    assert f"{old} records no ranks in its rows: sweep again" in capsys.readouterr().err
+
+
+def test_a_saved_row_reads_back_with_the_rank_of_each_returned_key(tmp_path: Path) -> None:
+    """Fails when a row read from a saved report keeps its returned keys without their
+    ranks: the keys it returned within a rank could not be read from it."""
+    saved = _saved(tmp_path / "base.json", _questions("identifier", 1, 3))
+    _, (base, _) = load_runs(saved, saved)
+    assert base.rows[0].keys_within(2) == ["identifier-0-other", "identifier-0-other"]
 
 
 def test_a_live_sweep_saves_the_digest_of_its_questions(
@@ -235,7 +297,9 @@ def test_a_live_sweep_saves_the_digest_of_its_questions(
     )
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=answer))
     assert main(["--dataset", str(dataset), "--token", "t", "--out", str(out)]) == 0
-    assert json.loads(out.read_text())["questions_sha256"] == questions_digest(questions)
+    saved = json.loads(out.read_text())
+    assert saved["questions_sha256"] == questions_digest(questions)
+    assert (saved["op"], saved["namespace_scope"]) == ("memory.search", "this")
 
 
 def test_a_live_arm_scores_each_question_with_its_kind() -> None:

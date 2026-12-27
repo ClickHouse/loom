@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import bm25
 from server.knowledge.app import lexical_leg
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, lexical_search
 from server.knowledge.domain import ranked_page
@@ -143,11 +144,12 @@ async def test_the_ranking_statement_names_neither_embedding_nor_content() -> No
     assert kind == "ranking"
     assert not re.search(r"\b(embedding|content|context|cosineDistance)\b", sql)
     assert sql.startswith(
-        "WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        f"WITH {lexical.WORDS} AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version, arraySum("
     )
     assert "AS lexical, reinterpretAsUInt64(lexical) AS lexical_bits FROM loom.chunks" in sql
-    assert "arrayMap(tok -> countEqual(words, tok), {toks:Array(String)})" in sql
+    assert bm25.token_counts_sql("words", "{toks:Array(String)}") in sql
+    assert "countEqual" not in sql
     assert "* length(words) / {avgdl:Float32}" in sql
     # A candidate holds a query token among the words the score counts, and has text.
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql
@@ -262,7 +264,7 @@ async def test_a_group_that_overflows_the_window_issues_one_group_statement() ->
         "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
     assert (
-        "IN (WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words "
+        f"IN (WITH {lexical.WORDS} AS words "
         "SELECT namespace, source_uri, chunk_idx, doc_version FROM loom.chunks WHERE"
     ) in sql
     assert "AND hasAny(words, {toks:Array(String)}) AND content_lc != ''" in sql

@@ -25,6 +25,9 @@ import {
   reviewNotice,
   SaidBy,
   SourceGoneBanner,
+  queueQuery,
+  WAITS_LABEL,
+  waitsInQueue,
 } from "./DecisionTrust";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -63,17 +66,14 @@ const quote = (over: Partial<DecisionQuote>): DecisionQuote => ({ ...MEETING, ..
 describe("OriginBadge", () => {
   it.each<[DecisionOrigin, string]>([
     ["meeting", "From a meeting transcript"],
-    ["chat", "From Slack"],
+    ["chat", "From a chat conversation"],
+    ["email", "From an email thread"],
+    ["issue", "From an issue thread"],
     ["document", "From a document"],
     ["recorded", "Recorded"],
   ])("names a %s decision's origin", (origin, words) => {
     render(<OriginBadge origin={origin} />);
     expect(screen.getByText(words)).toBeInTheDocument();
-  });
-
-  it("calls a chat decision Slack, never a thread", () => {
-    const { container } = render(<OriginBadge origin="chat" />);
-    expect(container.textContent).not.toMatch(/thread/i);
   });
 });
 
@@ -294,7 +294,7 @@ describe("QuoteLink", () => {
     expect(container.textContent).not.toMatch(/then go to/);
   });
 
-  it("opens a chat quote's message in Slack", () => {
+  it("opens a chat quote's message in its conversation", () => {
     const chat = quote({
       offset_start_ms: null,
       recording_file: 0,
@@ -303,7 +303,7 @@ describe("QuoteLink", () => {
       link_kind: "chat",
     });
     render(<QuoteLink quote={chat} />);
-    expect(screen.getByRole("button", { name: "Open in Slack" })).not.toHaveAttribute("aria-describedby");
+    expect(screen.getByRole("button", { name: "Open the conversation" })).not.toHaveAttribute("aria-describedby");
   });
 
   it("shows no button without a link", () => {
@@ -376,7 +376,9 @@ const BEN = { actor: "human:ben@acme.com", at: "2026-11-03T14:30:00Z", participa
 describe("ConfirmationLabel", () => {
   it.each<[DecisionOrigin, DecisionConfirmation, string]>([
     ["meeting", NOBODY, "Unconfirmed · from a meeting"],
-    ["chat", NOBODY, "Unconfirmed · from Slack"],
+    ["chat", NOBODY, "Unconfirmed · from a chat conversation"],
+    ["email", NOBODY, "Unconfirmed · from an email thread"],
+    ["issue", NOBODY, "Unconfirmed · from an issue thread"],
     [
       "meeting",
       confirmation({ state: "confirmed", by: [ANA, BEN] }),
@@ -392,17 +394,22 @@ describe("ConfirmationLabel", () => {
       confirmation({ marked_wrong: { actor: "human:cy@acme.com", at: "2026-11-04T08:00:00Z" } }),
       "Marked wrong by cy@acme.com",
     ],
-    ["chat", confirmation({ needs_evidence: true }), "Unconfirmed · from Slack · A steward asked for evidence"],
+    [
+      "chat",
+      confirmation({ needs_evidence: true }),
+      "Unconfirmed · from a chat conversation · A steward asked for evidence",
+    ],
+    ["email", NOBODY, "Unconfirmed · from an email thread"],
+    ["issue", confirmation({ state: "confirmed", by: [ANA] }), "Confirmed by ana@acme.com (participant)"],
   ])("labels a %s decision", (origin, c, words) => {
     render(<ConfirmationLabel origin={origin} confirmation={c} status="active" />);
     expect(screen.getByText(words)).toBeInTheDocument();
   });
 
-  it("labels no rejected row, no document or recorded decision, and nothing a server a release behind sends", () => {
+  it("labels no rejected row, no recorded decision that waits for nothing, and nothing a server a release behind sends", () => {
     const confirmed = confirmation({ state: "confirmed", by: [ANA] });
     for (const [origin, c, status] of [
       ["meeting", confirmed, "rejected"],
-      ["document", confirmed, "active"],
       ["recorded", confirmed, "active"],
       ["meeting", undefined, "active"],
     ] as const) {
@@ -410,6 +417,41 @@ describe("ConfirmationLabel", () => {
       expect(container).toBeEmptyDOMElement();
       cleanup();
     }
+  });
+
+  it.each<[DecisionOrigin, string]>([
+    ["email", "Unconfirmed · from an email thread"],
+    ["issue", "Unconfirmed · from an issue thread"],
+  ])("links an unconfirmed %s decision to the Review queue", (origin, label) => {
+    const queue = { namespace: "eng", memoryKey: "decision:k" };
+    render(<ConfirmationLabel origin={origin} confirmation={NOBODY} status="active" queue={queue} />);
+    expect(screen.getByRole("link", { name: `${label}: review it in the Review queue` })).toBeInTheDocument();
+  });
+
+  it("labels a document decision as any mined one", () => {
+    render(<ConfirmationLabel origin="document" confirmation={confirmation({ state: "confirmed", by: [ANA] })} />);
+    expect(screen.getByText("Confirmed by ana@acme.com (participant)")).toBeInTheDocument();
+  });
+
+  it("links a decision that waits to the Decisions tab, a confirmed one with a pending revision among them", () => {
+    const queue = { namespace: "team", memoryKey: "decision:redis", kinds: ["proposed_revision"] };
+    render(
+      <ConfirmationLabel
+        origin="meeting"
+        confirmation={confirmation({ state: "confirmed", by: [ANA] })}
+        queue={queue}
+      />,
+    );
+    const link = screen.getByRole("link", {
+      name: "Confirmed by ana@acme.com (participant): review it in the Review queue",
+    });
+    expect(new URL(link.getAttribute("href") ?? "", "http://x").searchParams.get("tab")).toBe("meetings_chat");
+  });
+
+  it("shows a recorded decision that waits as waiting, linked to the Decisions tab", () => {
+    const queue = { namespace: "team", memoryKey: "decision:redis", kinds: ["people_lead"] };
+    render(<ConfirmationLabel origin="recorded" confirmation={NOBODY} queue={queue} />);
+    expect(screen.getByRole("link", { name: `${WAITS_LABEL}: review it in the Review queue` })).toBeInTheDocument();
   });
 
   it.each(["review_records_unread (TimeoutError)", "review_records_over_cap"])(
@@ -541,5 +583,43 @@ describe("ReviewHistory", () => {
     await userEvent.click(toggle);
     await userEvent.click(toggle);
     expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
+  });
+});
+
+describe("waitsInQueue", () => {
+  it("holds, with no review kinds read, an unconfirmed decision of any mined origin and no other", () => {
+    const waits = (origin: DecisionOrigin) => waitsInQueue({ origin, confirmation: NOBODY });
+    expect(["meeting", "chat", "email", "issue", "document"].map((o) => waits(o as DecisionOrigin))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(waits("recorded")).toBe(false);
+  });
+
+  it("holds a decision while the read names any kind it waits for", () => {
+    const confirmed = confirmation({ state: "confirmed", by: [ANA] });
+    expect(waitsInQueue({ origin: "meeting", confirmation: confirmed, review_kinds: ["proposed_revision"] })).toBe(
+      true,
+    );
+    expect(waitsInQueue({ origin: "recorded", confirmation: NOBODY, review_kinds: ["people_lead"] })).toBe(true);
+    expect(waitsInQueue({ origin: "meeting", confirmation: NOBODY, review_kinds: [] })).toBe(false);
+  });
+});
+
+describe("queueQuery", () => {
+  it("pins the key, and filters to the owner's departure when that is what it waits for first", () => {
+    expect(queueQuery("decision:redis")).toEqual({ tab: "meetings_chat", key: "decision:redis" });
+    expect(queueQuery("decision:redis", ["proposed_revision", "owner_inactive"])).toEqual({
+      tab: "meetings_chat",
+      key: "decision:redis",
+    });
+    expect(queueQuery("decision:redis", ["owner_inactive"])).toEqual({
+      tab: "meetings_chat",
+      key: "decision:redis",
+      kind: "owner_inactive",
+    });
   });
 });

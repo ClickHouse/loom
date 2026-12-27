@@ -29,6 +29,7 @@ from server.knowledge.domain.slack import (
 )
 from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
+    WORKER_KIND,
     KnowledgeSource,
     recording_mirrored,
 )
@@ -73,12 +74,11 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
 # The kinds that retire on evidence anyway.
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
-# The kind of a source assigned to a worker subject (`sources.is_assigned`).
-ASSIGNED_KIND = "mcp"
-# The kinds whose turn feeds every listed item to the gate before its fetch; an assigned
-# source's uploads pass the gate at the put.
+# The kinds whose turn feeds every listed item to the gate before its fetch; the uploads
+# of a source assigned to a worker subject (`sources.is_assigned`), of kind WORKER_KIND,
+# pass the gate at the put.
 RETENTION_KINDS = frozenset(
-    {"recording", "gdrive", "notion", "linear", "slack", "github", ASSIGNED_KIND}
+    {"recording", "gdrive", "notion", "linear", "slack", "github", WORKER_KIND}
 )
 # The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
 RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
@@ -332,7 +332,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
     ):
         raise ControlsUnreadable("an excluded author this build does not write")
     _check_bot_threads(bot_threads, kind)
-    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != ASSIGNED_KIND):
+    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != WORKER_KIND):
         raise ControlsUnreadable("a backfill window out of range")
     controls = Controls(
         source_id,

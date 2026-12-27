@@ -5,11 +5,11 @@ naming an unmapped person), list the sources of the answer set they may search, 
 first sentence of each description, and the channels waiting for confirmation before
 Loom reads them. A read names the home namespace, which the op checks the caller reads,
 and up to `CATALOG_NAMESPACES_MAX` more, so a larger answer set takes a read per that
-many, all at once. A read never follows the answer's cursor: the view shows the first
-page of each and how many more. A person Loom refuses the home namespace to reads no
-source here, which asking again does not change: their view lists none. A person Loom
-refuses to act for, revoked or deprovisioned, gets the refusal a question of theirs
-gets, and no view.
+many, all at once, and one that fails stops the rest. A read never follows the answer's
+cursor: the view shows the first page of each and how many more. A person Loom refuses
+the home namespace to reads no source here, which asking again does not change: their
+view lists none. A person Loom refuses to act for, revoked or deprovisioned, gets the
+refusal a question of theirs gets, and no view.
 
 A waiting channel is listed only when it is public and the person is a member: its
 membership is looked up on the platform, kept as long as a conversation's members are
@@ -17,9 +17,10 @@ membership is looked up on the platform, kept as long as a conversation's member
 has no recorded start shows no age.
 
 The view is kept per person for `CATALOG_CACHE_S` in this process, never shared between
-people: two platform people who map to one Loom subject keep one each. A failed read is
-not kept, nor is a view a membership lookup left a channel out of by a failure that can
-pass, so the channel shows once the platform answers again.
+people: two platform people who map to one Loom subject keep one each. Callers asking for
+a person's view while it is read, such as a Home open and a command, share that read. A
+failed read is not kept, nor is a view a membership lookup left a channel out of by a
+failure that can pass, so the channel shows once the platform answers again.
 """
 
 from __future__ import annotations
@@ -37,7 +38,8 @@ from loom_chat_app.adapters.base import ConversationRef, PlatformError
 from loom_chat_app.admission import Refused
 from loom_chat_app.audience import Directory
 from loom_chat_app.config import ChatAppConfig
-from loom_chat_app.loom_client import Asker, LoomClient, LoomFailure
+from loom_chat_app.loom_client import SUBJECT_REFUSED, Asker, LoomClient, LoomFailure
+from loom_chat_app.sources import utc_time
 from loom_chat_app.ttl_cache import TtlCache
 
 # How long a person's view is shown before it is read again: the bound on how stale the
@@ -51,12 +53,9 @@ SENTENCE_CHARS: Final = 160
 # The most namespaces past the home one that one `knowledge.catalog` read takes: the op's
 # bound.
 CATALOG_NAMESPACES_MAX: Final = 20
-_DAY_S: Final = 86_400
-# The code Loom refuses a read with when whom it reads for may not read the home namespace,
-# or, with the reason `subject_refused`, when it refuses to act for the person.
+# The code Loom refuses a read with when whom it reads for may not read the home
+# namespace, or refuses to act for the person (`LoomFailure.subject_refused`).
 _REFUSED: Final = "AUTH_INSUFFICIENT"
-# What a person Loom refuses to act for reads: the refusal a question of theirs gets.
-_SUBJECT_REFUSED: Final = Refused("revoked", "refused", "subject_refused")
 # Where a wait with no recorded start sorts: after every dated one.
 _UNDATED: Final = datetime.max.replace(tzinfo=UTC)
 _SENTENCE_END: Final = re.compile(r"[.!?](?=\s|$)")
@@ -101,14 +100,6 @@ def first_sentence(text: str) -> str:
     return line if len(line) <= SENTENCE_CHARS else line[: SENTENCE_CHARS - 1].rstrip() + "…"
 
 
-def _since(value: object) -> datetime | None:
-    try:
-        when = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    return when if when is None or when.tzinfo else when.replace(tzinfo=UTC)
-
-
 def _pending(card: Mapping[str, Any]) -> Iterator[Waiting]:
     """The card's public channels waiting for confirmation. One whose `private` is not
     false, its field missing included, is left out."""
@@ -118,7 +109,8 @@ def _pending(card: Mapping[str, Any]) -> Iterator[Waiting]:
         kind, _, channel = str(item.get("item_key") or "").partition(":")
         if kind == "channel" and channel:
             name = str(item.get("name") or channel).removeprefix("#")
-            yield Waiting(channel, name, _since(item.get("pending_since")))
+            since = item.get("pending_since")
+            yield Waiting(channel, name, utc_time(since) if isinstance(since, str) else None)
 
 
 class Catalog:
@@ -140,7 +132,8 @@ class Catalog:
         self._answer_set = cfg.loom.answer_set
         self._home, *extra = self._answer_set
         # One body per `CATALOG_NAMESPACES_MAX` namespaces past the home one, in answer-set
-        # order, so the cards come in that order too.
+        # order, so one read's cards come before the next read's; within a read Loom lists
+        # them in namespace and name order.
         self._bodies = [
             {
                 "org": cfg.loom.org,
@@ -156,20 +149,37 @@ class Catalog:
         self._views: TtlCache[Reader, CatalogView] = TtlCache(
             CATALOG_CACHE_S, CACHE_MAX_ENTRIES, clock=monotonic
         )
+        # The view being read for each reader, which a second caller waits for, and the
+        # request id it went out with, which a caller that joins it logs.
+        self._reading: dict[Reader, tuple[asyncio.Task[CatalogView | Refused | None], str]] = {}
 
     async def view(self, reader: Reader, *, request_id: str) -> CatalogView | Refused | None:
-        """The reader's view, as kept or read now; the refusal when Loom refuses to act
-        for the person; None when Loom did not answer. Neither of the last two is kept."""
+        """The reader's view, as kept or read now, one read at a time for each reader; the
+        refusal when Loom refuses to act for the person; None when Loom did not answer.
+        Neither of the last two is kept. A failed read is logged under the request it went
+        out with, and again under each other caller's, which that caller's reply names."""
         if (kept := self._views.get(reader)) is not None:
             return kept
+        if (shared := self._reading.get(reader)) is None:
+            task = asyncio.create_task(self._read(reader, request_id))
+            shared = self._reading[reader] = (task, request_id)
+            task.add_done_callback(lambda _: self._reading.pop(reader, None))
+        reading, read_id = shared
+        # A caller that stops waiting leaves the read to the others.
+        view = await asyncio.shield(reading)
+        if view is None and read_id != request_id:
+            logs.warning("catalog_read_failed", request_id=request_id, read_request_id=read_id)
+        return view
+
+    async def _read(self, reader: Reader, request_id: str) -> CatalogView | Refused | None:
         try:
             sources = await self._sources(reader.asker, request_id)
         except LoomFailure as f:
+            if f.subject_refused:
+                return SUBJECT_REFUSED
             if f.code != _REFUSED:
                 logs.warning("catalog_read_failed", request_id=request_id, error=f.code)
                 return None
-            if f.reason == "subject_refused":
-                return _SUBJECT_REFUSED
             sources = []  # the reader may not read the home namespace: no source here
         cards = tuple(
             Card(
@@ -192,21 +202,26 @@ class Catalog:
         return view
 
     async def _sources(self, asker: Asker, request_id: str) -> list[Mapping[str, Any]]:
-        """The source cards of every read's first page, the reads made at once. A read
-        after the first names the home namespace again, and its cards of it are left out:
-        the first listed them."""
-        answers = await asyncio.gather(
-            *(
+        """The source cards of every read's first page, the reads made at once; one that
+        fails stops the others. A read after the first names the home namespace again, and
+        its cards of it are left out: the first listed them."""
+        reads = [
+            asyncio.create_task(
                 self._loom.call(
                     "knowledge.catalog",
                     body,
                     request_id=request_id,
-                    on_behalf_of=asker.subject if asker.kind == "person" else None,
-                    unmapped_person=asker.platform_user if asker.kind == "unmapped" else "",
+                    on_behalf_of=asker.on_behalf_of,
+                    unmapped_person=asker.unmapped_person,
                 )
-                for body in self._bodies
             )
-        )
+            for body in self._bodies
+        ]
+        try:
+            answers = await asyncio.gather(*reads)
+        finally:
+            for read in reads:
+                read.cancel()  # still running only once another failed
         return [
             card
             for n, answer in enumerate(answers)
@@ -280,7 +295,7 @@ def _channel_line(waiting: Waiting, now: datetime) -> str:
 
 
 def _age(since: datetime, now: datetime) -> str:
-    days = int((now - since).total_seconds() // _DAY_S)
+    days = (now - since).days
     if days > 1:
         return inventory.text("sources_waiting_days", {"n": str(days)})
     return inventory.words("sources_waiting_channel")["one_day" if days == 1 else "today"]

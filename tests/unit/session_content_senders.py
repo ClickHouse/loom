@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.codegen.op_reach_census import _TS_KEEP_OR_COMMENT, _files, _sdk_index
+from scripts.codegen.op_reach_census import _TS_KEEP_OR_COMMENT, _files, sdk_index
 
 _SEND = frozenset(
     {
@@ -21,6 +21,7 @@ _SEND = frozenset(
         "call",
         "_call",
         "_capture_call",
+        "_read",
         "postBounded",
         "postBoundedResult",
         "postFireAndForget",
@@ -28,6 +29,9 @@ _SEND = frozenset(
         "httpFetch",
         "fetch",
         "post_op",
+        "automatic_read",
+        "automaticRead",
+        "ownRead",
     }
 )
 # A send whose op name is not its first argument: the position of that argument.
@@ -246,7 +250,7 @@ def collect(root: Path) -> set[Site]:
         for p in _files(root, rel, (".sh",))
         if p.name != "test.sh"
     )
-    classes, attrs = _sdk_index(root)
+    classes, attrs = sdk_index(root)
     sites = set()
     for path in sorted(paths):
         rel = path.relative_to(root).as_posix()

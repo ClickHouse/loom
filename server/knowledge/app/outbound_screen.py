@@ -7,15 +7,17 @@ card detector alone over a number the answer shows (a chart's value, a citation'
 then, with `outbound_screen_classifier_model` set and nothing blocked, asks that model
 whether the answer may go, which can only block. A screen that cannot load the terms,
 holds more terms than `outbound_screen_terms_max`, reads more than
-`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms` or gets no clear
-verdict from the classifier answers `unavailable`: the caller withholds the text, never
-sends it unscreened. With the classifier set, an org whose admin switched its model calls
-off is refused (`ModelCallsDisabled`) before anything is screened, whatever its text
-holds, as every model call for it is: the screen does not skip the classifier, and the
-org's own switch is no fault of the screen's.
+`outbound_screen_max_chars`, outlasts `outbound_screen_timeout_ms`, gets no clear verdict
+from the classifier or has a classifier set under `LOOM_LLM_PROVIDER=none`, which runs no
+server-side LLM, answers `unavailable`: the caller withholds the text, never sends it
+unscreened. With the classifier set, an org whose admin switched its model calls off is
+refused (`ModelCallsDisabled`) before anything is screened, whatever its text holds, as
+every model call for it is: the screen does not skip the classifier, and the org's own
+switch is no fault of the screen's.
 
-The terms are kept per org (at most `_ORGS_MAX` orgs and `_TERMS_KEPT_MAX` terms across
-them), checked against the store on every screen by one cheap read of the rows' newest
+The terms are kept per org (at most `_ORGS_MAX` orgs, or the count `process_cache_entries`
+sets, and `_TERMS_KEPT_MAX` terms across them, each list for `ENTRY_LIFE_MAX_S` at most),
+checked against the store on every screen by one cheap read of the rows' newest
 version and count (`store.probe`), so a change made through any replica, this one
 included, applies to the next screen. Concurrent screens of one org whose list changed
 share one read of it, a task of its own: a screen that outlasts its timeout leaves the
@@ -31,7 +33,7 @@ import asyncio
 import json
 import logging
 import time
-from collections import Counter, OrderedDict
+from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -41,6 +43,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 
 from server.core import request_work
 from server.core.datetimes import utc_now
+from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.knowledge.domain.screen import (
     ADDRESS_DETECTORS,
     DETECTOR_KINDS,
@@ -66,11 +69,13 @@ log = logging.getLogger(__name__)
 
 Outcome = Literal["pass", "redact", "block", "unavailable"]
 # Why a screen could not run: the terms could not be read, they are more than the setting
-# allows, the screen outlasted its timeout, the classifier gave no clear verdict, or the
-# text is longer than one screen reads.
-Reason = Literal["", "load", "over_limit", "timeout", "classifier", "too_long"]
-# not a setting: the orgs whose term lists one process keeps; a list let go is read again
-# at its org's next screen, and the newest list is always kept
+# allows, the screen outlasted its timeout, the classifier gave no clear verdict, the
+# classifier is set while `LOOM_LLM_PROVIDER=none` runs no server-side LLM, or the text is
+# longer than one screen reads.
+Reason = Literal["", "load", "over_limit", "timeout", "classifier", "llm_disabled", "too_long"]
+# not a setting: the orgs whose term lists one process keeps, unless `process_cache_entries`
+# names the cache; a list let go is read again at its org's next screen, and the newest
+# list is always kept
 _ORGS_MAX: Final = 1024
 # not a setting: the terms kept across those lists, two lists at the ceiling of
 # `outbound_screen_terms_max`
@@ -112,15 +117,22 @@ class ScreenOutcome:
 
 
 Stamp = tuple[int, int]  # the store's (newest version, row count) of an org's rows
-# org -> (the stamp its list was read under, the list)
-_terms: OrderedDict[str, tuple[Stamp, TermList]] = OrderedDict()
+# org -> (the stamp its list was read under, the list). Each screen checks the stamp, so an
+# entry stays right as long as the org's rows do and takes the longest TTL.
+_terms: TtlCache[str, tuple[Stamp, TermList]] = TtlCache(
+    ENTRY_LIFE_MAX_S,
+    name="knowledge.screen_terms",
+    maxsize=_ORGS_MAX,
+    weigh=lambda kept: len(kept[1].terms),
+    maxweight=_TERMS_KEPT_MAX,
+)
 # org -> the read of its list under way (`_read`), until it ends.
 _reading: dict[str, asyncio.Task[tuple[Stamp, TermList]]] = {}
 # When this process last could not screen, and why; None when it always could.
 _last_unavailable: tuple[datetime, Reason] | None = None
 
 
-async def held(org: str) -> TermList:
+async def current_terms(org: str) -> TermList:
     """`org`'s whole term list, read again whenever the store's rows changed since this
     process read them, at most the setting's ceiling of terms (and one more, so a list
     past it still reads as past it). A screen that finds a read of the list under way
@@ -143,19 +155,14 @@ async def held(org: str) -> TermList:
 
 async def _read(org: str, stamp: Stamp) -> tuple[Stamp, TermList]:
     """`org`'s list, read under `stamp` and kept, the least recently screened orgs' lists
-    let go past `_ORGS_MAX` orgs or `_TERMS_KEPT_MAX` terms."""
+    let go past the cache's org count or `_TERMS_KEPT_MAX` terms."""
     try:
         rows = await store.load(org, _LOAD_MAX) if stamp[1] else []
         # Off the loop: indexing a list near the ceiling would stall every request here.
         terms = await asyncio.to_thread(build_terms, rows) if rows else NO_TERMS
     finally:
         _reading.pop(org, None)
-    _terms.pop(org, None)
-    _terms[org] = (stamp, terms)
-    held_terms = sum(len(t.terms) for _, t in _terms.values())
-    while len(_terms) > 1 and (len(_terms) > _ORGS_MAX or held_terms > _TERMS_KEPT_MAX):
-        _, (_, gone) = _terms.popitem(last=False)
-        held_terms -= len(gone.terms)
+    _terms.put(org, (stamp, terms))
     return stamp, terms
 
 
@@ -164,17 +171,16 @@ def _kept(org: str, stamp: Stamp) -> TermList | None:
     kept = _terms.get(org)
     if kept is None or kept[0] != stamp:
         return None
-    _terms.move_to_end(org)
     return kept[1]
 
 
 async def terms_for(org: str) -> TermList:
-    """`org`'s term list as a screen runs under it (`held`). Raises `ScreenUnavailable`:
-    `load` when the store cannot be read, `over_limit` when the list holds more terms
-    than `outbound_screen_terms_max` (the limit was lowered under it, or two writers
-    raced)."""
+    """`org`'s term list as a screen runs under it (`current_terms`). Raises
+    `ScreenUnavailable`: `load` when the store cannot be read, `over_limit` when the list
+    holds more terms than `outbound_screen_terms_max` (the limit was lowered under it, or
+    two writers raced)."""
     try:
-        terms = await held(org)
+        terms = await current_terms(org)
     except Exception as e:  # any failed read withholds: an unread list never screens less
         raise ScreenUnavailable("load") from e
     if len(terms.terms) > settings.outbound_screen_terms_max:
@@ -192,20 +198,24 @@ async def screen(
     address is read by the terms and `ADDRESS_DETECTORS` alone, a number by the terms and
     `NUMBER_DETECTORS` alone. The outcome numbers `parts`, then `addresses`, then
     `numbers`. Texts longer than `outbound_screen_max_chars` in all are not screened in
-    part: they are `unavailable` (`too_long`). Raises `ModelCallsDisabled` when the
-    classifier is set and `org`'s model calls are switched off, before the detectors and
-    terms run."""
+    part: they are `unavailable` (`too_long`). With the classifier set, nothing is
+    screened under `LOOM_LLM_PROVIDER=none` (`llm_disabled`), and `ModelCallsDisabled` is
+    raised when `org`'s model calls are switched off, before the detectors and terms
+    run."""
     groups = ((parts, DETECTOR_KINDS), (addresses, ADDRESS_DETECTORS), (numbers, NUMBER_DETECTORS))
     texts = (*parts, *addresses, *numbers)
     if sum(map(len, texts)) > settings.outbound_screen_max_chars:
         return _unavailable(org, "too_long")
+    classifier = settings.outbound_screen_classifier_model
+    if classifier and settings.llm_disabled():
+        return _unavailable(org, "llm_disabled")
     revision = ""
     timeout_s = settings.outbound_screen_timeout_ms / 1000
     # The matcher's thread checks the same deadline: a cancelled await does not stop it.
     deadline = time.monotonic() + timeout_s
     try:
         async with asyncio.timeout(timeout_s):
-            if classifier := settings.outbound_screen_classifier_model:
+            if classifier:
                 await _refuse_switched_off(org)
             terms = await terms_for(org)
             revision = terms.revision
@@ -320,7 +330,7 @@ def reset_for_tests() -> None:
 __all__ = [
     "ScreenOutcome",
     "ScreenUnavailable",
-    "held",
+    "current_terms",
     "recent_unavailable",
     "reset_for_tests",
     "screen",

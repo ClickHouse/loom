@@ -14,18 +14,21 @@ index's pass weighs its builds against the other index's graphs as it read them 
 it began (`Room`), so the two indexes' passes, which run apart, can together pass the
 budget by the graphs one calls ready while the other runs.
 
-The builds in flight are counted over the deployment's `build` rows: a `building` row
-of an index that has never been ready holds a slot, and so does an `ivf` build that is
-`clustering` or `verifying`. Past `vector_index_builds_in_flight`,
-or `vector_index_builds_in_flight_per_org` for its org, a build with no partitions to
-drop waits `queued`. The bound is kept per pass: each index's worker counts the rows it
-read when its pass began, so the passes of the two indexes, which run apart, can each
-take the last slot. A build begun again from partitions that hold copies (of a ready,
-held or failed index) takes no slot, so it can pass the bound too: its drop answers a
-purge or an erasure. `admit` weighs one build against the budget, its org's share and
-the builds in flight at once, for a caller that begins a build itself; the set op asks
-`refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
-three sums of the ready graphs' figures a spec, never a row of each namespace.
+The builds in flight are counted over the deployment's `build` rows: a `building` row of
+an index that has never been ready holds a slot, and so does an `ivf` build that is
+`clustering` or `verifying`, and the clusters build of a namespace whose graph is asked
+for (`IndexState.asks_graph`: set to `hnsw`, or the class default's) in those states on
+its `clusters` row (`clusters_in_flight`). Past
+`vector_index_builds_in_flight`, or `vector_index_builds_in_flight_per_org` for its org,
+a build with no partitions to drop waits `queued`. The bound is kept per pass: each
+index's worker counts the rows it read when its pass began, so the passes of the two
+indexes, which run apart, can each take the last slot. A build begun again from
+partitions that hold copies (of a ready, held or failed index) takes no slot, so it can
+pass the bound too: its drop answers a purge or an erasure. `admit` weighs one build
+against the budget, its org's share and the builds in flight at once, for a caller that
+begins a build itself; the set op asks `refusal` alone, since a build that waits for a
+slot is no refusal. `refusal` receives three sums of the ready graphs' figures a spec,
+never a row of each namespace.
 
 The part counts (`part_room`) answer whether more active parts fit one index or coded
 copy table within `vector_index_part_budget` and, on a managed service, the whole
@@ -176,14 +179,15 @@ async def limit_bytes(*, ch: _CHClient | None = None) -> int:
 
 
 def loads_graph(state: IndexState) -> bool:
-    """Whether the state's graph takes room in the cache: its index is ready, or has
-    been and is catching up, a build or a move to another method keeps it serving
-    (`IndexState.serving_graph`), or the budget admitted the build's own graphs
-    (`IndexState.admitted`). An index that has been ready keeps its graph while it
-    catches up; a build begun again drops the time it was first ready."""
+    """Whether the state's graph takes room in the cache: a build or a move to another
+    method keeps it serving (`IndexState.serving_graph`), or it is asked for
+    (`IndexState.asks_graph`) and its index is ready, or has been and is catching up, or
+    the budget admitted the build's own graphs (`IndexState.admitted`). An index that
+    has been ready keeps its graph while it catches up; a build begun again drops the
+    time it was first ready."""
     if state.serving_graph() is not None:
         return True
-    return state.method == vi.HNSW and (
+    return state.asks_graph() and (
         state.build == vi.READY or vi.READY_AT in state.ages_ms or state.admitted()
     )
 
@@ -261,10 +265,15 @@ def in_flight(state: IndexState) -> bool:
     if state.move() is not None:
         return False
     if state.method == vi.IVF:
-        return state.build in (vi.CLUSTERING, vi.VERIFYING)
-    return (
-        state.method == vi.HNSW and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
-    )
+        return clusters_in_flight(state.build)
+    return state.asks_graph() and state.build == vi.BUILDING and vi.READY_AT not in state.ages_ms
+
+
+def clusters_in_flight(value: str) -> bool:
+    """Whether a clusters build holds a slot, by the `value` of the row that keeps its
+    progress (an `ivf` build's `build` row, the `clusters` row of a namespace whose
+    graph is asked for): while it trains, fills or is checked."""
+    return value in (vi.CLUSTERING, vi.VERIFYING)
 
 
 def flights(states: Iterable[IndexState]) -> Flights:

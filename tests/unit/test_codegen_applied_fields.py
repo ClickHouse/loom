@@ -17,6 +17,7 @@ import pytest
 from pydantic import Field
 
 from scripts.codegen.common import applied_fields, contract_fields
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_loom_search import SearchInput
 from server.operations import applied_fields as server_table
 from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
@@ -63,7 +64,7 @@ def test_the_rows_keep_their_order_and_add_the_contract_fields_after() -> None:
 
 def test_an_unpinned_op_keeps_its_explicit_row() -> None:
     """An op with no contract gets its row and, after it, only the continuation field and
-    the audience echo where they apply: `memory.list` has no row and gets both."""
+    the audience echo where they apply: `memory.list` gets both after its decision filters."""
     table = applied_fields()
     for op in ALL_OPERATIONS:
         if op.contract:
@@ -74,7 +75,11 @@ def test_an_unpinned_op_keeps_its_explicit_row() -> None:
         if returns_content(op):
             expected["audience"] = "audience"
         assert table.get(op.name, {}) == expected, op.name
-    assert table["memory.list"] == {"reply_offset": "", "audience": "audience"}
+    assert table["memory.list"] == {
+        **dict.fromkeys(DECISION_FILTER_FIELDS, ""),
+        "reply_offset": "",
+        "audience": "audience",
+    }
 
 
 def test_a_field_that_only_waits_is_left_unchecked() -> None:
@@ -121,6 +126,26 @@ def test_a_deprecated_field_is_left_out() -> None:
     assert "old_option" not in fields
     assert "snippet_chars" in fields
     assert list(fields) == sorted(fields)
+
+
+@pytest.mark.parametrize("contract", [1, 0])
+def test_a_deprecated_field_in_an_explicit_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch, contract: int
+) -> None:
+    """Every SDK checks a field of an explicit row, with a contract or without, so a
+    deprecated one, which a server may name while it goes, is taken out of the row."""
+
+    class Going(SearchInput):
+        old_option: int | None = Field(default=None, deprecated="use snippet_chars")
+
+    op = dataclasses.replace(
+        OPERATIONS_BY_NAME["search.query"], input_model=Going, contract=contract
+    )
+    monkeypatch.setitem(OPERATIONS_BY_NAME, "search.query", op)
+    row = {**APPLIED_FIELDS["search.query"], "old_option": ""}
+    monkeypatch.setattr(server_table, "APPLIED_FIELDS", {**APPLIED_FIELDS, "search.query": row})
+    with pytest.raises(ValueError, match="APPLIED_FIELDS: search.query old_option is "):
+        applied_fields()
 
 
 def test_a_field_is_classified_by_the_name_a_call_sends() -> None:

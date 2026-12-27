@@ -1,23 +1,35 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DecisionCheckFlag, DecisionConfirmation, DecisionOrigin } from "../api";
+import type { DecisionCheckFlag, DecisionConfirmation, DecisionOrigin, DecisionProposedRevision } from "../api";
 import type { ReviewResult } from "../api/decisionReview";
 import { ApiError } from "../lib/errors";
 import { axeViolations } from "../test/axe";
 import {
+  ACCEPTED,
+  ACCEPT_LINE,
   CHANGED_LINE,
+  CONFIRMS_LINE,
   COPY_LINK,
+  DECLINED,
+  DECLINE_QUESTION,
   DecisionReviewActions,
+  LINKED,
   MARKED_WRONG,
+  NOT_LINKED,
+  PERSON_HELP,
   REOPENED,
   REOPENED_AS_ADMIN,
+  WITHDRAWN_EDIT_STAYS,
   WITHDRAW_EDIT_STAYS,
   changedFields,
   confirmFlagsLine,
   decisionLink,
+  linkedWords,
   type ReviewFields,
 } from "./DecisionReviewActions";
+import { STALE_REVISION_LINE } from "./ProposedRevision";
 import { ACTIONS_UNREAD_LINE, REVIEWS_OVER_CAP_LINE, REVIEWS_UNREAD_LINE } from "./DecisionTrust";
 
 // A decision's review actions come from the read: Confirm, Edit and confirm…, Mark as
@@ -69,7 +81,13 @@ const result = (participant: boolean, actor = "human:ana@acme.com"): ReviewResul
   participant,
 });
 
-function show(fields: ReviewFields, origin: DecisionOrigin = "meeting", onReviewed = () => {}, status = "active") {
+function show(
+  fields: ReviewFields,
+  origin: DecisionOrigin = "meeting",
+  onReviewed = () => {},
+  status = "active",
+  more: Partial<ComponentProps<typeof DecisionReviewActions>> = {},
+) {
   return render(
     <DecisionReviewActions
       org="dev"
@@ -81,9 +99,31 @@ function show(fields: ReviewFields, origin: DecisionOrigin = "meeting", onReview
       contentSha256={SHA}
       fields={fields}
       onReviewed={onReviewed}
+      {...more}
     />,
   );
 }
+
+const REVISION: DecisionProposedRevision = {
+  proposed_revision_id: "pr1",
+  base_record_id: "rec1",
+  said_at: "2026-11-05T10:00:00Z",
+  source: { title: "Cache review", origin: "meeting", link: "" },
+  quotes: [],
+  changes: [{ field: "outcome", current: "Drop the session cache", proposed: "Keep the session cache at 80 MB" }],
+};
+
+const RECORD = {
+  memory_key: "decision:redis",
+  scenario: "Session cache",
+  outcome: "Drop the session cache",
+  reasoning: "One cache is enough",
+  alternatives: ["Keep both"],
+  decision_maker: "Ana",
+  owner: "Ben",
+  due: "2026-12-01",
+  made_at: "2026-11-03T14:12:00Z",
+};
 
 afterEach(() => {
   cleanup();
@@ -135,7 +175,9 @@ describe("DecisionReviewActions", () => {
 
   it.each([
     ["meeting", "Confirm the meeting decided this, as written. It doesn't mean you agree."],
-    ["chat", "Confirm the Slack conversation decided this, as written. It doesn't mean you agree."],
+    ["chat", "Confirm the conversation decided this, as written. It doesn't mean you agree."],
+    ["email", "Confirm the email thread decided this, as written. It doesn't mean you agree."],
+    ["issue", "Confirm the issue thread decided this, as written. It doesn't mean you agree."],
     ["document", "Confirm this decision is right, as written."],
     ["recorded", "Confirm this decision is right, as written."],
   ] as const)("says what a confirm of a %s decision means", async (origin, tip) => {
@@ -248,15 +290,10 @@ describe("DecisionReviewActions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("offers Edit and confirm… on meeting and chat decisions only", () => {
-    for (const origin of ["meeting", "chat"] as const) {
+  it("offers Edit and confirm… wherever the read offers it, every origin and recorded included", () => {
+    for (const origin of ["meeting", "chat", "email", "issue", "document", "recorded"] as const) {
       show({ review_actions: ["confirm", "correct", "reject"] }, origin);
       expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
-      cleanup();
-    }
-    for (const origin of ["document", "recorded"] as const) {
-      show({ review_actions: ["confirm", "correct", "reject"] }, origin);
-      expect(screen.queryByRole("button", { name: "Edit and confirm…" })).toBeNull();
       expect(screen.getByRole("button", { name: "Mark as wrong…" })).toBeInTheDocument();
       cleanup();
     }
@@ -291,14 +328,173 @@ describe("DecisionReviewActions", () => {
   });
 
   it("counts a blank, an unchanged or a reordered-whitespace field as no change", () => {
-    const was = { outcome: "A", reasoning: "B", alternatives: "x\ny" };
-    expect(changedFields(was, { outcome: " A ", reasoning: "", alternatives: "x\n\n y " })).toEqual({});
+    const was = { outcome: "A", reasoning: "B", alternatives: "x\ny", owner: "Ben", due: "", decision_maker: "" };
+    expect(
+      changedFields(was, { ...was, outcome: " A ", reasoning: "", alternatives: "x\n\n y ", owner: " Ben " }),
+    ).toEqual({});
     expect(changedFields(was, { ...was, alternatives: "x" })).toEqual({ alternatives: ["x"] });
+  });
+
+  it("sends a people field emptied as '', which clears it", () => {
+    const was = { outcome: "A", reasoning: "B", alternatives: "", owner: "Ben", due: "2026-12-01", decision_maker: "" };
+    expect(changedFields(was, { ...was, owner: "", due: "", decision_maker: "ana@acme.com" })).toEqual({
+      owner: "",
+      due: "",
+      decision_maker: "ana@acme.com",
+    });
+  });
+
+  it("edits the people fields with a Clear control each, the helper text and what saving does", async () => {
+    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    vi.mocked(reviewDecision).mockResolvedValue({
+      ...result(false),
+      stored_people: { owner: "carl@acme.com", owner_basis: "reviewed", decision_maker: "Ana", unlinked: [] },
+    });
+    show({ review_actions: ["confirm", "correct"] }, "recorded");
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    const owner = await screen.findByLabelText("Owner");
+    expect(owner).toHaveValue("Ben");
+    expect(screen.getByLabelText("Decision maker")).toHaveValue("Ana");
+    expect(screen.getByLabelText("Due")).toHaveValue("2026-12-01");
+    // The helper text describes each person field.
+    expect(owner).toHaveAccessibleDescription(PERSON_HELP);
+    expect(screen.getByLabelText("Decision maker")).toHaveAccessibleDescription(PERSON_HELP);
+    expect(screen.getByRole("dialog")).toHaveTextContent(CONFIRMS_LINE);
+    await userEvent.click(screen.getByRole("button", { name: "Clear Due" }));
+    await userEvent.clear(owner);
+    await userEvent.type(owner, "carl@acme.com");
+    await userEvent.click(screen.getByRole("button", { name: "Save and confirm" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "correct", {
+        ifMatch: SHA,
+        fields: { owner: "carl@acme.com", due: "" },
+      }),
+    );
+    // Beside the person field sent, what the answer says of its link; then Done closes.
+    expect(await screen.findByRole("status")).toHaveTextContent(LINKED);
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says a saved person field the answer names in `unlinked` is not linked", () => {
+    expect(linkedWords({ owner: "Carl", unlinked: ["owner"] }, "owner")).toBe(NOT_LINKED);
+    expect(linkedWords({ owner: "carl@acme.com", unlinked: [] }, "owner")).toBe(LINKED);
+    expect(linkedWords({}, "owner")).toBe("");
+  });
+
+  it("opens Edit and confirm… on Owner for a decision whose owner left", async () => {
+    vi.mocked(readDecision).mockResolvedValue(RECORD);
+    show({ review_actions: ["correct"] }, "meeting", () => {}, "active", { editFocus: "owner" });
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    await waitFor(() => expect(screen.getByLabelText("Owner")).toHaveFocus());
+  });
+
+  it("accepts a proposed revision at the text it shows, with the revision's id", async () => {
+    const onReviewed = vi.fn();
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["confirm", "accept", "decline"] }, "meeting", onReviewed, "active", { revision: REVISION });
+    expect(screen.getByText("Proposed revision from Cache review, said Nov 5, 2026")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(ACCEPT_LINE);
+    expect(within(dialog).getByRole("cell", { name: "Keep the session cache at 80 MB" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "accept", {
+        ifMatch: SHA,
+        proposedRevisionId: "pr1",
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith(ACCEPTED, "ok");
+    expect(onReviewed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("asks before declining a proposed revision, and sends no hash", async () => {
+    vi.mocked(reviewDecision).mockResolvedValue(result(false));
+    show({ review_actions: ["accept", "decline"] }, "chat", () => {}, "active", { revision: REVISION });
+    await userEvent.click(screen.getByRole("button", { name: "Decline…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(DECLINE_QUESTION);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Decline" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, "m1", "decline", {
+        ifMatch: undefined,
+        proposedRevisionId: "pr1",
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith(DECLINED, "ok");
+  });
+
+  it("keeps a refused accept's sentence in the dialog and sends nothing again", async () => {
+    const stale = "The decision changed after this revision was proposed. Reload to review it again.";
+    vi.mocked(reviewDecision).mockRejectedValue(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: stale,
+        detail: { reason: "proposed_revision_stale" },
+      }),
+    );
+    show({ review_actions: ["accept", "decline"] }, "meeting", () => {}, "active", { revision: REVISION });
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Accept" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(stale);
+    expect(reviewDecision).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a stale revision's Accept… closed with the served sentence, and keeps Decline…", async () => {
+    const why = "The decision changed after this was proposed; decline it or edit the decision.";
+    show(
+      {
+        review_actions: ["decline", "correct"],
+        review_refusals: { accept: "proposed_revision_stale" },
+        review_refusal_text: { accept: why },
+      },
+      "meeting",
+      () => {},
+      "active",
+      { revision: { ...REVISION, stale: true } },
+    );
+    expect(screen.getByText(STALE_REVISION_LINE)).toBeInTheDocument();
+    const accept = screen.getByRole("button", { name: "Accept…" });
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription(why);
+    expect(screen.getByRole("button", { name: "Decline…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Edit and confirm…" })).toBeInTheDocument();
+  });
+
+  it("names a masked revision's fields alone and offers neither action, saying why", () => {
+    const open = "Open the decision to review its proposed revision.";
+    show(
+      {
+        review_actions: ["decline"],
+        review_refusals: { accept: "sensitive" },
+        review_refusal_text: { accept: open },
+      },
+      "meeting",
+      () => {},
+      "active",
+      { revision: REVISION, revisionMasked: true, compact: true },
+    );
+    expect(screen.getByRole("rowheader", { name: "Outcome" })).toBeInTheDocument();
+    expect(screen.queryByText("Keep the session cache at 80 MB")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline…" })).toBeNull();
+    expect(screen.getAllByText(open)).toHaveLength(1);
+  });
+
+  it("offers neither Accept… nor Decline… without a revision to name", () => {
+    show({ review_actions: ["confirm", "accept", "decline"] });
+    expect(screen.queryByRole("button", { name: "Accept…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline…" })).toBeNull();
   });
 
   it.each([
     ["meeting", "in this transcript"],
-    ["chat", "in this Slack conversation"],
+    ["chat", "in this conversation"],
+    ["email", "in this email thread"],
+    ["issue", "in this issue thread"],
     ["document", "in this document"],
     ["recorded", null],
   ] as const)("asks before marking a %s decision wrong, and undoes the mark", async (origin, place) => {
@@ -399,17 +595,15 @@ describe("DecisionReviewActions", () => {
     expect(decisionLink("team", "decision:redis", false)).toBe(link.toString());
   });
 
-  it.each([
-    ["meeting", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
-    ["chat", "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it."],
-    ["document", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
-    ["recorded", "Confirmation withdrawn. Your edit stays; use Edit to change it."],
-  ] as const)("says a %s decision's edit stays when its editor withdraws their confirmation", async (origin, said) => {
-    vi.mocked(reviewDecision).mockResolvedValue(result(false));
-    show({ review_actions: ["withdraw"], caller_review: "correct" }, origin);
-    await userEvent.click(screen.getByRole("button", { name: WITHDRAW_EDIT_STAYS }));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
-  });
+  it.each(["meeting", "chat", "document", "recorded"] as const)(
+    "says a %s decision's edit stays when its editor withdraws their confirmation",
+    async (origin) => {
+      vi.mocked(reviewDecision).mockResolvedValue(result(false));
+      show({ review_actions: ["withdraw"], caller_review: "correct" }, origin);
+      await userEvent.click(screen.getByRole("button", { name: WITHDRAW_EDIT_STAYS }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(WITHDRAWN_EDIT_STAYS, "ok"));
+    },
+  );
 
   it.each([
     ["decision_trust: review_records_unread (TimeoutError)", REVIEWS_UNREAD_LINE],

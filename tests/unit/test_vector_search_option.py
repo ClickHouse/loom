@@ -17,9 +17,11 @@ a scan or to clusters that does not keep the graph serving until its check passe
 failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
 parts; a set that reads the budget again for its answer, or a failed write that leaves the
 cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a reason without its sentence, or a sentence that names a
-method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+left outside its one home; a scope listed for the memory chunk index, which no setting
+names; a reason without its sentence, or a sentence that names a method by its id; a
+status whose `serving` disagrees with what a search does; a graph that waits for its
+copy's clusters reported in another phase, progress, recall or limit than their build's;
+and a copy whose progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -66,7 +68,8 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
@@ -287,7 +290,22 @@ async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: Wo
     assert (await _set(vi.HNSW)).changed is True
 
 
-@pytest.mark.parametrize("cls", ["memory", *CLASS_INDEXES])
+async def test_memory_clusters_wait_for_every_server_to_write_copy_rows(world: World) -> None:
+    """A set of memory's `ivf` waits for the copies' migration, past the memory index's,
+    and its dry run is answered."""
+    world.fleet_runs = MEMORY_COPY_MIGRATION - 1
+    assert MEMORY_INDEX.migration <= world.fleet_runs
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.IVF, vector_class="memory")
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.IVF, vector_class="memory", dry_run=True)).changed is False
+    assert (await _set(vi.HNSW, vector_class="memory")).changed is True
+    world.fleet_runs = MEMORY_COPY_MIGRATION
+    assert (await _set(vi.IVF, vector_class="memory")).changed is True
+
+
+@pytest.mark.parametrize("cls", list(CLASS_INDEXES))
 async def test_a_method_the_class_is_not_served_is_unavailable(world: World, cls: str) -> None:
     refused = await _refused(
         world, ValidationError, "method_unavailable", method="ivf", vector_class=cls
@@ -300,30 +318,174 @@ async def test_default_clears_the_override_and_follows_the_class_default(
 ) -> None:
     """`default` stores the word `default`, names the class default in `applied`, and the
     scope reads the class default from then on, a later change of it included."""
-    world.indexed(vi.READY)
+    world.indexed(vi.READY, method=vi.HNSW)
 
     answer = await _set(vi.DEFAULT, vector_class="documents")
 
-    # The default is `hnsw`, the method configured: the row alone is written.
+    # The default is `hnsw`, the method configured: the row alone is written, and the
+    # graph, whose build row names `hnsw`, stays asked for.
     assert world.wrote() == [(NS, vi.METHOD, "default")]
     assert [(a.requested, a.served) for a in answer.applied] == [("default", "hnsw")]
     scope = _scope(answer)
     assert (scope.configured, scope.source) == ("hnsw", "default")
-    # No build reads a cleared override yet: the dry run prices the scan, and says so.
+    assert vi.index_state(world.row).asks_graph()
+    # The documents default's graph is built: the dry run prices it as a set of `hnsw`.
     dry = answer.dry_run
-    assert dry is not None and (dry.method, dry.memory_bytes, dry.build_seconds) == ("hnsw", 0, 0)
-    assert (dry.parts, dry.cold_load_seconds, dry.dead_row_rebuild_seconds) == (0, 0, None)
-    assert dry.warnings[0].code == "default_not_built" and "HNSW" in dry.warnings[0].text
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes > 0
+    assert "default_not_built" not in [w.code for w in dry.warnings]
     monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
     later = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
     assert (later.configured, later.source) == ("exact", "default")
 
 
-async def test_default_over_another_method_queues_the_default(world: World) -> None:
-    world.row.update(method="exact", build="", build_detail="{}")
+async def test_default_over_a_ready_hnsw_override_waits_for_the_gate_of_its_graph(
+    world: World,
+) -> None:
+    """Clearing an `hnsw` override whose graph is ready queues no build but keeps that
+    graph asked for, which a server below the gate of the graphs of the class default
+    reads as none and turns off: the set waits for every server to run that gate, and
+    writes nothing until then. A dry run is not refused."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    with pytest.raises(OverloadedError) as waits:
+        await _set(vi.DEFAULT)
+
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    assert (await _set(vi.DEFAULT, dry_run=True)).changed is False
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
+    assert (await _set(vi.DEFAULT)).changed is True
+    assert world.wrote() == [(NS, vi.METHOD, "default")]
+    assert vi.index_state(world.row).asks_graph()
+
+
+async def test_default_over_a_scan_queues_the_graph_of_the_documents_default(
+    world: World,
+) -> None:
+    """Clearing a scan's override queues the documents default's graph at once, below
+    the graph minimum too: a reset, then a `queued` row naming `hnsw`, which ask for it
+    with no `method` override, then the `method` row."""
+    world.row.update(method=vi.EXACT, build="", build_detail="{}")
+    world.chunks = 1_000
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, "default"),
+    ]
+    assert world.written[0][4] == {"reason": vi.RESET_SET}
+    # What serves until the graph is built: the scan the namespace read before.
+    assert world.written[1][4] == {"method": "hnsw", "serving": vi.EXACT}
+    assert vi.index_state(world.row).asks_graph()
+    assert answer.changed is True
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.phase) == ("hnsw", "default", "queued")
+    dry = answer.dry_run
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes > 0
+    assert "below_min_size" in [w.code for w in dry.warnings]
+    # Asked for: `default` again writes nothing.
+    world.written.clear()
+    assert (await _set(vi.DEFAULT)).changed is False and world.written == []
+
+
+@pytest.mark.parametrize("stored", ["", vi.DEFAULT])
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_default_over_the_documents_default_leaves_its_graph_to_the_discovery(
+    world: World, stored: str, waiting: bool
+) -> None:
+    """`default` on a namespace that follows the documents default with no graph asked
+    for, below the graph minimum or past it while its back-fill settles, queues no
+    build, whatever the budget and the gate of the graphs of the class default: it
+    writes the `method` row where it changes, the namespace stays on its scan for the
+    discovery to queue its graph past the minimum, and the dry run prices that scan."""
+    world.row.update(method=stored, build="", build_detail="{}")
+    world.chunks = 1_000
+    world.waiting = {NS} if waiting else set()
+    world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == ([] if stored else [(NS, vi.METHOD, "default")])
+    assert not vi.index_state(world.row).asks_graph()
+    assert answer.changed is (stored == "")
+    scope = _scope(answer)
+    reason = "backfill_pending" if waiting else "below_min_size"
+    assert (scope.configured, scope.source, scope.reason) == ("hnsw", "default", reason)
+    dry = answer.dry_run
+    assert dry is not None and dry.method == "hnsw" and dry.memory_bytes == 0
+    codes = [w.code for w in dry.warnings]
+    assert codes[0] == "default_not_built" and "below_min_size" not in codes, codes
+
+
+async def test_default_that_queues_a_graph_is_refused_as_hnsw_and_waits_for_its_gate(
+    world: World,
+) -> None:
+    """A set of `default` that queues the documents default's graph is weighed against
+    the budget and refused as a set of `hnsw`, and waits for every server to run the
+    gate of the graphs of the class default, below which a server turns the graph off."""
+    world.row.update(method=vi.EXACT, build="", build_detail="{}")
+    world.weight = budget.Weight(limit=GIB, deployment=GIB - MIB, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", method=vi.DEFAULT)
+    assert VECTOR_BUDGET_SETTING in refused.message
+    world.weight = budget.Weight(100 * GIB, 0, 0, 0)
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    with pytest.raises(OverloadedError) as waits:
+        await _set(vi.DEFAULT)
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
     await _set(vi.DEFAULT)
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
-    assert world.written[0][4]["method"] == "hnsw"
+    assert vi.index_state(world.row).asks_graph()
+
+
+@pytest.mark.parametrize("build", [vi.QUEUED, vi.BUILDING, vi.HELD, vi.READY])
+async def test_hnsw_over_the_documents_defaults_graph_writes_the_method_row_alone(
+    world: World, build: str
+) -> None:
+    """An explicit `hnsw` on a namespace whose documents default's graph is asked for,
+    queued, building, held or ready, writes no reset and no queued row: the build goes on
+    over the same reset, and a ready graph keeps serving. The budget is not weighed."""
+    world.indexed(build, method=vi.HNSW)
+    world.row.update(method="")
+    world.weight = budget.Weight(limit=GIB, deployment=GIB, org=0, own=0)
+
+    answer = await _set(vi.HNSW)
+
+    assert world.wrote() == [(NS, vi.METHOD, "hnsw")]
+    assert answer.changed is True
+    state = vi.index_state(world.row)
+    assert (state.build, state.reset, state.asks_graph()) == (build, 7, True)
+    now = await methods.method_for(ORG, NS, "documents", spec=DOCUMENT_INDEX)
+    serving = vi.HNSW if build == vi.READY else vi.CODES_FIRST
+    assert (now.configured, now.source, now.serving) == ("hnsw", "override", serving)
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.EXACT])
+async def test_a_set_over_the_documents_defaults_graph_waits_for_its_gate(
+    world: World, method: str
+) -> None:
+    """From a `method` row of `hnsw` over a ready graph of the documents default, or of a
+    scan whose move keeps it serving, searches and the build wait out only the beat below
+    the index's migration for that graph. A server below the gate of the graphs of the
+    class default reads the graph as none and copies no index row into it, so the set
+    waits for every server to run that gate, and writes nothing until then. A dry run is
+    not refused."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.row.update(method="")
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert DOCUMENT_INDEX.migration <= world.fleet_runs
+
+    with pytest.raises(OverloadedError) as waits:
+        await _set(method)
+
+    assert waits.value.extra["reason"] == "rollout_incomplete" and world.written == []
+    assert (await _set(method, dry_run=True)).changed is False
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION
+    assert (await _set(method)).changed is True
+    assert world.wrote()[-1] == (NS, vi.METHOD, method)
 
 
 # --- A namespace the upgrade kept on its scan ---
@@ -358,7 +520,11 @@ async def test_a_kept_namespace_past_the_minimum_warns_until_the_default_is_set(
 
     answer = await _set(vi.DEFAULT)
 
-    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, "default"),
+    ]
     scope = _scope(answer)
     assert (scope.configured, scope.source, scope.warnings) == ("hnsw", "default", [])
 
@@ -1067,6 +1233,18 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
 
 
+async def test_the_memory_chunk_index_rows_list_no_scope(world: World) -> None:
+    """The memory chunk index keeps its own `build` row in the memory state, and follows
+    the namespace's memory method: no setting names it, so the status lists no scope of
+    it beside the memory scope that row's index follows."""
+    world.memory_slots[(NS, vi.METHOD)] = vi.HNSW
+    world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
+    answer = await _status(vector_class="memory")
+    assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
+        ("memory", [""])
+    ]
+
+
 async def test_a_class_default_change_is_read_at_the_next_status(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1127,25 +1305,37 @@ async def test_the_status_has_no_flat_field(world: World) -> None:
 # --- The documents namespace-wide scope's reasons ---
 
 
-async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
+async def test_a_graph_that_follows_the_class_default_waits_for_the_graph_minimum(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The documents default is `hnsw`, which no build reads: the status of a namespace
-    that follows it says a set begins its graph, never that one is coming or ready, with
-    no phase, progress, build time, verification or recall from a build row an earlier
-    graph left."""
+    """The documents default is `hnsw`: a namespace that follows it with no graph asked
+    for says its graph is built on its own past the graph minimum, or once its sources'
+    first full listings end while the discovery's row lists it waiting, never that one is
+    coming or ready, with no progress, build time, verification or recall from a build
+    row an earlier graph left. Once a reset and a build row naming `hnsw` ask for it, the
+    graph reports as a set one does."""
     scope = _scope(await _status())
     assert (scope.configured, scope.serving, scope.source, scope.phase) == (
         "hnsw",
         "codes_first",
         "default",
-        "queued",
+        "below_minimum",
     )
-    assert scope.reason == rules.REASON_DEFAULT_NOT_BUILT and scope.progress is None
+    assert scope.reason == rules.REASON_BELOW_MIN and scope.progress is None
     assert scope.detail == (
-        "No build begins for a scope that follows the class default, HNSW; compressed scan "
-        "serves until HNSW is set for it."
+        "This namespace holds fewer chunks than a graph pays off from "
+        "(knowledge_vector_index_min_chunks); compressed scan serves, and the graph is "
+        "built on its own once the namespace passes that size."
     )
+    world.waiting.add(NS)
+    scope = _scope(await _status())
+    assert (scope.reason, scope.phase) == (rules.REASON_BACKFILL_PENDING, "queued")
+    assert scope.detail == (
+        "This namespace is past the graph minimum (knowledge_vector_index_min_chunks); "
+        "compressed scan serves until each of its sources has completed its first full "
+        "listing, and the graph is built on its own then."
+    )
+    world.waiting.clear()
     world.parts = {**world.parts, "n": 123_456}
     for build in (vi.BUILDING, vi.READY):
         world.indexed(
@@ -1154,16 +1344,29 @@ async def test_a_graph_that_follows_the_class_default_says_no_build_begins_it(
         world.row.update(method=vi.DEFAULT, build_written_at=datetime(2031, 3, 4, 6, 0, 0))
         scope = _scope(await _status())
         assert (scope.reason, scope.serving, scope.phase, scope.progress) == (
-            rules.REASON_DEFAULT_NOT_BUILT,
+            rules.REASON_BELOW_MIN,
             "codes_first",
-            "queued",
+            "below_minimum",
             None,
         ), build
         assert (scope.recall, scope.built_at, scope.verified_at) == (None, None, None), build
+    # Asked for: the graph's own build row says what serves.
+    world.indexed(vi.READY, method=vi.HNSW, checked_recall=0.99)
+    world.row.update(method="")
+    scope = _scope(await _status())
+    assert (scope.configured, scope.source, scope.serving, scope.phase, scope.reason) == (
+        "hnsw",
+        "default",
+        "hnsw",
+        "ready",
+        "",
+    )
+    assert scope.recall == 0.99
     # With every index switched off, that is what the status says.
+    world.row.update(build_detail="{}")
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     scope = _scope(await _status())
-    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "queued")
+    assert (scope.reason, scope.phase) == (rules.REASON_DISABLED, "below_minimum")
 
 
 @pytest.mark.parametrize("method", ["", vi.DEFAULT])
@@ -1576,7 +1779,7 @@ def _copy_row(value: str, **detail: Any) -> dict[str, Any]:
 
 
 async def test_the_copy_lives_on_its_class_ready_with_the_namespaces_rows(world: World) -> None:
-    """Every chunk vector of the namespace is in its copy: the block says `ready` and
+    """The namespace's copy is complete (`vector_copy`): the block says `ready` and
     counts the live chunk rows, with the times its row of the serving model records."""
     world.generation = [
         _copy_row(
@@ -1883,3 +2086,260 @@ async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> Non
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])
+
+
+# --- What a graph reads while it cannot serve, and the large-namespace gate ---
+
+
+async def _set_fallback(fallback: str | None, **asked: Any) -> Any:
+    """A set that names a fallback alone, or with `method` in `asked`."""
+    body = {"org": ORG, "namespace": NS, **({"fallback": fallback} if fallback else {}), **asked}
+    return await option.handle_vector_search_set(VectorSearchSetInput(**body))
+
+
+async def test_a_fallback_alone_on_a_failed_build_writes_its_row_and_queues_nothing(
+    world: World,
+) -> None:
+    """A set of the fallback alone writes the `fallback` row and no `method`, reset or
+    `build` row, so a failed build is not begun again; the same word again writes
+    nothing."""
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED, checked_recall=0.91)
+
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert world.written[0][5] == "user:ada"
+    assert (answer.changed, answer.applied) == (True, [])
+    assert _scope(answer).fallback == "exact"
+    world.written.clear()
+    assert (await _set_fallback("exact")).changed is False and world.written == []
+
+
+async def test_a_fallback_alone_reads_the_orgs_state_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone reads the org's state once, with sequential
+    consistency, for its configured method, its plan and its write."""
+    world.indexed(vi.READY)
+    reads: list[str] = []
+    fresh = index_state.fresh_slot_values
+
+    async def counted(spec: Any, org: str) -> Any:
+        reads.append(org)
+        return await fresh(spec, org)
+
+    monkeypatch.setattr(index_state, "fresh_slot_values", counted)
+
+    assert (await _set_fallback("exact")).changed
+    assert reads == [ORG]
+
+
+async def test_a_fallback_alone_on_a_graph_of_the_class_default_waits_for_no_graph_gate(
+    world: World,
+) -> None:
+    """A set of the fallback alone on a namespace with no `method` row whose graph the
+    class default asks for writes the `fallback` row alone and waits only for the method
+    slots: it leaves the graph as it was, so it waits for no gate of a graph, as a
+    cleared override that keeps that graph does."""
+    world.indexed(vi.READY, method=vi.HNSW)
+    world.row["method"] = ""
+    assert vi.index_state(world.row).asks_default_graph()
+    world.fleet_runs = vi.DEFAULT_GRAPH_MIGRATION - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+
+    answer = await _set_fallback("exact")
+
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    assert answer.changed and _scope(answer).fallback == "exact"
+
+
+async def test_a_method_with_a_fallback_writes_both(world: World) -> None:
+    world.row["method"] = "codes_first"
+    answer = await _set_fallback("exact", method=vi.HNSW)
+    assert world.wrote() == [
+        (NS, vi.RESET, ""),
+        (NS, vi.BUILD, vi.QUEUED),
+        (NS, vi.METHOD, vi.HNSW),
+        (NS, methods.FALLBACK_SLOT, "exact"),
+    ]
+    assert answer.changed and _scope(answer).fallback == "exact"
+
+
+async def test_a_set_with_neither_a_method_nor_a_fallback_has_nothing_to_set(
+    world: World,
+) -> None:
+    refused = await _refused(world, ValidationError, "nothing_to_set", method=None)
+    assert str(refused) == rules.NOTHING_TO_SET == "Name a method, a fallback or both."
+
+
+@pytest.mark.parametrize("method", [None, "codes_first"])
+async def test_a_fallback_on_another_class_is_not_offered(world: World, method: str | None) -> None:
+    refused = await _refused(
+        world,
+        ValidationError,
+        "fallback_not_offered",
+        method=method,
+        fallback="copy",
+        vector_class="memory",
+    )
+    assert str(refused) == rules.FALLBACK_NOT_OFFERED
+
+
+def _cpu(rows: int) -> float:
+    return rows * WIDTH / (reference.EXACT_ROWS_PER_CPU_SECOND * reference.EXACT_REFERENCE_DIM)
+
+
+async def test_a_fallback_dry_run_carries_the_configured_methods_figures_and_its_cost(
+    world: World,
+) -> None:
+    """A dry run of the fallback alone is the configured method's, with what the
+    fallback costs: the share of the last day's searches it answered, their rate, the CPU
+    one takes, and their product."""
+    world.indexed(vi.READY)
+    world.searches = (1_000, 250)
+    method_only = (await _set(dry_run=True)).dry_run
+
+    answer = await _set_fallback("exact", dry_run=True)
+
+    assert world.written == [] and answer.changed is False
+    cost = answer.dry_run.fallback_cost
+    assert cost is not None and method_only.fallback_cost is None
+    assert answer.dry_run.model_dump(exclude={"fallback_cost"}) == method_only.model_dump(
+        exclude={"fallback_cost"}
+    )
+    assert (cost.share, cost.source) == (0.25, "measured")
+    assert cost.searches_per_second == pytest.approx(1_000 / 86_400)
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(world.chunks))
+    assert cost.cpu_seconds_per_second == pytest.approx(
+        cost.share * cost.searches_per_second * cost.cpu_seconds_per_search
+    )
+
+
+async def test_a_fallback_cost_of_fewer_than_a_hundred_searches_is_estimated(
+    world: World,
+) -> None:
+    world.indexed(vi.READY)
+    world.searches = (99, 9)
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None and cost.source == "estimated"
+    assert cost.share == pytest.approx(9 / 99)
+    # An unread count leaves the cost out and refuses nothing.
+    world.searches = OverloadedError("busy")
+    assert (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost is None
+
+
+async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.indexed(vi.READY)
+    world.chunks = 5_000_000
+    world.searches = (500, 500)
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    assert cost.cpu_seconds_per_search == pytest.approx(
+        _cpu(world.chunks) / reference.CODES_SPEEDUP
+    )
+    world.slots[(NS, methods.GENERATION_SLOT)] = methods.generation_value(2, "ab12cd34")
+    probed = settings.vector_ivf_probes * settings.vector_ivf_target_cluster_rows
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
+    # The probes the build's recall check raised, and the rows of no cluster, which every
+    # clustered read probes: the upkeep's count once it counted since the training.
+    raised = settings.vector_ivf_probes + 8
+    served = {"probes": raised, "fresh_rows": 1_000, "trained_at": "2026-05-01 00:00:00.000"}
+    counted = {"fresh_rows": 3_000, "counted_at": "2026-05-01 01:00:00.000"}
+    world.generation = [
+        {"slot": methods.GENERATION_SLOT, "value": "2:ab12cd34", "detail": served},
+        {"slot": methods.MAINTENANCE_SLOT, "value": "", "detail": counted},
+    ]
+    cost = (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost
+    assert cost is not None
+    probed = raised * settings.vector_ivf_target_cluster_rows + 3_000
+    assert cost.cpu_seconds_per_search == pytest.approx(_cpu(probed) / reference.CODES_SPEEDUP)
+
+
+async def test_a_documents_scope_reports_its_fallback_and_no_other_class_does(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.indexed(vi.READY)
+    world.present = frozenset({"documents", "memory"})
+    answer = await _status()
+    assert _scope(answer).fallback == "copy"
+    assert _scope(answer, "memory").fallback is None
+    monkeypatch.setattr(settings, "vector_graph_fallback", "exact")
+    assert _scope(await _status()).fallback == "exact"
+    world.slots[(NS, methods.FALLBACK_SLOT)] = "copy"
+    assert _scope(await _status()).fallback == "copy"
+
+
+def _clusters_row(world: World, value: str, detail: dict[str, Any]) -> None:
+    """The documents namespace's `clusters` row, in its state and in what a read of its
+    slots returns, with no mark that keeps its graph serving."""
+    world.slots[(NS, methods.CLUSTERS_SLOT)] = value
+    world.generation = [r for r in world.generation if r["slot"] != methods.CLUSTERS_SLOT]
+    world.generation.append({"slot": methods.CLUSTERS_SLOT, "value": value, "detail": detail})
+
+
+async def test_a_large_graph_whose_copy_is_not_clustered_says_so(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready graph whose copy counts the scan threshold's rows, whose clusters build was
+    queued while it did not serve, serves the scan until its clusters are verified, in
+    that build's phase and with its progress, with the sentence that says so."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
+    world.indexed(vi.READY)
+    world.totals[(NS, methods.COPY_SLOT)] = 1_000
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 250}
+    _clusters_row(world, vi.CLUSTERING, rewriting)
+
+    scope = _scope(await _status())
+
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "hnsw",
+        "codes_first",
+        "clustering",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (scope.progress, scope.recall, scope.budget_limit) == (25, None, "")
+    assert scope.detail == (
+        "The namespace holds at least 1,000 rows (vector_method_threshold_documents): its "
+        "graph serves once its coded copy is clustered and passes its recall check, so a "
+        "search the graph cannot serve reads the nearest clusters; compressed scan serves "
+        "until then."
+    )
+    world.slots[(NS, methods.GENERATION_SLOT)] = methods.generation_value(1, "ab12cd34")
+    scope = _scope(await _status())
+    assert (scope.serving, scope.reason) == ("hnsw", "")
+
+
+async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ready graph past the scan threshold serves while no clusters build was queued.
+    Once one waits for a slot, the graph's scope reports it queued, with the setting that
+    holds it; once it failed, failed, with the recall its check found."""
+    monkeypatch.setattr(settings, "vector_method_threshold_documents", 1_000)
+    world.indexed(vi.READY)
+    world.totals[(NS, methods.COPY_SLOT)] = 5_000
+    assert (_scope(await _status()).serving, _scope(await _status()).reason) == ("hnsw", "")
+
+    limit = "vector_index_builds_in_flight_per_org"
+    _clusters_row(world, vi.QUEUED, {"method": vi.IVF, vi.LIMIT: limit})
+    queued = _scope(await _status())
+    assert (queued.serving, queued.phase, queued.reason) == (
+        "codes_first",
+        "queued",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (queued.progress, queued.recall, queued.budget_limit) == (None, None, limit)
+
+    checked = {"method": vi.IVF, "reason": vi.RECALL_CHECK_FAILED, "recall": 0.91, "rows": 5_000}
+    _clusters_row(world, vi.FAILED, checked)
+    failed = _scope(await _status())
+    assert (failed.serving, failed.phase, failed.reason) == (
+        "codes_first",
+        "failed",
+        rules.REASON_COPY_NOT_CLUSTERED,
+    )
+    assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")

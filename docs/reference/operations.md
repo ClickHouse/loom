@@ -124,8 +124,8 @@ yet:
 | `erasure.request` | The `speaker` scope takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
 
 An op with a contract number announces a change as a deprecation row, and the table under
-[Stable contracts](#stable-contracts) lists the rows: `knowledge.get` announces its contract 2
-there.
+[Stable contracts](#stable-contracts) lists the rows: `knowledge.get`, `knowledge.bulk_add`,
+`memory.set`, `memory.bulk_set` and `working_memory.set` announce their contract 2 there.
 
 ## Stable contracts
 
@@ -145,16 +145,19 @@ or made nullable. It needs two things:
   `contract N`.
 
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
-with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
-registry differs from it, and its update mode refuses to write a change that breaks a
-contract without raising it. `scripts/gates/stable_contract_changelog.py` compares a pull
-request with its merge base and checks its changelog entry and the released row. A read op
-with a contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
+with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the registry
+differs from it, and its update mode refuses to write a change that breaks a contract without
+raising it. `scripts/gates/stable_contract_changelog.py` compares a pull request with its merge
+base: any change to a pinned schema, an additive one included, and a first pin or an unpin,
+needs a changelog entry that names each op or route it changes in backticks, under a category
+that takes an entry; a break also needs the released row, and an unpin a `removed` row for it
+in `server/operations/deprecations.py`, in the same change at the latest. A read op with a
+contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
 `ignored_args`, `namespaces_unread_count` and `set_changed`, with every `next` a call to send
 as is. `knowledge.get` is the one exception: its `coverage` holds the extraction report, the
 same as `extraction`, until its contract 2, announced below, makes it the shared block. An
-answer may leave out a field it leaves unset: read a missing one as its default (null, an
-empty list or false).
+answer may leave out a field it leaves unset: read a missing one as its default (null, an empty
+list or false).
 
 A route outside `/v1/{op}` can carry a contract number as well, under the same rules: the
 snapshot pins its request, response and error bodies and the events it streams, keyed by
@@ -166,8 +169,8 @@ its path, and a changelog entry names the route by its path. The routes with a c
 
 | Route | Contract | Pinned |
 | --- | --- | --- |
-| `/oauth/token` | 1 | response, error |
-| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `mirrored` |
+| `/oauth/token` | 1 | response (token-exchange grant), error |
+| `/v1/assistant/chat/completions` | 1 | request, response, event `loom.chart`, event `loom.citations`, event `loom.done`, event `loom.step`, event `loom.text_done`, event `loom.text_retry`, event `mirrored` |
 | `/v1/whoami` | 1 | response |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: stable_routes -->
@@ -183,6 +186,7 @@ error. A server a release behind names each field it does not know; `knowledge.g
 past time names `links` and `explain`, which it serves only as they stand now, and names
 `links` for a catalogue card, which no link names. A field sent as null is not checked, and
 neither is a name the op does not have.
+
 `sdk/testdata/stable_op_vectors.json` holds, per op with a contract, one request per input
 field, each nested model holding every field unless an example gives its value, and one
 answer with every output field. The Python, TypeScript and Ruby tests send every request
@@ -192,8 +196,10 @@ every request and answer through the generated types.
 a pull request's merge base with the head's input models for each op the head leaves at that
 contract, so within one contract a build takes every request of the base's stable-op
 vectors.
-Each group page lists, per MCP toolset, the options the op's listing leaves out; a call that
-sends one is served under that option's own rules ([MCP toolsets](mcp.md#toolsets)).
+
+The group page of an op with a contract lists, for each MCP toolset that lists the op, the
+options that listing leaves out; a call that sends one is served under that option's own
+rules ([MCP toolsets](mcp.md#toolsets)).
 
 The changes announced or made at a contract:
 
@@ -334,7 +340,7 @@ python scripts/codegen/docs_reference.py --check  # exit 1 when a region is stal
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-626 operations in 62 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
+634 operations in 62 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
 
 Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer (a dry run of `knowledge.source.update` and a call whose answer was checked against a mirrored document run again), and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
 
@@ -456,6 +462,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.set_documents`](operations/code.md#codereposet_documents) | A maintainer turns a repository's Markdown files into documents, or off again. | admin | idempotent | no | yes |
 | [`code.repo.set_pr_decisions`](operations/code.md#codereposet_pr_decisions) | A maintainer turns decision offers or read-back on or off for one repository. | admin | idempotent | no | yes |
 | [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (the registered records of its issues, PRs, tests and incidents), in order. | admin | idempotent | no | yes |
+| [`code.repo.update`](operations/code.md#coderepoupdate) | Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the… | admin | idempotent | hidden | yes |
 | [`code.repo_group.delete`](operations/code.md#coderepo_groupdelete) | A maintainer (admin) of every member deletes a repository group. | viewer | idempotent | hidden | yes |
 | [`code.repo_group.list`](operations/code.md#coderepo_grouplist) | The repository groups the caller can see: those with a member the caller reads. | viewer | read | no |  |
 | [`code.repo_group.set`](operations/code.md#coderepo_groupset) | A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org. | viewer | idempotent | hidden | yes |
@@ -610,8 +617,8 @@ Fields for every `decision` op: [operations/decision.md](operations/decision.md)
 | [`decision.pr_block`](operations/decision.md#decisionpr_block) | Render the Loom decisions block of a pull request's description: the current decisions of the runs linked to the PR that the caller may read, spliced into `body`. | viewer | read | no |  |
 | [`decision.precedents`](operations/decision.md#decisionprecedents) | BEFORE deciding, ask what was decided in similar situations: semantic search over past decisions (optionally within a category), each with its reasoning, rejected alternatives, and — when known… | viewer | read | no |  |
 | [`decision.record`](operations/decision.md#decisionrecord) | Record a DECISION as a first-class object — call it whenever you choose between options that matter later (a vendor, a design, a fix, a rollback). | writer | idempotent | no | yes |
-| [`decision.review`](operations/decision.md#decisionreview) | Confirm, correct or mark wrong a decision, or withdraw your own confirmation or mark. | viewer | idempotent | hidden | yes |
-| [`decision.review_queue`](operations/decision.md#decisionreview_queue) | The discussion decisions of `namespace` that wait for a person, newest item first; with marked_wrong, the decisions whose mark stands, newest mark first. | viewer | read | no |  |
+| [`decision.review`](operations/decision.md#decisionreview) | Confirm, correct or mark wrong a decision, withdraw your own confirmation or mark, or accept or decline its proposed revision. | viewer | idempotent | hidden | yes |
+| [`decision.review_queue`](operations/decision.md#decisionreview_queue) | The decisions of `namespace` that wait for a reviewer, newest first; with marked_wrong, the decisions whose mark stands, newest mark first. | viewer | read | no |  |
 
 ### delegation
 
@@ -790,7 +797,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.bulk_add`](operations/knowledge.md#knowledgebulk_add) | Batched ingestion: many documents in one CH round-trip. | writer | idempotent | yes |  |
 | [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, in one commit. | writer | idempotent | no | yes |
 | [`knowledge.catalog`](operations/knowledge.md#knowledgecatalog) | Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets. | viewer | read | yes |  |
-| [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, whether each quote is in the document revision it cites. | viewer | read | no |  |
+| [`knowledge.citations.check`](operations/knowledge.md#knowledgecitationscheck) | Check, without a model, each quote against its cited revision, or every citation of a draft. | viewer | read | no |  |
 | [`knowledge.composite.approve`](operations/knowledge.md#knowledgecompositeapprove) | Approve a pending composite read by its digest: it serves to every reader of the namespace and its catalogue card is published. | admin | idempotent | hidden | yes |
 | [`knowledge.composite.list`](operations/knowledge.md#knowledgecompositelist) | List the namespace's approved composite reads with their parameters and parts. | viewer | read | no |  |
 | [`knowledge.composite.remove`](operations/knowledge.md#knowledgecompositeremove) | Discard a pending version of a composite read by its digest, which leaves the approved one serving; or, without a digest, retire the name and its card. | admin | write | no | yes |
@@ -898,7 +905,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.synthesize`](operations/knowledge.md#knowledgesynthesize) | Complete a task over WHOLE documents, not a search slice: every active chunk of the named documents is read in order, in windows that respect section boundaries, each window is noted once, and the… | viewer | idempotent, no replay | no | yes |
 | [`knowledge.update_metadata`](operations/knowledge.md#knowledgeupdate_metadata) | Edit doc-level metadata (title, description, tags, automatic anchors, content checks, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`). | writer | idempotent | no | yes |
 | [`knowledge.upsert`](operations/knowledge.md#knowledgeupsert) | The fields of knowledge.add, and what the write declares it came from beside what its run recorded. | writer | idempotent | no |  |
-| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set the vector search method of one class and scope of a namespace. | admin | idempotent | no | yes |
+| [`knowledge.vector_search_set`](operations/knowledge.md#knowledgevector_search_set) | Set the vector search method of one class and scope of a namespace, what a documents scope reads while its graph cannot serve, or both. | admin | idempotent | no | yes |
 | [`knowledge.vector_search_status`](operations/knowledge.md#knowledgevector_search_status) | Read a namespace's vector search method of every class and scope. | viewer | read | no |  |
 
 ### learnings
@@ -1065,7 +1072,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`namespace.apply_ontology`](operations/namespace.md#namespaceapply_ontology) | Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed. | admin | idempotent | no | yes |
+| [`namespace.apply_ontology`](operations/namespace.md#namespaceapply_ontology) | Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed. | admin | idempotent | no | yes |
 | [`namespace.audit`](operations/namespace.md#namespaceaudit) | Usage report for one namespace: is it being used as a memory, or as an object store? | viewer | read | yes |  |
 | [`namespace.browse`](operations/namespace.md#namespacebrowse) | Discover the namespaces in the org a person can join or ask for: public ones and repositories, each with the caller's standing. | viewer | read | yes |  |
 | [`namespace.cancel_request`](operations/namespace.md#namespacecancel_request) | Withdraw the caller's own pending elevation request. | viewer | idempotent | no | yes |
@@ -1085,10 +1092,11 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list_accessible`](operations/namespace.md#namespacelist_accessible) | List namespaces the current token can read and its highest role in each. | viewer | read | no |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
-| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one… | viewer | read | no |  |
+| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the namespace's vocabulary: its own terms, the org's and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`… | viewer | read | no |  |
+| [`namespace.list_ontology_starters`](operations/namespace.md#namespacelist_ontology_starters) | List the starter vocabularies plan_ontology and apply_ontology take, with their terms. | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
 | [`namespace.ontology_verbs`](operations/namespace.md#namespaceontology_verbs) | Verbs stored in this namespace's facts that its vocabulary does not hold, with their counts. | viewer | read | no |  |
-| [`namespace.plan_ontology`](operations/namespace.md#namespaceplan_ontology) | Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing. | viewer | read | no |  |
+| [`namespace.plan_ontology`](operations/namespace.md#namespaceplan_ontology) | Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing. | viewer | read | no |  |
 | [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |
 | [`namespace.register_ontology`](operations/namespace.md#namespaceregister_ontology) | Register an entity type or relation verb for a namespace. | admin | idempotent | yes | yes |
@@ -1136,23 +1144,29 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | --- | --- | --- | --- | --- | --- |
 | [`org.admin.add`](operations/org.md#orgadminadd) | Make an account of the org an org admin: it administers every standard namespace of the org and its org-wide settings from its next sign-in. | org_admin | idempotent | hidden | yes |
 | [`org.admin.remove`](operations/org.md#orgadminremove) | Remove an org admin of the org, ending its tokens that carry the role; the org's last org admin is refused (409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`). | org_admin | idempotent | hidden | yes |
+| [`org.apply_ontology`](operations/org.md#orgapply_ontology) | Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org inheriting the result; send the plan's expect to apply exactly what it previewed. | org_admin | idempotent | no | yes |
 | [`org.create`](operations/org.md#orgcreate) | Create an active org with a one-time owner claim, under a router on the open cell with the most room. | platform_admin | idempotent, no replay | hidden | yes |
 | [`org.delete`](operations/org.md#orgdelete) | Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`… | platform_admin | idempotent, no replay | hidden | yes |
 | [`org.domain.add`](operations/org.md#orgdomainadd) | Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored. | org_admin | idempotent | hidden |  |
 | [`org.domain.list`](operations/org.md#orgdomainlist) | List the mail domains the org verified, each with when it was verified. | org_admin | idempotent | hidden |  |
 | [`org.domain.remove`](operations/org.md#orgdomainremove) | Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed. | org_admin | idempotent | hidden | yes |
 | [`org.domain.verify`](operations/org.md#orgdomainverify) | Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org. | org_admin | idempotent | hidden | yes |
+| [`org.export_ontology`](operations/org.md#orgexport_ontology) | Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. | org_admin | idempotent | no |  |
 | [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
 | [`org.identity_source`](operations/org.md#orgidentity_source) | Read the org's identity source and its last complete identity turn. | org_admin | idempotent | hidden |  |
 | [`org.issuers.delete`](operations/org.md#orgissuersdelete) | Remove one of the org's own end-user token issuers. | org_admin | idempotent | hidden | yes |
 | [`org.issuers.get`](operations/org.md#orgissuersget) | List the org's own end-user token issuers, enabled or not. | org_admin | idempotent | hidden |  |
 | [`org.issuers.set`](operations/org.md#orgissuersset) | Register or change one of the org's own end-user token issuers. | org_admin | idempotent | hidden | yes |
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
+| [`org.list_ontology`](operations/org.md#orglist_ontology) | List the org's vocabulary: its own terms, which every namespace of the org inherits, and its use and hiding of the seed relations. | org_admin | idempotent | no |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
+| [`org.plan_ontology`](operations/org.md#orgplan_ontology) | Preview what applying a loom-ontology/1 file to the org's vocabulary would change, term by term, with where each change reaches; nothing is written. | org_admin | idempotent | no |  |
+| [`org.register_ontology`](operations/org.md#orgregister_ontology) | Register an org term every namespace of the org inherits, or change one (status `tombstoned` retires it everywhere it is followed); a namespace may follow, copy or hide it. | org_admin | idempotent | no | yes |
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.scim.issue`](operations/org.md#orgscimissue) |  | org_admin | write, no replay | hidden | yes |
 | [`org.scim.revoke`](operations/org.md#orgscimrevoke) |  | org_admin | idempotent | hidden | yes |
 | [`org.set_identity_source`](operations/org.md#orgset_identity_source) | Designate the org's identity source, or clear the designation with `clear`. | org_admin | idempotent | hidden | yes |
+| [`org.set_inherited_ontology`](operations/org.md#orgset_inherited_ontology) | Follow, hide or show a seed relation for the whole org, or choose whether memory facts use it by default; a namespace that chose its own keeps it. | org_admin | idempotent | no | yes |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | hidden | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | hidden | yes |
 | [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | hidden | yes |
@@ -1332,7 +1346,7 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.unblock`](operations/task.md#taskunblock) | Move a blocked task back to todo; the inbox's owner side, or the poster when the task is blocked on the sender, may call it. | writer | write | no |  |
 | [`task.update`](operations/task.md#taskupdate) | Edit the brief. | writer | write | no |  |
 | [`task.updates`](operations/task.md#taskupdates) | The sender's cursor: events on tasks this caller posted (or, with ``inbox``, every event in an inbox the caller owns) after ``since_seq``. | viewer | read | no |  |
-| [`task.wont_do`](operations/task.md#taskwont_do) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
+| [`task.wont_do`](operations/task.md#taskwont_do) | Close a task as wont_do with a reason; the owner of an in_progress task sends ``fence``. | writer | write | no |  |
 
 ### tracker
 

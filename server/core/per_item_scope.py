@@ -25,26 +25,47 @@ item's check, and counts nothing. `true` names the collection limits that bound 
 (`clamp`): `bulk_per_item` on a bulk read, `recall_per_item` on a recall read and on any
 read the client marks automatic, none on a dashboard session's read or a person's export
 (`RequestFacts.persons_export`); a scope a limit bounds counts, so its answer reads the
-same whether or not the limit left anything out.
+same whether or not the limit left anything out. A collection's limit (`limit_of`: its
+own, else the deployment default) is `any`, `people` or `off`, and a read the limit
+refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
+answer's entry then names as `clamped` with the limit's name (`note_clamped`).
+
+An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
+reads as a person carries that person's kept rows of the caller's writer actor
+(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
+so a framework store that reads under another user, or under none, would not read its own
+save back. A kept row's label carries the items it was drawn from, so a read that checks
+none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
+those rows of the namespace's derived shadow whatever user they name, and so do the reads
+built on them (`procedure.list`, a procedure's value); every other read leaves the field
+unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
 `applied`: the items and rows it served, and how many the caller's per-item check admits
 that it left out, 0 when none, so an answer reads the same whether or not unreadable
 content matched (`applied_entry`), and no number when a count failed or a read that
-counts did not finish (`note_uncounted`, `counting`).
+counts did not finish (`note_uncounted`, `counting`). The entry also names the caller's
+own profile sections that carry per-item entries and that the request served
+(`note_own_sections`): serving one is a per-item read, whose items the caller's later
+writes carry.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
-resources and prompts, a worker), `current()` serves neither and counts nothing.
+resources and prompts, a worker), `current()` serves neither and counts nothing. The
+profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
+server makes on its own, under the field the connection names on its URL
+(`?include_per_item=`, read by `connection_value` and bound for each message by
+`bind_connection`). A tool call on the connection reads its own field.
 
 No I/O.
 """
 
 from __future__ import annotations
 
-from collections.abc import Hashable, Iterable, Iterator
+import asyncio
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final, Literal
 
@@ -58,10 +79,30 @@ Sent = bool | Literal["own"] | None
 # personal token), or anyone else (an agent, a bot, a service token).
 CallerKind = Literal["dashboard", "people", "other"]
 
-# The collection limits that may bound a scope that admits per-item content.
+# The collection limits that may bound a scope that admits per-item content, by the name
+# of the collection setting (and of the `loom.namespaces` column) that holds each.
 RECALL_LIMIT: Final = "recall_per_item"
 BULK_LIMIT: Final = "bulk_per_item"
+# In the order an answer names the one that left content out.
+LIMIT_NAMES: Final = (RECALL_LIMIT, BULK_LIMIT)
 FIELD: Final = "include_per_item"
+
+# What a limit lets a clamped read serve: every caller, a person's own calls only (a
+# sign-in, a personal token, or a root token that acts for nobody else), or no caller. A
+# clamp never binds a person's dashboard session, which `admits` lets through all the same.
+Limit = Literal["any", "people", "off"]
+LIMIT_ANY: Final = "any"
+LIMIT_PEOPLE: Final = "people"
+LIMIT_OFF: Final = "off"
+# The values a limit takes, least access first.
+LIMIT_ORDER: Final[tuple[Limit, ...]] = (LIMIT_OFF, LIMIT_PEOPLE, LIMIT_ANY)
+# A collection's own limit as stored and served: '' when it sets none, so the deployment's
+# default applies.
+StoredLimit = Literal["", "any", "people", "off"]
+# schemas/migrations/467_collection_per_item_limits.sql, which adds a collection's limits. A
+# build before it serves per-item content with no limit, so a collection's limit, and a
+# deployment default narrower than `any`, is stored only once every live process runs it.
+LIMITS_MIGRATION: Final = 467  # not a setting: a migration's number
 
 
 class CensusClass(StrEnum):
@@ -92,6 +133,16 @@ class Rows(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class OwnKept:
+    """The rows a caller's writes kept for its person leave in a target's derived shadow:
+    written by `actor`, with the person's kept entry in their label
+    (`label_scope.kept_entry`), whatever user the write named."""
+
+    person: str
+    actor: str
+
+
+@dataclass(frozen=True, slots=True)
 class RequestFacts:
     """What a request says beside its body."""
 
@@ -106,6 +157,9 @@ class RequestFacts:
     own_actor: str = ""
     # An export of the data held about one person, which no collection limit bounds.
     persons_export: bool = False
+    # The rows the caller's writes kept for the person it reads as leave; None for a caller
+    # that reads as no person or has no writer actor.
+    own_kept: OwnKept | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +173,17 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
+    # The caller's own kept rows, carried by every automatic read that checks items
+    # (`Items.ADMITTED`); None for any other read.
+    own_kept: OwnKept | None = None
+    # True while a read whose request serves no document checks its rows' items
+    # (`checking_rows`): `source_access.prepare` marks no mirror, and
+    # `namespace_labels._note_taken` notes only the sets that carry no items; the read
+    # notes what it serves.
+    checks_rows: bool = False
+    # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
+    # None for every set.
+    checked_sets: frozenset[tuple[str, int]] | None = None
 
 
 # Outside a bound request: no per-item content, and nothing counted.
@@ -140,6 +205,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
+            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -164,6 +230,14 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
     return scope(Items.ADMITTED, Rows.ADMITTED, counts=False)
 
 
+def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
+    """The scope of the profile the MCP primer inlines, for a connection that names
+    `include_per_item` as `sent`: a recall read the server makes on its own, so `true` is
+    bounded by `recall_per_item`, and one whose connection names nothing serves the
+    caller's own rows, as `"own"` does."""
+    return resolve(CensusClass.RECALL, "own" if sent is None else sent, facts)
+
+
 def _earlier_client(facts: RequestFacts) -> bool:
     """An HTTP read an earlier release's client makes on its own, by its op and build.
     An MCP tool call is a deliberate read, never one of them."""
@@ -174,15 +248,59 @@ def _earlier_client(facts: RequestFacts) -> bool:
     )
 
 
+def served_limit(stored: object) -> StoredLimit:
+    """A collection's stored limit as it is served: '' for none, `off` for a value this
+    build does not know, so an unread word never serves more."""
+    if stored == "":
+        return ""
+    return stored if stored in LIMIT_ORDER else LIMIT_OFF
+
+
+def limit_of(stored: object, default: Limit) -> Limit:
+    """The limit a collection's stored value sets: its own (`served_limit`), else
+    `default`, the deployment's."""
+    return served_limit(stored) or default
+
+
+def admits(limit: str, caller_kind: CallerKind) -> bool:
+    """Whether `limit` lets a clamped read serve per-item content to a caller of
+    `caller_kind`: `any` every caller, `people` a person and a person's dashboard
+    session, `off` the dashboard session alone. Any other value admits as `off`."""
+    if limit == LIMIT_ANY:
+        return True
+    return caller_kind == "dashboard" or (limit == LIMIT_PEOPLE and caller_kind == "people")
+
+
+def refusing(scope: PerItemScope, limits: Mapping[str, Limit]) -> str | None:
+    """The first limit of the scope's clamp, the recall limit before the bulk one, that
+    refuses its caller, given one collection's `limits` by name (`RECALL_LIMIT`,
+    `BULK_LIMIT`); None when every one admits it."""
+    for name in LIMIT_NAMES:
+        if name in scope.clamp and not admits(limits[name], scope.caller_kind):
+            return name
+    return None
+
+
+# One read of the limits of some collections: {collection: {limit name: its limit}}.
+type LimitsRead = asyncio.Future[Mapping[str, Mapping[str, Limit]]]
+
+
 @dataclass(slots=True)
 class _Bound:
     scope: PerItemScope
     # A read of the request counted what the scope leaves out (`note_left_out`).
     counted: bool = False
+    # The clamp limits that left a collection's per-item content out (`note_clamped`).
+    clamped: set[str] = field(default_factory=set)
     # A count of the request failed (`note_uncounted`).
     uncounted: bool = False
     # What the request left out that the caller's per-item check admits, each once.
     left_out: set[Hashable] = field(default_factory=set)
+    # The read of each collection's limits the request made, by (org, collection)
+    # (`limits_read`).
+    limits: dict[tuple[str, str], LimitsRead] = field(default_factory=dict)
+    # The labels of the caller's own profile sections with per-item entries it served.
+    own_sections: set[str] = field(default_factory=set)
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
@@ -215,6 +333,34 @@ def current() -> PerItemScope:
     return held.scope if held is not None else UNBOUND
 
 
+@contextmanager
+def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[None]:
+    """Inside the block, check every admitted item under no collection limit and count
+    nothing, for a read that then serves its rows as the request's scope says. Under a
+    scope that serves no document this sets `PerItemScope.checks_rows`; `sets`, when
+    given, limits the check to those label sets."""
+    scope = current()
+    checked = replace(
+        scope,
+        items=Items.ADMITTED,
+        clamp=frozenset(),
+        counts=False,
+        checks_rows=scope.items is Items.NONE,
+        checked_sets=sets,
+    )
+    with bound(checked):
+        yield
+
+
+def limits_read() -> dict[tuple[str, str], LimitsRead]:
+    """The reads of collection limits the request made, by (org, collection), which its
+    later plans take instead of reading again; outside a request a new one kept nowhere,
+    so each caller reads. Kept with the request's binding, so no read outlives the
+    request."""
+    held = _bound.get()
+    return held.limits if held is not None else {}
+
+
 def note_left_out(items: Iterable[Hashable] = ()) -> None:
     """Record that a read of this request counts what its scope leaves out, and count
     `items` among it, which the caller's per-item check admits: each one once, however
@@ -241,27 +387,94 @@ def counting() -> Iterator[None]:
         raise
 
 
+def note_clamped(limit: str) -> None:
+    """Record that `limit`, one of the scope's clamp, left a collection's per-item content
+    out of this request. A read decides it by the collections it reads, never by the items
+    it finds, so the answer's entry names the clamp whether or not anything matched."""
+    held = _bound.get()
+    if held is not None and limit in held.scope.clamp:
+        held.clamped.add(limit)
+
+
 def note_uncounted() -> None:
-    """Record that a count of what this request's scope leaves out failed: the answer's
-    entry then names no count, since a partial one would read as exact. Nothing when the
-    scope does not count."""
+    """Record that a count of what this request's scope leaves out failed, or that a read
+    left per-item content out without counting it: the answer's entry then names no count,
+    since a partial one would read as exact. Nothing when the scope does not count."""
     held = _bound.get()
     if held is not None and held.scope.counts:
         held.uncounted = True
 
 
+def note_own_sections(labels: Iterable[str]) -> None:
+    """Record the labels of the caller's own profile sections, rows it wrote, that carry
+    per-item entries and that this request served."""
+    held = _bound.get()
+    if held is not None:
+        held.own_sections.update(labels)
+
+
+def own_sections() -> list[str]:
+    """The labels `note_own_sections` recorded for this request, sorted; none outside a
+    bound request."""
+    held = _bound.get()
+    return sorted(held.own_sections) if held is not None else []
+
+
 def applied_entry() -> Applied | None:
-    """The answer's `include_per_item` entry: the items and rows the scope served, and the
-    count, None when a count failed (`note_uncounted`). None when the scope does not count
-    or no read of the request counted."""
+    """The answer's `include_per_item` entry: the items and rows the scope served, with
+    the caller's own profile sections it served that carry per-item entries
+    (`own_sections`, when there are any), and the count, None when a count failed
+    (`note_uncounted`); `clamped` with the limit's name when a collection limit left
+    content out (`note_clamped`), the recall limit first. None when the scope does not
+    count or no read of the request counted."""
     held = _bound.get()
     if held is None or not held.counted:
         return None
     scope = held.scope
+    setting = next((n for n in LIMIT_NAMES if n in held.clamped), None)
+    served: dict[str, object] = {"items": scope.items.value, "rows": scope.rows.value}
+    if held.own_sections:
+        served["own_sections"] = sorted(held.own_sections)
     return Applied(
         field=FIELD,
         requested=scope.requested,
-        served={"items": scope.items.value, "rows": scope.rows.value},
-        reason="left_out",
+        served=served,
+        setting=setting,
+        reason="clamped" if setting else "left_out",
         left_out=None if held.uncounted else len(held.left_out),
     )
+
+
+# The words a connection's `?include_per_item=` spells `true` and `false` with, in any case.
+_TRUE_WORDS: Final = frozenset({"true", "on", "yes", "1"})
+_FALSE_WORDS: Final = frozenset({"false", "off", "no", "0"})
+
+# The connection's `?include_per_item=`, bound for each message it sends.
+_connection: ContextVar[Sent] = ContextVar("loom_per_item_connection", default=None)
+
+
+def connection_value(raw: str | None) -> Sent:
+    """A connection's `?include_per_item=` as the field's value: `"own"`, true (`true`,
+    `on`, `yes`, `1`) or false (`false`, `off`, `no`, `0`), in any case. None for no value
+    and for any other, so a typo reads as a URL that names none, neither wider nor
+    narrower."""
+    word = (raw or "").strip().lower()
+    if word == "own":
+        return "own"
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    return None
+
+
+def bind_connection(sent: Sent) -> None:
+    """Bind the connection's `?include_per_item=` (`connection_value`) for the rest of the
+    message."""
+    _connection.set(sent)
+
+
+def connection() -> Sent:
+    """The connection's `?include_per_item=` bound for the message; None when it names
+    none, and outside an MCP message."""
+    return _connection.get()

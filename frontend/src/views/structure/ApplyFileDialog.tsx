@@ -6,7 +6,6 @@ import {
   type OntologyPlan,
   type PlanAction,
   type PlanRequest,
-  type PlanRow,
   planOntology,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -18,7 +17,7 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
-import { applyRetried, fileBusySeconds, leaseBusy } from "../../lib/ontologyRefusals";
+import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { wait } from "../../lib/wait";
 import {
@@ -28,15 +27,16 @@ import {
   blockers,
   type Choices,
   chosen,
+  focusFirstRow,
   planSummary,
   reviewable,
+  showRows,
   typesAfter,
+  withRefusedRows,
   writes,
 } from "./ReviewTable";
+import { mibUp, PLAN_LIMIT_MIB, PLAN_MAX_BYTES } from "./planLimit";
 import { SourceView } from "./SourceView";
-
-/** The largest document a plan reads (`ontology_doc.MAX_BYTES`). */
-const MAX_BYTES = 2 * 1024 * 1024;
 
 type Mode = NonNullable<PlanRequest["mode"]>;
 const MODES: ChoiceOption<Mode>[] = [
@@ -56,22 +56,6 @@ const ACCEPT: Record<OntologyFileFormat, string> = {
   yaml: ".yaml,.yml,application/yaml,text/yaml",
   json: ".json,application/json",
 };
-
-/** The plan with the rows a refused apply planned now in place of the preview's, by term,
- *  and Loom's digest of each now in `expect`, so the next apply writes a moved term once
- *  it is resolved, and every row the refusal did not name stays as previewed. */
-function withRefusedRows(plan: OntologyPlan, rows: readonly PlanRow[]): OntologyPlan {
-  const now = new Map(rows.map((r) => [termKey(r), r]));
-  const listed = new Set(plan.rows.map(termKey));
-  return {
-    ...plan,
-    rows: [...plan.rows.map((r) => now.get(termKey(r)) ?? r), ...rows.filter((r) => !listed.has(termKey(r)))],
-    expect: [
-      ...plan.expect.filter((e) => !now.has(termKey(e))),
-      ...rows.map(({ kind, name, sha256 }) => ({ kind, name, sha256 })),
-    ],
-  };
-}
 
 /** A refusal of a document itself: its line, when it has one, and which document it is
  *  in, the file or the earlier version (`base`). */
@@ -180,10 +164,10 @@ export function ApplyFileDialog({
 
   const pick = async (picked: File | undefined, which: "file" | "base") => {
     if (!picked) return;
-    if (picked.size > MAX_BYTES) {
-      // Rounded up, so a file just past the limit never reads as the limit.
-      const size = (Math.ceil((picked.size * 10) / (1024 * 1024)) / 10).toFixed(1);
-      setPlanError(new Error(docsText("ui.structure.review.too_large", { file: picked.name, size })));
+    if (picked.size > PLAN_MAX_BYTES) {
+      const size = mibUp(picked.size);
+      const key = which === "base" ? "ui.structure.review.base_too_large" : "ui.structure.review.too_large";
+      setPlanError(new Error(docsText(key, { file: picked.name, size, limit: PLAN_LIMIT_MIB })));
       return;
     }
     if (which === "base" && file && formatOf(picked.name) !== file.format) {
@@ -240,8 +224,7 @@ export function ApplyFileDialog({
     } catch (err) {
       if (!mounted.current) return;
       setBusy(false);
-      const rows =
-        err instanceof ApiError && err.detail.reason === "plan_refused" ? (err.detail.rows as PlanRow[]) : null;
+      const rows = refusedRows(err);
       if (rows?.length) {
         // The rows the apply refused take their place in the table, so the footer counts
         // them: a moved term or one refused now is chosen again, every other keeps its choice.
@@ -253,10 +236,7 @@ export function ApplyFileDialog({
         setStatus(planSummary(now));
         setChangedSince(moved.length);
         setFilter(null);
-        if (moved.length > 0)
-          requestAnimationFrame(() =>
-            document.querySelector<HTMLElement>(`[data-conflict="${termKey(moved[0])}"] [role="radio"]`)?.focus(),
-          );
+        if (moved.length > 0) focusFirstRow(moved);
         return;
       }
       setApplyError(err);
@@ -271,16 +251,6 @@ export function ApplyFileDialog({
   const fault = documentFault(planError);
   const faulty = fault?.inBase ? base : file;
   const busyFor = fileBusySeconds(applyError);
-  const showRows = (action: PlanAction, rows: PlanRow[]) => {
-    setFilter(action);
-    requestAnimationFrame(() =>
-      document
-        .querySelector<HTMLElement>(
-          `[data-row="${termKey(rows[0])}"] [role="radio"], [data-row="${termKey(rows[0])}"] td`,
-        )
-        ?.focus(),
-    );
-  };
 
   return (
     <Modal
@@ -453,12 +423,12 @@ export function ApplyFileDialog({
       </div>
       <ModalFooter>
         {conflicts.length > 0 && (
-          <Button type="secondary" htmlType="button" onClick={() => showRows("conflict", conflicts)}>
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "conflict", conflicts)}>
             {docsCount("ui.structure.review.conflicts_open", conflicts.length)}
           </Button>
         )}
         {refused.length > 0 && (
-          <Button type="secondary" htmlType="button" onClick={() => showRows("refused", refused)}>
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}

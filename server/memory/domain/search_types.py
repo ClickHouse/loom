@@ -19,8 +19,13 @@ from server.core.naming import target_of
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
+    from server.memory.domain.decision_filters import DecisionFilter
+
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
 SHARED_AGENT = "_shared"
+
+# The assembler ranks by score again after the fact query and any substitutions.
+TAG_DEMOTION = -1000.0
 
 # the score components of the rows a search's anchor and recent tiers place
 TIER_COMPONENTS: tuple[str, ...] = ("anchor_first", "recent_first")
@@ -169,6 +174,11 @@ class SearchQuery:
     # names one of these entities: a superset of the rows the search's type check serves
     # (`type_check`). None reads unfiltered; no name reads no row.
     entity_names: TypeNames | None = None
+    # Internal, never on the wire: the people and origin a decision read keeps
+    # (`server/memory/domain/decision_filters.py`), which every leg built on `_build_where`
+    # applies with the request's other filters; its window rides as `since` and `until`.
+    # None = no such filter.
+    decision_filter: DecisionFilter | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1
@@ -290,8 +300,9 @@ class SearchQuery:
     # Whether the fact leg records how it ranked the namespace in the request's report and
     # its notes (`memory_vector_leg.record`). A supplemental leg over a namespace the main
     # leg searched (a sub-query, a set-expansion phrase) does not, nor does a pass merged
-    # into its parent's answer (the quality recipe's retry), so coverage and `degraded`
-    # say how the answer's own fact statement was ranked.
+    # into its parent's answer (the quality recipe's retry) or the count of a namespace
+    # the request's audience cut (`audience_count`), which serves none of its rows, so
+    # coverage and `degraded` say how the answer's own fact statement was ranked.
     reports_vector_leg: bool = True
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
@@ -382,9 +393,9 @@ class SearchHit:
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
-    # The row's entities (loom.memory_embeddings.entities) — transient, read
-    # by the handler to explain a graph-mode hit's path.
-    entities: list[str] = field(default_factory=list)
+    # None when the leg did not read the entities. An empty list means
+    # the current version has no references, even if a past version did.
+    entities: list[str] | None = None
     # The session the memory was written under (loom.memory_embeddings.
     # session_id). Provenance for the caller: a bench scores source recall
     # against gold evidence sessions, an agent groups hits by the
@@ -509,15 +520,35 @@ class RecentNote(NamedTuple):
     repo: str = ""
 
 
+class RankedHistory(NamedTuple):
+    """Decisions on this page that can explain a later result, by hit identity."""
+
+    base: str
+    omitted: frozenset[int]
+    positions: dict[int, int]
+    warned: frozenset[int]
+
+
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
-    of the list checks again: `reviewed_only`, the date window, the hard tag filter and the
-    entity type, as the page stores them."""
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter, the
+    entity type and the tags to demote."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
-    entity_type: str | None
+    entity_type: str | None = None
+    demote_tags: tuple[str, ...] = ()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> PageFilters:
+        return cls(
+            bool(payload.get("reviewed_only")),
+            payload.get("date_window"),
+            payload.get("tag_filter"),
+            payload.get("entity_type"),
+            tuple(payload.get("demote_tags") or ()),
+        )
 
 
 # What became of the read of the caller's private notes: '' when the read looks for none,

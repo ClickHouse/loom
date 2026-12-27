@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from server.memory.domain.provenance import fenced_class
+from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.domain.trust import attests
 
 # Set while memory.ask fills a pool that holds such rows out, so a figure a search computes
@@ -28,11 +28,12 @@ _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
 def is_probationary(hit: Any) -> bool:
     """Whether the text `hit` shows comes from an `external` row nobody attested. A hit
     whose text repeats other rows (a chunk, a session digest, a current-state observation,
-    a fact that shows a set chunk's passage) is held when one of them is such a row
-    (`_repeats_unattested_external`), whatever class it names, since a strictest class of
-    `imported` hides an `external` row beside it. Any other hit is held when it names
-    `external` and no attestation is live on it (`verified`), unless it is a figure
-    computed for memory.ask's pool, which counted no such row (`_probation_read`)."""
+    a fact that shows a set chunk's passage or is served its source passage) is held when
+    one of them is such a row (`_repeats_unattested_external`), whatever class it names,
+    since a strictest class of `imported` hides an `external` row beside it. Any other
+    hit is held when it names `external` and no attestation is live on it (`verified`),
+    unless it is a figure computed for memory.ask's pool, which counted no such row
+    (`_probation_read`)."""
     repeats = getattr(hit, "_repeats_unattested_external", None)
     if repeats is not None:
         return bool(repeats)
@@ -60,6 +61,24 @@ def read_row_is_probationary(row: Mapping[str, Any]) -> bool:
     return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
         int(row.get("verified") or 0)
     )
+
+
+def turn_is_probationary(stored: str, *, behind_external: bool = False) -> bool:
+    """`is_probationary` for text read from an evidence row, by the class that row stores:
+    a raw turn memory.ask reads beside its memories, and the source passage a hit is served
+    in place of its text. No attestation covers an evidence row, so a turn that stores
+    `external` is held, and so is one that stores no class Loom knows (`SOURCE_CLASSES`)
+    when the memory it stands behind names `external` (`behind_external`): that memory's
+    attestation binds its own text, not the turn's. A turn of a batch still waiting for
+    extraction is read by the class its batch declared. The dated-turn recall passes the
+    class `memory.recall` names, where '' is a turn of Loom's own text and a turn that
+    stores no class Loom knows is `imported`, so it never passes `behind_external=True`."""
+    return stored == "external" or (behind_external and stored not in SOURCE_CLASSES)
+
+
+# The turns `turn_is_probationary` keeps among those that stand behind no memory, as a
+# predicate over the `source_class` column of a statement on evidence rows.
+UNHELD_TURN_SQL = "source_class != 'external'"
 
 
 def exclude_unverified_external[H](hits: list[H]) -> tuple[list[H], int]:

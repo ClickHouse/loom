@@ -647,6 +647,14 @@ class CodeOps:
             await self._agent.call("code.repo.set_source", body, **options),
         )
 
+    async def repo_update(
+        self, body: _ops.CodeRepoUpdateBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoUpdateOutput:
+        """`code.repo.update`."""
+        return cast(
+            "_ops.CodeRepoUpdateOutput", await self._agent.call("code.repo.update", body, **options)
+        )
+
     async def repo_group_delete(
         self, body: _ops.CodeRepoGroupDeleteBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoGroupDeleteOutput:
@@ -4343,6 +4351,15 @@ class NamespaceOps:
             await self._agent.call("namespace.list_ontology", body, **options),
         )
 
+    async def list_ontology_starters(
+        self, body: _ops.NamespaceListOntologyStartersBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceListOntologyStartersOutput:
+        """`namespace.list_ontology_starters`."""
+        return cast(
+            "_ops.NamespaceListOntologyStartersOutput",
+            await self._agent.call("namespace.list_ontology_starters", body, **options),
+        )
+
     async def mark_seen(
         self, body: _ops.NamespaceMarkSeenBody | None = None, /, **options: Any
     ) -> _ops.NamespaceMarkSeenOutput:
@@ -4626,6 +4643,15 @@ class OrgOps:
             "_ops.OrgAdminChangeOutput", await self._agent.call("org.admin.remove", body, **options)
         )
 
+    async def apply_ontology(
+        self, body: _ops.OrgApplyOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgApplyOntologyOutput:
+        """`org.apply_ontology`."""
+        return cast(
+            "_ops.OrgApplyOntologyOutput",
+            await self._agent.call("org.apply_ontology", body, **options),
+        )
+
     async def create(
         self, body: _ops.OrgCreateBody | None = None, /, **options: Any
     ) -> _ops.OrgClaimed:
@@ -4668,6 +4694,15 @@ class OrgOps:
         return cast(
             "_ops.OrgDomainVerifyOutput",
             await self._agent.call("org.domain.verify", body, **options),
+        )
+
+    async def export_ontology(
+        self, body: _ops.OrgExportOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceExportOntologyOutput:
+        """`org.export_ontology`."""
+        return cast(
+            "_ops.NamespaceExportOntologyOutput",
+            await self._agent.call("org.export_ontology", body, **options),
         )
 
     async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
@@ -4714,12 +4749,39 @@ class OrgOps:
         """`org.list`."""
         return cast("_ops.OrgListOutput", await self._agent.call("org.list", body, **options))
 
+    async def list_ontology(
+        self, body: _ops.OrgListOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgListOntologyOutput:
+        """`org.list_ontology`."""
+        return cast(
+            "_ops.OrgListOntologyOutput",
+            await self._agent.call("org.list_ontology", body, **options),
+        )
+
     async def model_calls(
         self, body: _ops.OrgModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:
         """`org.model_calls`."""
         return cast(
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
+        )
+
+    async def plan_ontology(
+        self, body: _ops.OrgPlanOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlanOntologyOutput:
+        """`org.plan_ontology`."""
+        return cast(
+            "_ops.OrgPlanOntologyOutput",
+            await self._agent.call("org.plan_ontology", body, **options),
+        )
+
+    async def register_ontology(
+        self, body: _ops.OrgRegisterOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgRegisterOntologyOutput:
+        """`org.register_ontology`."""
+        return cast(
+            "_ops.OrgRegisterOntologyOutput",
+            await self._agent.call("org.register_ontology", body, **options),
         )
 
     async def retention(
@@ -4753,6 +4815,15 @@ class OrgOps:
         return cast(
             "_ops.OrgIdentitySourceOutput",
             await self._agent.call("org.set_identity_source", body, **options),
+        )
+
+    async def set_inherited_ontology(
+        self, body: _ops.OrgSetInheritedOntologyBody | None = None, /, **options: Any
+    ) -> _ops.OrgSetInheritedOntologyOutput:
+        """`org.set_inherited_ontology`."""
+        return cast(
+            "_ops.OrgSetInheritedOntologyOutput",
+            await self._agent.call("org.set_inherited_ontology", body, **options),
         )
 
     async def set_model_calls(
@@ -5545,7 +5616,7 @@ class TaskOps:
         )
 
     async def wont_do(
-        self, body: _ops.TaskReasonBody | None = None, /, **options: Any
+        self, body: _ops.TaskWontDoBody | None = None, /, **options: Any
     ) -> _ops.TaskOutput:
         """`task.wont_do`."""
         return cast("_ops.TaskOutput", await self._agent.call("task.wont_do", body, **options))

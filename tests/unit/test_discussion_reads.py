@@ -66,7 +66,7 @@ async def test_document_origins_read_the_head_alone(monkeypatch):
         return heads
 
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
-    got = await discussion_reads.document_origins("acme", "team", list(heads))
+    got = await discussion_reads.document_origins("acme", "team", list(heads), widened=True)
     assert got == {
         "zoom://m": ("meeting", "meeting_transcript", T),
         "slack://t": ("chat", "slack_thread", T),
@@ -107,11 +107,11 @@ async def test_item_facts_join_the_newest_map_and_the_live_head(monkeypatch):
     async def item_rows(org, namespace, uris):
         return turns
 
-    async def head_labels(org, namespace, uris):
+    async def head_columns(org, namespace, uris, columns, **_):
         return heads
 
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", head_columns)
     got = await discussion_reads.item_facts("acme", "team", ["zoom://m", "doc.md", "gone.md"])
     assert set(got) == {"zoom://m", "doc.md"}  # no live head: absent
     meeting = got["zoom://m"]
@@ -134,7 +134,7 @@ async def test_item_facts_of_no_document_read_nothing(monkeypatch):
         raise AssertionError("no read")
 
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", fail)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", fail)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", fail)
     assert await discussion_reads.item_facts("acme", "team", []) == {}
 
 
@@ -161,7 +161,7 @@ async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch, held_bac
         asked.append(list(uris))
         return {}
 
-    async def head_labels(org, namespace, uris):
+    async def head_columns(org, namespace, uris, columns, **_):
         asked.append(list(uris))
         return {
             u: {"source_uri": u, "revision": 1, "title": u, "tags": [], "metadata": {}}
@@ -170,7 +170,7 @@ async def test_item_facts_leave_out_a_withheld_copy_unread(monkeypatch, held_bac
 
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", head_columns)
     got = await discussion_reads.item_facts("acme", "team", [held, "doc.md"])
     assert set(got) == {"doc.md"}
     assert asked == [["doc.md"], ["doc.md"]]

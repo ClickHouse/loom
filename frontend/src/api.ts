@@ -617,10 +617,37 @@ export const UI_CONSUMER = "loom-ui";
 // (`/v1/admin/...`, `/v1/me/...`) have their own bodies, and some refuse an unknown field.
 const OP_PATH = /^\/v1\/[^/]+$/;
 
+/** The bulk and recall reads, and the keyed and question reads an earlier client made on
+ *  its own: with no `include_per_item` they serve a person less than their access admits,
+ *  so the dashboard asks for all of it. No collection limit binds a dashboard session.
+ *  `namespace.snapshot` is left out: a download keeps no per-item content.
+ *  `tests/unit/test_per_item_scope.py` holds this equal to the server's census. */
+export const PER_ITEM_READS: ReadonlySet<string> = new Set([
+  "context.pack",
+  "conversation.get",
+  "conversation.threads",
+  "knowledge.get",
+  "knowledge.list",
+  "knowledge.search",
+  "memory.bulk_get",
+  "memory.export_evidence",
+  "memory.for_file",
+  "memory.get",
+  "memory.keys",
+  "memory.list",
+  "memory.proposals",
+  "memory.search",
+  "memory.user_corrections.list",
+  "session.brief_get",
+  "session.brief_list",
+]);
+
 function asDashboardCall(path: string, body: unknown): unknown {
   if (!OP_PATH.test(path) || body === null || typeof body !== "object" || Array.isArray(body)) return body;
-  // A body's own `consumer` is kept: some ops take it as an input (a cost summary's filter).
-  return { consumer: UI_CONSUMER, ...(body as Record<string, unknown>) };
+  // A body's own `consumer` and `include_per_item` are kept: some ops take `consumer` as an
+  // input (a cost summary's filter).
+  const perItem = PER_ITEM_READS.has(path.slice("/v1/".length)) ? { include_per_item: true } : {};
+  return { consumer: UI_CONSUMER, ...perItem, ...(body as Record<string, unknown>) };
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
@@ -758,21 +785,43 @@ export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<
   return readJson(await request("GET", path, undefined, opts.signal));
 }
 
-/** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
- *  cached counts and no page — asking for `limit 1` instead would cost the whole page
- *  statement. */
-export async function countMemories(id: Identity, opts: RequestOpts = {}): Promise<number> {
-  const r = await post<{ total?: number | null }>(
-    "/v1/memory.list",
-    { ...id, agent: "*", limit: 1, count_only: true },
-    opts.signal,
-  );
-  return r.total ?? 0;
+/** Where a decision came from: a meeting transcript, a chat thread or channel-day, an email
+ *  thread, an issue thread, any other document, or `decision.record` by an agent or a
+ *  person. */
+export type DecisionOrigin = "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
+
+/** How a decision's decision maker, owner or due date is known; the server sets it. */
+export type DecisionBasis = "stated" | "field" | "asserted" | "reviewed" | "self";
+
+/** Who decided, who carries the decision out and when it is due, as its record holds them,
+ *  each with its basis (`DecisionPeopleOut`); a field the record does not hold is absent. */
+export interface DecisionPeople {
+  decision_maker?: string;
+  decision_maker_basis?: DecisionBasis;
+  owner?: string;
+  owner_basis?: DecisionBasis;
+  /** The date the owner committed to, `YYYY-MM-DD`. */
+  due?: string;
+  due_basis?: DecisionBasis;
 }
 
-/** Where a decision came from: a meeting transcript, a Slack thread or channel-day, any
- *  other document, or `decision.record` by an agent or a person. */
-export type DecisionOrigin = "meeting" | "chat" | "document" | "recorded";
+/** A version of a confirmed decision a later statement made, waiting for a writer to accept
+ *  or decline it (`ProposedRevisionOut`). On a list that serves no words of the decision (its
+ *  sensitivity is high), each change's `current` and `proposed` and each quote's `text` are
+ *  ''. */
+export interface DecisionProposedRevision {
+  /** The id decision.review's accept and decline take. */
+  proposed_revision_id: string;
+  base_record_id: string;
+  said_at: string | null;
+  /** The decision changed after it was proposed: it can only be declined. Absent when false. */
+  stale?: boolean;
+  /** The document that stated it; `title` '' when the caller cannot read its namespace. */
+  source: { title: string; origin: DecisionOrigin; link: string };
+  quotes: DecisionQuote[];
+  /** The fields it changes, as display text, in a fixed order. */
+  changes: { field: string; current: string; proposed: string }[];
+}
 
 /** A mined decision's outcome quote as the document holds it, with the turn it was said in
  *  (`QuoteOut`). Offsets count from the start of the turn's own recording file. */
@@ -873,7 +922,7 @@ export interface DecisionReview {
 
 /** The fields a decision row carries on a read by key or by id; absent on every other row
  *  and from a server a release behind. */
-export interface DecisionTrustFields {
+export interface DecisionTrustFields extends DecisionPeople {
   origin?: DecisionOrigin;
   confirmation?: DecisionConfirmation;
   /** The review records, oldest first, on a read with `include_reviews`. */
@@ -892,11 +941,21 @@ export interface DecisionTrustFields {
   /** action -> the sentence a person reads for that refusal; the dashboard has none of
    *  its own. */
   review_refusal_text?: Record<string, string>;
-  /** One of the caller's verified emails is on the meeting's or Slack conversation's
-   *  participant list. */
+  /** One of the caller's verified emails is on the participant list of the item the
+   *  decision was mined from. */
   caller_participant?: boolean;
   /** The action of the caller's standing review: "confirm", "correct" or "" for none. */
   caller_review?: string;
+  /** On a read of one decision: what it waits for in the Review queue (`proposed_revision`,
+   *  `unconfirmed`, `people_lead`, `owner_inactive`), the first the one its row names; []
+   *  when nothing. Absent from a server a release behind. */
+  review_kinds?: string[];
+  /** On a read of one decision: its pending proposed revision, which accept takes beside
+   *  the read's `content_sha256`; absent when it holds none. */
+  proposed_revision?: DecisionProposedRevision | null;
+  /** How many of a mined decision's sources were folded past the lineage limit; absent at
+   *  0. */
+  lineage_folded?: number;
 }
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
@@ -1386,8 +1445,13 @@ export interface MyNamespaceEntry {
   role: "viewer" | "writer" | "admin" | "jwt";
   /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
    *  every active row of a token scoped per namespace or delegated, whose own role can be
-   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
+   *  below the grant's. Null on other rows, and when it holds none or it was not read:
+   *  list_mine's `token_roles_read` tells those two apart (`rowRole`). */
   token_role?: "viewer" | "writer" | "admin" | null;
+  /** Set by the dashboard on a row it built itself: a namespace the server admits the token
+   *  to past its rows (`lib/ownReach.ts`). list_mine did not answer such a row, so it says
+   *  nothing of a role the token does not hold there (`rowRole`). Never sent by the server. */
+  added?: true;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;
@@ -1427,8 +1491,9 @@ export interface CompletableEntry {
 /** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
  *  the array: one read answers all three, and a caller that reads only the rows sees an
  *  array. `completes_registration` is absent from a server a release behind.
- *  `token_roles_read` false: the token's own role on each row could not be read, so a null
- *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+ *  `token_roles_read` true: the gate answered the token's own role on each row it is asked
+ *  on, so a null `token_role` there is "no role". False, or absent from an older replica:
+ *  the roles were not read, and a null there is unknown (`rowRole`, `tokenRolesUnread`). */
 export type MineRows = MyNamespaceEntry[] & {
   completes_registration?: CompletableEntry[];
   token_roles_read?: boolean;

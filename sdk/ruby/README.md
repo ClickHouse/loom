@@ -371,8 +371,9 @@ raises that class first
   The message never holds it, and the client neither asks for a fresh token nor resends
   the call.
 - `Loom::LabelRefused`, a `Loom::ValidationFailed`, for `derivation_required`,
-  `derivation_unknown`, `derived_from_mirror` and `label_too_wide`: nothing was stored, and
-  `namespaces` names the namespaces the write read.
+  `derivation_unknown`, `derived_from_mirror`, `label_too_wide` and
+  `per_item_label_over_limit`: nothing was stored, and `namespaces` names the namespaces
+  the write read. A `per_item_label_over_limit` body names its `cause` and `next_step`.
 
 Match on the class, the `code` or the `reason`, never on the message:
 

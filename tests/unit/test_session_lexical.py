@@ -201,7 +201,7 @@ async def test_the_evidence_ranking_reads_kept_messages_once_each() -> None:
     assert params["since"] == "2026-11-01 00:00:00.000"
     assert "ORDER BY lexical DESC, observed_at DESC" in sql
     assert "LIMIT 1 BY namespace, session_id, role, content_sha256" in sql
-    assert "arraySum(t -> has(words, t), {counted:Array(String)}) AS matched" in sql
+    assert f"{S._MATCHED} AS matched" in sql and "has(words" not in sql
     assert " content," not in _select_list(sql)
     assert kw == {"settings": {"query_plan_direct_read_from_text_index": 0}}
 

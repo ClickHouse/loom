@@ -5,6 +5,12 @@ caller's namespaces in one round trip. `context.pack` builds the bounded bundle 
 the per-plane searches. How each plane ranks is on its own page: [search and ask](./memory/search-and-ask.md),
 [knowledge](./knowledge.md), [conversations](./conversations-and-sessions.md).
 
+The MCP examples use the `core` toolset unless specified. The
+[recall toolset](../reference/mcp.md#the-recall-toolset) offers `loom_search`
+and `loom_memory_get` only. It defaults to three memory excerpts from the
+connection's namespace for the main search. A scoped repository can add
+decisions. Keep personal notes separate from shared findings.
+
 ## `loom_search`
 
 `loom_search` is the MCP tool for the registry op `search.query`. It is listed in every MCP toolset. Over HTTP and the
@@ -211,6 +217,34 @@ and its result names `namespace` in `ignored_args`, beside any other argument th
   tracker is also named in `degraded`. The result has `mode="search"` and `results` with `namespace`, `kind`,
   `number`, `title`, `state`, `url` and `score`; it carries no duplicate verdict.
 
+### Find a memory by key, alert or symptom
+
+Enter a complete path such as `accounts/invoices/review-plan` or the memory key that
+`decision.record` returned. Leave [`contains`](#literal-filters) empty because it skips
+memory. A match on the full key ranks above notes that mention it. The lookup uses the same
+namespace, author, tag and review filters as the rest of the search. The `fast` recipe
+and searches with key matching off skip this extra read. If the key is a duplicate,
+the original must also match the search filters. It gets no boost from the other key.
+
+To look up an alert, enter its exact name, such as `AccountSweep`. Among the candidates
+Loom found, a match on the whole symbol in the key or excerpt ranks above a longer name
+such as `AccountSweeper`. Case matters for both kinds of lookup.
+
+To find a verified fact by symptom, try a short phrase such as `spike in inbound logs`.
+Loom looks for three to eight words in the same order, ignoring case and treating spaces
+and hyphens alike. The phrase must contain at least two content words. You can start
+with the exact alert name, as in `AccountSweep spike in inbound logs`. The name and
+the phrase can appear in different parts of the same fact.
+
+With the default precision floor, a matching current fact can stay even when its similarity
+is low. Its score does not hide other evidence. A row with the exact key or a verified
+match can carry `below_threshold` even on a later page. A new version with different text
+invalidates the match. If Loom cannot confirm the current version, the match loses its
+place to other eligible evidence. The check uses the current tags and, for
+`reviewed_only`, the current review even on later pages.
+Check the content before relying on it. A configured floor still applies, as do the quality
+and visibility checks. For a particular writer's exact record, use `memory.get`.
+
 ### What it withholds
 
 Each rule counts the hits it held back on the coverage leg of their section (`held_back`) and in `coverage.trimmed`,
@@ -386,8 +420,9 @@ on the plain hit lines of a later page the text is on one line of at most 200 ch
 with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
 dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
-The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
-sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
+The `recall` toolset omits the reading rule and its pointer. On other MCP connections the
+rule precedes the first block in a session and a one-line pointer precedes later blocks.
+A client without a session id receives the rule each time. A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
 memory hit carries no reader block or instructions on any transport, so it holds no excerpt of a hit it left out; over
 MCP its text prints no rule or pointer, and the session is still due the rule. The text of a cut reply says so: each
 section's count names the hits the cut left out of it, and one line gives the hits left out and clipped, then the call
@@ -425,7 +460,12 @@ An answer names the call that reads more in a `next`, which a client makes as it
   source names a namespace the handle can file it under, keeps its counts with no `cut.next_live`, and its `degraded`
   says so (`<op>: live_handle_unstored`) ([live queries](live-queries.md#handles-from-a-search)).
 - `memory.cut.next`: `memory.search` ranked more hits than the memory section served. Its page continues the home
-  search alone (`sections: ["memory"]`) and counts its matches only.
+  search alone (`sections: ["memory"]`) and counts its matches only. Follow the returned call to keep the page size,
+  requested tags, scope, review and type filters, and the same memory text and explanation options.
+  For example, a search with `bodies: "none"` still leaves out the text when an agent follows that call.
+  If a decision can explain an older result and the reply has no room for that decision, follow `cut.next`
+  first. The final page of that reply supplies `memory.cut.next`. A decision skipped on the way cannot
+  bring back an older result that scored too low on its own.
 - `knowledge.cut.next`: a search [ordered by date](#an-empty-query-and-the-order-by-date) found more documents than
   `top_k`. Its page lists the next ones, newest first, past `top_k` to the end. A reply cut to its budget names one
   `cut.next` instead, which reads the hits it left out and then the next documents; when that page cannot be stored,
@@ -470,7 +510,7 @@ answer as in a whole one ([provenance](provenance.md#copied-text-reaching-a-mode
 
 A section's next page, and a page of a reply cut to its budget, keep the call's
 `fields` and `format`. Over MCP, `loom_search` lists the three fields, except on the
-`coding` and `tasks` listings, which serve them unlisted, and shapes its structured
+`coding`, `tasks` and `recall` listings, which serve them unlisted, and shapes its structured
 content; its text summary is rendered from the whole hits, so a reply budget holds no
 more hits than it does without `fields` and `format`, and neither its cut line nor a
 refusal offers `fields` to narrow the call. Over HTTP the budget measures the answer as it
@@ -612,8 +652,9 @@ out = await bot.call("search.query", {"query": "when can we deploy?", "top_k": 5
 
 `namespaces` names the namespaces `search.query` reads, up to 100, instead of the
 fan-out: every section reads the names the caller may read, in the request's order, the
-addressed `namespace` only when it is listed, and `namespace_scope` is ignored. Each
-name is checked as a read of its own. A name the caller may not read and one that does
+addressed `namespace` only when it is listed, and `namespace_scope` is ignored.
+A strong match in the first namespace does not stop memory search from checking
+the other names within its limit. Each name is checked as a read of its own. A name the caller may not read and one that does
 not exist are left out alike and only counted, in `namespaces_unread_count`: the
 answer never names them, so it reads the same whichever of them a request listed. Each
 section still reads the first name and up to its own limit of the others:
@@ -626,6 +667,12 @@ may read none of the names, nothing is read, every section is skipped with reaso
 `filtered_out` and the answer is not `complete`. A next page keeps the readable names
 alone. The MCP tool's schema does not name the field; a time field beside it is
 refused.
+
+The memory section's vector search of the question reads its names one at a time and
+stops at the first whose best match reaches `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`: it
+does not read a later name, so a better match there is returned only by a leg that reads
+every name
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)).
 
 With `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES=1`, a caller who reads `team-a`,
 `runbooks` and `oncall` but not `restricted` sends:
@@ -805,9 +852,8 @@ links than the limit carries `linked_cut` with the `knowledge.get` that reads th
 and `coverage` holds a `links_expand` leg
 ([expanding hits with links](./knowledge.md#expanding-hits-with-links)). A reply budget
 takes the linked items out before it leaves out any hit of any section. `loom_search`
-lists `expand` on every toolset but `context` alone, which hides it, and those with a
-`coding` or `tasks` part, whose listings sit at their token ceilings; a call that sends
-it is served there too.
+leaves `expand` out of the `recall` and standalone `context` listings and those
+with a `coding` or `tasks` part. A call that sends it is served there too.
 
 ```bash
 loom call search.query query="rotate the signing key" expand.links.limit:=5
@@ -1092,7 +1138,7 @@ conversations, tracker`, and adds a line for each namespace the type was checked
 ranked results in or not searched in, and one when hits could not be type-checked. The
 field is listed on the `core`, `tracker`, `tasks`, `readonly` and `all` listings and a
 union of one of them with `context`, and served but not listed on `coding`, `atomic`,
-`context` alone and a union with `coding` or `atomic`.
+`recall`, `context` alone and a union with `coding` or `atomic`.
 
 Every later page carries the `type_check` of the memory search's own pass: not of the
 taken-up or private-note reads beside it, nor of the repository pass, which runs on the
@@ -1130,6 +1176,11 @@ A value its writer rewrote under the same key is read with `memory.history`. For
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
 ([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, and a later
 page keeps the replaced facts its first page found.
+
+When a replaced fact needs a stronger match to qualify, the current fact must have appeared in the results.
+A session note the reader left out or a result dropped by the similarity margin cannot bring an older fact onto
+a later page. A continuation after such a skip records which positions were omitted and refers back to the original
+ranking. If that ranking has expired, run the search again.
 
 ## `loom_search` or `memory.search`
 
@@ -1354,12 +1405,14 @@ working memory, profile, pins or a guide change.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
   `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). The advice is stored for the whole deployment in
   `loom.stored_advice` (the health per namespace, the mentor's read per agent and window under a plain label scope, the
-  one every reader of the namespace reads the same rows under): once it is older than the TTL, one process at a time
-  computes it again while the others serve the stored one, up to twice the TTL, and a process that finds none it may
-  serve computes its own. A mentor read with a step that failed, or under another scope, is not stored and serves only
-  the process that made it. Every process caches what it read for the packs that share it, and builds the mentor's
-  profile for each token and host from that read. A pack that runs other sections waits for it only while those run; on
-  a cold cache the read goes on for later packs. `namespace_guide` renders only when the namespace has a
+  one every reader of the namespace reads the same rows under) and `loom.scoped_advice` (the mentor's read under any
+  other label scope, keyed by a digest of the scope, so only a reader under that scope is served it): once it is older
+  than the TTL, one process at a time computes it again while the others serve the stored one, up to twice the TTL, and
+  a process that finds none it may serve computes its own. A mentor read with a step that failed, under a scope that
+  could not be worked out, or in an org past `LOOM_LABEL_REMOVALS_MAX`, is not stored and serves only the process that
+  made it. Every process caches what it read for the packs that share it, and builds the mentor's profile for each token
+  and host from that read. A pack that runs other sections waits for it only while those run; on a cold cache the read
+  goes on for later packs. `namespace_guide` renders only when the namespace has a
   [guide](./namespaces-and-sharing.md#a-namespaces-guide). Neither `mentor` nor `namespace_health` is rendered for a
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the

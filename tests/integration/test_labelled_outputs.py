@@ -8,6 +8,8 @@ derived shadow under that label:
   declassify role, names the cited items that person reads and counts the others, and
   gives no title for a row whose label names a namespace the person does not read; the
   dry run of a declassify gives that row a count and no title;
+- a cited document's title reads `masked`, where a value it holds stood, to a holder of
+  the role whose grant lacks the value's field class, as a fetch of the document does;
 - an admin of `notes` who does not read `r1` gets the target's counts alone, and the rows
   view of `r1` is refused;
 - with `declassify_review` on `notes`, ten rows of one run are one `labelled_output` item
@@ -29,15 +31,31 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
-from server.auth.jwt import authenticate_token, mint_token
+from server.auth import field_access, namespace_labels
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo, authenticate_token, mint_token
 from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core.field_classes import MASKED
+from server.knowledge.app import (
+    item_links_read,
+    item_links_write,
+    links_expand,
+    source_profile,
+    source_sync,
+)
+from server.knowledge.domain.source_profile import SourceProfile
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.store import sources as sources_store
 from server.memory.app import declassify, run_reads
+from server.memory.domain.provenance import pipeline_actor
+from server.operations.base import Role
+from tests.integration._sources import seed_source
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
     World,
     X,
     _read,
+    labelled_reads,
     served,
     world,
 )
@@ -191,6 +209,98 @@ async def test_a_group_named_as_the_declassify_role_gives_it_to_its_members(
     assert (row["title"], row["run"]) == ("outline", "lo-group"), row
 
 
+async def _classed_document(
+    w: World, ch: Any, monkeypatch: pytest.MonkeyPatch, uri: str, title: str, value: str
+) -> None:
+    """A document of `r1`'s source `plans` at `uri`, titled `title`, that holds `value`
+    under the field `customer`, which the source's profile gives the class `customer_id`."""
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    async def ready() -> None:
+        return None
+
+    # This process's writes run as on a fleet that runs the link writers and the grant column.
+    for module, name in (
+        (item_links_write, "links_open"),
+        (item_links_write, "may_hold_rows"),
+        (item_links_read, "fleet_at_cached"),
+        (links_expand, "fleet_at_cached"),
+    ):
+        monkeypatch.setattr(module, name, opened)
+    monkeypatch.setattr(field_access, "require_rollout", ready)
+    seed_source(ch, w.org, "r1", "plans")
+    src = await sources_store.get_source(w.org, "r1", "plans")
+    assert src is not None
+    rule = {"kind": "label_map", "entries": [{"match": ["cust-acme"], "value": value}]}
+    facet = {"id": "customer", "field": "customer", "type": "keyword", "rule": rule}
+    profile = SourceProfile.model_validate({"facets": [{**facet, "field_class": "customer_id"}]})
+    admin = AuthInfo(
+        subject="ops", org=w.org, namespaces=("r1",), roles=(Role.ADMIN,), is_service_account=False
+    )
+    bound = current_auth_var.set(admin)
+    try:
+        await source_profile.apply(src, profile)
+    finally:
+        current_auth_var.reset(bound)
+    item = {"id": "one", "name": title, "modifiedTime": datetime.now(UTC).isoformat()}
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await source_sync.write_document(
+            src,
+            item,
+            uri,
+            f"The call with {value} moved to Thursday.\n",
+            ingested_format="",
+            extra_metadata={"labels": ["cust-acme"]},
+        )
+
+
+async def test_a_cited_documents_title_reads_masked_to_a_holder_whose_grant_lacks_its_field_class(
+    world: World,  # noqa: F811
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rows view answers a cited document's title with a value the document
+    holds under a field class to a holder of the declassify role whose grant lacks the
+    class, when it withholds the title from an admin, who reads every class, or when a
+    title under the statements' bound in characters and over it in bytes is not answered as
+    stored."""
+    w = world
+    uri, value = "doc://made-up/one", "ACME-7"
+    title = f"Call with {value} " + "é" * 120  # 137 characters, 257 bytes
+    await _classed_document(w, ch_client, monkeypatch, uri, title, value)
+    await _run(w, "lo-classed", "r1")
+    await _remember(w, "lo-classed", "digest", derived_from=[f"knowledge:r1/{uri}"])
+
+    holder = _person(w, "holder@example.com", "r1")
+    (row,) = (await w.ok(holder, LIST, {"namespace": "r1", "view": "rows"}))["rows"]
+    assert row["derived_from"] == [
+        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": title}
+    ], row
+
+    member = "member@example.com"
+    await w.store.insert(
+        "loom.principal_groups",
+        [{"org": w.org, "group_id": "reviewers", "members": [member], "version": 1}],
+    )
+    group = NamespaceLabelFacts(declassify_role="group:reviewers")
+    await namespace_labels.put_settings(w.org, "r1", group, set_by="admin@example.com")
+    token = _person(w, member, "r1", role="viewer")
+    listed = await _listed(w, token, "r1", "rows")
+    assert listed.status_code == 200, listed.text[:400]
+    assert value not in listed.text, listed.text[:400]
+    (row,) = listed.json()["rows"]
+    assert (row["title"], row["run"]) == ("digest", "lo-classed"), row
+    masked = f"Call with {MASKED} " + "é" * 120
+    assert row["derived_from"] == [
+        {"kind": "knowledge", "namespace": "r1", "id": uri, "title": masked}
+    ], row
+    # The document holds the value in this world: a fetch masks it for the same reader.
+    fetched = await w.ok(token, "knowledge.get", {"namespace": "r1", "source_uri": uri})
+    assert MASKED in fetched["content"] and value not in str(fetched), fetched
+
+
 async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     world: World,  # noqa: F811
 ) -> None:
@@ -207,6 +317,12 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     assert (got["found"], got.get("label")) == (True, label), got
     got = await w.ok(w.p1, "knowledge.get", document)
     assert got.get("label") == label, got
+
+    by_score = {"namespace": NS, "agent": "a", "sort_by": "score"}
+    listed = await w.ok(w.p1, "memory.list", by_score)
+    assert [(e["memory_key"], e.get("label")) for e in listed["entries"]] == [("plan", label)]
+    hidden_list = await w.ok(w.y, "memory.list", by_score)
+    assert (hidden_list["total"], hidden_list["entries"]) == (0, [])
 
     hidden = await w.ok(w.y, "memory.get", memory)
     assert (hidden["found"], "label" in hidden) == (False, False), hidden

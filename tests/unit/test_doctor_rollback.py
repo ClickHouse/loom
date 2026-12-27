@@ -1,15 +1,20 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
-removals or rows whose label carries items exist, warns while per-item reads an older build
-cannot erase are held or a bot keeps contexts apart, and never passes on a store it could
-not read. The registered bots and the blocks come from the store that holds them, and a
-writer's age from ClickHouse's clock."""
+removals, rows whose label carries items (below the release whose writes keep a row's
+items, too) or link target checks that carry removals exist, and below the release that
+leaves a kept version beside the shared one while such a pair exists, warns while per-item
+reads an older build cannot erase are held or a bot keeps contexts apart, and never passes
+on a store it could not read. The registered bots and the blocks come from the store that
+holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -23,15 +28,21 @@ from server.core import instances, pg
 from server.core.label_scope import (
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
+    KEPT_SIDES_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
+    LINE_PER_ITEM_MIGRATION,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
+    PER_ITEM_WRITE_MIGRATION,
+    QUESTION_READERS_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.settings import settings
+from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -56,6 +67,10 @@ class FakeCH:
         per_item: int = 0,
         item_sets: bool = False,
         item_reads: bool = False,
+        line_table: str = "",
+        question_lines: int = 0,
+        check_removals: int = 0,
+        kept: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -65,7 +80,15 @@ class FakeCH:
         # Rows of label set 7, which carries items, in each table's shadows; label set 9
         # carries none, and 8 carries items no row names any more.
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
-        self.item_reads = item_reads
+        # The one table of `doctor_rollback._LINE_TABLES` that holds a line with items.
+        self.item_reads, self.line_table = item_reads, line_table
+        self.line_reads: list[str] = []
+        self.question_lines = question_lines
+        self.check_removals = check_removals
+        # Kept versions beside a shared one, all in the first keyed table read.
+        self.kept = kept
+        self.kept_sent: list[str] = []
+        self.kept_tables: list[str] = []
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
@@ -77,8 +100,19 @@ class FakeCH:
             raise ConnectionError("connection refused")
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
+        if "kind = 'question'" in sql:
+            return [{"n": self.question_lines}]
+        if "input_namespaces" in sql:
+            self.kept_sent.append(sql)
+            self.kept_tables.append(sql.split("FROM ", 1)[1].split()[0])
+            assert params == {"suffix": "~derived", "person": "user:", "kept": "#kept"}
+            return [{"n": self.kept if not self.kept_tables[1:] else 0}]
         if "FROM loom.label_sets" in sql:
             return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
+        if "WHERE item_set_id != 0" in sql:
+            table = sql.split("FROM ", 1)[1].split()[0]
+            self.line_reads.append(table)
+            return [{"1": 1}] if table == self.line_table else []
         if "GROUP BY label_set_id" in sql:
             self.by_set.append(sql.split("FROM ", 1)[1].split()[0])
             assert params["suffix"] == "~derived"
@@ -96,6 +130,8 @@ class FakeCH:
         if "block_key" in sql:
             assert params["suffix"] == "~derived"
             return self.blocks
+        if "holder_removed" in sql:
+            return [{"n": min(self.check_removals, 1)}]
         if "shadow_rows" not in sql:
             self.derived_tables.append(sql.rsplit("FROM ", 1)[1].removesuffix("FINAL").strip())
             return [{"reach_removed_rows": self.derived if not self.derived_tables[1:] else 0}]
@@ -123,11 +159,157 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_that_records_item_reads_checks_nothing_more() -> None:
-    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_MIGRATION, ch)
+def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_covers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bound the check compares a target with is missing from `RELEASES`, or
+    a release is missing from the target line or the upgrade guide's rollback section."""
+    source = Path(doctor_rollback.__file__).read_text()
+    # Below each bound a line runs; at or above the last one, the target line alone.
+    bounds = {*re.findall(r"target_schema (?:<|>=) (\w+_MIGRATION)", source)}
+    covered = {migration for migration, _what in doctor_rollback.RELEASES}
+    assert {getattr(doctor_rollback, name) for name in bounds} == covered
+    monkeypatch.setattr(instances, "schema_version", lambda: KEPT_SIDES_MIGRATION)
+    detail = doctor_rollback._target_line(BELOW)[2]
+    guide = Path(__file__).parents[2] / "docs" / "operations" / "upgrades.md"
+    section = guide.read_text().split("### Rolling back below the label releases\n", 1)[1]
+    intro = section.split("```", 1)[0]
+    for migration in covered:
+        assert f"from migration {migration}" in detail
+        assert f"(migration {migration})" in intro
+
+
+def test_a_target_that_leaves_kept_versions_beside_checks_nothing_more() -> None:
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+        check_removals=1,
+        kept=1,
+    )
+    lines = _lines(KEPT_SIDES_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+    assert ch.sent == []
+
+
+def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_alone() -> None:
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+        check_removals=1,
+    )
+    lines = _lines(LINK_CHECK_LABELS_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_kept_sides"]
+    assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
+
+
+def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_checks() -> None:
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+    )
+    lines = _lines(QUESTION_READERS_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_kept_sides", "rollback_link_check_labels"]
+    assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
+
+
+@pytest.mark.parametrize(
+    "target", [LINK_CHECKS_MIGRATION, PER_ITEM_MIGRATION, LINK_CHECK_LABELS_MIGRATION - 1]
+)
+def test_below_the_link_check_release_a_check_that_carries_removals_fails(target: int) -> None:
+    """An older build rewrites a check row without its removals, and its report counts the
+    link for every admin."""
+    ch = FakeCH(check_removals=3)
+    grade, detail = _lines(target, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("Link target checks carry removals.")
+    assert f"below migration {LINK_CHECK_LABELS_MIGRATION}" in detail
+    assert "Roll forward instead." in detail
+    [sql] = [q for q in ch.sent if "holder_removed" in q]
+    assert "notEmpty(reach_removed) OR notEmpty(holder_removed)" in sql and "LIMIT 1" in sql
+
+
+def test_a_target_without_link_target_checks_reads_none() -> None:
+    """A build without the table neither rewrites nor reports a check row: a rollback to it
+    truncates the table, so no line reads it."""
+    ch = FakeCH(check_removals=3)
+    lines = _lines(LINK_CHECKS_MIGRATION - 1, ch)
+    assert "rollback_link_check_labels" not in lines
+    assert not [q for q in ch.sent if "holder_removed" in q]
+
+
+def test_an_unread_link_check_store_fails() -> None:
+    ch = FakeCH(broken="holder_removed")
+    grade, detail = _lines(PER_ITEM_MIGRATION, ch)["rollback_link_check_labels"]
+    assert grade == FAIL and detail.startswith("could not read the link target checks")
+
+
+@pytest.mark.parametrize("target", [BELOW, PER_ITEM_WRITE_MIGRATION, KEPT_SIDES_MIGRATION - 1])
+def test_below_the_kept_sides_release_a_kept_version_beside_a_shared_one_fails(
+    target: int,
+) -> None:
+    """An older build reads a kept version beside the shared version of its key as the
+    key's other version, and its next write or delete of the shared one removes it."""
+    ch = FakeCH(kept=2)
+    grade, detail = _lines(target, ch)["rollback_kept_sides"]
+    assert grade == FAIL
+    assert detail.startswith("2 kept version(s) stand beside the shared version of their key")
+    assert f"below migration {KEPT_SIDES_MIGRATION} reads each as its key's other" in detail
+    assert ch.kept_tables == ["loom.memory", "loom.working_memory", "loom.documents"]
+
+
+def test_an_unread_kept_version_fails() -> None:
+    ch = FakeCH(kept=1, broken="input_namespaces")
+    grade, detail = _lines(PER_ITEM_WRITE_MIGRATION, ch)["rollback_kept_sides"]
+    assert grade == FAIL and detail.startswith("could not read the kept versions")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_only_a_live_kept_version_beside_a_live_row_under_its_row_key_counts() -> None:
+    """Fails when a kept version is counted beside a row of another user, beside a deleted
+    row, or once deleted itself, or when a labelled row that is not kept is counted: none
+    of those is a kept version an older build removes in passing. A writer identity's kept
+    version counts as a person's does."""
+    kept, labelled = "['r1#0', 'user:p1@example.com#kept']", "['r1#0']"
+    rows = [
+        ("notes~derived", "-", "k1", 1, "NULL", kept),
+        ("notes", "-", "k1", 1, "NULL", "[]"),
+        ("notes~derived", "p1@example.com", "k2", 1, "NULL", kept),
+        ("notes", "-", "k2", 1, "NULL", "[]"),
+        ("notes~derived", "-", "k3", 1, "NULL", kept),
+        ("notes", "-", "k3", 1, "NULL", "[]"),
+        ("notes", "-", "k3", 2, "now()", "[]"),
+        ("notes~derived", "-", "k4", 1, "NULL", labelled),
+        ("notes", "-", "k4", 1, "NULL", "[]"),
+        ("notes~derived", "-", "k5", 1, "NULL", kept),
+        ("notes~derived", "-", "k5", 2, "now()", kept),
+        ("notes", "-", "k5", 1, "NULL", "[]"),
+        ("notes~derived", "-", "k6", 1, "NULL", "['user:bot:helper#kept']"),
+        ("notes", "-", "k6", 1, "NULL", "[]"),
+    ]
+    seed = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "value, version, tombstoned_at, input_namespaces) VALUES "
+        + ", ".join(
+            f"('acme', '{n}', 'a', '{u}', '-', '{k}', 'v', {v}, {t}, {e})"
+            for n, u, k, v, t, e in rows
+        )
+    )
+    params = {"suffix": "~derived", "person": "user:", "kept": "#kept"}
+    sql = doctor_rollback._kept_beside(*doctor_rollback._KEPT_SIDES[0])
+    (row,) = clickhouse_local.run([ddl("memory"), seed], sql, params)
+    assert int(row["n"]) == 2
 
 
 def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_rows() -> None:
@@ -137,8 +319,12 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_target",
         "rollback_derived_state",
         "rollback_per_item_rows",
+        "rollback_kept_sides",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -152,8 +338,12 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_labelled_blocks",
         "rollback_derived_state",
         "rollback_per_item_rows",
+        "rollback_kept_sides",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -180,8 +370,17 @@ def test_unread_derived_rows_fail() -> None:
     assert grade == FAIL and detail.startswith("could not read the derived rows")
 
 
-def _block(n: int) -> dict[str, Any]:
-    return {"org": "acme", "namespace": "notes~derived", "agent": "a", "block_key": f"k{n:03d}"}
+def _block(n: int, **identity: str) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "notes~derived",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "block_key": f"k{n:03d}",
+        **identity,
+    }
 
 
 def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
@@ -192,9 +391,23 @@ def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
     grade, detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"]
     assert grade == FAIL
     assert detail.startswith("1 working-memory block(s) are stored in a derived shadow")
-    assert "acme/notes/a/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
-    blocks = [sql for sql in ch.sent if "block_key" in sql]
+    assert "acme/notes/a/-/-/-/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
+    blocks = [sql for sql in ch.sent if "block_key" in sql and sql not in ch.kept_sent]
     assert len(blocks) == 1 and "tombstoned_at IS NULL" in blocks[0]
+
+
+def test_a_block_is_named_by_the_identity_its_delete_takes() -> None:
+    """Fails when two blocks that share a key under different people or runs print as one
+    name, or when a name leaves out a field `working_memory.delete` needs to find it."""
+    ch = FakeCH(
+        blocks=[
+            {**_block(1, user_id="ana"), "total": 2},
+            {**_block(1, session_id="s1", run_id="cc-s1"), "total": 2},
+        ]
+    )
+    detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"][1]
+    assert "org/namespace/agent/user_id/session_id/run_id/block_key" in detail
+    assert "acme/notes/a/ana/-/-/k001, acme/notes/a/-/s1/cc-s1/k001" in detail
 
 
 def test_blocks_past_the_read_are_counted() -> None:
@@ -247,13 +460,157 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
     ch = FakeCH(blocks=[_block(9)])
     grade, detail = doctor_rollback._labelled_blocks_line(ch)[1:]
-    assert grade == FAIL and "acme/notes/a/k001" in detail
+    assert grade == FAIL and "acme/notes/a/-/-/-/k001" in detail
     assert ch.sent == []  # the ClickHouse copy is never read
 
 
-def test_a_target_that_checks_items_checks_only_the_item_reads_and_the_context_flag() -> None:
+@pytest.mark.parametrize("target", [LINE_PER_ITEM_MIGRATION, QUESTION_READERS_MIGRATION - 1])
+def test_below_the_question_release_a_question_line_fails(target: int) -> None:
+    """A build that reads task lines but not a question's serves a kept or labelled
+    question to every reader of its inbox; it checks nothing else but the kept versions and
+    the link target checks. The last schema version below the question release is checked
+    too."""
+    ch = FakeCH(
+        bots=[_bot("x")],
+        derived=1,
+        per_item=1,
+        item_reads=True,
+        line_table="loom.tasks",
+        question_lines=1,
+    )
+    lines = _lines(target, ch)
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_kept_sides",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
+    grade, detail = lines["rollback_question_lines"]
+    assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
+    assert _lines(target, FakeCH())["rollback_question_lines"][0] == PASS
+    broken = FakeCH(broken="FROM loom.task_events")
+    unread = _lines(target, broken)["rollback_question_lines"]
+    assert unread[0] == FAIL and unread[1].startswith("could not read")
+
+
+@pytest.mark.parametrize("target", [PER_ITEM_WRITE_MIGRATION, LINE_PER_ITEM_MIGRATION])
+def test_under_postgres_a_question_line_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, target: int
+) -> None:
+    """Below the question release: an answer kept for another identity on a question asked
+    with no line leaves no item set on the row, and its event may still wait in the outbox,
+    so neither the task lines nor ClickHouse show it; the twin's question read does."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if sql == doctor_rollback._PG_QUESTION_LINE else []
+
+    out = doctor_rollback.rollback_checks(target, query=FakeCH(), pg_query=twin)
+    grades = {n: g for n, g, _ in out}
+    assert grades["rollback_question_lines"] == FAIL
+    assert grades.get("rollback_task_lines", PASS) == PASS
+
+
+def test_the_question_read_finds_an_answer_its_rows_line_does_not_cover() -> None:
+    """An answer kept for another identity, or carrying items its question does not,
+    leaves the question's own line, possibly none, on the row: the statements match the
+    outcome's key, which a quote in the answer's note cannot spell."""
+    kept = {"choice": "a", "kept_for": "kim@example.com", "answer_set": 9, "note": ""}
+    labelled = {"choice": "a", "answer_set": 9, "note": ""}
+    quoted = json.dumps({"choice": "a", "note": 'it said "answer_set": 9'}, sort_keys=True)
+    pattern = doctor_rollback._HELD_ANSWER
+    assert all(pattern in json.dumps(o, sort_keys=True) for o in (kept, labelled))
+    assert pattern not in quoted
+    assert f"'{pattern}'" in doctor_rollback._QUESTION_LINES
+    assert f"'{pattern}'" in doctor_rollback._PG_QUESTION_LINE
+
+
+@pytest.mark.parametrize("target", [PER_ITEM_WRITE_MIGRATION, LINE_PER_ITEM_MIGRATION - 1])
+@pytest.mark.parametrize("table", doctor_rollback._LINE_TABLES)
+def test_below_the_line_release_a_line_that_carries_items_fails(target: int, table: str) -> None:
+    """A build that reads no task or run line serves a kept or labelled line's text to
+    every reader of its inbox, run board or run."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, line_table=table)
+    lines = _lines(target, ch)
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_kept_sides",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
+    grade, detail = lines["rollback_task_lines"]
+    assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
+    none = FakeCH()
+    assert _lines(target, none)["rollback_task_lines"][0] == PASS
+    assert none.line_reads == list(doctor_rollback._LINE_TABLES)  # each table, once
+    unread = _lines(target, FakeCH(broken="FROM loom.run_state"))["rollback_task_lines"]
+    assert unread[0] == FAIL and unread[1].startswith("could not read")
+
+
+@pytest.mark.parametrize("held", doctor_rollback._PG_TASK_LINES)
+def test_under_postgres_a_task_line_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """ClickHouse may not yet hold a task Postgres committed, or an event its outbox has
+    not sent, so the twin is read too."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if sql == held else []
+
+    out = doctor_rollback.rollback_checks(PER_ITEM_WRITE_MIGRATION, query=FakeCH(), pg_query=twin)
+    assert {n: g for n, g, _ in out}["rollback_task_lines"] == FAIL
+
+
+@pytest.mark.parametrize(("item_set_id", "found"), [(0, False), (7, True), (2**63 + 5, True)])
+def test_the_outbox_read_matches_an_unsent_event_whose_line_carries_items(
+    item_set_id: int, found: bool
+) -> None:
+    """The outbox's statement matches the event's JSON text as `pg_task_outbox.encode`
+    writes it, whatever its note quotes; a cast to jsonb would refuse the escaped NUL."""
+    (pattern,) = re.findall(r"row ~ '([^']+)'", doctor_rollback._PG_TASK_LINES[1])
+    note = 'quotes "item_set_id": 9 and a NUL \x00'
+    event = {"task_id": uuid.UUID(int=1), "ts": datetime.now(UTC), "note": note}
+    text = pg_task_outbox.encode({**event, "item_set_id": item_set_id})
+    assert "\\u0000" in text
+    assert bool(re.search(pattern, text)) is found
+
+
+@pytest.mark.parametrize("target", [PER_ITEM_MIGRATION, PER_ITEM_WRITE_MIGRATION - 1])
+def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int) -> None:
+    """A build that reads such rows but writes over them without their items would store a
+    revision, consolidation, declassification or copy for every reader of the target."""
+    lines = _lines(target, FakeCH(bots=[_bot("x")], derived=1, per_item=1, item_reads=True))
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_per_item_rows",
+        "rollback_kept_sides",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
+    grade, detail = lines["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
+    assert "carry per-item entries; an older build drops those entries when it writes" in detail
+    assert f"below migration {PER_ITEM_WRITE_MIGRATION}" in detail
+    assert f"below migration {PER_ITEM_LABEL_MIGRATION}" not in detail
+    assert _lines(target, FakeCH(item_sets=True))["rollback_per_item_rows"][0] == PASS
+
+
+def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_flag() -> None:
     lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1, per_item=1))
-    assert list(lines) == ["rollback_target", "rollback_per_item_reads", "rollback_isolating_bots"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_per_item_rows",
+        "rollback_kept_sides",
+        "rollback_per_item_reads",
+        "rollback_isolating_bots",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
+    ]
+    assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
     assert lines["rollback_isolating_bots"] == (PASS, "no bot keeps contexts apart")
 
@@ -263,8 +620,12 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
     assert list(lines) == [
         "rollback_target",
         "rollback_per_item_rows",
+        "rollback_kept_sides",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
+        "rollback_question_lines",
+        "rollback_link_check_labels",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 
@@ -353,10 +714,14 @@ def test_under_postgres_any_label_set_that_carries_items_fails(
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
     assert asked == [
         doctor_rollback._PG_ITEM_LABEL_SET,
+        doctor_rollback._PG_KEPT_LABEL_SET,
         doctor_rollback._PG_ITEM_READS,
         doctor_rollback._PG_ISOLATING_BOTS,
+        # The task lines' reads stop at the first that finds one.
+        *doctor_rollback._PG_TASK_LINES[: 1 if held else None],
+        doctor_rollback._PG_QUESTION_LINE,
     ]
-    assert ch.by_set == []
+    assert ch.by_set == [] and ch.kept_tables == []
     if held:
         assert grade == FAIL and detail.startswith("label sets carry per-item entries")
         assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
@@ -401,6 +766,30 @@ def test_under_postgres_the_bots_that_keep_contexts_apart_are_read_there(
     out = doctor_rollback.rollback_checks(PER_ITEM_LABEL_MIGRATION, query=ch, pg_query=twin)
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_isolating_bots"]
     assert grade == WARN and "x: `loom bot create --name x" in detail and "z:" not in detail
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_under_postgres_any_label_set_with_a_kept_entry_fails(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """ClickHouse may not yet hold a row the Postgres authority committed, so no kept
+    version is counted there: a label set that holds a kept entry fails the line by
+    itself."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    asked: list[str] = []
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return [{"?column?": 1}] if held else []
+
+    ch = FakeCH(kept=1)
+    out = doctor_rollback.rollback_checks(QUESTION_READERS_MIGRATION, query=ch, pg_query=twin)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_kept_sides"]
+    assert asked == [doctor_rollback._PG_KEPT_LABEL_SET] and ch.kept_tables == []
+    if held:
+        assert grade == FAIL and detail.startswith("label sets hold kept entries")
+    else:
+        assert grade == PASS
 
 
 def test_under_postgres_an_unread_twin_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -632,6 +1021,18 @@ def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) 
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("table", doctor_rollback._LINE_TABLES)
+def test_the_line_read_finds_a_line_with_items_in_each_table(table: str) -> None:
+    """Run on clickhouse-local over each table's DDL: a row whose line carries items is
+    found, and a row with none is not."""
+    name = table.removeprefix("loom.")
+    sql = doctor_rollback._TASK_LINE.format(table=table)
+    assert run([ddl(name)], sql, {}) == []
+    held = run([ddl(name), f"INSERT INTO {table} (item_set_id) VALUES (0), (7)"], sql, {})
+    assert len(held) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_bot_that_only_copies_fails_by_name() -> None:
     """Run on clickhouse-local over audit rows: fails when the audit rows of a copy, which
     carry its label's writer rule as a `memory.set` row does, are left out of the read, so
@@ -718,6 +1119,100 @@ def test_below_the_reader_release_a_shadow_row_fails_with_its_count() -> None:
     assert sorted(ch.tables) == sorted(LABELLED_TABLES)
 
 
+def _no_postgres(read: Any) -> Any:
+    """The lines that open their own Postgres connection (the blocks' read) fail apart."""
+    raise ConnectionError("connection refused")
+
+
+@pytest.mark.parametrize(("shadow", "removed"), [(1, 0), (0, 2)])
+def test_under_postgres_a_labelled_row_postgres_holds_fails(
+    monkeypatch: pytest.MonkeyPatch, shadow: int, removed: int
+) -> None:
+    """Fails when a shadow row or a row with removal entries the Postgres authority
+    committed, which ClickHouse has not received yet, leaves the line passing."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            return [{"shadow_rows": shadow, "reach_removed_rows": removed}]
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL
+    held = f"Postgres holds {shadow} shadow row(s) and {removed} row(s) with removal entries"
+    assert f"{held} ClickHouse may lack" in detail
+
+
+def test_under_postgres_the_rows_clickhouse_may_lack_are_counted_first() -> None:
+    """Fails when ClickHouse is counted before Postgres: a row delivered between the two
+    reads would be in neither count, and the line would pass while it exists."""
+    order: list[str] = []
+    ch = FakeCH()
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("clickhouse")
+        return ch(sql, params)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert sql == doctor_rollback._PG_LABELLED_STATE
+        order.append("postgres")
+        return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+
+    assert doctor_rollback._label_state_line(query, twin)[1] == PASS
+    assert order[0] == "postgres" and order.count("clickhouse") == len(LABELLED_TABLES) + 1
+
+
+def test_under_postgres_the_label_state_count_waits_the_scan_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of every working-memory block and of the undelivered rows is
+    cut at the diagnostic bound of a few seconds: on a large deployment the line would
+    fail on every run. The other Postgres reads keep that bound."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 321.0)
+    waited: dict[str, float | None] = {}
+
+    class Conn:
+        def __init__(self, statement_s: float | None) -> None:
+            self.statement_s = statement_s
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            waited[sql] = self.statement_s
+            if sql == doctor_rollback._PG_LABELLED_STATE:
+                return [{"shadow_rows": 0, "reach_removed_rows": 0}]
+            return []
+
+    def pg_read(read: Any, *, statement_s: float | None = None) -> Any:
+        import asyncio
+
+        return asyncio.run(read(Conn(statement_s)))
+
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
+    doctor_rollback.rollback_checks(BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0)
+    assert waited[doctor_rollback._PG_LABELLED_STATE] == 321.0
+    assert waited[doctor_rollback._PG_ITEM_LABEL_SET] == doctor._DOCTOR_PG_STATEMENT_S
+
+
+def test_under_postgres_an_unread_labelled_head_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", _no_postgres)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if sql == doctor_rollback._PG_LABELLED_STATE:
+            raise ConnectionError("connection refused")
+        return []
+
+    out = doctor_rollback.rollback_checks(
+        BELOW, query=FakeCH(), bots=list, pg_heads=lambda: 0, pg_query=twin
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_label_state"]
+    assert grade == FAIL and detail.startswith("could not read the labelled state")
+
+
 def test_below_the_reader_release_a_default_label_fails() -> None:
     grade, detail = _lines(BELOW, FakeCH(defaults=1))["rollback_label_state"]
     assert grade == FAIL and "1 namespace default label(s)" in detail
@@ -738,8 +1233,11 @@ def test_an_unread_label_state_fails() -> None:
     assert grade == FAIL
 
 
+# Below the label reader every label line reads; the link target checks' line reads only
+# for a target that has the table.
+@pytest.mark.parametrize("target", [BELOW, LINK_CHECKS_MIGRATION])
 def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
     """Fails when a statement goes to ClickHouse without `FORMAT JSONEachRow`: its answer is
     tab-separated, and every line reads 'could not read'."""
@@ -757,7 +1255,7 @@ def test_each_statement_asks_clickhouse_for_rows_it_can_parse(
     monkeypatch.setattr(doctor_rollback, "_doctor_ch_query", answer)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "doctor_rollback_scan_timeout_s", 1234.0)
-    lines = doctor_rollback.rollback_checks(BELOW)
+    lines = doctor_rollback.rollback_checks(target)
     assert sent and all(sql.endswith(" FORMAT JSONEachRow") for sql in sent)
     assert not [line for line in lines if "could not read" in line[2]]
     # The bot writers' reads cover weeks of the ledger and the audit rows, and the labelled

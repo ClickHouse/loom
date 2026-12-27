@@ -49,10 +49,34 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
   Trigger. Workflow ID, user and session identify the history, so another workflow or
   user with the same session ID has its own history. Context Window Length controls
   how many previous interactions the agent sees; older messages stay stored until cleared.
+  The history's reads send Per-Item Content: Own Only (the default), None or All
+  Readable. A turn drawn from documents read through their own access lists comes back
+  under All Readable alone, when the token may read each of them, and a turn Loom kept
+  for the token's person then comes back under any user the history names. Clearing
+  reaches the turns the history reads back, so under Own Only and None such a turn stays.
+  A saved turn Loom kept in another namespace or, under Own Only and None, under another
+  user than the history's, which the history does not read back, is written to the
+  execution's memory log and the n8n log. Once an answer to the history, or to a Loom
+  node that names the same Session ID and User ID, carries `mirrored` (it served content
+  read through a document's own access list), the history neither reads nor saves any
+  more turns of that conversation: it loads an empty history, and writes why to the same
+  logs. The read whose answer carried the mark returns what it read. Clearing still
+  reaches the conversation's turns. It keeps the protected conversations in the
+  workflow's static data, which n8n stores across the executions of an active workflow
+  but not of a manual run. It records a protected conversation's use (a refused read or
+  turn, or such an answer) at most once a day and forgets the conversation 30 days after
+  the use it last recorded, so the static data holds only the conversations in use. n8n
+  saves an active workflow's static data whole when an execution that changed it ends,
+  so of two executions that overlap, the one that ends last decides what is kept: a
+  conversation the other protected in the meantime saves its turns again until an answer
+  marks it once more.
 - **Loom:** select Remember, Recall or Search Knowledge. Remember takes a memory key and
-  text value; the searches take a query and result limit. Connect it as an agent tool
-  or use it as an action in a workflow. A Loom refusal fails the node unless n8n's
-  continue-on-fail option is selected, in which case it returns an error item.
+  text value; the searches take a query and result limit. Session ID names the
+  conversation a Loom Chat Memory of the same workflow keeps (`{{ $json.sessionId }}` by
+  default): an answer that carries `mirrored` stops that memory reading and saving its
+  turns. Connect it as an agent tool or use it as an action in a workflow. A Loom refusal
+  fails the node unless n8n's continue-on-fail option is selected, in which case it
+  returns an error item.
 
 Conversation messages are episodic memories, kept verbatim rather than extracted into
 facts. Independent processes can resume one history; simultaneous writers have no

@@ -551,6 +551,110 @@ either, `loom: off-record` changes nothing and the prompt typed after it is not 
 Code blocks it, and Codex tells the agent not to carry out the prompt and to reply with
 Loom's line alone.
 
+### Per-item content in automatic reads
+
+Per-item content is a document Loom reads through its own access list
+([which reads serve it](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
+Every content op the plugin posts on its own sends `include_per_item` as the
+`automatic_per_item` option says, with the header `X-Loom-Read: automatic`: its reads (the
+SessionStart primer, prompt and subagent recall, the file lookups, the prompt rows, the
+brief lookups, capture review, the lists of what a save kept and the code hook's lookups)
+and its writes (`observe.record` captures, saves, the session brief, recorded decisions and
+the repository rows) alike. The two rendered blocks, `decision.pr_block` and the count-only
+`memory.instructions_plan`, carry the header and no field; the run ledger's marks, the ops
+that answer no content (transcript appends and working-memory notes among them) and the
+round-trip probe of `/v1/health` carry neither. A Loom tool the agent calls and a
+command it runs from its shell carry neither, so the server's defaults apply to them.
+
+| `automatic_per_item` | What the automatic reads return                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `own` (default)      | no per-item item, and of the rows that carry one only those your token wrote                                |
+| `false`              | no per-item item and no row that carries one                                                                |
+| `true`               | every item and row your access admits, within the collection's `recall_per_item` and `bulk_per_item` limits |
+
+Set it with the option, with `"automatic_per_item": "<value>"` in `~/.loom/config.json`,
+which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, which
+outranks both. Each takes `own`, `false` or `true` in any case, and reads `on`, `yes` and
+`1` as `true` and `off`, `no` and `0` as `false`. Name the same value as `include_per_item`
+in `server_url`, beside `toolset`, for the MCP connection, where a server that reads it takes
+the same words and the connection's startup instructions outside `code` mode inline your
+profile as it says ([MCP reference](../../reference/mcp.md#endpoint)); a server that does
+not read `include_per_item` from the MCP URL ignores it there. The plugin cannot change the
+URL Claude Code connects to, so where `server_url` names another value than the option (none
+counts as `own`), the SessionStart primer says so.
+
+When the start pack serves profile sections you wrote that carry per-item content, the
+SessionStart primer names them, and no item, or counts them when their names are too long to
+list, in one line: loading them is a per-item read, so the session's writes carry their
+items, and readers the items' access lists leave out cannot read those writes, whether a
+write is kept in your own scope or labelled. The line gives the ways to end that: the option
+at `false` (and `include_per_item=false` in `server_url`, or in the MCP server's URL under
+Codex and a hand-wired client), or deleting the sections, and a new session. A per-item read
+counts toward the writes of your sign-in session, bot or token for
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../../reference/configuration.md), so the new session's
+writes stop carrying those items once that window has passed since the sections were last
+loaded. They are your own rows, so the session is not flagged.
+
+**The session rule.** An answer that served per-item content carries `mirrored: true`, and
+one that served only your own rows does not. Once a session has seen such an answer, from
+one of its hooks' reads, from a Loom tool the agent called or from a plugin command the
+agent ran from the session's shell, no hook sends anything more
+from it but the run's mark, as for a session [off the record](#off-the-record): the begin
+with its goal withheld, the turn and wait, and the close with no final text. The session
+says once: "Loom keeps nothing from this session automatically. Ask the agent to save a
+note or decision to your own memories." The agent's own calls go on, and so does the
+checkout lookup of the MCP connection's headers helper, which serves them; the tool hold does
+not deny them. The flag holds for:
+
+- the session's subagents, whose hooks name the session;
+- a session resumed or compacted from it, which keeps its id, and one forked from it,
+  which shares the state of the session it was made from;
+- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION_ROOT` from
+  the file Claude Code reads before the session's shell commands (not on Windows), and one
+  that resumes another session from there, which is flagged with it.
+
+A child that sees an answer with the flag flags the session it was started from as well,
+since what the child answers lands in that session: a `claude -p` and a fork share its
+state, and a session resumed from its shell, which keeps state of its own, flags the
+session's state too whenever it is flagged itself. A session also starts flagged when a
+session it descends from is flagged or its state cannot be read, and when it is a fork of a
+session the plugin cannot name. `loom: on-record` does not lift the flag: it answers with the same line, and where you
+also switched the session off the record, it lifts that switch, so the agent's Loom tools
+work again. `loom: save` and `loom: work` answer with the same line. The state is
+content-free and private to your user, in `~/.loom/session-protection/v1`; state that
+cannot be read counts as flagged. A start that
+cannot name the state in the session's shell file says once that a `claude -p` started from
+that shell does not share the session's rule. A start that cannot keep the
+session's state holds the session through a file in the temp directory, which its hooks and
+the sessions forked from it read as flagged, and says why at every start, naming the
+directory and what it needs; `loom doctor --client` checks that directory and what it
+holds, and names the entry to fix. The state of a session never flagged is removed 90 days
+after its last start, and a flagged session's is kept; state the plugin did not bind to a session, such as the Python
+SDK's, is left alone. On
+Windows, where the plugin cannot confirm that the state is private, it keeps none there: the
+file in the temp directory alone holds a flagged session, which its later hooks, its resume
+and the sessions forked from it read as flagged. A `claude -p` started from its shell does
+not read that file, so an automatic answer that served per-item content is also withheld
+from its hook.
+
+A forked session's run begins with the run of the session it was made from as
+`parent_run`, so what that run read counts as this run's. Where the server refuses the link
+(a parent run it does not find, or a chain too long), the begin is sent again without it.
+
+The server keeps a memory in your own memories alone when it drew on per-item content that
+not every reader of the namespace may see, and names it so on the write's answer
+(`withheld.kept_in`). The answer to `loom: save "<sentence>"` says so after the key it
+kept, and the report of a bare `loom: save` says so of each memory its write's answer
+names, by key. It lists what the save kept in the save's own scope and, beside it, where
+the answer says those memories are kept, and its lists read per-item rows as
+`automatic_per_item` says: with `false` they leave those memories out, and the report
+counts them apart from the ones it lists. A save the server extracts later has no answer
+to read: with `false`, its report counts only the memories its list returns, and where the
+list returns none, it says Loom could not confirm what the save kept. A save whose write
+did not answer in time has no answer to read either: its report lists the save's own scope
+alone, so where every memory the save kept is in your own memories, it says Loom could not
+confirm what the save kept.
+
 ## Requirements
 
 - A reachable Loom server ([quickstart](../../getting-started/quickstart.md)).
@@ -627,6 +731,7 @@ plugin, not the server.
 | `pr_decisions`            | `true`                                                                                                                           | `false` stops the offer of a pull request's decisions block after `gh pr create` and `gh pr edit` (`LOOM_PR_DECISIONS=off`, then `"pr_decisions": "off"` in `~/.loom/config.json`, come first; [decisions blocks in pull requests](#decisions-blocks-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `working_tree`            | `note`                                                                                                                           | `send` checks code answers against the source files you changed, whose text goes to your Loom server (same as `LOOM_WORKING_TREE=send`, which outranks the option; [code answers and your edits](#code-answers-and-your-edits)); any other word sends nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `code_repo`               | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `automatic_per_item`      | `own`                                                                                                                            | `own`, `false` or `true`: what every content op the plugin posts on its own, reads and writes, asks of per-item content; any answer that serves an item, the agent's own Loom tool calls included, makes the session send nothing more on its own, and `true` lets the plugin's own reads serve one too (same as `LOOM_AUTOMATIC_PER_ITEM`, which outranks the option; [per-item content in automatic reads](#per-item-content-in-automatic-reads))                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, or
 `?toolset=coding%2Bcontext` for the read tools beside the coding tools
@@ -1812,7 +1917,10 @@ as before, and are labelled from the same run once they read it.
   `/clear` the hooks' reads go under the cleared session's run, as the connection's tool
   calls do, so `run.reliance` lists what they served under that run. A memory window names
   as its `run_id` the run these reads go under, by which the server finds the memories a
-  [user correction](../memory/user-corrections.md) can name. The server records a
+  [user correction](../memory/user-corrections.md) can name. After a `/clear` that run is
+  the cleared session's, which its SessionEnd closed, so with `LOOM_PLUGIN_RUN_RETAIN` set
+  to `demote` or `expire` the facts the new session's windows yield take that mode as they
+  are written, not at the new session's end. The server records a
   read under a run only once the run began. In a session that opened its own connection, the
   SessionStart primer and the hooks' reads at its first prompt go out before the run's begin
   and label no write: a write that restates what only they served carries none of their
@@ -2145,6 +2253,12 @@ its class, struct or Java record served directly after the first result
 the rule, and the owners to spell the type with). A server with
 `LOOM_CODE_SEARCH_REPORT_PROSE` on also searches a long bug report by the prose of the
 text sent with its lines, without the code it pastes.
+
+The code hook skips short standalone instructions such as "Commit and push",
+"Run the tests again" and "Find the bug and fix it" before looking up the
+checkout. The last example gives the index no symptom to search for.
+"Find the bug and fix it. The parser leaks memory" still qualifies for lookup.
+Memory recall keeps its own rules.
 
 | Install option     | Variable                | Default | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------------------ | ----------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2626,10 +2740,23 @@ the hooks redact before sending are in [data handling](#data-handling).
 
 ### Model-picked pointers for a bug report
 
-Where a prompt gets code pointers ([`prompt_pack`](#what-a-prompt-gets)), one that reads
-as a bug report (twelve words or more, or the vocabulary of a failure) is searched with
-`rerank: "builtin:pick"`, except under `LOOM_PROMPT_PLAN=compact`: on a server that
-names a pick model, one call of it reads the prompt against one line for each of the
+The [prompt hook](#what-a-prompt-gets) asks for `rerank: "builtin:pick"` when a
+prompt has twelve or more words or describes a failure. Compact mode skips the pick.
+
+A single-line question about where code lives can qualify on length alone. The
+hook allows the server to use two supporting definitions from one file
+when the search and the source agree. In that case the hook checks just those
+candidates under the ordinary confidence rules. The server skips both model
+calls. A server that ignores `allow_source_pick` still handles
+the request as a regular pick.
+
+For ranked pointers without a diagnosis, set `LOOM_PROMPT_PACK_CAUSE=off`.
+The hook sets `omit_pick_cause: true` only when asking for a pick. The
+ranking and confidence checks stay the same. This also omits a potentially
+useful cause for a real bug. A server that ignores the option can still
+spend the second call. The hook leaves that sentence out either way.
+
+Otherwise, on a server that names a pick model, one call reads one line for each of the
 first 100 ranked units, puts the definitions it would change first and says one word for
 how sure it is
 ([how the pick ranks](../../architecture/code-index-architecture.md#query-patterns)).
@@ -2766,6 +2893,7 @@ Beyond the off switches in the table:
 | `LOOM_RECALL_HOLDOUT`                  | `0`                       | percent of sessions, 0 to 100, whose hooks add no recalled memory and still report ([compare sessions with and without recalled memory](#compare-sessions-with-and-without-recalled-memory))                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_VOCABULARY`                      | `on`                      | `off`: no team vocabulary in the primer, after a prompt, at a subagent's start or at a file read (the `vocabulary` option; [what a prompt gets](#what-a-prompt-gets))                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_PROMPT_PACK`                     | `auto`                    | `auto` adds code pointers to a prompt where this Loom holds the checkout's own repository, `on` searches whatever index Loom matched to the checkout, `off` never (the `prompt_pack` option)                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `LOOM_PROMPT_PACK_CAUSE`               | `on`                      | Set to `off` to request the ranking without the separate cause call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `LOOM_PROMPT_PACK_TOP_K`               | `3`                       | pointers per prompt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS`          | `2500`                    | the bound of a prompt that asks for no pick: the repository lookup and the answer of its code pointers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `LOOM_PROMPT_PACK_MIN_CONF`            | unset                     | a `retrieval_confidence` gate for search pointers (low risk is 0.7 up); unset, that label, which a pick worded `high` or `medium` passes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

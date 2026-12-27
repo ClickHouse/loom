@@ -38,6 +38,31 @@ INHERITS_WRITTEN_PAGE = 100_000
 # not a setting: the symbol ids one `edges_for_symbols` or `call_edges_among` statement binds
 EDGE_READ_IDS_MAX = 500
 
+# `code_edges.tier`'s Enum8 values: `edges_for_symbols` sorts `tier DESC`, compiler first
+_TIER_RANK = {"treesitter": 1, "scip": 2}
+
+
+def ordered_edges(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """`rows` of one edge kind in the order `edges_for_symbols` sorts them with neither
+    `first_paths` nor `own_first`, cut to `limit`. For one kind the two symbol ids close
+    that order, so a read of some ids answers with the first `limit` of a complete read of
+    more ids, kept to its own. Python orders strings by code point, which is the byte order
+    of their UTF-8 that ClickHouse sorts by."""
+    return sorted(
+        rows,
+        key=lambda r: (
+            -_TIER_RANK[r["tier"]],
+            -r["confidence"],
+            r["path"],
+            r["line"],
+            r["to_qualified_name"],
+            r["from_qualified_name"],
+            r["to_symbol_id"],
+            r["from_symbol_id"],
+        ),
+    )[:limit]
+
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
@@ -133,6 +158,35 @@ class EdgesMixin(CodeRepoBase):
                 r["namespace"] = ns
                 out.setdefault(str(r["path"]), []).append(r)
         return out
+
+    async def compiler_calls_at_sites(
+        self, org: str, ns: str, sites: list[tuple[str, int]]
+    ) -> list[dict[str, Any]]:
+        """Read other compiler destinations at a bounded set of incoming call sites."""
+        if not sites or len(sites) > 64 or sum(len(p.encode()) for p, _ in sites) > 32_768:
+            return []
+        rows = await self._ch.query_all(
+            """
+            SELECT path, line, tier, edge_kind, from_symbol_id, to_symbol_id,
+                   argMax(from_qualified_name, version) AS from_qualified_name,
+                   argMax(to_qualified_name, version) AS to_qualified_name,
+                   toString(argMax(indexed_commit, version)) AS indexed_commit,
+                   argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges,
+                   argMax(confidence, version) AS confidence,
+                   argMax(tombstoned_at IS NULL, version) AS is_live
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'scip' AND edge_kind = 'calls'
+              AND path IN {paths:Array(String)}
+              AND (path, line) IN {sites:Array(Tuple(String, UInt32))}
+            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+            HAVING is_live = 1
+            LIMIT 257
+            """,
+            {"org": org, "ns": ns, "paths": sorted({p for p, _ in sites}), "sites": sites},
+        )
+        # A cut could hide another receiver for the same invocation.
+        return rows if len(rows) <= 256 else []
 
     async def member_edges_at_locations(
         self, org: str, ns: str, sites: list[tuple[str, int]], member: str
@@ -578,6 +632,7 @@ class EdgesMixin(CodeRepoBase):
         first_paths: Sequence[str] = (),
         own_first: bool = False,
         outside: tuple[str, str] | None = None,
+        ordered: bool = True,
     ) -> list[dict[str, Any]]:
         """One hop of live edges. Both tiers returned with tier marked; the
         service layer prefers scip edges per (from,to) pair.
@@ -596,6 +651,9 @@ class EdgesMixin(CodeRepoBase):
         whole `limit` on itself and starve the other anchors (a per-anchor k,
         typically 10). Ordering is applied before the cap, so the compiler
         tier and the higher confidences survive it. None keeps the flat LIMIT.
+
+        `ordered=False` skips sorting when the caller discards a result that
+        reaches `limit`. A ranked subset always needs the order.
 
         The two qualified names close the ORDER BY: (tier, confidence, path,
         line) ties whenever one call site has several callees (`a(b())`),
@@ -648,6 +706,8 @@ class EdgesMixin(CodeRepoBase):
             raise ValueError("tests_only and production_only exclude each other")
         if own_first and direction != "callees":
             raise ValueError("own_first reads callees")
+        if not ordered and (per_match or caller_revision or first_paths or own_first):
+            raise ValueError("ranked edges require ordering")
         if outside and not outside[1]:
             raise ValueError("outside takes a prefix: nothing is outside the root")
         if caller_revision and (direction != "callers" or per_match or not with_revision):
@@ -678,6 +738,12 @@ class EdgesMixin(CodeRepoBase):
         first_sql = "has({first_paths:Array(String)}, path) DESC," if first_paths else ""
         own_sql = f", {_OWN_TARGET_SQL} AS own" if own_first else ""
         own_order_sql = "own DESC," if own_first else ""
+        order = (
+            f"""ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
+                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id"""
+            if ordered
+            else ""
+        )
         rows = await self._ch.query_all(
             f"""
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
@@ -694,8 +760,7 @@ class EdgesMixin(CodeRepoBase):
             GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
             HAVING is_live = 1 AND confidence >= {{minc:Float32}}
               {current_sql}
-            ORDER BY {first_sql} tier DESC, {own_order_sql} confidence DESC, path, line,
-                     to_qualified_name, from_qualified_name, to_symbol_id, from_symbol_id
+            {order}
             {per_match_sql}
             LIMIT {{limit:UInt32}}
             """,

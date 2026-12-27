@@ -53,6 +53,7 @@ from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store import chunk_vector_index
 from server.settings import settings
 
 # Protocol constant: a deletion takes every stripe of its scopes, a publication one stripe
@@ -1280,6 +1281,24 @@ async def refused_sized(
     return matched
 
 
+async def refused_each(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> list[bool]:
+    """For each of `values`, whether the refusal policy of `key` (org, namespace, user_id)
+    matches it: `refused_values` with each value its own probe, all matched at once. Under
+    Postgres one `refused_values_many`; under ClickHouse one read of the scope's sizes,
+    then `refused_sized`, a few statements for any number of values. Like
+    `refused_values`, it does not wait on an unfinished erasure."""
+    probes = [read_probe(key, [value], erasure_only=erasure_only) for value in values]
+    if not probes:
+        return []
+    if pg.enabled():
+        return await refused_values_many(probes)
+    with sequential_reads():
+        sizes = await _read_sizes(ch, probes)
+    return await refused_sized(ch, list(zip(probes, sizes, strict=True)))
+
+
 # Under the Postgres authority a read of the past probes every served key at once
 # (`refused_values_many`), and the check of one key (`_matches_postgres`), a write's
 # among them, uses the same lookups. A user's own scopes (`identity`, `erased_identity`)
@@ -1705,10 +1724,15 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
 async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     """Refuse raw content under the same policy checks as canonical memory. Under Postgres
     the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence."""
+    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
+    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
+    whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
     policy = [raw_content_policy_row(row) for row in rows]
+    if policy and table == "loom.memory_chunks":
+        # Warms each org's cached state before the publication takes its locks.
+        await chunk_vector_index.read_targets(rows)
     if policy:
         async with publication(ch, policy, content=True):
             if table == "loom.memory_evidence":
@@ -1718,6 +1742,9 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                     settings=batched_insert_settings(),
                 )
             elif table == "loom.memory_chunks":
+                # Taken again right before the index insert, as a memory write's are.
+                targets = await chunk_vector_index.read_targets(rows)
+                await chunk_vector_index.write_index_rows(rows, targets, ch=ch)
                 await ch.insert(
                     "loom.memory_chunks",
                     [dict(r) for r in rows],

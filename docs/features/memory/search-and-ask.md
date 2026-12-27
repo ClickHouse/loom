@@ -91,6 +91,18 @@ The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total
 | `related`     | Facet overlap (tags and `entity_filter`).        |
 | `temporal`    | Date-aware ordering.                             |
 
+The lexical arm (`lexical`, `hybrid`, `rrf`) scores the lemmas of the query's words in
+ASCII letters and, as written, its words with a letter or digit outside ASCII, such as
+Korean or Cyrillic words. Chinese, Japanese, Thai, Lao, Khmer and Myanmar text is split
+into words with ICU's dictionaries, as the term statistics split the stored text, and
+every word of such a run is scored, a Latin word written against it (`使用ClickHouse`)
+included; `bm25_hybrid` and the lexical candidate pool take those words too. A word
+written inside a sentence of these scripts is matched inside the memory's text, so `研究`
+finds `这项研究将在明年发表。` ([the word split](../../architecture/clickhouse.md#the-word-split)).
+A Latin word alone is not matched as a word of a memory that writes it against such text
+with no space: `ClickHouse` does not find `使用ClickHouse存储` in `lexical` mode. A query
+with none of those words is matched as one phrase.
+
 A request that sets neither `search_mode` nor `recipe` gets the namespace's
 `retrieval_defaults.search_mode`, else `LOOM_MEMORY_SEARCH_DEFAULT_MODE` (`semantic`).
 The Python SDK's `search` always sends `search_mode` (default `rrf`), so the server
@@ -310,17 +322,18 @@ from the row's writer, and the attested hash is the row's stored content hash. A
 service account's attestation, a writer's own and one made before an edit do not count,
 and a row with no stored content hash does not pass. The row must also be live and of a
 status a default search serves, whatever `include_duplicates`, `include_superseded` and
-`include_proposed` say. A hit's `verified` is true for any live attestation, so it does
-not tell these rows apart; the filter does. One writer's own attestation counts: a
-decision the extractor mined from a document whose current content is a reviewer's
-correction (`decision.review action=correct`), which made them its writer, passes while
-nobody else confirmed it, since the review records hold that person's `correct` record
-with that content as its result. A decision a person recorded passes only once another
-person confirms it, whatever agent it was recorded under: the exception needs the
-decision's first version in its history to be the extractor's, so one whose first
-version the memory retention window removed does not pass. The check reads those records
-and that history once per filtered pass, for the decisions that fail only on that rule,
-and drops them when the read fails.
+`include_proposed` say. A hit's `verified` is true for any live attestation (false on a
+hit served its source passage, whose text no attestation binds), so it does not tell
+these rows apart; the filter does. One writer's own attestation counts: a decision the
+extractor mined from a document whose current content is a reviewer's correction
+(`decision.review action=correct`), which made them its writer, passes while nobody else
+confirmed it, since the review records hold that person's `correct` record with that
+content as its result. A decision a person recorded passes only once another person
+confirms it, whatever agent it was recorded under: the exception needs the decision's
+first version in its history to be the extractor's, so one whose first version the
+memory retention window removed does not pass. The check reads those records and that
+history once per filtered pass, for the decisions that fail only on that rule, and drops
+them when the read fails.
 
 The filter runs on the ranked pool before the page is cut, so the page fills with
 reviewed rows from below the unfiltered cut, and the pool is widened by
@@ -403,7 +416,11 @@ of the facts reads do. It takes a type's name or an alias. Each namespace the se
 reads resolves the type in its own vocabulary: one where it names no accepted type is
 not searched and `type_check.skipped` names it, and the request answers 422
 `entity_type_unknown` or `entity_type_pending` only when the type resolves in none of
-them.
+them. `loom memory-search --entity-type` prints either refusal as the server words it,
+the accepted types included, with each way out it names as a `loom ontology` command:
+`loom ontology list --kind entity_type` lists the namespace's entity types,
+`loom ontology set NAME --kind entity_type --apply` adds one, and
+`loom ontology accept <type> --kind entity_type --apply` accepts the pending one.
 
 The legs read only the rows naming an entity the type rows give the type, under the
 request's agent, user and session. The namespaces the search reads share one read of the
@@ -437,11 +454,10 @@ request that combines the field with `scope: "shared"` answers 422 `entity_type_
 serves the rows its first call kept, with the `type_check` of the search's own pass, not
 of the taken-up or private-note reads beside it, less any namespace the caller no longer
 reads; a page call that sends another `entity_type` answers 422. A server that does not
-know the field answers hits of every type and names it in `ignored_args`: the Python and TypeScript SDKs raise
-`NotAppliedError`, and `loom memory-search --entity-type <type>` prints no hit and exits
-with status 1.
-`search.query` takes the field too and answers its memory section alone
-([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+know the field answers hits of every type and names it in `ignored_args`: the Python and
+TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
+prints no hit and exits with status 1. `search.query` takes the field too and answers its
+memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -781,6 +797,10 @@ sends the field: a row whose review was revoked since the first page is dropped 
 counted in `stale_dropped`, and the page fills from the rows after it. A page call that
 sends `reviewed_only: true` for a page searched without it answers 422.
 
+When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
+follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation
+keeps the same expiry as the original ranking.
+
 ### Example
 
 ```python
@@ -883,9 +903,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -903,7 +923,32 @@ there. The rows the legs add by identifier, complete by facet or key prefix and 
 key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
-served again.
+served again, nor one served before retrieval whose window holds a typed record that
+probation holds or that can no longer be classed. While the setting is on, an ask that
+shows source passages (`bodies: "source"`) neither serves a stored answer nor stores one.
+A stored answer is served only to an ask made under the setting it was stored under. An
+`external` turn is held out of synthesis as well, by the class its evidence row stores,
+since no attestation covers an evidence row, wherever an ask reads raw conversation turns
+beside its memories: among the source turns opened behind the selected facts for an
+answer of `depth` `raw`, the turns that state a value a count question names, the turns
+of a batch still waiting for extraction, by the class the batch declared, and the dated
+turns recalled for an ordering question's time window or for the second reading of an
+answer that says the memories do not record the fact. A source turn that stores no class
+Loom knows is held too when a hit it is shown under names `external`: its memory, or a
+typed record that cites it. Any other turn that stores no such class stays and is read as
+copied text; `loom reextract` stores a class on it ([provenance](../provenance.md)). A
+turn that joins the pool as a hit names the class its evidence row stores, or the one its
+waiting batch declared. Only the dated turns are recalled before the hold:
+`memory.recall` reads the `top_k` turns it is asked for, and a held turn is one of them.
+In every other read a held turn takes none of the turns, rows or characters the read is
+limited to: the source turns opened behind the selected facts, the turns that state a
+value a count question names, and the turns of waiting batches, whose read still scans
+the newest batches whatever class they declared. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
+copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
+prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
+and as `turn` for any other role its row stores, `system` included; a dated turn that
+stores no role is named `user`.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
@@ -1005,7 +1050,8 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - **Fake providers make recall meaningless.** Judge ranking and `memory.ask` only with
   real providers.
 - **Writes are eventually consistent.** Deferred extraction reports `pending_extraction`.
-- **Hidden by default:** duplicates (the canonical takes the slot), superseded rows,
+- **Hidden by default:** duplicates (the canonical takes the slot if it passes the
+  search filters, including `exclude_keys`), superseded rows,
   proposals, `reflection` rows, expired rows, `high` sensitivity rows (never embedded,
   readable by key only), and `chunk` and `summary` hits whose text reads as high (a
   credential, card number, SSN or stated PIN). A `chunk:` key still reads by

@@ -1473,10 +1473,12 @@ state with reason `unknown`. A readable one is listed in the namespaces that may
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
 at a time without `FINAL`), each kept only when the caller reads it, before the cap of
 200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
-mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
-two repositories lists under both, and a decision mark of one of the repository's own
-documents (`repo-doc:<id>:`), since a decision part names no repository.
+`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
+and noted as `identity: mark_namespaces_unverified`. Every repository filter
+(`document_marks._repo_term`) keeps a mark with an open part in the repository
+(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
+decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
+decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -1886,10 +1888,12 @@ is scanned off the event loop.
 Under the Postgres authority a hit row is scanned only when its source's head serves the
 revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
 and a head of a newer revision no older row. A row dropped so still moves the call's
-position but is not counted in `scanned_documents`. Grep reads the namespaces' own
-documents, as a folder does: withheld copies are left out in SQL, and the copies of a
-source that admits each reader separately are not read, since only the checked mirror
-leg, which pages by time with each reader's proofs, reaches them.
+position but is not counted in `scanned_documents`. A page that checked no text against
+a head reads one row of the org's heads in its place (`pg_documents.heads_answer`), so a
+grep answers 503 `POSTGRES_UNAVAILABLE` while Postgres is down, whatever it found. Grep
+reads the namespaces' own documents, as a folder does: withheld copies are left out in SQL,
+and the copies of a source that admits each reader separately are not read, since only the
+checked mirror leg, which pages by time with each reader's proofs, reaches them.
 
 ## Hidden text
 
@@ -2129,8 +2133,11 @@ the row), the marks (`marks_read.marks_for`, then `served`) and the repository's
 state. Each ClickHouse read of the page binds a form field's worth of addresses a
 statement, so a page of 2,000 documents (about 140 KB of addresses) takes a few. A
 candidate whose document is not read is dropped, so a deleted document's leftover anchors
-stay invisible; `total` counts what passed. A row knows its section's key, so its code
-state reads the marks and tracking anchors of that key, its empty-bodied ancestors' and
+stay invisible; `total` counts what passed. Under the Postgres authority a lookup with no
+candidate reads one row of the org's heads beside the check state
+(`pg_documents.heads_answer`), so it answers 503 `POSTGRES_UNAVAILABLE` while Postgres is
+down, as a page does. A row knows its section's key, so its code state reads the marks
+and tracking anchors of that key, its empty-bodied ancestors' and
 the document level's (`marks_read.section_view_by_key`), never a sibling's on the same
 heading path, and the document level reads only its own, not the preamble's. Its mark is
 the section's code mark (the document level's code mark, else its source mark; the
@@ -2221,7 +2228,9 @@ and its token estimate is taken over the whole.
 document's open marks with a page read of its own (`_document_marks`), run beside the
 section text and the anchored symbols, and prints each under
 `Marked sections in <path> (Loom):`, with the lines the plugin chooses among once it
-compares the checkout's copy (`mark_notes.checkout_lines`).
+compares the checkout's copy (`mark_notes.checkout_lines`). That page read checks the
+document's Postgres head under that authority, so the lookup of a Markdown file with no
+candidate reads no `heads_answer` of its own: the part reads the heads once.
 
 **Anchored symbols.** The symbol anchors and the cited names of the file anchors on the
 path resolve on the code index from the file's own definitions

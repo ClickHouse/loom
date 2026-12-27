@@ -15,6 +15,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.assistant.api.models import (
+    DECISION_HISTORY_DESCRIPTION,
     NOT_CHECKED_MAX,
     AskOptions,
     AssistantChart,
@@ -23,18 +24,35 @@ from server.assistant.api.models import (
     AssistantHistoryUsed,
     AssistantNotChecked,
     ChartDropped,
+    Clarification,
+    DecisionHistory,
     MessageSpeaker,
     ScreenWithheld,
 )
+from server.assistant.domain.decision_history import HISTORY_GROUPS_MAX
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS, MAX_NAME_CHARS
 from server.assistant.domain.steps import LABEL_MAX, Phase
 from server.core.read_envelope import AudienceInput, Coverage
 
 
-class ChatLoomOptions(AskOptions, AudienceInput):
-    """The body's `loom` object: the answer's options, as `assistant.ask` takes them, and
-    the audience the answer is read for. Any other key is named as `loom.<key>` in the
-    answer's `ignored_args`."""
+class ChatAskOptions(AskOptions):
+    """The answer's options as the route reads them. A client of the stream skips a
+    `loom.*` event it does not know, and the correction turn's `loom.text_retry` voids the
+    text streamed before it, so the route runs the turn only for a request that asks."""
+
+    citation_retry: bool = Field(
+        default=False,
+        description=(
+            "Give the answer one turn to fix a citation or name that fails its check, "
+            "which a streamed answer announces with `loom.text_retry`; false by default."
+        ),
+    )
+
+
+class ChatLoomOptions(ChatAskOptions, AudienceInput):
+    """The body's `loom` object: the answer's options, as `assistant.ask` takes them but
+    for the default of `citation_retry`, and the audience the answer is read for. Any
+    other key is named as `loom.<key>` in the answer's `ignored_args`."""
 
 
 class ChatContentPart(BaseModel):
@@ -151,8 +169,9 @@ class AnswerStep(BaseModel):
 class AnswerChecks(BaseModel):
     """What the answer's checks found, which `loom.citations` and a whole answer carry:
     its citations, how far it rests on what Loom holds, the names it may have invented,
-    what it read and searched, and what it did with the caller's history. `audience` and
-    `live` are sent only when the request set them."""
+    what it read and searched, what it did with the caller's history, and the change
+    history of each decision it cites two or more versions of. `audience` and `live` are
+    sent only when the request set them."""
 
     citations: list[AssistantCitation]
     support: str
@@ -167,6 +186,11 @@ class AnswerChecks(BaseModel):
     wrapped_up: bool
     not_checked: list[AssistantNotChecked] = Field(max_length=NOT_CHECKED_MAX)
     history_used: AssistantHistoryUsed
+    decision_history: list[DecisionHistory] = Field(
+        default_factory=list,
+        max_length=HISTORY_GROUPS_MAX,
+        description=DECISION_HISTORY_DESCRIPTION,
+    )
 
 
 class _ChatHead(BaseModel):
@@ -192,6 +216,9 @@ class ChatCompletionAnswer(AnswerChecks, _ChatHead):
     charts: list[AssistantChart]
     # The charts it declared and left out, each once, with why.
     charts_dropped: list[ChartDropped]
+    # What it asks in place of answering (`AssistantAskOutput.clarification`); null for an
+    # answer.
+    clarification: Clarification | None
     usage: ChatUsage
     completion: AssistantCompletion
     # Why the outbound screen withheld the answer (`AssistantAskOutput.screen_withheld`);
@@ -220,6 +247,14 @@ class StepEvent(_TextlessEvent):
     steps: list[AnswerStep]
 
 
+class TextRetryEvent(_TextlessEvent):
+    """The answer's text so far is void: the text after it, the correction turn's, the
+    first text again or a clarification's, is the whole answer. Sent only when the request
+    set `loom.citation_retry` or `loom.clarify`."""
+
+    object: Literal["loom.text_retry"]
+
+
 class TextDoneEvent(_TextlessEvent):
     """The end of the answer's text, before its checks."""
 
@@ -235,11 +270,12 @@ class ChartEvent(_TextlessEvent):
 
 
 class CitationsEvent(AnswerChecks, _TextlessEvent):
-    """What the answer's checks found, the charts it declared and left out, and every
-    step it took."""
+    """What the answer's checks found, the charts it declared and left out, what it asks in
+    place of answering, and every step it took."""
 
     object: Literal["loom.citations"]
     charts_dropped: list[ChartDropped]
+    clarification: Clarification | None
     steps: list[AnswerStep]
 
 
@@ -266,10 +302,12 @@ class MirroredEvent(BaseModel):
 
 # The events the route's contract pins, by name: an event's `object`, and `mirrored` for
 # the head frame. A client skips a `loom.*` event it does not know, so an event added
-# later is additive.
+# later is additive; one that changes what an earlier event meant, as `loom.text_retry`
+# does, is sent only to a request that asks for it.
 CHAT_EVENTS: Final[Mapping[str, type[BaseModel]]] = {
     "mirrored": MirroredEvent,
     "loom.step": StepEvent,
+    "loom.text_retry": TextRetryEvent,
     "loom.text_done": TextDoneEvent,
     "loom.chart": ChartEvent,
     "loom.citations": CitationsEvent,
@@ -283,6 +321,7 @@ __all__ = [
     "AnswerStep",
     "ChartEvent",
     "ChatAnswerMessage",
+    "ChatAskOptions",
     "ChatChoice",
     "ChatCompletionAnswer",
     "ChatCompletionsRequest",
@@ -295,4 +334,5 @@ __all__ = [
     "MirroredEvent",
     "StepEvent",
     "TextDoneEvent",
+    "TextRetryEvent",
 ]

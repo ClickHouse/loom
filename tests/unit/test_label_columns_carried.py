@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -492,7 +492,10 @@ async def test_a_rollback_keeps_the_label_of_the_version_it_reinstates(
         version_to=5,
     )
     plan = RollbackPlan(reinstate=[action], remove=[])
-    await rb.apply_rollback("o", "n", plan, applied_at=NOW, ch=kept, applied=rb.Applied())
+    checked = await rb.refuse_before_writes("o", [("n", plan)], applied_at=NOW, ch=kept)
+    await rb.apply_rollback(
+        "o", "n", plan, applied_at=NOW, ch=kept, applied=rb.Applied(), checked=checked
+    )
     (reinstated,) = planned
     assert _labels(reinstated.row) == LABEL
     assert _labels(reinstated.stub, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
@@ -679,6 +682,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
         "identity_agent": "a",
         "record_json": '{"outcome": "Blue-green"}',
         "version": 2,
+        "valid_at": NOW,
         "created_at": NOW,
         "updated_at": NOW,
         "source_class": "derived",
@@ -693,7 +697,8 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     assert closed["source_class"] == "derived"
     assert _labels(closed) == LABEL
 
-    again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
+    said = NOW - timedelta(days=1)
+    again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None, said)
     landed = await record_rewrites.restamp(
         *key, {_RECORD: again}, {_RECORD: 3}, version=4, now=NOW, whole=True, ch=kept
     )
@@ -701,6 +706,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     restamped = await _record(kept)
     assert (restamped["status"], int(restamped["version"])) == ("active", 4)
     assert (restamped["record_json"], restamped["valid_to"]) == (again.record_json, None)
+    assert restamped["valid_at"] == said
     assert restamped["source_class"] == "derived"
     assert _labels(restamped) == LABEL
 
@@ -718,6 +724,7 @@ async def test_a_record_restamp_writes_its_field_rows_with_the_records_label(
         "status": "active",
         "version": 2,
         "record_json": json.dumps({"outcome": "Blue-green"}),
+        "valid_at": NOW,
         "valid_to": None,
         "tombstoned_at": None,
         **LABEL,

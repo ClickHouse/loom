@@ -605,7 +605,7 @@ a file's, its path in the checkout, and with a failed command's, its program and
 A row without a key declared none. The cause can name a file, so it goes to no span and no
 metric, and the row of a call in a restricted namespace, under no org or namespace, or to
 an op that retains no payload keeps the trigger without it. The erasure of a user or a
-speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
+speaker writes `<erased>` over the cause on the person's ledger rows. A
 [marked](../../architecture/document-sources.md) request's row keeps none of the three.
 `empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
 such count.

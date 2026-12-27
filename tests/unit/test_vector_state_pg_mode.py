@@ -253,15 +253,17 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, bool, bool]:
-            return 10**9, False, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, None]:
+            return 10**9, 10**9, None  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0, "later_live": 0}])
+        ch.on(
+            "newest_age_ms", [{"newest_age_ms": 10**9, "later_age_ms": 10**9, "lowest_live": None}]
+        )
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(
@@ -306,11 +308,10 @@ async def _reads_hnsw() -> None:
 async def test_the_admission_counts_the_graphs_of_both_stores(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The document index's ready graphs are summed by Postgres, the memory index's and
+    """The document index's ready graphs are summed by Postgres, the memory indexes' and
     the class indexes' by ClickHouse, and the asking namespace's own graph is replaced,
-    not added. The
-    refusal reads three sums of the ready graphs, of the deployment, the org and the
-    namespace, and no row."""
+    not added. The refusal reads three sums of the ready graphs of each index, of the
+    deployment, the org and the namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
         db.put(ORG, ns, vi.METHOD, vi.HNSW)
         db.put(ORG, ns, vi.BUILD, vi.READY, {"graph_bytes": size})
@@ -349,6 +350,21 @@ async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
     assert values is not None and values.serving_graphs == {("a", vi.BUILD)}
     held = await pg_state.graph_bytes_held(ORG, "a")
     assert (held.org, held.namespace) == (30, 30)
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
+async def test_a_clusters_build_that_keeps_its_graph_serving_is_read_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """Postgres's state read flags a `clusters` row whose build keeps the namespace's
+    graph serving until the clusters verify (`vi.GRAPH_KEPT`), which the cached state
+    names in `serving_graphs` as it does from ClickHouse's detail; a `clusters` row
+    without it is not flagged."""
+    db.put(ORG, "a", vi.CLUSTERS, vi.QUEUED, {vi.GRAPH_KEPT: True})
+    db.put(ORG, "b", vi.CLUSTERS, vi.CLUSTERING, {"method": vi.IVF})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.CLUSTERS)}
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 

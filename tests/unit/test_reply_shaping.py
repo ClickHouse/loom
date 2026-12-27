@@ -29,6 +29,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.api.models_live_search import KnowledgeLiveHit, KnowledgeLiveResults
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_loom_search import (
     SEARCH_HIT_FIELDS,
     SEARCH_HIT_MODELS,
@@ -496,6 +497,36 @@ def test_a_shaped_loom_search_answer_fences_what_came_from_outside(asked):
         assert _fenced(row["title"], "title") and _fenced(row["content"], "content")
 
 
+@pytest.mark.parametrize(
+    "asked", [{"fields": ["owner"]}, {"fields": ["owner"], "format": "table"}, {"format": "table"}]
+)
+def test_a_shaped_answer_fences_a_decision_owner_a_source_gave(asked):
+    """Fails when `fields` keeps a decision hit's owner without the basis beside it, which
+    the fence tells a name a source gave by, or a table's cell of it is not fenced as the
+    hit's field is: a mined decision's owner would reach a model unfenced."""
+    hits = [
+        {
+            "memory_key": "decision:a",
+            "memory_type": "decision",
+            "source_class": "derived",
+            "owner": "Bo Chen",
+            "owner_basis": "field",
+        },
+        {
+            "memory_key": "decision:b",
+            "memory_type": "decision",
+            "source_class": "asserted",
+            "owner": "Ana Ruiz",
+            "owner_basis": "asserted",
+        },
+    ]
+    out = shaped({"memory": {"results": hits}}, "search.query", _search(**asked))
+    for read in _model_reads(out):
+        mined, recorded = _hits(read["memory"])
+        assert _fenced(mined["owner"], "owner") and mined["owner_basis"] == "field"
+        assert (recorded["owner"], recorded["owner_basis"]) == ("Ana Ruiz", "asserted")
+
+
 @pytest.mark.parametrize("asked", SHAPES)
 def test_a_shaped_answer_keeps_a_hits_linked_items_and_fences_them(asked):
     """Fails when `fields` or a table drops the linked items `expand` added to a knowledge
@@ -536,6 +567,29 @@ def test_a_projected_document_read_fences_what_came_from_outside():
     assert payload["source_class"] == "external" and "title" not in payload
     for read in _model_reads(payload):
         assert _fenced(read["content"], "content")
+
+
+@pytest.mark.parametrize("model", [KnowledgeGetOutput, FetchItemOut])
+def test_a_projected_document_read_keeps_the_label_of_a_labelled_document(
+    model: type[KnowledgeGetOutput] | type[FetchItemOut],
+) -> None:
+    """Fails when `knowledge.get`'s `fields` drop a labelled document's `label` from the
+    answer of a read of one or an item of a read of several, whose text then reads as
+    hidden from no reader, or when a document with no label answers one."""
+
+    def served(label: LabelView | None) -> dict[str, Any]:
+        answer = model(
+            found=True, source_uri="handbook/1.md", title="Refunds", content="text", label=label
+        )
+        answer._projection = read_projection.resolve(
+            model, ["title"], always=read_projection.FETCH_ALWAYS
+        )
+        return answer.model_dump(mode="json")
+
+    labelled = served(LabelView(namespaces=["hr"]))
+    assert labelled["label"] == {"namespaces": ["hr"], "person_only": False, "lapsed": []}
+    assert labelled["title"] == "Refunds" and "content" not in labelled
+    assert "label" not in served(None)
 
 
 # ------------------------------------------------------------------ the fit

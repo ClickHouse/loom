@@ -110,5 +110,85 @@ it("names a subtype with its parent type and indents it by the parent types abov
   );
   expect(screen.getByRole("button", { name: "Edit microservice, a kind of service" })).toBeInTheDocument();
   expect(screen.getByText("a kind of service")).toBeInTheDocument();
-  expect(screen.getByRole("listitem")).toHaveStyle({ paddingInlineStart: "3rem" });
+  // Indented by the components layer's class, a step per parent type above it.
+  const row = screen.getByRole("listitem");
+  expect(row).toHaveClass("term-depth");
+  expect(row.style.getPropertyValue("--depth")).toBe("2");
+});
+
+/** An entity type's row in `scope`, every handler a spy. */
+function typeRow(entry: OntologyEntry, scope = { org: "acme", namespace: "team" }) {
+  const onAct = vi.fn();
+  render(
+    <ul>
+      <TermRow
+        scope={scope}
+        entry={entry}
+        namesakes={new Set()}
+        decisions={new Set()}
+        registerReason={null}
+        confirmReason={null}
+        inheritedReason={null}
+        busy={false}
+        expanded={false}
+        settled={null}
+        onEdit={vi.fn()}
+        onEditKind={vi.fn()}
+        onAct={onAct}
+        onInherited={vi.fn()}
+        onToggle={vi.fn()}
+        onConfirmed={vi.fn()}
+        onChanged={vi.fn()}
+        onDropCopy={vi.fn()}
+      />
+    </ul>,
+  );
+  return onAct;
+}
+
+const invoice: OntologyEntry = {
+  ...shadowed,
+  kind: "entity_type",
+  name: "invoice",
+  origin: "namespace",
+  reserved: false,
+  shadowed: false,
+  copy_of: undefined,
+  memory_facts: undefined,
+  inverse: "",
+};
+
+// Fails if the org scope offers an entity kind, which an org term never holds: each
+// namespace sets its own, and the org's register refuses one.
+it("offers no entity kind on an org term at the org scope", async () => {
+  typeRow({ ...invoice, status: "pending" }, { org: "acme", namespace: "_org" });
+  await userEvent.click(screen.getByRole("button", { name: "Actions for invoice" }));
+  expect(await screen.findByRole("menuitem", { name: "Reject" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Add entity kind" })).not.toBeInTheDocument();
+});
+
+// Fails if a list asked with reach does not say how many namespaces the term's change does
+// not reach as it is, or says nothing when none copies, hides or shadows it.
+it("counts the namespaces that copy, hide or shadow an org term listed with its reach", () => {
+  const sample = (total: number) => ({ total, names: [] });
+  typeRow(
+    { ...invoice, copied_in: sample(2), hidden_in: sample(0), shadowed_in: sample(1) },
+    { org: "acme", namespace: "_org" },
+  );
+  expect(screen.getByText("2 copied, 1 shadowed")).toBeInTheDocument();
+});
+
+it("says no namespace copies, hides or shadows an org term whose reach is all of them", () => {
+  const none = { total: 0, names: [] };
+  typeRow({ ...invoice, copied_in: none, hidden_in: none, shadowed_in: none }, { org: "acme", namespace: "_org" });
+  expect(screen.getByText("No namespace copies, hides or shadows it")).toBeInTheDocument();
+});
+
+// Fails if a follow of a term the org retired offers no way to keep it: a save of it makes
+// the org's last version the namespace's own term.
+it("offers making a term the org retired the namespace's own", async () => {
+  const onAct = typeRow({ ...invoice, origin: "org", status: "tombstoned", off_at_org: "retired" });
+  await userEvent.click(screen.getByRole("button", { name: "Actions for invoice" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Make it team's own term" }));
+  expect(onAct).toHaveBeenCalledWith(expect.objectContaining({ name: "invoice" }), "own");
 });

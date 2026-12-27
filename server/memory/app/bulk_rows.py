@@ -61,7 +61,7 @@ from server.memory.domain.temporal_sql import past_end
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
-from server.memory.store.rows import MemoryRow, next_version, version_over
+from server.memory.store.rows import MemoryRow, json_column, next_version, version_over
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -1263,7 +1263,7 @@ async def _bulk_build_rows(
             "memory_key": entry.memory_key,
             "memory_type": entry.memory_type,
             "value": serialized_value,
-            "value_json": (serialized_value if isinstance(entry.value, dict) else "{}"),
+            "value_json": json_column(entry.value, serialized_value),
             "confidence": entry.confidence,
             "source_trace": entry.source_trace,
             # Provenance: writer from the token, class from the source_trace convention

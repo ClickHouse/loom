@@ -2704,11 +2704,11 @@ async def source_documents(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The live documents the sync wrote under `tag` (`domain.home`), newest first, at
-    most DOCUMENTS_LIMIT.
+    most DOCUMENTS_LIMIT, each with the class it stores ('' for none).
     A tag filter over the namespace's key prefix: `metadata` is a JSON string
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri, title, tags, "
+        "SELECT source_uri, title, tags, source_class, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, ingested_at "
@@ -3530,11 +3530,7 @@ async def document_at(
         _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
-        "SELECT actor, title, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
-        f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json "
-        "FROM loom.documents FINAL "
+        f"SELECT {_held_columns(has_live_chunks)} FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
         params={"org": org, "ns": namespace, "uri": uri, "bytes_key": BYTES_KEY},
@@ -3562,16 +3558,24 @@ async def documents_at(
     has_live_chunks = has_live_chunks_sql(scope, live_chunk_sql(namespace="ns", addresses=_LISTED))
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
-            "SELECT source_uri, actor, title, "
-            "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-            "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
-            f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json "
+            f"SELECT source_uri, {_held_columns(has_live_chunks)} "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
             params={"org": org, "ns": namespace, "n": len(wanted), "bytes_key": BYTES_KEY},
             external_data=listed,
         )
     return {str(row["source_uri"]): _held_of(row) for row in rows}
+
+
+def _held_columns(has_live_chunks: str) -> str:
+    """The columns `_held_of` reads, whether the chunks are live from `has_live_chunks`;
+    the statement binds `bytes_key` to `BYTES_KEY`."""
+    return (
+        "actor, title, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
+        f"content_sha256, {has_live_chunks} AS searchable, access_json, unfurl_json"
+    )
 
 
 def _held_of(row: Mapping[str, Any]) -> dict[str, Any]:

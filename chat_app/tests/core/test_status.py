@@ -91,11 +91,11 @@ async def test_loom_having_no_room_lately_is_slow(
 async def test_a_replica_that_is_not_ready_answers_with_the_unavailable_note(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    down = State(0.0, (Failure("loom_unreachable", ""),), (), ("handbook",))
+    down = State(0.0, (Failure("loom_not_ready", ""),), (), ("handbook",))
     tid = await put(store, platform, text="status")
     await both_passes(store, make_runner(readiness=lambda: down))
     done = await turn(store, tid)
-    assert (done.state, done.outcome, done.reason) == ("failed", "error", "loom_unreachable")
+    assert (done.state, done.outcome, done.reason) == ("failed", "error", "loom_not_ready")
     assert [p.payload.entry for p in platform.posts] == ["unavailable"]
     assert fake_loom.ops == []
 

@@ -2,7 +2,8 @@
  * Settings → Structure → More → Apply file: the file planned as uploaded, the review
  * table's rows and chips, a conflict's cause line, a conflict's choice and a change's Keep
  * Loom's sent with Apply,
- * the primary held back by conflicts and refused rows, Skip refused, the first-types and
+ * the primary held back by conflicts and refused rows, each "show it" button focusing the
+ * first row it shows, a name with a double quote included, Skip refused, the first-types and
  * types warnings leaving refused rows out, a document fault shown at its line in the file
  * or the earlier version that holds it, a busy plan
  * tried once more, a lease-busy apply sent once more, Prune cleared by Create only, a term
@@ -72,10 +73,8 @@ function plan(rows: PlanRow[], extra: Partial<OntologyPlan> = {}): OntologyPlan 
 function show(applyReason: string | null = null) {
   const onApplied = vi.fn();
   const onClose = vi.fn();
-  const view = render(
-    <ApplyFileDialog scope={scope} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />,
-  );
-  return { onApplied, onClose, view };
+  render(<ApplyFileDialog scope={scope} applyReason={applyReason} onApplied={onApplied} onClose={onClose} />);
+  return { onApplied, onClose };
 }
 
 async function upload(name = "ontology.yaml", text = DOCUMENT) {
@@ -91,7 +90,7 @@ afterEach(() => {
 describe("ApplyFileDialog", () => {
   it("plans the uploaded file and lists the rows an apply changes, with the plan's counts", async () => {
     vi.mocked(planOntology).mockResolvedValue(plan([ADD, CHANGE, SAME]));
-    const { view } = show();
+    show();
     await upload();
     await screen.findByRole("table");
     expect(vi.mocked(planOntology).mock.calls[0]).toEqual([
@@ -103,7 +102,7 @@ describe("ApplyFileDialog", () => {
     expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/invoice", "entity_type/customer"]);
     expect(within(rows[1]).getByText(/Loom: none/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Apply 2 changes" })).toBeInTheDocument();
-    expect(await axeViolations(view.container)).toEqual([]);
+    expect(await axeViolations(screen.getByRole("dialog"))).toEqual([]);
   });
 
   it("sends a JSON file as JSON and says nothing changes when every term matches", async () => {
@@ -148,6 +147,47 @@ describe("ApplyFileDialog", () => {
     expect(sent.onRefusal).toBe("stop");
     expect(expect_).toEqual(p.expect);
     expect(onApplied).toHaveBeenCalledWith("Applied 2 changes.");
+  });
+
+  // Fails when a footer's "show it" leaves the focus on the button: the conflict's choice,
+  // or the refused row, which holds no control, takes it.
+  it("moves the focus from each show-it button to the first row it shows", async () => {
+    vi.mocked(planOntology).mockResolvedValue(plan([CONFLICT, REFUSED, CHANGE]));
+    show();
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "1 conflict to resolve: show it" }));
+    const group = screen.getByRole("radiogroup", { name: "deal: description" });
+    await waitFor(() => expect(within(group).getByRole("radio", { name: "Keep Loom's" })).toHaveFocus());
+    await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/incident"]);
+    await waitFor(() => expect(rows[0]).toHaveFocus());
+  });
+
+  // Fails when the row's selector holds the term's name unescaped, which a double quote in
+  // the name makes invalid, so the focus stays where it was.
+  it("focuses the row of a term whose name holds a double quote", async () => {
+    const conflict = { ...CONFLICT, name: 'de"al' };
+    vi.mocked(planOntology).mockResolvedValue(plan([conflict, { ...REFUSED, name: 'inci"dent' }, CHANGE]));
+    const moved = { ...conflict, cause: "changed_since_preview", sha256: "b".repeat(64) };
+    vi.mocked(applyOntology).mockRejectedValue(
+      new ApiError({ status: 422, detail: { reason: "plan_refused", rows: [moved] } }),
+    );
+    show();
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "1 conflict to resolve: show it" }));
+    const keepLoom = () =>
+      within(screen.getByRole("radiogroup", { name: 'de"al: description' })).getByRole("radio", {
+        name: "Keep Loom's",
+      });
+    await waitFor(() => expect(keepLoom()).toHaveFocus());
+    await userEvent.click(screen.getByRole("radio", { name: "Use the file's" }));
+    await userEvent.click(screen.getByRole("button", { name: "1 refused: show it" }));
+    await waitFor(() => expect(screen.getAllByRole("row")[1]).toHaveFocus());
+    // an apply refused for the term changed since the preview focuses its conflict again
+    await userEvent.click(screen.getByRole("button", { name: "Skip refused and apply" }));
+    expect(await screen.findByText(/1 term changed in Loom after this preview/)).toBeInTheDocument();
+    await waitFor(() => expect(keepLoom()).toHaveFocus());
   });
 
   it("names a conflict's fields and, for a term with no author, someone as who changed it", async () => {
@@ -445,6 +485,21 @@ describe("ApplyFileDialog", () => {
     expect(screen.getByRole("button", { name: "Apply 1 change" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  it("refuses an earlier version past 2 MiB in its own words, before another plan", async () => {
+    vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(input, new File(["#".repeat(2 * 1024 * 1024 + 1)], "base.yaml"));
+    expect(
+      await screen.findByText(
+        "base.yaml is 2.1 MiB; the limit is 2 MiB. Pick an earlier version that holds only the terms the file holds.",
+      ),
+    ).toBeInTheDocument();
+    expect(planOntology).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses an earlier version in another format than the file, before any plan", async () => {
     vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
     show();
@@ -465,7 +520,9 @@ describe("ApplyFileDialog", () => {
     await upload("ontology.yaml", "#".repeat(2 * 1024 * 1024 + 1));
     // one byte past the limit never reads as the limit
     expect(
-      await screen.findByText("ontology.yaml is 2.1 MiB; the limit is 2 MiB. Split it by kind."),
+      await screen.findByText(
+        "ontology.yaml is 2.1 MiB; the limit is 2 MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
+      ),
     ).toBeInTheDocument();
     expect(planOntology).not.toHaveBeenCalled();
   });

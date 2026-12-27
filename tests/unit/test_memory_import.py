@@ -1182,6 +1182,42 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
 
 
 @pytest.mark.asyncio
+async def test_an_entry_its_label_refuses_is_answered_refused_with_the_reason(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry whose `labels` declare an access mirror, or whose per-item reads
+    pass what one row carries, is answered as a key that holds its text already
+    (`skipped`, `unchanged`): its write was refused and nothing was stored."""
+    from server.core.errors import DerivedFromMirrorError, PerItemLabelOverLimitError
+    from server.memory.domain.labels import LabelSet
+
+    harness(_StoreCH())
+    mirror = "acl-0123456789abcdef01234567"
+
+    async def entry_label(ctx: Any, declared: labels.Declared, **_: Any) -> Any:
+        if declared.labels == (mirror,):
+            return DerivedFromMirrorError(f"names {mirror}", namespaces=[mirror])
+        if declared.labels == ("wide",):
+            return PerItemLabelOverLimitError(cause="kept_limit")
+        return LabelSet((), (), "bot", "service_account")
+
+    monkeypatch.setattr(labels, "entry_label", entry_label)
+    out = await handle_memory_import(
+        _input(
+            {"value": "Dog is Biscuit.", "labels": [mirror]},
+            {"value": "Cat is Miso.", "labels": ["wide"]},
+            {"value": "Fish is Bubbles."},
+        )
+    )
+    assert _outcomes(out) == [
+        ("refused", "derived_from_mirror"),
+        ("refused", "per_item_label_over_limit"),
+        ("written", ""),
+    ]
+    assert out.results[0].message == f"names {mirror}"
+
+
+@pytest.mark.asyncio
 async def test_a_rerun_links_a_category_registered_since(harness) -> None:
     ch = _StoreCH()
     harness(ch)
@@ -1584,7 +1620,9 @@ async def test_a_key_is_judged_against_the_version_its_writer_is_served(
         return heads[ns]
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("c",), shadows={"c~derived": (7,)})
+        return label_scope.LabelScope(
+            targets=("c",), shadows={"c~derived": (7,)}, loaded={"c~derived": frozenset({7, 9})}
+        )
 
     monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
     monkeypatch.setattr(label_scope, "scope", scope)
@@ -1628,11 +1666,18 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
     """Fails when an import leaves out a derived shadow whose label sets the loader capped,
     or judges a version there without its `input_namespaces`: a read admits that version,
     so a re-run would not find the entry an earlier run stored there and would write it
-    again."""
+    again. The version's set, which the capped loader did not reach, is read by id in the
+    import's org and holds no kept entry (`labels.with_capped_kept`)."""
+    from server.auth import namespace_labels
     from server.core import label_scope
 
     entries = ["r1#0"]
     read: list[str] = []
+    by_id: list[tuple[str, str]] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        by_id.append((org, shadow))
+        return {i: tuple(entries) for i in ids}
 
     async def key_heads(org: str, ns: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
         read.append(ns)
@@ -1657,9 +1702,10 @@ async def test_a_key_is_judged_under_a_capped_shadow_as_a_read_admits_it(
 
     monkeypatch.setattr(memory_repo, "key_heads_across_sessions", key_heads)
     monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
     body = MemoryImportInput(org="acme", namespace="c", agent="a", entries=[{"value": "x"}])
     got = await _import_mod._key_heads(body, ["k"], None)
-    assert read == ["c", "c~derived"]
+    assert read == ["c", "c~derived"] and by_id == [("acme", "c~derived")]
     assert [(h["memory_key"], h["namespace"], h["version"]) for h in got] == [("k", "c~derived", 5)]
 
 

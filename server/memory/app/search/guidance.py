@@ -8,10 +8,11 @@ from collections.abc import Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import cut_deadline, label_scope, pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.core.naming import is_shadow, target_of
+from server.core.tag_sql import tags_match
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_kinds import kind_state
@@ -35,7 +36,13 @@ from server.memory.app.search.dispute_mark import (
     apply_marks,
     read_marks,
 )
-from server.memory.app.search.pg_validation import doc_key, doc_version
+from server.memory.app.search.pg_validation import (
+    doc_key,
+    doc_version,
+    head_current,
+    head_holds_hit,
+)
+from server.memory.app.search.review_filter import reviewed_indexes
 from server.memory.app.search.user_contradicted import (
     apply_user_contradicted,
     read_contradicted,
@@ -49,6 +56,7 @@ from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_parsing import _iso_date
+from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import (
     SHARED_AGENT,
     ParkedLabelRow,
@@ -56,6 +64,7 @@ from server.memory.domain.search_types import (
     is_shared_row,
 )
 from server.memory.domain.temporal_sql import served_statuses
+from server.memory.domain.trust import attests
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
 from server.memory.store.reads import guidance_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
@@ -63,6 +72,8 @@ from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+REQUIRED_HEAD_TIMEOUT_S = 1.0
 
 
 # A parked row the label test reads: a hit, or the stored row itself (`ParkedLabelRow`).
@@ -81,19 +92,6 @@ def _head_tested(hit: _LabelTested) -> bool:
 
 def _served_digest(hit: _MemorySearchHit, parked: bool) -> str:
     return hit._guidance_content_sha256 if parked else hit._row_content_sha256
-
-
-def _digest_diverges(head_digest: str, served_digest: str) -> bool:
-    """Whether the head holds a different body than the one this hit served."""
-    return is_content_hash(served_digest) and head_digest != served_digest
-
-
-def _head_holds_hit(head_version: int, hit_version: int, digest: str, served: str) -> bool | None:
-    """Whether the head is the revision the hit served: None for another revision, False
-    for the same revision holding a replaced body, True for the revision as served."""
-    if head_version != hit_version and not (is_content_hash(digest) and digest == served):
-        return None
-    return not _digest_diverges(digest, served)
 
 
 def _status_kept(
@@ -167,7 +165,6 @@ def _memory_evidence(
     for i, key in keys.items():
         row = rows.get(key)
         hit = hits[i]
-        version = doc_version(hit)
         if (
             row is None
             or not _current(row, now)
@@ -178,10 +175,30 @@ def _memory_evidence(
             continue
         digest = hash_text(row.get("content_sha256"))
         served_digest = _served_digest(hit, parked)
-        held = _head_holds_hit(int(row.get("version") or 0), version, digest, served_digest)
+        named = bool(hit.score_components.get("named_match"))
+        held = head_holds_hit(row, hit, served_digest, require_current=named)
         if held is False:
             denied.add(i)
         elif held:
+            if named:
+                hit.status = str(row.get("status") or "")
+                # Only an active, verified fact can earn a match by phrase.
+                # That applies even above the ordinary similarity threshold.
+                if hit.status != "active" and hit._named_basis == "phrase":
+                    denied.add(i)
+                    continue
+            if (
+                named
+                and hit.verified
+                and is_content_hash(digest)
+                and not attests(
+                    row.get("verified_by"), hash_text(row.get("verified_sha256")), digest
+                )
+            ):
+                hit.verified = False
+                if hit._named_basis != "key":
+                    denied.add(i)
+                    continue
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
             hit._memory_id = str(row.get("memory_id") or "")
             if (
@@ -207,6 +224,7 @@ def _shared_evidence(
     rows: dict[tuple[str, str], dict[str, Any]] | None,
     *,
     parked: bool,
+    require_current: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]]]:
     denied: set[int] = set()
     evidence: dict[int, dict[str, Any]] = {}
@@ -219,11 +237,11 @@ def _shared_evidence(
             denied.add(i)
             continue
         digest = hash_text(row.get("content_sha256"))
-        held = _head_holds_hit(
-            int(row.get("version") or 0),
-            doc_version(hits[i]),
-            digest,
+        held = head_holds_hit(
+            row,
+            hits[i],
             _served_digest(hits[i], parked),
+            require_current=require_current,
         )
         if held is False:
             denied.add(i)
@@ -418,6 +436,8 @@ async def _hit_trust(
         if i not in denied and (row := hit_trust_row(hit, input.namespace, i))
     }
     quotes = input._serve_quotes and not parked
+    # The people fields always: their records read also finds the active records a mined
+    # decision's edges speak by, beside the edge read rather than after it.
     trust = await trust_fields(
         input.org,
         list(rows.values()),
@@ -443,6 +463,53 @@ def _relink_parked(hit: _MemorySearchHit, use: UseGuidance) -> None:
         hit.code_state = UNLINKED
 
 
+async def _unconfirmed_names(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    heads: dict[IdentityKey, dict[str, Any]] | None,
+    evidence: dict[int, dict[str, Any]],
+    *,
+    named: set[int],
+    current_required: bool,
+) -> set[int]:
+    """A match and any row that might take its place must still qualify.
+    A change in reviewers can leave the text and its digest intact."""
+    denied = named - evidence.keys()
+    if rule := hard_tag_filter(input):
+        denied.update(
+            i for i, row in evidence.items() if "tags" in row and not tags_match(rule, row["tags"])
+        )
+    demote = input.demote_tags
+    reviews = {}
+    for i, key in keys.items():
+        hit = hits[i]
+        if i in denied:
+            continue
+        row = evidence.get(i)
+        if row is None or not head_current(hit, row):
+            # A replacement may have changed both its text and its tags.
+            # Keep a leg's own unfiltered answer only on a failed head read.
+            if (hit._reviewed and heads is not None) or (
+                current_required and (heads is not None or hit._reviewed or rule or demote)
+            ):
+                denied.add(i)
+        elif hit._reviewed and (
+            current_required or int(row.get("version") or 0) != doc_version(hit)
+        ):
+            reviews[i] = key
+    if reviews:
+        passed = await reviewed_indexes(input.org, hits, reviews, heads or {})
+        denied.update(reviews.keys() - passed)
+    return denied
+
+
+def _required_head_timeout() -> float:
+    # Losing this read removes a hit. Leave half the remaining time
+    # for the other checks and the rest of the answer.
+    return max(0.0, min(REQUIRED_HEAD_TIMEOUT_S, cut_deadline.left_s() / 2))
+
+
 async def _head_evidence(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -450,13 +517,23 @@ async def _head_evidence(
     shared_keys: dict[int, tuple[str, str]],
     *,
     label_keys: dict[int, IdentityKey],
-    timeout_s: float,
+    timeout_s: float | None,
     parked: bool,
+    replacing_name: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
     """The indexes of the hits their heads deny, hit index -> the evidence of each hit its
     head holds, and the `loom.shared` heads of `shared_keys` (None when unread). On a
     parked page the heads of `label_keys` are read in the same statement, and every hit is
     tested against the reading caller's label condition (`_label_denied`)."""
+    named = {
+        i
+        for i, hit in enumerate(hits)
+        if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
+    }
+    # Replacements are checked after the original names have been read.
+    current_required = bool(named) or replacing_name
+    if timeout_s is None:
+        timeout_s = _required_head_timeout() if current_required or parked else MARK_TIMEOUT_S
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
     if keys or shared_keys or label_keys:
@@ -473,16 +550,21 @@ async def _head_evidence(
             ),
         )
     denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
-    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
+    denied_shared, shared_evidence = _shared_evidence(
+        hits, shared_keys, shared, parked=parked, require_current=current_required
+    )
     denied = denied_memory | denied_shared
     if parked:
         denied |= await _label_denied(input, hits, label_keys, rows)
     evidence.update(shared_evidence)
+    denied |= await _unconfirmed_names(
+        input, hits, keys, rows, evidence, named=named, current_required=current_required
+    )
     return denied, evidence, shared
 
 
 async def label_withheld(
-    input: MemorySearchInput, hits: Sequence[_LabelTested], *, timeout_s: float = MARK_TIMEOUT_S
+    input: MemorySearchInput, hits: Sequence[_LabelTested], *, timeout_s: float | None = None
 ) -> set[int]:
     """The indexes of parked `hits` the reading caller's label condition leaves out
     (`_label_denied`). A parked page counts them with the rows it withholds, not with the
@@ -509,6 +591,8 @@ async def label_withheld(
     }
     rows: dict[IdentityKey, dict[str, Any]] | None = {}
     if keys:
+        if timeout_s is None:
+            timeout_s = _required_head_timeout()
         rows = await _read_heads(
             guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
         )
@@ -628,10 +712,11 @@ async def attach_search_guidance(
     hits: list[_MemorySearchHit],
     *,
     parked: bool = False,
-    timeout_s: float = MARK_TIMEOUT_S,
+    timeout_s: float | None = None,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
     reviewed_only: bool = False,
+    replacing_name: bool = False,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
@@ -677,12 +762,15 @@ async def attach_search_guidance(
         shared_keys,
         label_keys=label_keys,
         timeout_s=timeout_s,
+        replacing_name=replacing_name,
         parked=parked,
     )
     denied |= denied_heads
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
+    if timeout_s is None:
+        timeout_s = MARK_TIMEOUT_S
     copies = {i: key for i, key in shared_keys.items() if i not in denied}
     undecided_copies = await _undecided_copies(input, copies, shared, timeout_s)
     usable = {

@@ -17,8 +17,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
 from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
 from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for
 from tests.analyzer.corpus import Case, Drive, RecordingCH
@@ -43,12 +44,16 @@ _BASES = (
     "chunk_leg",
     "lexical_fallback",
     "key_match",
+    "key_match.category",
+    "named_key",
     "replaced_facts",
     "anchor_pool.tag_filters",
     "digest_descent",
+    "digest_descent.category",
     "memory_repo.reads",
     "memory_repo.related",
     "memory_repo.past_time",
+    "memory_repo.live_revisions",
     "memory_repo.finders",
     "handlers.namespace_inventory",
     "handlers.namespace_worklist",
@@ -97,16 +102,31 @@ def _under_forms(drive: Drive) -> Drive:
 
 async def _health_and_profile(ch: RecordingCH, c: dict[str, Any]) -> None:
     """memory.health's scan of the live rows and the profile render: no handler case
-    drives either."""
+    drives either. The render runs again under a request that serves no document and
+    counts, in a namespace whose shadow holds a label set that carries items, which first
+    reads the label sets the shadow's sections carry."""
+    from server.auth import namespace_labels
+    from server.auth.namespace_labels import ShadowSet, ShadowSets
     from server.memory.api.models_admin import MemoryHealthInput
     from server.memory.api.models_profile import ProfileRenderInput
     from server.memory.app import health
     from server.memory.app.profile import handle_profile_render
 
+    async def carrying(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets((ShadowSet(1, ("ops#1",), 1, 1),)) for s in shadows}
+
     await health._live_rows(
         MemoryHealthInput(org=ORG, namespace=NS), datetime(2026, 1, 1, tzinfo=UTC).date()
     )
-    await handle_profile_render(ProfileRenderInput(org=ORG, namespace=NS, agent="bot"))
+    render = ProfileRenderInput(org=ORG, namespace=NS, agent="bot")
+    await handle_profile_render(render)
+    loaded = namespace_labels.shadow_sets
+    namespace_labels.shadow_sets = carrying
+    try:
+        with per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, counts=True)):
+            await handle_profile_render(render)
+    finally:
+        namespace_labels.shadow_sets = loaded
 
 
 async def _keys_and_decision_tally(ch: RecordingCH, c: dict[str, Any]) -> None:

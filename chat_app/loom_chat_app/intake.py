@@ -3,7 +3,9 @@
 A mention, a direct message or a follow-up in a thread starts a turn. So does an edit in
 a direct conversation that adds a mention of the app within `ui.edit_window_s` of the
 message; its turn is the message's own, so a message that already has a turn gets no
-second one. A bot's post starts one only when `identity.automations` lists the bot, as
+second one. Where every message of a direct conversation is a question, as the first
+platform's adapter delivers them, an edit asks only for a message whose own event never
+arrived. A bot's post starts one only when `identity.automations` lists the bot, as
 an `automation` turn. A Stop, a click on the Stop button or the platform's stop of a
 session, goes to its handler once acked, and so do a click on another of the app's
 buttons, a sent dialog, and a person opening the app's Home or starting a conversation

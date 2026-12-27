@@ -566,8 +566,10 @@ type always lies in the filter. An entity with no type passes no filter.
   or entity" for a list. Only the names a filter tests count: the type of a row's other end, or of `facts.related`'s
   entity, is read apart, as a read with no filter reads it.
 - **Refusals.** A spelling that names no accepted type, or names a retired, hidden or ambiguous one, is refused with
-  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
-  filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
+  `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types.
+  `loom facts` prints either refusal with each way out it names as a `loom ontology` command, as
+  `loom memory-search --entity-type` does ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)).
+  A filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
   `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
 - **Searches.** `memory.search` and `search.query` take `entity_type` and keep the memory rows naming an entity of the
   type ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)). They match the names a

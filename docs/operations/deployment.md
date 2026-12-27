@@ -355,7 +355,13 @@ back.
   replica seals under it. The check also fails while a value opens under neither root,
   naming it: a previous root that is not the one replaced opens none of the values under
   that one. Keep the previous root until each named value is entered again, or until the
-  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`.
+  reseal moves it with the replaced root as `LOOM_SEALING_SECRET_PREVIOUS`. The reseal
+  does not reach a `namespace.snapshot` file: the seals of one taken under the replaced
+  root verify only while that root is `LOOM_SEALING_SECRET_PREVIOUS`. Once it is removed,
+  a memory of such a snapshot that no stored version matches restores as the restoring
+  caller's content: without its documents, labelled by what that caller read, and not at
+  all when only another person reads it. Take fresh snapshots before removing the
+  previous root.
 - **Before removing a previous root,** the operator who runs the tracker feed syncs it:
   the reseal and its check do not reach a feed's token, which is kept in the team's own
   record database, and `--check`, `--dry-run`, `--check-open` and `loom doctor` each say
@@ -670,8 +676,11 @@ then drop the copy by hand. To keep the change only the copy holds, run
 
    Check the list against `CODED_TABLES` (`server/core/schema/vector_codec_ddl.py`), which
    names every coded table and its vector columns, before you run it. The `chunks` line
-   moves the other way, off the codec: `chunks.embedding` holds the vectors of access
-   mirrors and derived shadows alone, every other one being in `chunk_ivf`
+   moves the other way, off the codec: once every server process runs migration 441,
+   `chunks.embedding` needs the vectors of access mirrors and derived shadows alone:
+   every other one of the copy's width, of a
+   [model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors), is in
+   `chunk_ivf`, and no search reads the rest
    ([moving `chunks` off the codec](./maintenance.md#moving-chunks-off-the-codec)); on a
    plain `chunks` it does nothing. The
    `--gate-fetch-multiplier` values are the defaults the search legs serve. Where the
@@ -778,9 +787,13 @@ the labels:
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
 ```
 
-It exits 0 when every read with a namespace of 25,000 rows passed, 1 when one failed,
-and 2 when it could not measure: too few probes, a refused precondition, an error, or no
-such namespace. After a pass its last line gives the largest
+A read the server sends nowhere under the cell's settings, such as a memory copy's read
+of more rows than `LOOM_VECTOR_INDEX_CANDIDATE_CEILING` lets an index read, is printed
+`not sent` with the reason and is not measured; run the tool again after changing a
+setting a `not sent` line names. The tool exits 0 when every read with a
+namespace of 25,000 rows passed, or when the one read `--read` names is not sent; 1 when
+one failed; and 2 when it could not measure: too few probes, a refused precondition, an
+error, or no such namespace. After a pass its last line gives the largest
 `LOOM_NAMESPACE_SCAN_CEILING_ROWS` the passed reads cover. A deployment that holds
 `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` off turns it on only after a run without `--org`
 exits 0. Run it again at each upgrade, and with `--org` and `--namespace` for a namespace
@@ -820,14 +833,23 @@ reads an index and the index builds drop every index's storage.
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
 (1) the builds running at once ([the memory
 budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
-its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
-and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
-the oldest release Loom runs on.
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size from which a graph pays
+off. A documents namespace that follows the documents default, `hnsw`, gets its graph
+with no admin step: the index worker queues its build within an hour of the namespace
+passing that size, once each of its sources has completed its first full listing
+([automatic graph builds](../features/document-vector-search.md#automatic-graph-builds),
+[graphs of the class default](../architecture/vector-index-methods.md#graphs-of-the-class-default)).
+A graph that would not fit the memory budget or the org's share of it, beside the
+graphs loaded and the org's graphs still to load, is not queued, and the namespace
+stays on its scan with the status reason `over_budget`, so size
+`vector_similarity_index_cache_size` (or the budget) for the graphs of every namespace
+past the minimum. The index needs the `knowledge_vector_index` worker, and `hnsw` is
+refused while a replica runs a ClickHouse release older than 26.8.66.20, the oldest
+release Loom runs on.
 
 A search reads a namespace's graphs only once every replica of `LOOM_CH_CLUSTER` has
 loaded them, and the build and the search read that list through `clusterAllReplicas`
-([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)). A ClickHouse
+([warm-up](../features/document-vector-search.md#warm-up-and-fallback)). A ClickHouse
 of more than one replica sets `LOOM_CH_CLUSTER` to the cluster that holds
 `loom.chunk_vectors`, or document graphs do not serve on every replica: under a name the
 server does not know, the check covers only the server each read reaches, and a cluster
@@ -1432,7 +1454,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_MIN_SIMILARITY`           | `0.22`                                                                    | Fallback cosine floor under which hits are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MEMORY_SEARCH_ABSTAIN_THRESHOLD`        | `0.3`                                                                     | Fallback top-hit similarity under which a search abstains.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and raw conversation turns stored or queued as `external`, out of `memory.ask` synthesis; the rows still appear as hits.                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
@@ -1785,18 +1807,20 @@ holding its event loop for tens of milliseconds once the heap is a few GB.
 `build_commit`.
 
 The web processes share small files (rate-limit table, runtime overrides, graph marks) in
-`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. With a
-plain `docker run`, mount it the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`:
-a bare `--tmpfs /run/loom` is root's and open to everyone, so the server passes it over
-for `/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the
-files stay in the writable layer, and a restarted container
-does not remove an earlier one's; remove the container (`docker run --rm`) rather than
-restarting it. With a read-only root filesystem and no tmpfs, several web processes have
-nowhere to share: with `LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says
-so, and with it set above 1, or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot
-use, it stops and says why. Mount the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable
-directory only the server's user can enter (mode 0700: a looser one is refused, not
-changed).
+`/run/loom`, which the compose files mount as a tmpfs owned by the image's user. Keep the
+rate-limit table on a tmpfs (a memory-backed filesystem), including a path set with
+`LOOM_RATELIMIT_SHARED_PATH`: every request writes it, and on a disk filesystem such a write
+can wait on the journal and stall the process's event loop. With a plain `docker run`, mount
+`/run/loom` the same way, `--tmpfs /run/loom:uid=999,gid=999,mode=0700`: a bare
+`--tmpfs /run/loom` is root's and open to everyone, so the server passes it over for
+`/tmp/loom-<uid>` in the container's writable layer. There, as without a tmpfs, the files
+stay in the writable layer, and a restarted container does not remove an earlier one's;
+remove the container (`docker run --rm`) rather than restarting it. With a read-only root
+filesystem and no tmpfs, several web processes have nowhere to share: with
+`LOOM_WEB_WORKERS` unset `scripts/serve.sh` starts one and says so, and with it set above 1,
+or with `LOOM_RUNTIME_DIR` pinned to a directory it cannot use, it stops and says why. Mount
+the tmpfs, or pin `LOOM_RUNTIME_DIR` to a writable directory only the server's user can
+enter (mode 0700: a looser one is refused, not changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
@@ -1990,7 +2014,7 @@ flowchart LR
   P -.->|idle or stopped| G["loom-green :7782 + loom-green-workers"]
   B --> CH[(ClickHouse)]
   G --> CH
-  B --- V["shared: .env, code mirrors, loom-shared"]
+  B --- V["shared: .env, code mirrors, loom-ratelimit"]
   G --- V
 ```
 
@@ -1998,8 +2022,8 @@ flowchart LR
   (`LOOM_COLOUR=blue|green`, `LOOM_COLOUR_PORT=7781|7782`), gives each colour a web
   container (`loom-<colour>`, workers `off`) and a workers container
   (`loom-<colour>-workers`, workers `auto`, no published port). The colours share `.env`,
-  the code mirrors and a `loom-shared` volume with the rate-limit table. The supervisor
-  lease is in the deployment's stores.
+  the code mirrors and a `loom-ratelimit` tmpfs volume for the rate-limit table. The
+  supervisor lease is in the deployment's stores.
 - `dev/docker-compose.proxy.yml` runs nginx (`loom-proxy`) on host `:7777` with
   `deploy/proxy/nginx.conf`. It forwards to the colour named in
   `var/proxy/upstream.conf` (template: `deploy/proxy/upstream.conf.example`). A swap is

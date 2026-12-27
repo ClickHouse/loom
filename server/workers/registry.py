@@ -1005,7 +1005,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # Records whether each source-asserted link's target resolves: the links written since
     # its last visit of a namespace, a backfill on the first, and the unresolved rows again
     # once they age; a link to a scheme its source declares unresolvable is never looked up.
-    # Idle until every replica runs the check table's migration.
+    # Idle until every replica runs the migration of the check rows' label columns.
     _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
@@ -1156,8 +1156,9 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # Builds, verifies and drops the memory vector index and the memory chunk index of
+    # each namespace whose method is `hnsw`; two reads of the state table, one for each
+    # index, when there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1373,6 +1374,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
         60,
     ),
+    _Worker("live_promotion", "server.live.workers.promotion", "live_promotion_enabled", 3600),
 )
 
 
@@ -1602,7 +1604,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "purges documents removed for privacy, at their owner's instruction"
     ),
     "chunk_vector_clear": (
-        "empties chunk vectors every namespace's copy already holds; removes no row"
+        "empties the chunk vectors of every namespace but an access mirror and a derived"
+        " shadow; removes no row"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
@@ -1920,6 +1923,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
         ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
     ),
+    "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

@@ -315,7 +315,7 @@ describe("ProposalChecks", () => {
     await waitFor(() => expect(readSuiteResults).toHaveBeenCalledTimes(1));
     expect(container.textContent).toBe("");
     expect(screen.queryByRole("heading")).toBeNull();
-    await act(async () => refuse(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" })));
+    await act(async () => refuse(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" })));
     await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -604,7 +604,7 @@ describe("HeldSuiteCases", () => {
   // Fails if a server a release behind, which does not serve the read, shows nothing where
   // the person asked for the cases, or shows its refusal as an error of this server.
   it("a server without the read says it is a release behind", async () => {
-    hold(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" }));
+    hold(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
       /^This server is a release behind and cannot show the cases yet\. Try again after the upgrade\.Retry$/,

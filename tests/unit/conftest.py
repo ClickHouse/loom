@@ -107,6 +107,23 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
+@pytest.fixture
+def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evidence export's caller reads every row its chunks and links name: the reads of
+    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
+    holds a key they are asked about."""
+    import server.memory.store as memory_repo
+
+    async def no_keys(*_a: Any, **_k: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(), set())
+
+    async def no_writers(*_a: Any, **_k: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
+
+
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""
@@ -361,17 +378,26 @@ def _person_identities_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
-    """The decision lineage, people, revision and maker backfill marks read unset, with no
-    fleet read; a test of a write after them sets them with
+    """The decision lineage, people, revision, maker backfill, versions, links and removals
+    marks read unset, with no fleet read; a test of a write after them sets them with
     `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
-    `people_ready`, `revision_ready` and `maker_backfill_ready`, for the test of the gates
-    themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    `people_ready`, `revision_ready`, `maker_backfill_ready`, `versions_ready`,
+    `links_ready` and `removals_ready`, for the test of the gates themselves. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.memory.app import decision_gates
 
     async def unset() -> bool:
         return False
 
-    names = ("lineage_ready", "people_ready", "revision_ready", "maker_backfill_ready")
+    names = (
+        "lineage_ready",
+        "people_ready",
+        "revision_ready",
+        "maker_backfill_ready",
+        "versions_ready",
+        "links_ready",
+        "removals_ready",
+    )
     real = tuple(getattr(decision_gates, name) for name in names)
     for name in names:
         setattr(decision_gates, name, unset)

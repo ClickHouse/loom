@@ -27,6 +27,13 @@ from tests.unit.code_fixtures import RepairState
         ("server/memory/app/test_foo.py", True),
         ("pkg/store_test.go", True),
         ("web/app.spec.ts", True),
+        ("web/app.test-d.ts", True),
+        ("web/app.spec-d.mts", True),
+        (".test-d.ts", True),
+        (".test-prop.ts", True),
+        ("web/app.test-prop.ts", True),
+        ("web/app.test-data.ts", False),
+        ("web/app.test-d.ts.bak", False),
         ("core/FolioSpec.scala", True),
         ("billing/src/it/scala/LedgerSuite.scala", True),
         ("core/Folio.scala", False),
@@ -60,10 +67,25 @@ def test_is_test_path(path, expected) -> None:
         ("web/app.spec.ts", "npx vitest run web/app.spec.ts", False),
         ("src/Storages/MergeTree/tests/gtest_parts.cpp", "", True),
         ("tests/fixtures/data.json", "", True),
+        ("web/app.test-d.ts", "", True),
+        ("web/app.test-prop.ts", "", True),
     ],
 )
 def test_run_recipes(path, run, unknown) -> None:
     assert tg.run_command_for(path) == (run, unknown)
+
+
+@pytest.mark.parametrize("path", [".test-d.ts", ".hidden.test-d.ts", ".hidden/grid.test-d.ts"])
+def test_type_check_overrides_keep_the_exact_hidden_name(path: str) -> None:
+    rules = '[{"pattern":"[.]test-d[.]ts$","run":"typecheck {path}"}]'
+    assert tg.run_command_for(path, rules) == (f"typecheck {path}", False)
+    assert tg.run_command_for("././" + path, rules) == (f"typecheck {path}", False)
+
+
+@pytest.mark.parametrize("path", ["/app.test-d.ts", "../app.test-d.ts", "src/../app.test-d.ts"])
+def test_run_templates_require_a_repository_path(path: str) -> None:
+    rules = '[{"pattern":"[.]ts$","run":"typecheck {path}"}]'
+    assert tg.run_command_for(path, rules) == ("", True)
 
 
 def test_run_overrides_win_and_bad_json_is_ignored() -> None:
@@ -299,6 +321,22 @@ def test_run_first_of_leads_only_names_none_and_says_so() -> None:
     )
     none = tg.run_first([], tests_total=0, must_run_total=0, tests_unnamed=0)
     assert none["note"] == "no test is tied to the change itself"
+
+
+def test_variant_tests_cannot_borrow_the_command_for_a_runtime_suite() -> None:
+    paths = ["src/join.test-d.ts", "src/join.test-prop.ts", "src/join.test.ts"]
+    gate = tg.build_gate(tg.GateInputs(paths, [], {}, []))
+    brief = tg.run_first(gate.tests, tests_total=3, must_run_total=3, tests_unnamed=0)
+    assert {t["test_path"]: (t["run"], t["run_unknown"]) for t in brief["tests"]} == {
+        paths[0]: ("", True),
+        paths[1]: ("", True),
+        paths[2]: ("npx vitest run src/join.test.ts", False),
+    }
+    assert brief["must_run_left_out"] == 0
+
+    shared = [{**row, "run": "run checks", "run_unknown": False} for row in gate.tests]
+    both = tg.run_first(shared, tests_total=3, must_run_total=3, tests_unnamed=0)["tests"]
+    assert len(both) == 1 and set(both[0]["test_paths"]) == set(paths)
 
 
 def test_run_first_joins_a_command_less_file_to_the_test_of_its_name() -> None:

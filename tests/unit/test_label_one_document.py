@@ -147,17 +147,26 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(document_rules, "rules_for_many", rules_for_many)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
+
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's label sets carry no item
+
+    monkeypatch.setattr(write_labels, "items_of_set", no_items)
     return w
 
 
 def _scope(monkeypatch: pytest.MonkeyPatch, *, served: bool, unheld: str = "") -> None:
-    """The request reads the target, and the shadow's label set when `served`; a target
-    row carrying the removal entry `unheld` is one it does not read."""
+    """The request reads the target, and the shadow's label set, which its loader read,
+    when `served`; a target row carrying the removal entry `unheld` is one it does not
+    read."""
     shadows = {SHADOW: (LABELLED,)} if served else {}
+    loaded = {SHADOW: frozenset({LABELLED})}
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         lapsed = {NS: (unheld,)} if unheld else {}
-        return label_scope.LabelScope(targets=targets, shadows=shadows, unheld=lapsed)
+        return label_scope.LabelScope(
+            targets=targets, shadows=shadows, unheld=lapsed, loaded=loaded
+        )
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
@@ -508,7 +517,7 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ran: list[str] = []
 
     async def label_for_write(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(entries=("r1",), person="")
+        return SimpleNamespace(entries=("r1",), person="", stored_apart=True)
 
     async def record_write(*_: Any, **__: Any) -> None:
         ran.append("record_write")
@@ -610,12 +619,10 @@ async def test_a_write_over_a_document_its_caller_is_not_served_answers_as_over_
     store = DocumentWrites(monkeypatch)
     removed: list[DocumentRow] = []
 
-    async def remove_unserved(org: str, docs: list[DocumentRow]) -> int:
-        removed.extend(docs)
-        for d in docs:
-            gone = {"version": d.version + 1, "superseded_at": SET_AT}
-            store.documents[d.source_uri] = d.model_copy(update=gone)
-        return len(docs)
+    async def remove_unserved(org: str, doc: DocumentRow) -> None:
+        removed.append(doc)
+        gone = {"version": doc.version + 1, "superseded_at": SET_AT}
+        store.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", remove_unserved)
 
@@ -658,8 +665,8 @@ async def test_a_refusal_to_remove_a_hidden_document_still_reads_the_head(
     newer = _doc(SHADOW, 2)
     store.documents[URI] = previous
 
-    async def moved(org: str, docs: list[DocumentRow]) -> None:
-        assert org == ORG and docs == [previous]
+    async def moved(org: str, doc: DocumentRow) -> None:
+        assert org == ORG and doc == previous
         # Only the read under the write's claim sees the version that refused removal.
         store.behind[URI] = previous
         store.documents[URI] = newer

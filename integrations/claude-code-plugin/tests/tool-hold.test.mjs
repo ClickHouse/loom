@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { bindProtectionAlias, createProtectionRoot, protectSession } from "../lib/session-protection.mjs";
 import { T_HOLD } from "../lib/session-switches.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
@@ -94,6 +95,21 @@ test("an on session, and any other tool, get no answer", async (t) => {
   for (const tool of ["mcp__github__create_issue", "mcp__bloomy__get_quote", "mcp__heirloom__list", "Read"]) {
     assert.equal((await b.hold("off", tool)).stdout, "", tool);
   }
+});
+
+test("a session the session rule flagged keeps its Loom tools: the agent's calls go on", {
+  skip: WINDOWS,
+}, async (t) => {
+  const b = await box(t);
+  b.put("kept", {});
+  const root = createProtectionRoot({ base: path.join(b.home, ".loom", "session-protection", "v1") });
+  bindProtectionAlias(root, "claude-code", "kept");
+  protectSession(root);
+  assert.equal((await b.hold("kept", PLUGIN_TOOL)).stdout, "");
+  // The person's own switch still holds them.
+  b.put("kept", OFF);
+  assert.match((await b.hold("kept", PLUGIN_TOOL)).stdout, /"permissionDecision":"deny"/);
+  assert.deepEqual(b.requests, []);
 });
 
 test("a record that cannot be read denies", async (t) => {

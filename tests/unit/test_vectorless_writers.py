@@ -51,6 +51,9 @@ CLASSIFIED: dict[str, str] = {
     # A row declassified in place has its vectors written again under its new label; a row
     # moved to its target is queued for the embedding worker, as a copy is.
     "memory/app/declassify_places.py": WRITES_THE_VECTOR,
+    # The removal of people tags from a decision's heads: a kept decision of a person
+    # erasure, or a removal's plan for the versions of a mined decision.
+    "memory/app/decision_purge.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
@@ -72,8 +75,6 @@ CLASSIFIED: dict[str, str] = {
     # namespace.restore and the instance import's created namespaces: every restored row
     # is embedded by the target's embedder, after the call.
     "memory/app/snapshot_rows.py": QUEUES_A_STUB,
-    # A person erasure's removal of the person's people tags from a kept decision's heads.
-    "memory/app/speaker_decisions.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/update.py": WRITES_THE_VECTOR,
     "memory/app/verify.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/write_fence.py": WRITES_THE_VECTOR,  # a lifted row's vectors are lifted with it

@@ -14,8 +14,8 @@ own deletes: a delete of versions (`chunks.delete_versions`), the retired-versio
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them: no vector passes through the process. The pick, the hidden flag and the
-label columns are the chunk rows' own, and the vector is their copy rows' (a chunk stores
-none of its own once its copy holds it).
+label columns are the chunk rows' own, and the vector is their copy rows' (a chunk may
+store none of its own: `drops_vector` in `server/knowledge/domain/vector_copy.py`).
 """
 
 from __future__ import annotations
@@ -211,9 +211,9 @@ async def copy_revisions_rows(
 
 # --- The reads that take a chunk's vector from the copy ---
 
-# Each read takes the vectors of the namespaces it reads from their copies, which hold
-# every one (`vector_copy_state`), and a derived shadow's, which has no copy, from
-# `loom.chunks`.
+# Each read takes the vectors of the namespaces it reads from their copies, which are
+# complete (`server/knowledge/domain/vector_copy.py` says when a copy is), and a derived
+# shadow's, which has no copy, from `loom.chunks`.
 
 # `vectors_by_input`'s statements. By address: the write's own addresses, sent as the
 # external table `listed`, with the digests as `wanted`. The probe: the digests bound as a
@@ -817,9 +817,10 @@ async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | No
 
 
 async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
-    """The live chunk rows of `model` that carry a vector, of every (org, namespace)
-    that holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long
-    as a fill statement."""
+    """The chunk rows of `model` whose write carried a vector and that no erasure
+    stamped, a retired version's too, of every (org, namespace) but a derived shadow that
+    holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
+    fill statement."""
     with statement_timeout(FILL_SECONDS):
         rows = await (ch or _default_client()).query_all(
             COPY_NAMESPACES,

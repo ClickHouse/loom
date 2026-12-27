@@ -10,12 +10,19 @@ document that now holds the knowledge. A reporter lists the reports they filed w
 same op. A report never edits its target; the fix is an ordinary memory or document write.
 A participant who reads a meeting, a thread or a decision from one asks its admins to
 remove it, or their words in it, with a [removal request](#removal-requests): a report of
-kind `remove` that an admin resolves with what was done.
+kind `remove` that an admin resolves with what was done. A person's `wrong` label on an
+assistant answer (`assistant.feedback.submit`) files a review draft on each verified item
+the answer cited that the labeler reads, skipping an item whose namespace's rules deny the
+call or whose cited version has moved: an open `incorrect` report with the labeler as its
+reporter, written under the server's own `actor` `process:answer-feedback` with
+`source_class` `derived`, since the server, not the labeler, composes its text
+([review drafts](assistant.md#review-drafts-and-answer-reports)).
 
 ```mermaid
 flowchart LR
     A["agent or client"] -->|"knowledge.reports.submit"| R["loom.knowledge_reports"]
     P["participant (viewer)"] -->|"knowledge.reports.request_removal"| R
+    L["person labelling an answer"] -->|"assistant.feedback.submit: wrong"| R
     R -->|"knowledge.reports.list / get"| M["maintainers (admins)"]
     R -->|"knowledge.reports.list / get: their own"| A
     M -->|"knowledge.reports.update"| R
@@ -550,17 +557,17 @@ evidence goes back to `taken` when a maintainer holds it, else to `open`.
 ## Removal requests
 
 A person who reads a meeting transcript, a chat, issue, change request or email thread,
-a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
-chat asks the namespace's admins to take it out of Loom with
-`knowledge.reports.request_removal` (viewer, audited, experimental). Those documents are
-the ones a person erasure acts on (`turn_mapped_doc`). The request is a report of kind
-`remove`; `knowledge.reports.submit` never files one. It names its target in one of two
-ways:
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting, a
+chat, an email thread or an issue thread asks the namespace's admins to take it out of
+Loom with `knowledge.reports.request_removal` (viewer, audited, experimental). Those
+documents are the ones a person erasure acts on (`turn_mapped_doc`). The request is a
+report of kind `remove`; `knowledge.reports.submit` never files one. It names its target
+in one of two ways:
 
 | `target`     | What the server reads                                                                                                                                                                                                                                                         |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `source_uri` | The address of a transcript, of a chat, issue, change request or email thread, or of a page, or a Slack or Drive link to it, resolved to the stored address. The namespace's own copy is read as `knowledge.get` reads it, and the report stores the address, never the link. |
-| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting` or `chat`. The report stores the row's identity tuple and key, as a report about a memory does.                                                      |
+| `memory_id`  | A decision's memory id, read as `memory.get_by_id` reads it, in the namespace the request names. Its origin is `meeting`, `chat`, `email` or `issue`. The report stores the row's identity tuple and key, as a report about a memory does.                                    |
 
 An item the caller cannot read, or that is gone, answers 404 with one message, whatever
 the reason, so a request never says whether a link names something the caller cannot

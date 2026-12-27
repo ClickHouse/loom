@@ -27,6 +27,7 @@ def test_only_busy_namespaces_above_the_floor_count(tmp_path: Path) -> None:
         ("a", "-", 30, 30, 0),
         ("a", "crs-" + "0" * 24, 30, 30, 0),
         ("a", "shop~derived", 30, 30, 0),
+        ("a", "_org", 30, 30, 0),
     ):
         setup.append(f"""
             INSERT INTO loom.agent_events

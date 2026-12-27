@@ -32,6 +32,7 @@ from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import label_sets
 from tests.integration import _mirrored_copy
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.label_world import labelled_reads  # noqa: F401 — fixture reuse
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     _read,
     served,
@@ -98,13 +99,15 @@ class PerItemWorld:
             item_count=len(set(items)),
         )
         # The filter sits in a subquery: beside the REPLACE, `label_set_id` names its alias.
-        await self.store.execute(
-            "INSERT INTO loom.memory SELECT * REPLACE (version + 1 AS version,"
-            " {label:UInt64} AS label_set_id) FROM (SELECT * FROM loom.memory FINAL"
-            " WHERE org = {org:String} AND namespace = {shadow:String}"
-            " AND label_set_id = {held:UInt64})",
-            {"org": self.org, "shadow": SHADOW, "label": label, "held": self.label},
-        )
+        # Search checks the label on the embedding, which a real write updates with the row.
+        for table in ("loom.memory", "loom.memory_embeddings"):
+            await self.store.execute(
+                f"INSERT INTO {table} SELECT * REPLACE (version + 1 AS version,"
+                " {label:UInt64} AS label_set_id) FROM (SELECT * FROM "
+                f"{table} FINAL WHERE org = {{org:String}} AND namespace = {{shadow:String}}"
+                " AND label_set_id = {held:UInt64})",
+                {"org": self.org, "shadow": SHADOW, "label": label, "held": self.label},
+            )
         self.label = label
         namespace_labels.drop_shadow_sets(self.org, SHADOW)
         return item_set
@@ -125,7 +128,7 @@ class PerItemWorld:
         await self.store.insert("loom.documents", [self.p.row])
 
 
-async def _people(store: Any, org: str) -> None:
+async def add_people(store: Any, org: str) -> None:
     """x, l and r: each with a verified email and a viewer grant on `eng` and `r1`."""
     now = naive_utc_now()
     account = {"org": org, "password_hash": "", "description": "", "tags": [], "active": True}
@@ -137,12 +140,24 @@ async def _people(store: Any, org: str) -> None:
             for p in PEOPLE
         ],
     )
-    granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
+    await grant_people(store, org, PEOPLE, role="viewer", version=1)
+
+
+async def grant_people(
+    store: Any, org: str, people: Sequence[str], *, role: str, version: int
+) -> None:
+    """Give the named people the same grant in both namespaces the label checks."""
+    granted = {
+        "status": "active",
+        "granted_at": naive_utc_now(),
+        "granted_by": "ops",
+        "revoked_at": None,
+    }
     await grant_rows(
         store,
         [
-            {"org": org, "namespace": ns, "subject": p, "role": "viewer", "version": 1, **granted}
-            for p in PEOPLE
+            {"org": org, "namespace": ns, "subject": p, "role": role, "version": version, **granted}
+            for p in people
             for ns in (ENG, R1)
         ],
     )
@@ -155,7 +170,7 @@ async def per_item(
 ) -> PerItemWorld:
     store, http = served
     org = unique_org("per-item")
-    await _people(store, org)
+    await add_people(store, org)
     p = await _mirrored_copy.install(
         org, ENG, "# Pricing\n\nThe price list.\n", AccessList(emails=(email("x"), email("l")))
     )
@@ -186,7 +201,13 @@ async def per_item(
     await run_reads.begin(org, "w0", WRITER)
     await _read(org, "run:w0", WRITER, R1)
     for key, text in ROWS.items():
-        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": text}
+        body = {
+            "namespace": ENG,
+            "agent": AGENT,
+            "memory_key": key,
+            "value": text,
+            "wait_for_verdict": True,
+        }
         wrote = await world.ok("w", "memory.set", body, **{"X-Loom-Run-Id": "w0"})
         assert (wrote["label_checked"], wrote["input_namespaces"]) == (True, [R1]), wrote
     stored = await store.query_all(

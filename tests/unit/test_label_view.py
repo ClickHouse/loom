@@ -4,6 +4,7 @@ namespace; an answer of many rows reads each target's lapsed removals once."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,8 +31,11 @@ def reach(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, Role], bool]:
     return held
 
 
-def _row(**cols: Any) -> dict[str, Any]:
-    return {"namespace": "team~derived", "input_namespaces": [], "reach_removed": [], **cols}
+def _row(**cols: Any) -> SimpleNamespace:
+    """A served row as the reads pass it: its namespace and label columns as attributes."""
+    return SimpleNamespace(
+        **{"namespace": "team~derived", "input_namespaces": [], "reach_removed": [], **cols}
+    )
 
 
 async def test_none_for_an_unlabelled_row(reach: dict[tuple[str, Role], bool]) -> None:
@@ -51,10 +55,12 @@ async def test_a_lapsed_entry_only_for_a_reader_of_its_namespace(
 ) -> None:
     row = _row(namespace="team", reach_removed=["news#0:everyone"])
     assert await labels.view_of("acme", row) is None
+    assert await labels.view_of("acme", vars(row)) is None
     reach[("news", Role.VIEWER)] = True
     view = await labels.view_of("acme", row)
     assert view is not None
     assert [(e.namespace, e.reason) for e in view.lapsed] == [("news", "everyone_revoked")]
+    assert await labels.view_of("acme", vars(row)) == view
 
 
 async def test_an_answer_of_many_rows_reads_each_targets_lapses_once(

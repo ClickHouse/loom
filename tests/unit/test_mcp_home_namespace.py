@@ -222,7 +222,9 @@ class _StarTokenCH(_CH):
             mine = self.saved and params["sub"] == self.owner
             return {"namespace": self.saved} if mine else None
         if "namespace_grants" in sql:
-            mine = self.owner in params["subs"] and params.get("ns") in self.grants
+            # The saved default's grant check binds `subs` and its namespace. The creator's
+            # account statement binds `owners` and `holders` and counts no row here.
+            mine = self.owner in params.get("subs", ()) and params.get("ns") in self.grants
             return {"role": "writer"} if mine else None
         return None
 

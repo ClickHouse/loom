@@ -84,8 +84,12 @@ def test_ensure_never_awaits_run_begin_inline() -> None:
 
 
 def test_page_park_is_fire_and_forget_and_names_the_flush_window() -> None:
-    assert sp.PARK_INSERT_SETTINGS == {"async_insert": 1, "wait_for_async_insert": 0}
-    assert "settings=PARK_INSERT_SETTINGS" in inspect.getsource(sp.store_page)
+    from server.core.ch_writes import unawaited_insert_settings
+
+    sent = unawaited_insert_settings()
+    assert sent["async_insert"] == 1 and sent["wait_for_async_insert"] == 0
+    assert sent["async_insert_busy_timeout_max_ms"] < 1000 * sum(sp._PAGE_RETRY_DELAYS)
+    assert "settings=unawaited_insert_settings()" in inspect.getsource(sp.store_page)
     from server.memory.app.search.output import _serve_parked_page, page_expired_output
 
     assert "not yet flushed" in sp.PAGE_EXPIRED_REASON

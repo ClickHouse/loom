@@ -258,8 +258,9 @@ async def resolve_my_namespaces(
 
     gate: CachedGate | None = None
     if auth is not None:
-        # One gate for the request: its checks reuse the maps the resolver reads through it.
-        gate = CachedGate(auth, org)
+        # One gate for the request: its checks reuse the maps the resolver reads through it,
+        # and leave a refusal unmarked, as `_gate_readable`'s.
+        gate = CachedGate(auth, org, hides_answer=False)
         # Delegated token: its claim, cut down to the creator's live grants, and the
         # working namespaces of the bot whose run it is, which the gate admits at the
         # bot's own role without the audience step; the label step still applies.
@@ -327,7 +328,10 @@ async def _gate_readable(
     from server.auth.authz import CachedGate
     from server.operations.base import Role
 
-    gate = gate or CachedGate(auth, org)
+    # A listing the caller did not scope, made on every MCP call: one left out unverified
+    # does not mark the request (the label step's own mark still applies), and a
+    # `noting_failures` caller still hears the failed read.
+    gate = gate or CachedGate(auth, org, hides_answer=False)
     return [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
 
 
@@ -721,7 +725,10 @@ async def repositories_hidden(auth: AuthInfo, org: str) -> list[str]:
     except ClassificationUnavailable:
         note_answered_unverified()
         return ["*"]
-    gate = CachedGate(auth, org)  # a repository's answer is the token's without its reach
+    # A repository's answer is the token's without its reach. An org-wide listing the
+    # caller did not scope: a repository left out unverified does not mark the request,
+    # as in `restricted_hidden`.
+    gate = CachedGate(auth, org, hides_answer=False)
     return [ns for ns in sorted(names) if not await gate.admits_without_reach(ns, Role.VIEWER)]
 
 
@@ -749,13 +756,18 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     restricted gate admits a viewer, a namespace with a default label only where the
     request holds every namespace the label names, a repository only where the token
     without its own reach is admitted or it `_reads_repository_unasked`. None when a grant,
-    a label namespace's reach included, or the restricted set could not be read. Inside
+    a label namespace's reach included, or the restricted set could not be read, and when
+    a repository's check could not be verified because a read it needed failed (a bot's
+    inheriting creator, a directory read; `CachedGate.verdict_without_reach`). Inside
     any handler that calls it, a status read too, a labelled name it shows keeps its
-    viewer checks for the call's stored answer (`namespace_labels.admits`). Raises
+    viewer checks for the call's stored answer (`namespace_labels.admits`), and a
+    restricted name it shows, labelled or not, a collection included, keeps a viewer check
+    of its own (`authz.note_admitted`). A repeat asks the gate's check of that name, which
+    for a collection is its grants (`sharing.check`), not the restricted gate. Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
     from server.auth import sharing
-    from server.auth.authz import restricted_verdict
+    from server.auth.authz import note_admitted, restricted_verdict
     from server.operations.base import Role
 
     org = gate.org
@@ -767,19 +779,24 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
-    # A collection is erased though not read: a viewer check of its own name refuses. A
-    # restricted name is kept itself, so a repeat asks its grant and claim as this read did.
+    # A collection is erased though not read, so its label step keeps the namespaces its
+    # label names: a viewer check of its own name refuses a caller who holds no grant there.
     keep: namespace_labels.LabelKeep = "labels"
     if not sharing.is_collection(ns):
         keep = "namespace" if restricted else "labels_or_namespace"
     held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
-    if _reads_repository_unasked(gate.auth, org, ns):
-        return True
-    if not await directory().is_repository(org, ns, self_service_off_too=True):
-        return True
-    return await gate.admits_without_reach(ns, Role.VIEWER)
+    shown: bool | None = True
+    if not _reads_repository_unasked(gate.auth, org, ns) and await directory().is_repository(
+        org, ns, self_service_off_too=True
+    ):
+        shown = await gate.verdict_without_reach(ns, Role.VIEWER)
+    if shown and restricted:
+        # The restricted verdict keeps nothing, and the label step keeps the name itself
+        # only for a labelled namespace that is not a collection.
+        note_admitted(gate.auth, org, ns, Role.VIEWER)
+    return shown
 
 
 async def every_namespace_scope(

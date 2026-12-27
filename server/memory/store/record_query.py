@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 
 
@@ -207,13 +208,11 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 # bound is chosen, and the whole label condition (`/*label*/`) applies to that row:
 # `_build_record_query_at` fills in the request's own (`label_scope.fill`).
 
-# The places of a record's label columns at the bound, each with what fills it while the
-# condition reads them (`LabelScope.reads_labels`): `s` carries them behind its other
-# columns, and `_ROWS_AT_K` names them. A scope with nothing to leave out selects none.
-_LABELS_AT_K = {
-    "/*s_labels*/": ", reach_removed, label_set_id",
-    "/*row_labels*/": ", s.11 AS reach_removed, s.12 AS label_set_id",
-}
+# A record's label columns at the bound, while the condition reads them
+# (`LabelScope.reads_labels`): `s` carries them behind its other columns
+# (`/*label_columns*/`, in `label_scope.DEPENDENT_COLUMNS` order), and `_ROWS_AT_K` names
+# them at `/*row_labels*/`. A scope with nothing to leave out selects none.
+_ROW_LABELS = ", s.11 AS label_set_id, s.12 AS reach_removed"
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
@@ -222,7 +221,7 @@ _LABELS_AT_K = {
 _AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id, source_class/*s_labels*/),
+                          created_at, version, user_id, source_class/*label_columns*/),
                     version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
@@ -260,6 +259,23 @@ _DECIDERS = f"""
     )
     WHERE /*label*/"""
 
+# A decision's versions tile by said time (`decision_current`), and one said before the
+# current version is written after it: the record that applied at `as_of` is the one whose
+# interval holds it, among the key's active or superseded records at the bound, the one
+# that started latest, then first written last. Every other schema takes `_DECIDERS`.
+_DECIDERS_BY_INTERVAL = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+          AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
+          AND (a.valid_to IS NULL OR a.valid_to > {{as_of:DateTime}})
+        ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
+                 a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
+                                                 toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/"""
+
 # What `_live_record` serves, at the bound.
 _SERVED_AT_K = _live_record("r.")
 # The decider is served while it holds: a `rejected` or tombstoned one serves nothing,
@@ -288,7 +304,8 @@ def _build_record_query_at(
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key (`_DECIDERS`). Each row carries the
+    applied at that world time, one a logical key (`_DECIDERS`; a decision's by its
+    interval, `_DECIDERS_BY_INTERVAL`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
@@ -302,11 +319,13 @@ def _build_record_query_at(
     if world is None:
         source, served, basis = _AT_K, _SERVED_AT_K, "CAST(NULL AS Nullable(String))"
     else:
-        source, served = _DECIDERS, _SERVED_AS_OF
+        deciders = (
+            _DECIDERS_BY_INTERVAL if input.schema_name == decision_schema.SCHEMA_NAME else _DECIDERS
+        )
+        source, served = deciders, _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
-    for place, columns in _LABELS_AT_K.items():
-        source = source.replace(place, columns if label.reads_labels else "")
+    source = source.replace("/*row_labels*/", _ROW_LABELS if label.reads_labels else "")
     terms = _predicate_terms(input, params)
     fields = ""
     if terms:

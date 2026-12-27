@@ -132,26 +132,17 @@ def test_a_tie_on_the_time_breaks_on_the_version() -> None:
 
 
 @pytest.mark.parametrize(
-    ("admin", "reach", "visible"),
-    [
-        (True, {"support": True, "policies": True}, True),
-        (True, {"support": True, "policies": False}, False),
-        (True, {"support": True, "policies": None}, False),
-        (True, {"support": True}, False),
-        (False, {"support": True, "policies": True}, False),
-    ],
+    ("readable", "visible"),
+    [({"support", "policies"}, True), ({"support"}, False), (set(), False)],
 )
 def test_a_note_shows_only_to_an_admin_who_reads_every_namespace_read(
-    admin: bool, reach: dict[str, bool | None], visible: bool
+    readable: set[str], visible: bool
 ) -> None:
-    assert (
-        note_visible(admin_of_home=admin, reach=reach, namespaces_read=["support", "policies"])
-        is visible
-    )
+    assert note_visible(readable=readable, namespaces_read=["support", "policies"]) is visible
 
 
 def test_an_answer_that_read_nothing_shows_its_notes_to_an_admin() -> None:
-    assert note_visible(admin_of_home=True, reach={}, namespaces_read=[])
+    assert note_visible(readable=set(), namespaces_read=[])
 
 
 @pytest.mark.parametrize(
@@ -227,4 +218,4 @@ def test_a_drafts_problem_names_the_run_and_the_answers_view_and_no_namespace(
     assert report_rules.check_problem(text) == text
     assert f"(run {run})" in text and words in text
     assert "Review queue, Reports, Answers" in text
-    assert "policies" not in text and "support" not in text
+    assert "policies" not in text

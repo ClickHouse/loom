@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -50,10 +51,10 @@ import { Unavailable } from "../components/ui";
 import { cascadeKind } from "../lib/deletedDocuments";
 import { NONE_DELETED } from "../lib/deletedMemories";
 import { DeletedMemoryFooter, useDocumentsOfDecisions, useRetiredDecisionIds } from "./recent/DeletedMemoryFooter";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { useRoleRead } from "../lib/useGrantRows";
 import { isMemoryNamespace } from "../lib/namespace";
-import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
-import { canCall } from "../lib/canCall";
+import { type GatedNamespaceOp, callReason, canCallPage, codeMember, needsLine } from "../lib/callReason";
 import {
   hasWriterTuple,
   parseSearchQuery,
@@ -237,6 +238,52 @@ function InsightsButton() {
   );
 }
 
+const SEARCH_HELP = "Search by keyword, filter with tag:work or agent:name, or paste a loom: marker.";
+
+// The count and filters share this row. The field can shrink as a filter moves
+// into the toolbar, even when the page grows.
+function MemorySearch({
+  inputRef,
+  value,
+  onChange,
+}: {
+  inputRef: RefObject<HTMLInputElement>;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const help = useId();
+  const [hint, setHint] = useState("Search");
+  useEffect(() => {
+    const field = inputRef.current;
+    if (!field || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (width >= 360) setHint("Keyword, tag:work, agent:name, or a loom: marker");
+      else if (width >= 256) setHint("Keyword, tag:work or agent:name");
+      else if (width >= 140) setHint("Search or tag:work");
+      else setHint("Search");
+    });
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, [inputRef]);
+  return (
+    <ListToolbarSearch>
+      <SearchField
+        ref={inputRef}
+        value={value}
+        onChange={onChange}
+        placeholder={hint}
+        aria-label="Search memories"
+        aria-describedby={help}
+        title={SEARCH_HELP}
+      />
+      <span className="sr-only" id={help}>
+        {SEARCH_HELP}
+      </span>
+    </ListToolbarSearch>
+  );
+}
+
 function MemoryList({
   listIdentity,
   repository,
@@ -256,7 +303,9 @@ function MemoryList({
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
-  const roleRead = useNamespaceRoleRead(identity.namespace);
+  // On a repository's trunk the role is the repository's own, as its Access tab reads it: an
+  // org or platform admin's own reach covers no repository.
+  const roleRead = useRoleRead(identity.org, identity.namespace, !!repository);
   const role = roleRead.role;
   const whoami = useStore((s) => s.whoami);
   const why = (op: GatedNamespaceOp) => callReason(op, roleRead, whoami, identity.namespace);
@@ -605,7 +654,7 @@ function MemoryList({
   const unsearched = rawQuery.trim().length < 2;
   const reviewedUnsearched = reviewedOnly && unsearched;
   const typeUnsearched = typeOn && unsearched;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
+  const conflictsReadable = canCallPage("conflicts.list", role);
 
   // The namespace's rows and the private notes that pass the filters, a search's by rank.
   const listed = useMemo(() => {
@@ -1251,17 +1300,7 @@ function MemoryList({
             : null
         }
       >
-        <ListToolbarSearch>
-          <SearchField
-            ref={searchInputRef}
-            value={query}
-            onChange={(value) => setQuery(value)}
-            // A phone's field holds the short form only; the desktop one fits beside the
-            // filters on a page of 1052 px, and beside the Filters button below 960 px.
-            placeholder={phone ? "Search, or tag:work" : "Keyword, tag:work, agent:name, or a loom: marker"}
-            aria-label="Search memories"
-          />
-        </ListToolbarSearch>
+        <MemorySearch inputRef={searchInputRef} value={query} onChange={setQuery} />
         {/* The filters stand in the bar on a page of 960 px or more: two 176 px selects, Out
             of date, Clear filters, Another time, the count and the search at its 160 px
             least; the third 176 px select, Entity type, from 1,140 px. A narrower page, a

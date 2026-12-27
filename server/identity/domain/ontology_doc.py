@@ -2,10 +2,12 @@
 `namespace.export_ontology` writes (docs/features/ontology-files.md).
 
 A document lists the terms the namespace sets, by kind and then name: its own terms whole,
-and for each seed relation it stores a row of, a `follow: seed` entry with the fields the
-namespace sets, a `copy_of: seed` entry with the relation fields it copies, or a
-`hide: seed` entry. An entry leaves out every field at its default and holds what its
-row's digest covers (`ontology_hash`), so its `stored_form` digests as the list's `sha256`.
+and for each seed relation or org term it stores a row of, a `follow` entry with the fields
+the namespace sets (a seed relation's memory-facts use, an org term's code refs, entity
+spec and added aliases), a `copy_of` entry with the fields it copies, or a `hide` entry,
+each naming the layer the term comes from (`seed` or `org`). An entry leaves out every
+field at its default and holds what its row's digest covers (`ontology_hash`), so its
+`stored_form` digests as the list's `sha256`.
 
 YAML is written here, not by a library, so that a diff of two exports shows each changed
 field on a line of its own: each term is a block mapping in `KEY_ORDER`, a list or a
@@ -37,9 +39,12 @@ from server.identity.domain import ontology_hash
 from server.identity.domain.ontology_layers import SEED_BY_NAME, term_of
 
 FORMAT: Final = "loom-ontology/1"
-# The most bytes a plan or an apply reads: 5,000 terms with full descriptions take 1.9 MiB.
+# The most bytes a plan or an apply reads: about 5,000 terms of 400 bytes, a term with a
+# typical description and usage note.
 # not a setting: the `document` field's wire bound, stated in its description; the parse
-# slot's wait is sized to libyaml's time on a document this large
+# slot's wait is sized to libyaml's time on a document this large. A vocabulary is bounded
+# in terms (`namespace_ontology_entries_max`), not in bytes, so an export may pass it: such
+# a file applies back in parts, each a run of its terms (docs/features/ontology-files.md).
 MAX_BYTES: Final = 2 * 1024 * 1024
 # The deepest a document nests: the terms list, a term, an entity spec and its lists.
 # not a setting: the format's own depth; a deeper document is refused either way, and the
@@ -78,6 +83,7 @@ FLOW_WIDTH: Final = 60
 COMMENT_VALUE_CHARS: Final = 80
 
 Layer = Literal["own", "follow", "copy_of", "hide"]
+LayerOf = Literal["", "org", "seed"]
 Status = Literal["accepted", "pending", "retired"]
 Key = tuple[str, str]
 
@@ -87,6 +93,35 @@ _OWN_STATUS: Final[Mapping[str, Status]] = {
     "accepted": "accepted",
     "pending": "pending",
     "tombstoned": "retired",
+}
+# The fields an org term shares with the namespaces that follow it, as a document names
+# them: a follow sets none of them, only `OWN_ORG_KEYS`, and a hidden copy is told from a
+# hidden follow by setting one. The aliases are both: a follow adds its own.
+ORG_SHARED_KEYS: Final = frozenset(
+    {
+        "description",
+        "usage_notes",
+        "cardinality",
+        "transitive",
+        "inverse",
+        "direction",
+        "authority_class",
+        "from_types",
+        "to_types",
+        "attributes",
+        "parent_type",
+        "derived",
+    }
+)
+OWN_ORG_KEYS: Final = frozenset({"code_refs", "entity", "aliases"})
+# An org term's row by stored status, as (layer, status): a follow, a copy, hidden.
+_ORG_STATE: Final[Mapping[str, tuple[Layer, Status]]] = {
+    "follows": ("follow", "accepted"),
+    "accepted": ("copy_of", "accepted"),
+    "pending": ("copy_of", "pending"),
+    "tombstoned_follows": ("hide", "accepted"),
+    "tombstoned": ("hide", "accepted"),
+    "tombstoned_pending": ("hide", "pending"),
 }
 # A seed relation's stored status by (hidden, status, memory-facts use), the use None while
 # the namespace follows the seed's default (`ontology_layers`).
@@ -111,9 +146,10 @@ class TermEntry:
 
     kind: str
     name: str
-    # The namespace's own term, or its follow, copy or hide of a term it inherits.
+    # The namespace's own term, or its follow, copy or hide of a term it inherits from the
+    # org layer or the seed (`layer_of`).
     layer: Layer
-    layer_of: Literal["", "seed"]
+    layer_of: LayerOf
     status: Status
     # Whether memory facts use a seed relation, set in the namespace; None follows the
     # seed's default.
@@ -133,6 +169,8 @@ class TermEntry:
         """The status the term's row stores."""
         if self.layer == "own":
             return "tombstoned" if self.status == "retired" else self.status
+        if self.layer_of == "org":
+            return _org_status(self.layer, self.status, self.fields)
         return _SEED_ROW[(self.layer == "hide", self.status, self.memory_facts)]
 
     def canonical(self) -> dict[str, Any]:
@@ -154,33 +192,77 @@ class Document:
     terms: Mapping[Key, TermEntry]
 
 
-def entry_of(row: Mapping[str, Any], readable: Sequence[str]) -> TermEntry | None:
-    """The entry of a stored row as a reader sees it, `readable` the id forms of its code
-    refs that reader can read; None for a row this build cannot read: a kind or a status it
-    does not know, or a relation whose fields it cannot parse."""
+def entry_of(
+    row: Mapping[str, Any], readable: Sequence[str], org: Mapping[str, Any] | None = None
+) -> TermEntry | None:
+    """The entry of a stored row as a reader sees it, over the org layer's row of its key
+    (`org`, None with none), `readable` the id forms of its code refs that reader can read;
+    None for a row this build cannot read: a kind or a status it does not know, or a
+    relation whose fields it cannot parse. A row over a term the org retired is a follow
+    of it while it follows (`off_at_org`), else the namespace's own term."""
     kind, name, status = str(row["kind"]), str(row["name"]), str(row["status"])
     if kind not in _KINDS:
         return None
-    term = term_of(row)
+    term = term_of(row, org)
     if kind == "relation_verb" and term.relation is None:
         return None
     hidden = len(row.get("code_refs") or ()) - len(readable)
-    digested = ontology_hash.form(ontology_hash.row_fields(row, readable))
-    fields = {k: v for k, v in digested.items() if k not in _KEYED}
+    fields = entry_fields(row, readable)
     if term.origin == "namespace":
         if status not in _OWN_STATUS:
             return None
         return TermEntry(kind, name, "own", "", _OWN_STATUS[status], None, fields, hidden)
+    if term.origin == "org":
+        if status not in _ORG_STATE:
+            return None
+        layer, live = _ORG_STATE[status]
+        return TermEntry(kind, name, layer, "org", live, None, fields, hidden)
     if status not in _SEED_STATE:
         return None
     hide, live, memory_facts = _SEED_STATE[status]
-    layer: Layer = "hide" if hide else "copy_of" if term.copy_of else "follow"
-    return TermEntry(kind, name, layer, "seed", live, memory_facts, fields, hidden)
+    seed_layer: Layer = "hide" if hide else "copy_of" if term.copy_of else "follow"
+    return TermEntry(kind, name, seed_layer, "seed", live, memory_facts, fields, hidden)
+
+
+def stated_entry(
+    row: Mapping[str, Any], readable: Sequence[str], layer: Layer, status: Status
+) -> TermEntry:
+    """The entry of an org term a file states at `layer` and `status`, from the row its
+    fields make (`namespace_ontology.stated_row`): what a plan compares with Loom's."""
+    fields = entry_fields(row, readable)
+    return TermEntry(str(row["kind"]), str(row["name"]), layer, "org", status, None, fields)
+
+
+def entry_fields(row: Mapping[str, Any], readable: Sequence[str] = ()) -> dict[str, Any]:
+    """A row's fields as an entry holds them, `readable` the code refs a reader reads: its
+    digest's, but the keyed ones."""
+    digested = ontology_hash.form(ontology_hash.row_fields(row, readable))
+    return {k: v for k, v in digested.items() if k not in _KEYED}
+
+
+def org_copies(fields: Mapping[str, Any]) -> bool:
+    """Whether an org term's entry, or a file's values, set a field the term shares
+    (`ORG_SHARED_KEYS`) away from its default: a copy."""
+    return any(fields.get(k) for k in ORG_SHARED_KEYS)
+
+
+def _org_status(layer: Layer, status: Status, fields: Mapping[str, Any]) -> str:
+    """The status an org term's row stores at `layer`: a follow `follows`, a copy at its
+    status, hidden its hidden form, a hidden copy told from a hidden follow by the shared
+    fields it sets. A hidden copy that sets none (every shared field cleared) reads back as
+    a hidden follow, which a plan shows as a change on its row."""
+    if layer == "follow":
+        return "follows"
+    if layer == "copy_of":
+        return status
+    if status == "pending":
+        return "tombstoned_pending"
+    return "tombstoned" if org_copies(fields) else "tombstoned_follows"
 
 
 def inherited_comment(source: str, fields: Mapping[str, Any]) -> str:
     """The comment above a `follow` or `copy_of` entry: the inherited term's shared
-    `fields` as they are at export, from `source` ("seed"), each value cut at
+    `fields` as they are at export, from `source` ("seed", "org acme"), each value cut at
     `COMMENT_VALUE_CHARS` characters and its line breaks escaped."""
     said = "; ".join(_said(key, fields[key]) for key in KEY_ORDER if key in fields)
     return f"{source} at export: {said}"
@@ -286,6 +368,8 @@ class FileTerm:
     kind: str
     name: str
     layer: Layer
+    # the layer a follow, copy or hide names: the org layer or the seed; "" for its own
+    layer_of: LayerOf
     status: Status
     memory_facts: bool | None
     # every other key the term sets, as written, `meta` excepted: the term's fields
@@ -415,34 +499,68 @@ def _file_term(i: int, item: Any, lines: Mapping[tuple[Any, ...], int]) -> FileT
     if status is None:
         got = _shown(written)
         raise fault(f"status must be accepted, pending or retired, got {got}", "status")
-    layer = _layer(item, kind, name, fault)
+    layer, layer_of = _layer(item, kind, name, fault)
     memory_facts = item.get("memory_facts")
     if memory_facts is not None and not isinstance(memory_facts, bool):
         got = _shown(memory_facts)
         raise fault(f"memory_facts must be true or false, got {got}", "memory_facts")
-    if layer == "follow" and status == "pending":
-        raise fault("a pending seed relation is a copy under review: write copy_of: seed", "status")
-    if layer != "own" and (layer == "hide", status, memory_facts) not in _SEED_ROW:
-        raise fault(_seed_state_fault(layer, status, memory_facts), "status")
     values = {k: v for k, v in item.items() if k not in _ENTRY_KEYS}
+    if layer_of == "org":
+        _check_org_state(layer, status, memory_facts, values, fault)
+    elif layer == "follow" and status == "pending":
+        raise fault("a pending seed relation is a copy under review: write copy_of: seed", "status")
+    elif layer != "own" and (layer == "hide", status, memory_facts) not in _SEED_ROW:
+        raise fault(_seed_state_fault(layer, status, memory_facts), "status")
     meta = _meta_sha256(item, fault)
-    return FileTerm(kind, name, layer, status, memory_facts, values, meta, line, place, key_lines)
+    return FileTerm(
+        kind, name, layer, layer_of, status, memory_facts, values, meta, line, place, key_lines
+    )
 
 
-def _layer(item: Mapping[str, Any], kind: str, name: str, fault: Fault) -> Layer:
-    """The term's layer: the one layer key it sets, which names the seed, or its own."""
+def _layer(item: Mapping[str, Any], kind: str, name: str, fault: Fault) -> tuple[Layer, LayerOf]:
+    """The term's layer and the layer it names: the one layer key it sets, which names the
+    seed (a seed relation) or the org layer (any other term), or its own."""
     keys = [k for k in _LAYER_KEYS if k in item]
     if len(keys) > 1:
         raise fault(f"{keys[0]} and {keys[1]} cannot both be set on one term", keys[1])
     if not keys:
-        return "own"
+        return "own", ""
     key = keys[0]
+    seed = kind == "relation_verb" and name in SEED_BY_NAME
+    if item[key] == "org":
+        if seed:
+            why = f"{key}: org is set only on an org term, and {name} is a seed relation"
+            raise fault(f"{why}: write {key}: seed", key)
+        return key, "org"
     if item[key] != "seed":
         got = _shown(item[key])
-        raise fault(f"{key} names the layer the term comes from, seed, got {got}", key)
-    if kind != "relation_verb" or name not in SEED_BY_NAME:
+        raise fault(f"{key} names the layer the term comes from, seed or org, got {got}", key)
+    if not seed:
         raise fault(f"{key}: seed is set only on a seed relation, and {name} is none", key)
-    return key
+    return key, "seed"
+
+
+def _check_org_state(
+    layer: Layer, status: Status, memory_facts: bool | None, values: Mapping[str, Any], fault: Fault
+) -> None:
+    """Refuses an org term's entry a row cannot store: memory-facts use, which only a seed
+    relation takes; a retire, since a namespace hides an org term; a pending follow, as a
+    follow takes the org's status; and a follow, or a hidden one, that sets a shared field,
+    which a follow takes from the org."""
+    if memory_facts is not None:
+        raise fault("memory_facts is set only on a seed relation", "memory_facts")
+    if status == "retired":
+        raise fault("an org term is hidden, never retired: write hide: org", "status")
+    if layer == "follow" and status == "pending":
+        raise fault(
+            "a follow takes the org's status: write copy_of: org for a pending copy", "status"
+        )
+    shared = sorted(k for k in ORG_SHARED_KEYS if values.get(k))
+    if layer == "follow" and shared:
+        raise fault(
+            f"follow: org takes {shared[0]} from the org; write copy_of: org to keep a copy",
+            shared[0],
+        )
 
 
 def _seed_state_fault(layer: Layer, status: Status, memory_facts: bool | None) -> str:
@@ -592,6 +710,9 @@ def _said(key: str, value: Any) -> str:
         return label
     if isinstance(value, list):
         text = ", ".join(str(v["name"]) if isinstance(v, Mapping) else str(v) for v in value)
+    elif isinstance(value, Mapping):
+        # a derived rule, in the flow form its own entry writes, not as Python prints it
+        text = _flow(value)
     else:
         text = str(value)
     text = cut_text(text, COMMENT_VALUE_CHARS)

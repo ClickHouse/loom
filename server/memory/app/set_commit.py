@@ -23,6 +23,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, is_shadow, named
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -431,6 +432,10 @@ class _SetWrite:
     # the served version's added (`labels.stored_label`), which selects the name it lands
     # in; None for an unlabelled row. The audit row records the computed label alone.
     label: LabelSet | None = None
+    # The key as the request read it under the user it named, for a kept row filed under
+    # its person (`write._KeyReads.asked`): its served version, not `existing`, is the one
+    # `if_match_sha256` is matched against. None for any other write.
+    asked: Pair[Any] | None = None
     # The write's ontology notes and the entity types it stores, read once its row is
     # built and before anything is written (`write._set_read_notes`).
     noted: write_notes.Noted = field(default_factory=lambda: write_notes.Noted([], None))
@@ -589,13 +594,23 @@ def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
     write's own head is, so a write under that name since, a conditional one included,
     sends this one back. A conditional write stored apart that is served no version is
     held to the target having no live head, its generation judged too
-    (`Admission.absent_keys`), so a row created there since sends it back. Empty for any
-    other write."""
+    (`Admission.absent_keys`), so a row created there since sends it back. A conditional
+    kept row filed under its person is held to the version its hash was matched against
+    under the user the request named (`_SetWrite.asked`) too, or, served none there, to
+    that key's target having no live head. Empty for any other write."""
+    guard: dict[IdentityKey, Any] = {}
+    if w.asked is not None and w.input.if_match_sha256:
+        compared = w.asked.served
+        if compared is None:
+            named = {**w.memory_row, "namespace": w.input.namespace}
+            guard[identity_key({**named, "user_id": w.input._asked_user})] = None
+        elif compared is not w.existing and compared is not w.head:
+            guard[identity_key(compared)] = compared
     if w.existing is not None and w.existing is not w.head:
-        return {identity_key(w.existing): w.existing}
+        return {**guard, identity_key(w.existing): w.existing}
     if w.input.if_match_sha256 and w.stored_apart:
-        return {identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
-    return {}
+        return {**guard, identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
+    return guard
 
 
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:
@@ -1139,6 +1154,7 @@ async def conflict_check(
             ended=memory_stage.row_ended(w.memory_row),
             label_set_id=_label_set_id(input),
             inserted=inserted,
+            per_item=_dry_run_per_item(input),
             **check_kwargs,
         )
     # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
@@ -1195,6 +1211,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         write_scope=_write_scope(input),
                         from_heads=True,
                         label_set_id=_label_set_id(input),
+                        per_item=_dry_run_per_item(input),
                     )
     return str(policy)
 
@@ -1220,6 +1237,13 @@ def _label_set_id(input: MemorySetInput) -> int:
     """The label set the write's row is stored with, 0 for an unlabelled one: its peers are
     the rows of the same readers (`conflicts.check_on_commit`)."""
     return input._label.label_set_id if input._label is not None else 0
+
+
+def _dry_run_per_item(input: MemorySetInput) -> Rows | None:
+    """The per-item mode a write's conflict check reads under: `none` for a dry run,
+    which serves and records nothing per-item and so is checked as if no row whose label
+    carries items were there; the request's own for a write."""
+    return Rows.NONE if input.dry_run else None
 
 
 def _writers_own(row: Any, input: MemorySetInput) -> bool:

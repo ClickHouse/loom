@@ -127,6 +127,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # Code.grep's unit spans, one keyed read with the side-table subquery
     await repo.symbol_spans_by_ids(ORG, NS, ["sym-1", "sym-2"])
+    await repo.chunk_tag_owners(ORG, NS, ["sym-1", "sym-2"], MODEL)
     # The coverage claim's test-tree greps, one statement per round
     await repo.grep_files_many(
         ORG,
@@ -196,6 +197,13 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callers", with_revision=True, with_sites=True
+    )
+    await repo.compiler_calls_at_sites(ORG, NS, [("src/Core/Settings.cpp", 10)])
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, ordered=False
+    )
     await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
     )
@@ -373,10 +381,13 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.state_entries([(ORG, NS)], "k")
     # A per-commit payload's second-level read (CommitCache)
     await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
+    # The files a reconciliation's backfill refused, read before each measure
+    await repo.ingest_refusals(ORG, NS)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
     await repo.live_chunk_index_for_path(ORG, NS, "src/a.py", MODEL)
+    await repo.live_chunk_index_for_paths(ORG, NS, ["src/a.py", "src/b.rs"], MODEL)
     # code.branch.diff's capture of the rows the definitions of some paths are read from
     await repo.definition_capture(ORG, NS, ["src/a.py"], MODEL, "treesitter")
     # A SQL test's live facet rows, the ingest key-diff's read;
@@ -467,6 +478,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.scip_covered_paths(ORG, NS, ["src/a.py"])
     # Code.verify_citations file rows + chunk spans per cited path
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
+    await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"], with_declarations=True)
     await repo.chunk_spans_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.paths_by_suffix(ORG, NS, ["Parsers/ASTSetQuery.cpp", "configs/keeper.xml"])
     await repo.types_for_paths(ORG, NS, ["src/a.py"])
@@ -484,6 +496,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
+    # The Go lane's read of the rows its name table holds the keys of
+    await repo.symbols_by_keys(ORG, NS, [("m::f", "s1")])
     # The commit refresh's reached set, path-only
     await repo.symbol_paths_by_ids(ORG, NS, ["s1"])
     await repo.paths_under_prefix(ORG, NS, MODEL, "src/")
@@ -601,8 +615,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The precomputed risk row's point read and the two reads
     # its builder adds (every tested path, keyed or namespace-wide; chunk spans)
     await repo.unit_risk_rows(ORG, NS, ["u1"])
-    # The weekly leg's resume read and the two index_status fields
-    await repo.unit_risk_path_stamps(ORG, NS)
+    # The weekly leg's resume read, its check of the paths without a row for a unit, its
+    # carry of rows whose inputs held, and the two index_status fields
+    await repo.unit_risk_paths(ORG, NS)
+    await repo.unit_paths(ORG, NS, MODEL, ["src/a.py"])
+    await repo.carry_unit_risk(
+        ORG,
+        NS,
+        since=datetime(2026, 1, 1),
+        before=datetime(2026, 1, 5),
+        at=datetime(2026, 1, 8),
+    )
     await repo.unit_risk_summary(ORG, NS)
     await repo.tested_paths(ORG, NS, ["src/a.py"] if tests_flag else None)
     await repo.chunk_units_for_paths(ORG, NS, MODEL, ["src/a.py"])
@@ -842,6 +865,19 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _change_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The registry row of the version read, with every column `code.repo.update` writes.
+    await _repo(ch)._change_fields(
+        {"org": ORG, "namespace": NS, "version": 7},
+        {
+            "forge": "forgejo",
+            "depends_on": ["code-zlib"],
+            "org_readable": 1,
+            "github_token_enc": "sealed",
+        },
+    )
+
+
 async def _preview_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.code.store.index.preview_parts import Inventory, inventory
     from server.code.store.index.preview_rows import candidates
@@ -909,6 +945,13 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.change_fields",
+            MODULE,
+            _change_fields,
+            {},
+            rows=rows_by_substring({"max(version) AS v": [{"v": 7}]}),
+        ),
         Case(
             "code_repo.twin_purge",
             MODULE,

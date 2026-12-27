@@ -24,9 +24,9 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
-from server.auth import alias_rows, namespace_labels, namespace_rows
+from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
@@ -41,17 +41,16 @@ from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.budget import clusters_in_flight
 from server.core.vectors.index.classes import CLASS_INDEXES, VectorClass
 from server.core.vectors.index.domain import (
     BUILD,
-    CLUSTERING,
     DROP_DONE,
     DROP_PENDING,
     IVF,
     METHOD,
     RESET_ERASURE,
     SEARCH_HOLD_SECONDS,
-    VERIFYING,
     IndexSpec,
 )
 from server.erasure.app import label_reach
@@ -82,15 +81,20 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
+from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
+    MutationsAhead,
     completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
+    find_pending_mutation,
+    mutation_poll_s,
     namespaces_of,
     recorded,
     recorded_at,
     step_scope,
+    step_tag,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -113,6 +117,7 @@ from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import (
+    decision_purge,
     entity_key,
     entity_person_erasure,
     graph_write_marks,
@@ -120,9 +125,11 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
+from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import budget
+from server.settings import settings
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -262,6 +269,43 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     return sorted({s.lower() for s in await spellings(org, user_id)})
 
 
+async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
+    """The spellings that name the user and nobody else, lower-cased: what an entry another
+    caller typed is matched by. The user id alone, unless exactly one account of the org
+    holds it as its login handle or its verified email (`alias_rows.holders_of`): that
+    account is the user's, in any state. Then also each of `spellings`
+    (`folded_spellings`), and the handle and each verified email of a deactivated account,
+    to which the directory ties nothing (`aliases.verified_tie`), that no other account
+    holds: the handle, and an address the directory ties to the user alone. Of the
+    verified aliases (`alias_rows.verified_pairs`), the user's own that key them in any
+    state of their account (`alias_rows.admitted`) add their address, and another
+    person's at an address no account holds takes it out, with no read of that person's
+    account: an email the user's account stores unverified names the person who proved
+    it. A spelling another account holds, or two accounts do, is left out: it names that
+    account, or nobody alone. The alias rows are still stored when the ledger step asks,
+    which runs ahead of the steps that delete them (`USER_STEPS`). Decision reads,
+    uncached and past another replica's write; a failed read raises: the step fails
+    closed and the saga retries it."""
+    uid = user_id.lower()
+    ch = _default_client()
+    tied, _ = await aliases.verified_tie(
+        org, user_id, ch=ch, with_aliases=False, include_inactive=True
+    )
+    candidates = sorted({uid, *spellings, *(s.lower() for s in tied)})
+    holders = await alias_rows.holders_of(org, candidates, ch)
+    mine = holders.get(uid, set())
+    if len(mine) != 1:
+        return [uid]
+    names = {s for s in candidates if holders.get(s, set()) <= mine}
+    with own_write_reads(), decision_reads():
+        verified = await alias_rows.verified_pairs(org, mine, names - {uid}, ch)
+        held = [pair for pair in verified if pair[0] in mine]
+        admitted = await alias_rows.admitted(org, held, ch, include_inactive=True)
+    own = {address for _, address in admitted}
+    others = {a for person, a in verified if person not in mine and a not in holders}
+    return sorted((names - others) | own)
+
+
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
     """Whether a reminder or question task names one of the users under a spelling the
     directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
@@ -312,8 +356,26 @@ async def _step_delete_change_requests_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
     """The rows of the user's runs: those filed under the user id, and those whose person
-    is one of the user's spellings (`CODE_CALLER`)."""
+    is one of the user's spellings (`CODE_CALLER`); and the lines kept for the user under
+    any of those spellings on other runs' rows, blanked."""
     return await ledger_steps.delete_run_ledger_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
+    """The task events filed under the user id and the events of the questions kept for
+    the user, and the lines kept for the user on other events, blanked, under any spelling
+    the directory ties to them."""
+    return await ledger_steps.delete_task_events_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_agent_runs_by_user(org: str, user_id: str) -> int:
+    """The runs filed under the user id, and the lines kept for the user under any
+    spelling the directory ties to them on other runs, blanked."""
+    return await ledger_steps.delete_agent_runs_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
 
@@ -348,6 +410,14 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     (`actor`), the person read for (`person`) or a `user:` entry of the audience, under any
     spelling the directory ties to the user."""
     return await ledger_steps.delete_read_receipts_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_citation_credits_by_user(org: str, user_id: str) -> int:
+    """The credits of the citations the user made, as the end user (`user_id`) or as the
+    writer (`actor`), under any spelling the directory ties to the user."""
+    return await ledger_steps.delete_citation_credits_by_user(
         org, await folded_spellings(org, user_id)
     )
 
@@ -625,10 +695,13 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, and spend rollup rows, then this process's cached spend of the org, which
-    may hold the user's figure (`budget.forget_org`)."""
+    included, the entries that name the user on the rows of other callers of the org,
+    under a spelling that names the user and nobody else (`naming_spellings`), and spend
+    rollup rows, then this process's cached spend of the org, which may hold the user's
+    figure (`budget.forget_org`)."""
+    spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
-        org, user_id, await folded_spellings(org, user_id)
+        org, user_id, spellings, await naming_spellings(org, user_id, spellings)
     )
     budget.forget_org(org)
     return scrubbed
@@ -661,6 +734,83 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+# The identity of a shared proven-query record: agent, user and session `-`.
+_PROVEN_IDENTITY: Final = ("-", "-", "-")
+
+
+async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
+    """The shared proven-query records the user alone wrote, found by the principal their
+    actor names under every spelling the directory ties to them, in ClickHouse's rows and
+    history and in the Postgres authority, as the census counts them
+    (`steps_proven.proven_records`), purged with every version, copy and search row
+    (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
+    once the mutations on the purge tables finish (`_mutations_waited`): the purge's own,
+    which carry the step's tag, or with none of those pending, any other writer's, behind
+    which it sends none of its own. A run waits for them up to `erasure_mutation_wait_s`
+    in all. An own mutation that keeps failing fails the run with `MutationFailed`
+    (`wait_for_mutation`), one still running when the wait runs out with
+    `MutationStillRunning`, and a key the purge after the wait still leaves unconfirmed
+    with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
+    writer's that keeps failing, or other writers' that never leave the tables idle, end
+    the saga abandoned for a person to see. With none of them left, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
+    own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
+    if not every:
+        return 0
+    saga, _ = current_saga()
+    tag = step_tag()
+    deadline = time.monotonic() + settings.erasure_mutation_wait_s
+    left, idle = every, False
+    while True:
+        done = await decision_purge.purge_keys(
+            org,
+            left,
+            identity=_PROVEN_IDENTITY,
+            lineage=False,
+            cause=ERASURE_CAUSE,
+            pass_id=saga,
+            vectors="now",
+            saga=saga,
+            tag=tag,
+        )
+        left = sorted(set(left) - set(done))
+        if not left:
+            return len(every)
+        unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
+        if time.monotonic() >= deadline:
+            raise MutationsAhead(f"{unconfirmed} within the step's wait for mutations")
+        if await _mutations_waited(tag, deadline):
+            idle = False
+        elif idle:
+            raise RuntimeError(unconfirmed)
+        else:
+            idle = True
+
+
+async def _mutations_waited(tag: str, deadline: float) -> bool:
+    """Whether a mutation on a purge table held the purge back, each waited for until
+    `deadline`: the step's own, which carry its `tag` (`wait_for_saga_mutations`, which
+    raises `MutationStillRunning` at the deadline), else any other writer's, read at the
+    pace of a wait for a mutation (`mutation_poll_s`). Once its own end, the purge runs
+    again at once: it sends nothing to a table another writer's mutation runs on, and its
+    residue check confirms the keys whose rows are gone. Outside a saga a mutation carries
+    no tag, so none is the step's."""
+    own = False
+    for table in decision_purge.MUTATION_TABLES if tag else ():
+        if await find_pending_mutation(table, tag) is not None:
+            await wait_for_saga_mutations(table, wait_s=max(0.0, deadline - time.monotonic()))
+            own = True
+    if own:
+        return True
+    started, waited = time.monotonic(), False
+    while (wait := deadline - time.monotonic()) > 0 and await decision_purge.mutations_running():
+        await asyncio.sleep(min(mutation_poll_s(time.monotonic() - started), wait))
+        waited = True
+    return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
@@ -696,8 +846,9 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them."""
+    """The reminder tasks whose brief names the user and the questions addressed to them,
+    posted by their token or kept for them, under every spelling the directory ties to
+    them, and the answers and lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -1691,15 +1842,21 @@ async def _clustered_of(
     org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
-    whose `ivf` build is under way, whose generation goes with the user's erasure, since
-    a training it ran may have sampled the vectors of the user's chunk rows not copied
-    yet, and the build trains again (a build where the user wrote nothing keeps its
-    progress); and those that serve a generation, whose every cluster the erasure moves,
-    since a centroid may hold the vector of a row of the user's the copy's retention TTL
-    took."""
+    whose `ivf` build, or the clusters build of a namespace whose graph is asked for (its
+    `clusters` row, `IndexState.asks_graph`), is under way, whose generation goes with the
+    user's erasure, since a training it ran may have sampled the vectors of the user's
+    chunk rows not copied yet, and the build trains again (a build where the user wrote
+    nothing keeps its progress); and those that serve a generation, whose every cluster
+    the erasure moves, since a centroid may hold the vector of a row of the user's the
+    copy's retention TTL took."""
     states, rows = state
-    building = {
-        s.namespace for s in states if s.method == IVF and s.build in (CLUSTERING, VERIFYING)
+    graphs = {s.namespace for s in states if s.asks_graph()}
+    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
+        str(r["namespace"])
+        for r in rows
+        if r["slot"] == methods.CLUSTERS_SLOT
+        and clusters_in_flight(str(r["value"]))
+        and r["namespace"] in graphs
     }
     serving = {
         str(r["namespace"])
@@ -2105,6 +2262,81 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_drop_memory_chunk_vectors_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory chunk index of every namespace that holds a chunk vector or a memory
+    row of the user (`_drop_index_by_user`): the chunks of no user under the user's
+    memories and of a summary of them leave with the user's own."""
+    return await _drop_index_by_user(MEMORY_CHUNK_INDEX, org, user_id, sleep)
+
+
+async def _step_drop_memory_chunk_vectors_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory chunk index and its staging rows, after the wait of
+    `_drop_index_by_ns`, which reads the chunk index's own `build` row. Its state is the
+    memory index's table, which `memory_vectors.drop` deletes after this step."""
+    await wait_out_fill(MEMORY_CHUNK_INDEX, org, namespaces_of(namespace), sleep)
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+# The indexes whose `ivf` builds fill the memory copies: each stamps its fills on its own
+# `build` row.
+_MEMORY_COPY_SPECS: Final = (MEMORY_INDEX, MEMORY_CHUNK_INDEX)
+
+
+async def _step_delete_memory_copies_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The memory copies (`loom.memory_ivf`, `loom.memory_chunk_ivf`) and memory
+    centroids of every namespace whose copies hold a row of the user, or a row in the
+    namespace of a memory row of the user (`steps_index_vectors.memory_copy_namespaces_of_user`),
+    whole, as `_drop_index_by_user` drops an index. Every fill of the org is waited out
+    first, so a batch that read a row before the steps that removed it has committed.
+    Then a reset marks the delete as to come: it stops the namespaces' `ivf` builds, and
+    every read of their clusters (`domain.clustered_reset`) once `SEARCH_HOLD_SECONDS`
+    passed for a read of the state before it. A fill or training stamped before the
+    reset is waited out again, then the rows and centroids go, and a second reset begins
+    each build again from the rows the erasure left. A saga that stopped between the
+    resets finds its namespaces by the first one."""
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, None, sleep)
+    namespaces = sorted(
+        {
+            *await index_vector_steps.memory_copy_namespaces_of_user(org, user_id),
+            *await index_state.pending_drops(MEMORY_INDEX, org),
+        }
+    )
+    if not namespaces:
+        return 0
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_PENDING
+    )
+    await sleep(SEARCH_HOLD_SECONDS)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, namespaces, sleep)
+    deleted = await memory_steps.delete_memory_copies(org, namespaces)
+    await index_state.request_reset(
+        MEMORY_INDEX, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
+    )
+    return deleted
+
+
+async def _step_delete_memory_copies_by_ns(
+    org: str, namespace: _NS, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The namespace's memory copies and memory centroids, once no fill of its `ivf`
+    builds begun before the steps that removed its memories can write a row back. Its
+    state goes with `memory_vectors.drop`."""
+    names = namespaces_of(namespace)
+    for spec in _MEMORY_COPY_SPECS:
+        await wait_out_fill(spec, org, names, sleep)
+    return await memory_steps.delete_memory_copies(org, namespace)
+
+
 async def _step_drop_entity_class_vectors_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
@@ -2245,8 +2477,9 @@ async def drop_vector_partitions_of_build(
 
 
 async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The `build` row of a namespace that holds no `method` row: what an index build
-    left that wrote it after an erasure deleted the namespace's state."""
+    """The `off` build row of a namespace that holds no `method` row, which the index
+    build's sweep deletes: what the build left of a row a build wrote after an erasure
+    deleted the namespace's state, or of a graph of the class default it turned off."""
     from server.core import pg
 
     if pg.enabled():
@@ -2267,6 +2500,25 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
 async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
     """The memory index's `build` row of a namespace that holds no `method` row."""
     await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+
+
+async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
+    """Every partition of the namespace in `loom.memory_chunk_vectors` and its staging
+    table, for the memory chunk index build: the rows are copies of vectors
+    `loom.memory_chunks` still holds."""
+    return await index_vector_steps.drop_index_by_namespace(
+        org, namespace, table=MEMORY_CHUNK_INDEX.index_table
+    )
+
+
+async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
+    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+    await ledger_steps.delete_index_build_row(
+        org,
+        namespace,
+        table=MEMORY_CHUNK_INDEX.state_table,
+        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+    )
 
 
 UserStep = tuple[str, Callable[[str, str], Awaitable[int]]]
@@ -2318,6 +2570,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
+    ("citation_credits.delete", ledger_steps.delete_citation_credits_by_namespace),
     ("run_reads.delete", _step_delete_run_reads_by_ns),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_ns),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_ns),
@@ -2362,12 +2615,13 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
-    ("tasks.delete", ledger_steps.delete_task_events_by_user),
+    ("tasks.delete", _step_delete_task_events_by_user),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
+    ("citation_credits.delete", _step_delete_citation_credits_by_user),
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
@@ -2384,7 +2638,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
-    ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    ("agent_runs.delete", _step_delete_agent_runs_by_user),
     # Under the Postgres authority, the run ids the user's begins claimed and never released.
     ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_user),
     ("run_ledger.delete", _step_delete_run_ledger_by_user),
@@ -2492,6 +2746,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # deletes ClickHouse's.
     ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
+    # The shared proven-query records the user wrote (agent, user and session `-`), found
+    # by their actor: no step below matches them by user id, and `memory_principals.scrub`
+    # rewrites the actor the step finds them by.
+    ("memory.proven_query_by_actor", _step_purge_proven_queries_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -2521,6 +2779,12 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    # The memory chunk index's partitions, after the step that removes the chunks they
+    # are copies of, and before `memory.retire`, whose rows name the namespaces.
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
+    # The memory copies of `ivf` scopes, once both kinds of row they copy are gone, and
+    # before `memory.retire`, whose rows name the namespaces.
+    ("memory_copies.delete", _step_delete_memory_copies_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
@@ -2768,6 +3032,10 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
+    # Before the memory index's drop, which deletes the state both indexes keep: the
+    # waits of the memory copies and the chunk index read their `build` rows.
+    ("memory_copies.delete", _step_delete_memory_copies_by_ns),
+    ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),

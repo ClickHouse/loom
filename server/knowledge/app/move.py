@@ -334,7 +334,9 @@ async def _judge_move(
 
 async def _audit_moved(doc: DocumentRow, to: str) -> None:
     """The move's own row where the document went, naming where it came from: the
-    transport writes its row under the source only for a call that answers."""
+    transport writes its row under the source only for a call that answers. A reader of
+    either row is named the namespace at the move's other end only when it reads it
+    (`audit_naming.NAMING_EVENTS`)."""
     from server.observability import audit
 
     await audit.emit(
@@ -432,10 +434,13 @@ async def relabel(
     one document, once a declassification emptied the label of a derived shadow's
     document. "" once stored, "busy" when the head moved past `version` or a write holds
     it, else why it stayed. The target's regression suites admit a move first; a held
-    document refuses."""
+    document refuses, and so does one a source sync owns, in place too: its next pass
+    writes it again under the label the sync derives."""
     live = await documents_repo.get_one(org, namespace, uri, own_write=True)
     if not _live(live) or live.version != version:
         return "busy"
+    if live.actor == SYNC_WORKER_ACTOR:
+        return "synced"
     if dst == namespace:
         return "" if await writes.relabel_in_place(live, label) else "busy"
     # not served: a move copies rows; it serves no text

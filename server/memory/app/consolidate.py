@@ -35,6 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, sha256_value
 from server.core.naming import named
+from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -537,9 +538,10 @@ async def candidates(
     or those of `ids`, read by `keys`, the keys those ids are stored under. Beside them,
     how many more it leaves because only a person may change them (`_left_out`).
     `age_cutoff` is naive UTC. A preview serves the members' text and a merge writes it into
-    its summary, so only the rows the request's label scope admits are read; the active
-    records that keep a decision out of a merge are read by the namespace's names, every
-    one of them."""
+    its summary, so only the rows the request's label scope admits are read, and no row
+    whose label carries items, nor counted as left: a summary's label does not carry them,
+    so their text would reach readers an item's list refuses. The active records that keep
+    a decision out of a merge are read by the namespace's names, every one of them."""
     asked_keys = sorted(set(keys))
     params: dict[str, Any] = {
         "org": identity.org,
@@ -557,13 +559,14 @@ async def candidates(
         "guarded": int(bool(await protection_gate.of(identity.org, identity.namespace, ch=ch))),
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
-    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params)
+    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params, per_item=Rows.NONE)
     rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
-        left = await _left_out(
-            ch, label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params), params
+        protected = label_scope.fill(
+            _CONSOLIDATION_PROTECTED_SQL, label, params, per_item=Rows.NONE
         )
+        left = await _left_out(ch, protected, params)
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
@@ -1300,13 +1303,15 @@ async def _left_alone(
     ran_at: datetime,
 ) -> bool:
     """Whether a required regression suite covers a key of `cluster`, which is then left
-    as it is before the model is asked, in a dry run too: counted, recorded in the drop
-    ledger and, outside a dry run, as a `skipped` run that names the covered key."""
+    as it is before the model is asked, in a dry run too: counted and, outside a dry run,
+    recorded in the drop ledger and as a `skipped` run that names the covered key."""
     keys = [str(r["memory_key"]) for r in cluster]
     covered = next((k for k in keys if cover.covers(k)), None)
     if covered is None:
         return False
     out.clusters_checks_required += 1
+    if input.dry_run:
+        return True
     record_drop(
         input.org,
         input.namespace,
@@ -1315,24 +1320,23 @@ async def _left_alone(
         item=",".join(keys),
         n=len(cluster),
     )
-    if not input.dry_run:
-        await _record_consolidation_run(
-            ch,
-            input,
-            merged_keys=keys,
-            cluster_size=len(cluster),
-            cluster_cohesion=_cluster_cohesion(cluster, _cos),
-            output_memory_key="",
-            memory_type=cluster[-1].get("memory_type", "semantic"),
-            llm=None,  # no model was asked
-            llm_result=None,
-            duration_ms=0,
-            status="skipped",
-            failure_reason=f"{_CHECKS_REQUIRED}{covered}",
-            source_memory_ids=[],
-            output_memory_id=None,
-            ran_at=ran_at,
-        )
+    await _record_consolidation_run(
+        ch,
+        input,
+        merged_keys=keys,
+        cluster_size=len(cluster),
+        cluster_cohesion=_cluster_cohesion(cluster, _cos),
+        output_memory_key="",
+        memory_type=cluster[-1].get("memory_type", "semantic"),
+        llm=None,  # no model was asked
+        llm_result=None,
+        duration_ms=0,
+        status="skipped",
+        failure_reason=f"{_CHECKS_REQUIRED}{covered}",
+        source_memory_ids=[],
+        output_memory_id=None,
+        ran_at=ran_at,
+    )
     return True
 
 
@@ -1357,8 +1361,8 @@ async def handle_memory_consolidate(
     Fetch active memories under identity (age >= min_age_seconds), cluster by
     cosine similarity + entity overlap, ask the LLM to merge each cluster of >= 2
     into a canonical key/value, then write the canonical row over its key's head and
-    tombstone the merged-from keys. `dry_run=True` skips the write step. 409 LLM_DISABLED
-    under LOOM_LLM_PROVIDER=none, before any read.
+    tombstone the merged-from keys. `dry_run=True` writes no memory, run or drop row.
+    409 LLM_DISABLED under LOOM_LLM_PROVIDER=none, before any read.
     """
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -1437,19 +1441,19 @@ async def handle_memory_consolidate(
                 tokens_out += llm_result.tokens_out
 
             async def _failed(*, reason: str, drop: str) -> None:
-                # Recorded like a written merge, so the Admin UI and the drop ledger see
-                # every cluster examined. The run's status is `failed` whatever the cause:
-                # the ledger's column lists no other for one, and `reason` names it.
+                # A merging call records it like a written merge, so the Admin UI and the drop
+                # ledger see each cluster it examined; a dry run, which loses nothing, counts
+                # it alone. The run's status is `failed` whatever the cause; `reason` names it.
                 out.clusters_failed += 1
-                record_drop(
-                    input.org,
-                    input.namespace,
-                    "consolidate.merge",
-                    drop,
-                    item=",".join(merged_keys),
-                    n=len(cluster),
-                )
                 if not input.dry_run:
+                    record_drop(
+                        input.org,
+                        input.namespace,
+                        "consolidate.merge",
+                        drop,
+                        item=",".join(merged_keys),
+                        n=len(cluster),
+                    )
                     await _record_consolidation_run(
                         ch,
                         input,

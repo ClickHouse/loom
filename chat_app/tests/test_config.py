@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from adapters import second
 from loom_chat_app import cli
 from loom_chat_app.config import ConfigError, load
 
@@ -641,6 +644,36 @@ def test_a_welcome_table_the_platform_shows_keeps_an_answer_table_s_bounds(
     # A platform that shows a table as text bounds none.
     home.write_text(table(rows, cols), encoding="utf-8")
     assert load(write(tmp_path, {**data, "platform": {"adapter": "testing"}}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x" * (second.TEXT_MAX + 1),  # past one block
+        "\n\n".join(["y" * 200] * 3),  # each block fits, the message does not
+        # The blocks fit a message, not with the blank lines between them and the help
+        # reply's line of commands.
+        "\n\n".join(["y" * 240] * 2),
+    ],
+)
+def test_a_welcome_past_the_platform_s_characters_a_block_or_a_message_is_refused(
+    tmp_path: Path, files: dict[str, str], text: str
+) -> None:
+    home = tmp_path / "home.md"
+    home.write_text(text, encoding="utf-8")
+    data = {**valid(files), "ui": {"home_markdown_file": str(home)}}
+    error = refused(tmp_path, {**data, "platform": {"adapter": second.NAME}})
+    assert (error.code, error.path) == ("home_markdown_too_long", "ui.home_markdown_file")
+    assert str(second.TEXT_MAX) in str(error)
+    # The first platform's message holds it.
+    assert load(write(tmp_path, data)).ui.welcome_text == text
+
+
+def test_importing_the_config_reads_no_message_inventory() -> None:
+    # A process of its own: this one has read the inventory already.
+    code = "import loom_chat_app.config, loom_chat_app.inventory as i; print(i.load.cache_info())"
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert "currsize=0" in run.stdout
 
 
 def test_the_welcome_is_the_home_file_else_the_default(

@@ -905,7 +905,9 @@ flush never fails a request; a crash loses the queue.
   Loom's migrations code no other vector column; a table named in `LOOM_CODE_VECTOR_TABLES`
   keeps the layout and width it was created with. `chunks.embedding` is created plain:
   it holds the vectors of access mirrors' and derived shadows' chunks alone, every other
-  document vector being in `chunk_ivf`. An install created before keeps it coded
+  document vector of the copy's width, of a
+  [model the copies are for](#the-coded-copy-of-document-vectors), being in `chunk_ivf`.
+  An install created before keeps it coded
   (`CODED_BEFORE`), its writes take the coded width, until
   `scripts/ops/vector_codec_rebuild.py --plain` rebuilds it plain. `entity_vectors.entity_embedding` keeps
   `LZ4` because its vectors repeat. Coded, it keeps the `LZ4` after `Quantized` only where
@@ -922,7 +924,8 @@ flush never fails a request; a crash loses the queue.
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
   size, not corpus size. One table, `chunk_vectors`, declares such an index; writes and
-  the index build fill it for a namespace whose method is `hnsw`, and the vector leg of
+  the index build fill it for a namespace whose graph is asked for
+  ([the index row is written first](#the-index-row-is-written-first)), and the vector leg of
   an unfiltered document search reads it once the build has verified it
   ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
@@ -1163,7 +1166,7 @@ to the next, as on a read of a scope past 163,840 rows.
 
 An index is only as good as its completeness: a live chunk with no row in
 `chunk_vectors` is a chunk no index search can find, and nothing in an answer would say
-so. The rule is therefore on the write side. For a namespace whose method is `hnsw`,
+so. The rule is therefore on the write side. For a namespace whose graph is asked for,
 every statement that makes a chunk live writes the chunk's index row before it
 (`server/knowledge/app/chunk_writes.py`):
 
@@ -1328,7 +1331,16 @@ first when it resumes. No other request but `loom reconcile`'s restore reset (ab
 written over a drop that is to come: the others leave the namespace out, since the
 erasure's second `reset` is later than any they would have written. A namespace erasure
 waits what is left of 120 s since the last fill start of its own namespaces, drops their
-partitions and then deletes the namespace's state rows. A write, a move or a restore
+partitions and then deletes the namespace's state rows. A legal hold's release reads its
+documents' rows in the staging table and then the index table before its steps, and asks
+for the rebuild, which drops both, when either holds one. A fill statement that read
+their chunks before the steps can commit after that read, and the swap would move its
+staging rows into the index. So when that read finds none, the release reads both tables
+again after its steps. Its step `chunk_ivf.recentre` runs after `chunks.supersede` and,
+before it deletes anything, waits what is left of 120 s since the last fill start of the
+namespace, or of the org for a user's release: such a statement has committed by then,
+its rows in the staging table or, past a swap, the index table
+([legal holds](legal-holds.md#erasures-and-legal-holds)). A write, a move or a restore
 that an erasure overtook deletes or retires its chunks and then reads the state again,
 not from its cache, because its index rows went in first. Where the namespace's method
 is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
@@ -1372,8 +1384,8 @@ merges leave the graph out, so its TTL drops only a part whose every row expired
 (`ttl_only_drop_parts`): the rows that expire during a build move in with their part,
 and the index table's TTL merge removes them. A pass reads the state table once, one row
 per namespace with every age computed by ClickHouse from its own clock. With no
-namespace whose method is `hnsw` that read is the whole pass, and once an hour a read of
-the table's partition metadata.
+namespace whose graph is asked for that read is the whole pass, and once an hour a read
+of the table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
@@ -1386,8 +1398,17 @@ own rules: the rows of a fill statement, the spare keys of a search, the key's p
 and the dead-row bound.
 
 A `build` row says `queued`, `building`, `held`, `ready`, `failed` or `off`, and its
-`detail` names the `reset`, the model and the width it is of. A namespace whose method
-is `hnsw` is built
+`detail` names the `reset`, the model and the width it is of. Each row of a graph's
+build names `hnsw` too; a row that drops a graph, and `off`, name none. A namespace's
+graph is asked for when its `method` row says `hnsw`, or when it has no override (no
+`method` row, or `default`) and holds a reset and a `build` row of a graph's build
+(`domain.asks_graph`); the build builds the second kind only while the documents default
+is `hnsw`, and otherwise drops its graph and writes `off`. A set of `default` over
+another method writes that reset and a `queued` row naming `hnsw` while the documents
+default is `hnsw`, and so does the build's discovery
+([below](#graphs-of-the-class-default)). An erasure of the namespace's state deletes the
+reset with the build row, so a build row a pass wrote behind it asks for nothing, and the
+build drops what it left. A namespace whose graph is asked for is built
 from an empty staging table when it has no build, when its build names another reset than
 the newest, another model than the serving one or another width than the declared
 index's, when a process below the state table's migration beat since the build was last
@@ -1428,9 +1449,10 @@ at info when the row first names it:
    with one `INSERT INTO loom.chunk_vectors_staging SELECT … FROM loom.chunk_ivf` each,
    at the `background` traffic class's priority. The statement picks on `loom.chunks`
    the live chunks whose keys the table lacks and takes each one's vector from its row
-   of the coded copy `loom.chunk_ivf`, joined on the key: a chunk stores no vector of
-   its own once its copy holds it. No vector passes through the server and the part is
-   written without its graph. A batch
+   of the coded copy `loom.chunk_ivf`, joined on the key: once every live replica runs
+   migration 441, a write stores no vector in `loom.chunks` for a chunk of a namespace
+   whose vector is in the copy (`vector_copy.drops_vector`). No vector passes through
+   the server and the part is written without its graph. A batch
    ends on an address, and the statement carries a row limit of one batch, so a document
    with more chunks than a batch is copied by several statements over the same range
    before the cursor moves. Before each statement the worker reads the state again,
@@ -1522,7 +1544,10 @@ at info when the row first names it:
    that holds a chunk every row that follows. No statement counts a whole partition.
    Every key is in the partition once (the walk's rows equal its distinct keys);
    otherwise the build starts again. Then the build writes `ready` with the index
-   serving, and the audit log records `vector_index.method_serving` with the recall.
+   serving, and the audit log records `vector_index.method_serving` with the recall
+   and why the build began, as `loom.vector_index.builds` counts it: a reset's reason
+   (`set`, or `auto` for a graph the discovery queued), or `worn`, `stale` or another
+   reason a build begins again for with no reset.
 
 A build that failed is left as it is until a newer `reset`: the index itself fell short.
 The graph a rebuild kept serving, under way, held or failed, serves for an audit period
@@ -1578,7 +1603,7 @@ that the index holds, and draws a new sample when one is gone.
 
 **The stamp.** A `ready` row is written again on every pass that verified the index, and
 a row written in the last ten minutes is what says the index is whole. It says so of the
-reset, the model and the width it names, for a namespace whose method is `hnsw`. A reset
+reset, the model and the width it names, for a namespace whose graph is asked for. A reset
 takes a version above every row of its slot, so one written while a pass counts or
 checks, before that pass's `ready` row or after it, is newer than the reset the row
 names: the row then vouches for nothing, and the next pass builds from an empty
@@ -1707,9 +1732,87 @@ does nothing, and a row two fills both inserted fails the uniqueness check.
 
 The constants are in `server/core/vectors/index/domain.py` and the build's module; the
 batch size, the spare keys and the dead-row bound are the document index's, in
-`server/knowledge/domain/vector_index.py`.
-The batch size, the rescoring bound and the recall floor are provisional until they are
-measured on a corpus of production size.
+`server/knowledge/domain/vector_index.py`. The batch size, the rescoring bound and the
+recall floor are provisional until they are measured on a corpus of production size.
+
+#### Graphs of the class default
+
+A document namespace with no `method` override follows the documents default. While that
+is `hnsw`, the index worker's discovery (`server/knowledge/app/vector_index_discovery.py`)
+asks for the graph of each namespace that a scan no longer serves as fast, with no admin
+step. It runs in each pass of the document index worker, after the upgrade step and
+before the build, at most once an hour for each org, and reads:
+
+1. `NAMESPACE_SIZES`: the org's namespaces, but access mirrors, code stores and derived
+   shadows, which take no graph, with at least
+   `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunk rows of the serving model, one
+   `GROUP BY` under a 30 s limit. A pass begins org turns for 20 s, so the count of its
+   last turn ends within the 50 s the build's pass plans for the work before it; the
+   turn's other statements run under the store's timeouts, so a large org's turn can
+   end later. It counts every version, so it can only overcount.
+2. The org's state, with sequential consistency: a namespace qualifies when it follows
+   the class default, no graph of it is asked for, and its `build` row is none, `off`
+   or a `queued` row that asks for nothing.
+3. `NAMESPACES_PAST`: of those, the namespaces with that many live visible chunks, each
+   with its count, the count the upgrade step uses.
+4. The sync state of each active source of those namespaces: a namespace whose every
+   source has recorded its first full listing (`first_full_at`) has settled, and so has
+   one with no source. A state that cannot be read settles none: the turn queues
+   nothing and writes no org row, so the org's earlier row keeps its lists, and the org
+   takes its turn again five minutes later, as one whose turn failed does.
+5. The memory budget, as a set of `hnsw` weighs it (`budget.weigh`: the graphs a search
+   may load, summed over the deployment and the org), and the org's state again, of
+   every index (`INDEX_SPECS`, `org_build_states`): each of its graphs asked for that
+   loads nothing yet, not ready, never ready before and keeping no graph serving, as a
+   graph queued in an earlier hour is until its build is ready, counts as a set of it is
+   priced: a document graph at the loaded bytes of its live chunks, which
+   `NAMESPACES_PAST` counts for those namespaces too, a memory graph and a graph of the
+   classes code, conversations, entities, tracker and other at the rows its build
+   copies. A build that failed its own check loads nothing until a newer reset, so it
+   counts nothing; a `held` one waits for room, and counts. Each settled namespace's
+   graph is priced as a document graph is, at the index table's declared width, the
+   largest namespace first, and one that fits counts against the budget for the next. A
+   graph that would pass the budget or the org's share is not queued, so the org's own
+   graphs leave none to fill a staging copy only to wait `held` at the build's
+   admission. Another org's graphs count once they load, so its build can still take the
+   room first, and the admission decides.
+
+For each settled namespace whose graph fits it writes a reset with the reason `auto`,
+then a `queued` `build` row that names `hnsw` and the scan that serves meanwhile, as a
+set of `hnsw` does; the build begins for the reset's reason, `auto`, and counts it, and
+the audit row of its first ready graph names it. Last it writes the org's
+`discovery/documents` row, whose age paces the next run and whose detail lists, up to
+1,000 each, the namespaces past the minimum still waiting for a source (`waiting`) and
+those whose graph does not fit (`over_budget`). The cached state reads those lists, so a
+status or a search of a namespace that follows the default costs no count: one the
+lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
+other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
+a search names in `vector_index_skipped`. An access mirror, a code store or a derived
+shadow gets no such graph and reads `queued`, reason `default_not_built`, which no
+search names.
+
+The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
+(`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
+marker, which first keeps each namespace from before the staging build on its scan, and
+does nothing while the documents default is not `hnsw` or every index is turned off. The
+due orgs take their turns oldest row first, an org with no row before any other, and an
+org whose turn failed waits five minutes, then takes its turn after the others, so one
+whose count keeps failing never spends a pass before them. A server below that migration
+reads only a `method` row that says `hnsw` as asking for a graph, writes no index row of
+the graph of a namespace with no override and turns it off. A search reads such a graph
+only once its row vouches for it after the newest beat of a server below that migration
+(`state.Verified.below_ms`), as it reads any graph only after the beat of a server below
+the index's migration, so it reads none that misses that server's chunks once its cached
+beats are read again, and the build begins such a graph again once that beat is newer
+than its row (`build.Pass.below_ms`). While one is live, the build of a newer server
+turns such a graph off too (`build._default_asked`), and a set of `default` that queues
+or keeps one, or of another method over one, answers `rollout_incomplete`. The pass
+reads the processes once (`instances.read_below_both`): the newest beats below the
+index's migration and below the latest of its gates, and the lowest schema version of a
+live process below that gate, answer whether one below each gate is live. When the
+documents default moves off `hnsw`, the build turns off every graph of a namespace with
+no override through the drop of
+[the steps above](#the-index-row-is-written-first).
 
 ### The vector index memory budget
 
@@ -1828,9 +1931,9 @@ consistency, so a `building` row or a `reset` another replica took before the re
 in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres
 authority the rows and their ages are Postgres's, and a read sees every write committed
 before it.
-The read is only for an org that has a namespace whose method is `hnsw`: any other
+The read is only for an org that has a namespace whose graph is asked for: any other
 search costs the state read a write already shares. The rule is one function,
-`IndexState.refusal` (`server/core/vectors/index/domain.py`): the method is `hnsw`; the
+`IndexState.refusal` (`server/core/vectors/index/domain.py`): the graph is asked for; the
 `build` row says `ready` and names the newest reset, the request's model and the query
 vector's width, with no erasure's drop to come; and the row was written in the last ten
 minutes and after that beat. The ages grow with the time since the read, so a stamp that
@@ -1960,12 +2063,27 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | this process saw such a failure or time-out in the last 30 s                             | the scan  | the same               | the same   |
 | both statements returned a whole page                                                    | the index | none                   | no         |
 
-A `brute_force` request names every namespace `requested`, whatever its method. When the
-state read a write shares fails, no namespace's method can be read: the search ranks each
-by its scan and names none in `vector_index_skipped`. The deployment that turned its
-indexes off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) does the same for every
-namespace whose method is `hnsw`; one whose `method` row says `ivf` keeps its clustered
-read.
+A namespace with no `method` override that follows the documents default, `hnsw`, is
+ranked by its scan until its graph is asked for: `below_min_size` in
+`vector_index_skipped` while the build's discovery has not found it past
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`, and no reason while it waits for a source's
+first full listing or for room in the memory budget. Once a reset and a `build` row that
+names `hnsw` ask for the graph (`domain.asks_graph`), the rows above apply.
+
+"The scan" in the table is the namespace's fallback (`methods.fallback_of`: its
+`fallback` row, else `LOOM_VECTOR_GRAPH_FALLBACK`). Under `copy`, the default,
+it is the class's scan of the coded copy, or the clusters nearest the query once a
+generation of them passed its recall check and the request reads clusters (no filter,
+no withheld source, no rows the caller's label condition leaves out, a page within the
+ceiling), named with the row's reason; a failed read of the clusters skips them for 30 s
+apart from the graph. Under `exact` it is the full-precision scan of `chunks`, which
+also answers a graph read that gives no page. A `brute_force` request names every
+namespace `requested`, whatever its method. When the state read a write shares fails, no
+namespace's method can be read: the search ranks each by its scan and names none in
+`vector_index_skipped`. The deployment that turned its indexes off
+(`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) ranks every namespace whose graph is
+asked for by its fallback's scan, the coded copy's or the exact one, and names none; one
+whose `method` row says `ivf` keeps its clustered read.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
@@ -1984,7 +2102,9 @@ pass mark that replica cold and warm it again in the same row write, so only a r
 that warm-up does not reach stays cold. A graph read that still passes
 `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named `cold` in
 `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
-`out_vector_fallback` on the request's `loom.agent_events` row. `cold` is the plan's
+`out_vector_fallback` on the request's `loom.agent_events` row, as is the reason of every
+other leg of a graph namespace its fallback answered (`disabled` with every index turned
+off), whose share of a day's searches the fallback's dry-run cost reads. `cold` is the plan's
 last reason, decided only for a graph every other row of the table leaves to the read,
 with the cold graphs counted towards the rescoring bound: a graph the request could not
 read when warm keeps that other row's reason. A process one release
@@ -2083,7 +2203,8 @@ and serves only each row's newest version.
 `memory_vectors` is the index table of `memory_embeddings`, with its state in
 `memory_vector_state` (`server/memory/domain/vector_index.py`). It shares the document
 index's build, its state slots and its checks (`server/core/vectors/index/`); what
-differs is below. Memory search reads it for a scope whose method is `hnsw`
+differs is below. Memory search, and a write's conflict check of the namespace's own
+rows, read it for a scope whose method is `hnsw`
 ([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
@@ -2183,19 +2304,77 @@ turns the memory index off alone by writing `brute_force` over its `method` rows
 ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 26): the build
 then drops each partition, as for a document namespace set to `brute_force`.
 
+### The memory chunk index
+
+`memory_chunk_vectors` is the index table of `memory_chunks`, with its staging table
+`memory_chunk_vectors_staging` (migration 458, `server/memory/domain/chunk_vector_index.py`,
+`server/memory/store/chunk_vector_index.py`). It shares the memory index's build, worker
+and state table; what differs is below. The chunk leg of a memory search reads it for a
+namespace whose memory method is `hnsw`
+([vector methods of memory scopes](memory-architecture.md#vector-methods-of-memory-scopes)).
+
+**One partition per `(org, namespace, embedding_model)`.** A row is a chunk's identity
+(`agent`, `user_id`, `session_id`), its key `(session_id, chunk_index, content_sha256)`,
+its `created_at` and a copy of its vector. `memory_chunks` is a
+`ReplacingMergeTree(created_at)`, so `created_at` is a chunk row's version, and the
+4-tuple of the key and the version names one row: the table needs no `FINAL`. The sort
+key is the source's, which a build's walk reads in ranges.
+
+**Its state follows the memory index's.** The two indexes share `memory_vector_state`:
+the chunk index reads the namespace's bare `method` and `reset` rows, which
+`knowledge.vector_search_set`, an erasure and a provider rebuild write for both, and keeps
+its own `build/memory/chunks`, `purge/memory/chunks` and `purge_due/memory/chunks` rows
+(`IndexSpec.own_slots`). Its gate is migration 458: no chunk build begins or vouches
+while a process below it is live. The worker `memory_vector_index` runs the chunk
+index's turns and the memory index's in one pass and budget, each pass the other one
+first, so neither waits behind the other's builds for more than a pass. The chunk
+index's outcomes are named `chunks.<outcome>`.
+
+**The row predicate.** A row goes in for a `memory_chunks` row with no tombstone and a
+vector of the model and the width the namespace's chunk `build` row names. Every chunk
+insert goes through `refusals.insert_content_rows`, which sends the index rows of the
+batch before the batch, inside the same publication, in blocks of at most 100
+partitions; a failed index insert fails the write before any chunk goes in. A chunk with
+no vector gets none.
+
+**Dead rows and their bound.** An index row whose 4-tuple is not a live chunk row's is
+dead: a chunk written again at a later `created_at`, a chunk under a tombstone, a key the
+table no longer holds. A tombstone, a relabel and a restore write the chunk again at its
+own `created_at`, the later insert winning the tie, so a relabel or a restore takes a
+second index row of the same key. The audit counts both kinds, and the index is built
+again from an empty partition when its dead rows and the rows beyond the first of a key
+pass half its rows.
+
+**How content leaves.** `memory_chunks` keeps no retention window, and neither do the
+index tables. The user and namespace erasure sagas drop the partitions in the step
+`memory_chunk_vectors.drop`, after `memory_chunks.tombstone`. A user erasure drops them
+by the two-reset drop of `memory_vectors.drop`, in every namespace that holds a chunk row
+of the user in the index or a row of theirs in `memory`, since the chunks of no user
+under their memories and of a summary of them leave with theirs. A namespace erasure
+waits out the chunk build's fill and drops the namespace's partitions before
+`memory_vectors.drop`, which then deletes the state the two indexes keep: the wait reads
+the chunk index's `build` row. A redaction's chunk delete, a decision purge and a label
+erasure each request the chunk index's purge after their delete, as the memory index's
+are requested: a rebuild that begins before the delete would copy the rows again.
+
 ### The coded copy of document vectors
 
-`chunk_ivf` holds one narrow row for each version of a chunk that carries a vector (an
-`embedding_dim` above 0 and a vector of that length): the chunk's key, its identity
+A narrow row of `chunk_ivf` holds one version of a chunk: the chunk's key, its identity
 columns, its label columns, its hidden flag, its retention stamps and its vector, which
 the migrator stores under the `Quantized` codec at the declared width
-([vector storage](#vector-storage)). It is where the `documents` class's vectors are
-read, and from migration 441 on where they are stored: `chunks` keeps the vectors of an
-access mirror's and a derived shadow's chunks alone. A namespace whose method is `ivf`
-is read through its clusters
+([vector storage](#vector-storage)). A namespace's copy is complete when it holds a row
+for each of its chunk rows no erasure stamped, a retired version's too, of a model the
+copies are for, whose write carried a vector the copy can hold (an `embedding_dim` above
+0, a vector of that length and, in a coded copy, the codec's width), though the chunk row
+may store it empty. The models the copies are for are those their `ready` rows name, or
+every model the chunks hold while none does (`vector_copy`). `chunk_ivf` is where the
+`documents` class's vectors are read, but for an access mirror's per-item read, and from
+migration 441 on where they are stored: once every live replica of every deployment runs
+it, a write keeps in `chunks` the vectors of an access mirror's and a derived shadow's
+chunks alone. A namespace whose method is `ivf` is read through its clusters
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row. A
-derived shadow's chunks have none either: a search scans a shadow's chunks beside
+of another width (code 190), so a chunk whose write carried no vector (a stub,
+`embedding_dim` 0) has no copy row. A derived shadow's chunks have none either: a search scans a shadow's chunks beside
 whatever reads its target ([labels](labels.md#storing-a-labelled-write)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
@@ -2227,11 +2406,11 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: before it applies migration 441, the runner copies the rows each namespace's copy
-lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
-it during a rolling upgrade, writes and erases the copy too. Once every live replica of
-every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
-`instances.fleet_at_cached` at every write), a chunk row of a
+gate: before it applies migration 441, the runner completes every copy no back-fill
+completed (`prechecks.copy_backfill_complete`), and the build before it, which serves
+beside it during a rolling upgrade, writes and erases the copy too. Once every live
+replica of every deployment runs migration 441 (`chunk_writes.vectors_dropped`,
+read through `instances.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
 `embedding_dim`, and a copy of chunks takes the vectors of its copy and index rows from
@@ -2284,7 +2463,9 @@ four slots' rows
 ### Reads of a chunk's vector
 
 The reads that take a chunk's vector take it from the copy, for every namespace but a
-derived shadow: from migration 441 on, every namespace's copy is complete.
+derived shadow, except an access mirror's per-item read, which ranks its chunks' own
+vectors: from migration 441 on, the copy of each of those namespaces is complete
+([above](#the-coded-copy-of-document-vectors)).
 
 | Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2369,7 +2550,29 @@ rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
 A namespace whose `method` row says `ivf` is read through its coded copy: one candidate
 statement over the clusters nearest the query, codes first, then the keyed read of the
 hits on `chunks` that an index read makes. Below the class's scan threshold
-(`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster.
+(`LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS`) the copy is read whole, as one cluster. A
+namespace whose graph is asked for (`domain.asks_graph`: its `method` row says `hnsw`,
+or the build's discovery or a set of the default queued it) has its copy clustered by
+the same build once the copy's `copy/documents` row counts the threshold's rows, and a
+search its graph cannot serve reads a generation of those clusters that passed its
+recall check under the `copy` fallback. A graph that serves when the namespace's first
+clusters build is queued keeps serving until those clusters verify, through every later
+reset and rebuild (an erasure, an embedding rebuild, a restore): the build's `clusters`
+row says so (`graph_kept`), and every later write of it keeps the mark. Holding a graph
+that served turns every search of the namespace into a scan of its whole copy, while
+serving it scans the copy only for the reads the graph cannot serve, and each erasure
+begins the clusters build again, so a hold after a reset could last as long as erasures
+keep coming. A graph that never served before its namespace's first clusters build was
+queued, such as one built for a namespace already that large, waits for its clusters
+once ready (`methods.clustered_enough`, status reason `copy_not_clustered` in the
+clusters build's phase), so it never serves with only a whole-copy scan behind it. The
+build starts at the count that makes a graph wait, and it trains on whatever rows the
+copy holds when it begins: deletes since the count cannot leave it ready as one cluster
+while that count still holds a graph. The threshold is the size up to which a scan of
+the copy meets the search latency bar (`server/core/vectors/index/thresholds.py`), so
+that scan costs about the bar while the copy is just past it. A start below the
+threshold would cluster copies the threshold reads whole, giving them the clusters'
+recall floor and upkeep.
 
 **Centroids.** `vector_centroids` (migration 363) holds each generation of a scope's
 centroids, sorted by `(org, namespace, vector_class, scope, embedding_model, generation,
@@ -2379,7 +2582,7 @@ and never changed. The namespace's `generation` state row names the one that ser
 `<generation>:<token>`, with its band, probes, codes multiplier and fresh tier rows in
 its detail, and `trained_at`, when a build named it, which a re-centre and a split
 keep. A process loads a generation once per row value and keeps it
-(`knowledge.ivf_routers`: 600 s, at most 1 GiB), for its reads' routing and its writes'
+(`vector.ivf_routers`: 600 s, at most 1 GiB for every class), for its reads' routing and its writes'
 assignment: the reads and writes that miss together share one load, which reads the
 centroids as RowBinary straight into a matrix. The token is drawn by the serve that
 writes the row: an erasure of a namespace deletes its state rows with its generations,
@@ -2392,12 +2595,16 @@ to the next.
 namespace, after the `hnsw` turns over the same state read and inside the same pass
 budget (`server/knowledge/app/vector_ivf_build.py`). Its `build` row
 (`detail.method = "ivf"`) goes `clustering`, `verifying`, then `ready` or `failed`, or
-waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. Its phases:
+waits `queued` for a slot of `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`. A namespace whose
+graph is asked for keeps the same states and detail in its `clusters` row, since its
+graph build holds the `build` row: every build pass counts that row's slot among the
+builds in flight, the queued builds of both kinds take freed slots oldest first, and the
+build stops once the namespace's graph is no longer asked for. Its phases:
 
 | Phase     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `train`   | Mini-batch spherical k-means, in a thread, on a hash sample of 76 rows a cluster read as RowBinary into float16 rows, for `rows / LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` clusters, at most 32,768 (`router`) and at most what a 1 GiB float16 sample holds (`sample_memory`). It begins with at least 60 s of the pass's budget left. Its k-means++ seeds take at most half the time left, its first step runs whatever the time, and its other steps stop at the pass's deadline; the exact last step runs only when it ends before the deadline. The sample and the seeds are drawn under the generation's number. A first training numbers its clusters above every id the copy holds; a namespace clustered already keeps its ids and moves each centroid to the mean of up to 76 of the rows left in it, sampled by their key's hash at about 152 of each cluster's rows, so a granule with no sampled row is not read for its vectors, and one with no rows left is read as one cluster.                                                                    |
-| `fill`    | Goes on: the copy holds every row of the namespace. A namespace with no generation is `ready` as one cluster.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `fill`    | Goes on: the namespace's copy is complete. A namespace with no generation is `ready` as one cluster.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `rewrite` | Moves the rows of no cluster of the generation (the fresh tier, and the ids of a generation that failed) into their cluster, a batch along a cursor in the table's key order (set, cluster, address, chunk, version), so a batch reads about its own rows of each part: 4,096 rows, fewer past 1,024 dimensions so a batch holds at most 4,194,304 vector values. It inserts each again, then deletes the former rows of consecutive batches together, by literal key and former `cid`, each delete as full as 512 KiB of keys sent as form fields allows, which ClickHouse applies after it answers: each delete is a mutation every part of the table takes. No batch begins while 8 of the namespace's deletes are unapplied: `system.mutations` finds them by a tag term each one carries. Once no row is left, a generation k-means trained is written again under a new number with the same ids, under the clusters lease, each centroid at the mean of up to 76 rows its id holds, which `verify` checks; a retrain's centroids are such means already. |
 | `verify`  | Begins once every delete of the rewrite is applied: until then a moved row is read under both clusters. Then recall@10 of the clustered read, routed and clamped as a search reads it (`ivf.probe_ids`) and asking for the candidates a search of the default page asks for (160), on 30 stored vectors, picked by their key's hash, against an exact scan of the copy. A check the pass's budget cuts keeps its keys and the exact neighbours it scanned in the `build` row and goes on in the next pass. Below 0.95 it doubles the codes multiplier up to 100, then the probes while the fresh tier and the largest clusters of twice the probes stay within the threshold; past both it fails.                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -2409,8 +2616,8 @@ an hour. A turn stopped between a batch's insert and the delete of its former ro
 before ClickHouse applied that delete, leaves its saved cursor behind rows it moved: the
 next turn reads them again, inserts none whose key the generation's clusters hold
 already, and deletes their former rows. A training stamps its start on the `build` row
-and reads the state again before its sample and before its writes, as a fill batch
-does, and so do the writes that serve or fail a build and the fill's writes of its
+(the `clusters` row of a graph namespace) and reads the state again before its sample and
+before its writes, as a fill batch does, and so do the writes that serve or fail a build and the fill's writes of its
 `copy/documents` row that follow no batch, so an erasure of the namespace waits them out
 and a reset since drops what they would write.
 
@@ -2604,6 +2811,132 @@ namespace at a time under that namespace's clusters lease and takes no slot of
 `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT`: the slots are counted from the builds' state rows
 within an index worker's pass, and a command writes none.
 
+### The memory coded copies
+
+`memory_ivf` and `memory_chunk_ivf` are the coded copies a memory scope whose method is
+`ivf` reads (migration 469, `server/memory/domain/vector_copy.py`,
+`server/memory/store/vector_copy.py`, `server/memory/app/vector_ivf_build.py`):
+`memory_ivf` a row for each version of `memory_embeddings` and each leg (`value`, and
+`key` where the key vector has the value vector's width) under its scope, identity, key
+and version; `memory_chunk_ivf` a row for each `memory_chunks` row under its identity,
+key and `created_at`. Their layout is the document copy's: `cid` 0 is the fresh tier,
+`band` and `part_key` place a row, the sort key leads with `(org, namespace,
+embedding_model)` and then the cluster, and the vector column takes the Quantized codec.
+What differs is below.
+
+**A band at the first training.** A namespace's build asks for a band when it first
+trains a copy, as the document build does ([partitions](#clusters-of-the-coded-copy)):
+the lowest of 64, 72, 80, ... that no namespace of that copy holds and whose partitions
+hold no active part, while every band and the new one keep their 8 partitions within
+`LOOM_VECTOR_INDEX_PART_BUDGET` (`budget.allocate_band`). The namespace's `band` row
+(for `memory_ivf`) or `band/memory/chunks` row (for `memory_chunk_ivf`) records it, its
+value the band's first partition; with no room the value is 0, the detail names the
+setting that held it, and the copy is clustered in its shared bucket and asks again at
+its next training. The document copy keeps its band in the detail of its
+`table/documents` row instead: a `table` row is one per class, and memory has two copies
+under one class, whose writes read the band from the cached state's values, which carry
+no detail, so each memory copy keeps a `band` row whose value is the band. A namespace
+below the scan threshold never trains and keeps its shared bucket. A write reads the
+band from its org's cached state (`copy_writes.ivf_bands`) and files its fresh-tier rows
+under it, and so does the build's fill. The rewrite and the moves of the fresh tier take
+every row of the namespace into the band, and read a row of another band as a row of no
+cluster: one filed before the band, by a writer whose cached state is older, or by a
+build that writes `band` 0, is inserted again in the band, and its former row is deleted
+by cluster, band and key, so the delete leaves the row inserted in its place under the
+same cluster. The build's rewrite deletes, its dead-row deletes and an erasure's delete
+of a namespace with a band then rewrite the row masks of its band's parts alone, and
+merges keep its rows apart from other namespaces'. No read names the band: the candidate
+read names `(org, namespace, embedding_model, scope, set_id)` and the clusters, so it
+reads the same rows whichever partition holds them. A band is freed with its row: the
+hourly sweep empties the `band` row of a namespace that left `ivf` once its rows are
+deleted, a namespace erasure deletes it with the namespace's state
+(`memory_vectors.drop`), and a user erasure keeps it for the build that fills the copy
+again. A band no row names is taken again once its partitions hold no active part.
+
+**Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
+namespace but a derived shadow; a memory copy holds those of the namespaces whose
+memory `method` row says `ivf`.
+A write sends the copy rows of a batch first, before its index rows and the batch, at
+the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
+whatever the memory budget, always into the fresh tier, so no write files a row under a
+generation a read may have stopped routing by. The namespace's `ivf` build fills the
+rest, so a scope serves `ivf` only once its `build` row is the `ivf` build's own and
+`ready` under the namespace's current reset, and the scan until then
+([vector index methods](vector-index-methods.md#scopes-and-their-state-rows)). Migration
+469 is the gate: while a process below it is live, which writes no copy row, no build
+begins, no search reads a copy and `knowledge.vector_search_set` refuses `ivf` for
+memory.
+
+**One build a copy.** `memory_ivf` clusters both scopes and both legs of a namespace
+under one generation, named by the namespace's bare `build`, `generation` and `band`
+rows, with centroids of scope `''`; `memory_chunk_ivf` under `build/memory/chunks`,
+`generation/memory/chunks`, `band/memory/chunks` and centroids of scope `chunks`. Each
+build runs after the `hnsw` turns of its plane over the same state read
+(`build.Plane.after_pass`): it fills the copy from the base table's servable rows a
+range at a time, deletes the dead rows, and serves the copy as one cluster below the
+scan threshold (`thresholds.scan_rows`), or trains, rewrites and checks recall@10 on
+each leg as the document build does
+([clusters of the coded copy](#clusters-of-the-coded-copy)): a check the pass's budget
+cuts keeps the exact neighbours it read in the build row and goes on from them in the
+next pass. A ready build moves its fresh tier into its clusters once it holds a
+cluster's rows, and hourly whatever it holds; those moves rewrite the build row, so the
+generations below the serving one are deleted `SEARCH_HOLD_SECONDS` after the serve
+stamped `ready_at`, not after the row's last write. A namespace set to `ivf` keeps no
+graph: the index build's sweep drops its graph partitions once the `ivf` build's row has
+replaced the graph's.
+
+**The candidate read** (`vector_copy.candidates`) reads the scope's rows of the probed
+clusters (the fresh tier, the emptied ids and the probes nearest the query,
+`ivf.probe_ids`) by `cosineDistance`, codes first, and folds them to one candidate a key
+at the nearer leg. Its `WHERE` names the sort key's prefix
+`(org, namespace, embedding_model, scope, set_id)` and the cluster list, so the primary
+key reads the granules of the probed clusters alone
+(`tests/integration/test_memory_vector_methods.py` checks `EXPLAIN indexes = 1`). The
+fact statement then ranks those keys' live heads in `memory_embeddings`, as for a graph.
+
+**Dead rows.** A copy row whose version is not its key's servable head, or whose chunk
+row is not live, is dead: a revised version stays in its old cluster until the build
+deletes it, and no read serves it meanwhile, since the base table decides what a
+proposed key serves. A build's fill deletes every dead row before it trains, so no
+centroid is a mean over one; the hourly audit deletes them by key once they pass
+`DEAD_ROWS_SHARE` of the copy, after its walk of the base table, which goes on across
+passes from a cursor the build row keeps
+([deletes and mutations](#deletes-and-mutations)).
+
+**How content leaves.**
+
+- `memory_ivf` carries its source row's retention stamps and a twin of the
+  `memory_embeddings` TTL, with the same window, the same namespace overrides and no warm
+  tier. `memory_chunk_ivf` keeps no window, as `memory_chunks`.
+- The user and namespace erasure sagas delete the copies in the step
+  `memory_copies.delete`. The user step waits out every fill of the org's two builds,
+  finds the namespaces whose copies hold a row of the user or that hold a memory row of
+  theirs, and writes the erasure reset that marks a delete to come, which stops those
+  namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
+  second wait for the fills, it deletes every copy row and memory centroid of those
+  namespaces, then writes the second reset, which begins each build again from the rows
+  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  copy rows and memory centroids before `memory_chunk_vectors.drop` and
+  `memory_vectors.drop`.
+- A redaction, a decision purge and a label erasure write the memory index's or the
+  chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
+  namespace with every index turned off too, since its copies keep taking rows at a
+  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
+  reads one newer than its start empties its `generation` row, deletes its centroids,
+  since a mean may hold a removed vector, and begins again; its fill deletes the dead
+  rows before it trains, and reads scan the base table until it is `ready` again. It
+  clusters the whole copy again rather than re-centring the clusters the purge touched,
+  since the memory build has no re-centre of single clusters.
+- The build's hourly sweep deletes the copy rows, centroids and `generation` row of a
+  namespace whose method has left `ivf`, once no write and no read takes the row it
+  replaced, and empties its `band` row. It walks in order the namespaces that hold the
+  copy's rows or a band of it inside the pass's budget, so a band whose rows went
+  another way is freed too, and a sweep the budget cut goes on at the next pass from the
+  namespace it stopped at.
+- A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
+  `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
+  from the new vectors.
+
 ### The class graph tables
 
 The classes `code`, `conversations`, `entities`, `tracker` and `other` each have one
@@ -2789,16 +3122,25 @@ lexical-stats-rebuild` folds the namespace again, and a user erasure folds the u
 namespaces again. The roll-up has no user or session column, so a narrowed lookup counts the
 caller's own rows of `memory_embeddings` instead.
 
-`knowledge.search` ranks its lexical leg with three numbers for each namespace it reads:
-the count of live chunks, their mean length, and each query term's document frequency.
-The count and the mean are one aggregate over `loom.chunks.doc_len`, which reads no
-text. `doc_len` is a `MATERIALIZED` column: the number of `splitByNonAlpha` runs of the
-chunk's lower-cased context and text, the length the ranked statement scores with.
-ClickHouse computes it on every insert, whichever build sent the row, and a copy made
-with `SELECT *` (a moved document, a rebuilt vector column) computes it again. A part
-written before the column existed computes it on read, from the two text columns, until
-a merge writes it. The document frequencies are merged from the `chunk_term_freq`
-states.
+`knowledge.search` ranks its lexical leg with three numbers for each namespace it
+reads: the count of live chunks, their mean length, and each query term's document
+frequency. The count and the mean are one aggregate over `loom.chunks.doc_len`, which
+reads no text. `doc_len` is a `MATERIALIZED` column: the number of words of the
+chunk's lower-cased context and text ([the word split](#the-word-split)), the length
+the ranked statement scores with. ClickHouse computes it on every insert, whichever
+build sent the row, and a copy made with `SELECT *` (a moved document, a rebuilt
+vector column) computes it again. A part written before the column existed computes it
+on read, from the two text columns, until a merge writes it. A length stored before
+migration 460 counts a run of a script written without spaces as one word until
+`ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` writes it again. The document
+frequencies are merged from the `chunk_term_freq` states.
+
+The ranked statement counts the query's terms in a chunk's words in one pass
+(`bm25.token_counts_sql`): the terms follow the words in one array, and `arrayEnumerateUniq`
+numbers each element among the equal ones before it, so a term's number is its count plus
+one. A lambda over the terms would copy the chunk's words once for each term, and a query of
+a few hundred terms would hold gigabytes over ten thousand chunks; the pass holds memory for
+the words and the terms. Session search counts its tokens the same way.
 
 Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
@@ -2830,6 +3172,106 @@ of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngr
 sort key already narrows it, and checking each key against each granule's ngram filter
 took seconds for 75,000 keys.
 
+### The word split
+
+Memory and knowledge keyword search split a text into words one way on the write side
+and on the query side (`server/core/bm25.py`). A word is a run of the characters
+`splitByNonAlpha` keeps, which splits at ASCII whitespace and punctuation other than
+`~`, except in a run that holds a character of a script written without spaces between
+words: Thai, Lao, Myanmar, Khmer, and Chinese and Japanese with the kana, CJK punctuation
+and fullwidth forms they are written with (`bm25.UNSPACED_BLOCKS`). ICU's word break
+iterator splits such a run into the words its dictionaries find, and a segment that
+holds no letter or digit is no word, so `使用ClickHouse存储数据。` is `使用`, `ClickHouse`,
+`存储` and `数据`. Korean puts spaces between words and is split as Latin text is: a
+particle stays joined to its noun (`서울에서`).
+
+- **Write side.** `bm25.words_sql(x)` splits by `splitByNonAlpha` and replaces each run
+  that matches the class with `tokens(run, 'icu', 'en')`, only in a row that is not
+  ASCII and holds a character of the class. It is the split of the four views that count
+  terms (`memory_term_freq_refresh`, `chunk_term_freq_mv`, `chunk_context_term_freq_mv`
+  and `chunk_terms_mv`), of `loom lexical-stats-rebuild` and of `chunks.unspaced_words`.
+  That `MATERIALIZED` column stores the words of a chunk whose context or text holds a
+  character of the class, and [] for any other chunk. The knowledge statements read a
+  chunk's words from it, or split the runs of a chunk it holds none for
+  (`lexical.WORDS`), and `chunks.doc_len` counts those words.
+- **Query side.** `bm25.query_tokens` splits with icu4py, a wheel that bundles ICU (MIT,
+  with ICU under the Unicode licence) for Linux on glibc and musl, macOS and Windows;
+  the server image and Loom Lite install it from the lock. It finds the words
+  ClickHouse's `icu` tokenizer finds: none differed over 296,000 words of Chinese,
+  Japanese, Korean, Thai, Lao, Khmer and Myanmar text on 26.8 and 26.12, nor over
+  942,000 words of Chinese, Japanese and Korean text in chDB 26.12 on Linux aarch64.
+  `tests/unit/test_word_split.py` holds the two splits to each other on clickhouse-local
+  and `tests/unit/test_chdb.py` in chDB; `tests/integration/test_unspaced_words.py` runs
+  on the oldest release too, and the Lite smoke (`scripts/gates/lite_smoke.py`) finds a
+  Chinese document by a word inside it on each platform Lite installs on.
+  `memory.search`'s lexical, hybrid and rrf arm scores the lemmas of a query's words in
+  ASCII letters, its words that hold a letter or digit outside ASCII, Korean and
+  Cyrillic as well as these scripts, and every word of a run of these scripts, a Latin
+  word written against one included, which the lemmas' word boundary does not find
+  (`lexical.non_ascii_words`): `使用ClickHouse存储` scores `使用`, `clickhouse` and `存储`. Its
+  lexical pool takes `recall.query_words` with such a run split into its words
+  (`bm25.joined_words`). `bm25_hybrid` and `knowledge.search` score `query_tokens`.
+- **Text indexes.** The indexes split by `splitByNonAlpha` and hold a whole run, so a
+  word found inside one is no index token. A statement tests such a word as a substring
+  (`bm25.holds_any_sql`, `arrayExists` over `position`, which takes any number of words
+  where `multiSearchAny` refuses more than 255): memory's lexical and `bm25_hybrid`
+  predicates and its lexical pool test it against `e.content_excerpt_lc`, and
+  knowledge's token guard against the two lower-case columns. A substring test prunes no
+  granule, so a knowledge text ranking with such a word reads the text columns of its
+  namespaces whole; a ranking from postings reads its terms' ranges as for any word.
+  Memory's lexical and `bm25_hybrid` predicates OR a key or cosine test that no index
+  serves in any case. For such a word the lexical pool's `ranked` and `level_nearest`
+  statements read the excerpts of every row of the namespace under FINAL; for a query of
+  Latin words the text indexes prune them. `match: "all"` and the date-ordered read of
+  `order: "recent"` keep a chunk for such a word only when its words hold it, as the
+  ranked leg does.
+- **Cost.** ICU runs only on rows that hold such a character: about 75 µs per KB of
+  Chinese text on the insert (96 MB in 7.3 s on two threads). The gate adds 0.1 s per
+  million ASCII rows of 290 bytes, and 0.9 s per million rows of European text with
+  accents. A read that split the text would pay about the same: over 77,000 chunks of
+  Chinese documentation, 100 MB of text, the mirror candidates stream would take 6.3 s of
+  CPU for any query, an English one included, and the text ranking 6.4 s for `的研究`, whose
+  particle `的` 72,000 of the chunks hold. Reading `unspaced_words`, the text ranking,
+  `match: "all"`, the date-ordered read and the mirror stream take 0.15 to 0.48 s for
+  `研究`, `的研究` and `搜索`, and the text ranking 0.28 s for `deploy`. Over a million memory
+  excerpts of 316 bytes on average, half of them Chinese, on 26.12, the lexical pool
+  reads every row for `研究`, which 1% of the rows hold inside a longer run: `ranked` reads
+  941 MiB in 1.2 s and 2.4 s of CPU, and `level_nearest` 1.6 GiB in 1.7 s and 3.1 s of
+  CPU. For `deploy`, a Latin word every granule holds there, the two read as many rows in
+  1.0 s and 1.5 s; a rarer Latin word reads the granules its index keeps. The column
+  takes about as many compressed bytes as the text it splits (46 MB beside the text's 47
+  MB), the uncompressed words a statement reads are about three times the text, and an
+  insert of such text takes about 10% longer. On the query side icu4py adds 14 ms to the
+  import, 11 MB of memory and about 0.09 ms to a 320-character Chinese query; its wheel
+  installs 43 MB, 33 MB of it ICU's data.
+- **Rows split before.** Migration 460 changes the four views' select and the
+  expression of `doc_len`, and adds `unspaced_words`, which is metadata only.
+  ClickHouse splits every row inserted after it, whichever build sent it; a document
+  frequency folded, a posting written and a `doc_len` stored before it keep whole runs
+  until the operator rebuilds them ([rolling upgrades](rolling-upgrades.md), rule 925;
+  [upgrades](../operations/upgrades.md#keyword-search-in-chinese-japanese-and-thai)). A
+  part written before it computes `unspaced_words` on read, and so splits its chunks of
+  these scripts at each read that names them, until a merge or `MATERIALIZE COLUMN`
+  stores the column.
+
+The session plane (`conversation.search`, `loom.session_term_freq`, the `conversations`
+and `memory_evidence` indexes) keeps whole runs on both sides (`bm25.run_tokens`).
+
+A Latin word written against such a run with no space (`使用ClickHouse`) is a word of the
+frequencies and the postings, but a statement that looks a Latin word up in the text
+indexes, which hold the whole run, misses it when the query writes the word on its own.
+The knowledge text ranking's token guard does, and so do the terms of `match: "all"`,
+which filter every leg whatever the ranking, the text term of `order: "recent"`, and
+memory's lexical and `bm25_hybrid` predicates and its lexical pool, whose substring test
+carries only the words of these scripts. So `knowledge.search` with `query: "ClickHouse"`
+and `match: "all"` keeps no chunk `使用ClickHouse存储数据`, and `memory.search` in lexical mode
+does not return an excerpt `使用ClickHouse存储` for `ClickHouse`. The ranked leg of a
+namespace whose postings are complete finds it, with `match: "any"`. A query that writes
+the word against such text as well finds the row: a statement that ORs the query's words
+finds it by a word of the script, and `match: "all"` looks each word of that run up among
+the chunk's words, the Latin one too (`search_match.joined_tokens`), so `使用ClickHouse存储`
+keeps the chunk `使用ClickHouse存储数据。` and drops `使用Redis存储`.
+
 ### Rank, then read rows
 
 The ranked lexical leg of `knowledge.search` sends a ranking statement and a row read,
@@ -2838,29 +3280,33 @@ and a third statement only when a tie group runs past the ranked rows. A namespa
 text. Both rankings score with one BM25 expression, the same idfs and the same mean
 length, so a chunk's score has the same bits under either.
 
-**The text ranking** reads the two lower-case text columns, the key columns and the columns
-the request filters on. It splits a chunk's context and text once into `words`, keeps
-the chunks in which a query token has a positive count (`hasAny(words, tokens)`),
-scores them with BM25 and returns the first `2 × top_k` keys by score, then key: the
-key `(namespace, source_uri, chunk_idx, doc_version)`, the score and the score's 64
-bits. `chunks` is a plain MergeTree, so one key can hold several rows: `LIMIT 1 BY` the
-key, after the order, keeps the best-scored row of each, and a key takes one place.
-With a `LIMIT BY` between the order and the limit ClickHouse sorts every candidate and
-not the first `2 × top_k`, so the statement's memory grows with the candidates of the
-query's words, by one key and one score for each.
-It names no vector and no `content`. A candidate is decided on the words the score
-counts, so no candidate scores 0. Beside that test a token guard lets the text indexes
-skip the parts and granules that hold no query token: `hasAnyTokens` over each of the two
-columns, joined by `OR`, with the query's tokens as the indexes split them
-(`lexical.index_tokens`). Neither index alone can rule a granule out of an `OR` over two
-columns; the plan's `<Combined skip indexes>` step joins their answers and skips the
-granules both rule out. The indexes' tokenizer splits at every ASCII byte that is not a
-letter or a digit, so it also splits at `~`, at the control bytes and at DEL, where the
-`splitByNonAlpha` function the score uses does not: `head~1` is guarded by `head` and
-`1`. A chunk whose words hold a token holds each of its pieces as an index token, so the
-guard keeps every candidate. A query token made only of those bytes has no piece, and the
-statement then carries no guard. The statement that orders a tie group carries the same
-guard.
+**The text ranking** reads the two lower-case text columns, `unspaced_words`, the key
+columns and the columns the request filters on. It takes a chunk's words once as `words`
+(`lexical.WORDS`), keeps the chunks in which a query token has a positive count
+(`hasAny(words, tokens)`), scores them with BM25 and returns the first `2 × top_k` keys
+by score, then key: the key `(namespace, source_uri, chunk_idx, doc_version)`, the score
+and the score's 64 bits. `chunks` is a plain MergeTree, so one key can hold several
+rows: `LIMIT 1 BY` the key, after the order, keeps the best-scored row of each, and a
+key takes one place. With a `LIMIT BY` between the order and the limit ClickHouse sorts
+every candidate and not the first `2 × top_k`, so the statement's memory grows with the
+candidates of the query's words, by one key and one score for each. It names no vector
+and no `content`. A candidate is decided on the words the score counts, so no candidate
+scores 0. Beside that test a token guard lets the text indexes skip the parts and
+granules that hold no query token: `hasAnyTokens` over each of the two columns, joined
+by `OR`, with the query's tokens as the indexes split them (`lexical.index_tokens`).
+Neither index alone can rule a granule out of an `OR` over two columns; the plan's
+`<Combined skip indexes>` step joins their answers and skips the granules both rule out.
+The indexes' tokenizer splits at every ASCII byte that is not a letter or a digit, so it
+also splits at `~`, at the control bytes and at DEL, where the `splitByNonAlpha`
+function the score uses does not: `head~1` is guarded by `head` and `1`. A chunk whose
+words hold a token holds each of its pieces as an index token, so the guard keeps every
+candidate but one: a Latin word written against a run of a script written without spaces
+(`使用ClickHouse`), which is a word while the indexes hold the whole run ([the word
+split](#the-word-split)). A query token made only of those bytes has no piece, and the
+statement then carries no guard. A word found inside a run of a script written without
+spaces is no index token: the guard ORs a substring test of those words over the two
+columns ([the word split](#the-word-split)). The statement that orders a tie group
+carries the same guard.
 
 **The row read** fetches the hit's columns and `cosineDistance(embedding, query)` at
 exact keys, at most 64 a statement, under the same filters as the ranking. It returns
@@ -3079,16 +3525,16 @@ ranks a namespace from it once the namespace's postings are complete
 ([above](#rank-then-read-rows)).
 
 **The rows.** A chunk with text and a vector, in a namespace that is not an access
-list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context
-and text, split and lower-cased as the ranking splits them
-(`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
-carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
-`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
-carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
-term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
-user's postings without `chunks`, and says that the chunk's postings exist. The columns
-are not named `tf` and `dl`: the BM25 expression binds those names in its lambdas.
+list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its context and
+text, split and lower-cased as the ranking splits them (`bm25.words_sql(lowerUTF8(…))`,
+[the word split](#the-word-split)), and one _chunk row_ whose `term` is `''`. A term row
+carries the word's count in the chunk (`term_count`), the chunk's length in words of any
+length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row carries the
+chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a term row. It maps
+a posting's id back to the chunk's key, lets a user erasure find a user's postings
+without `chunks`, and says that the chunk's postings exist. The columns are not named
+`tf` and `dl`: the BM25 expression binds those names in its lambdas.
 
 **The key** is `(org, namespace, term, version_id, chunk_idx)`: the rows of one term in
 one namespace are one range, in the order of the chunks they belong to. `version_id` is
@@ -3441,9 +3887,24 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   inserted again for a row a purge took meanwhile is deleted by key the same way, also
   waiting for every replica, before a mean reads it.
 
+- **The memory coded copies** (`memory_ivf`, `memory_chunk_ivf`) lose their rows by
+  lightweight deletes, never by a partition drop. The `ivf` build's rewrite and the move
+  of the fresh tier delete the rows they inserted again under their cluster, by literal
+  key and former `cid`, a batch at a time, each applied on every replica before the next
+  batch reads; a row whose key a cluster already holds is not inserted again. The build
+  deletes dead rows by literal key (`vector_copy.delete_dead`), at most
+  `vector_copy.DEAD_BATCH_KEYS` keys a statement, read in key order after the last
+  batch's so no key is named twice: a fill's delete is applied on every replica before
+  the next read, so its training samples none, and the audit's is sent with
+  `lightweight_deletes_sync = 0`. A dead row is a version its writer's own revision
+  replaced, which no read serves. Its
+  sweep deletes a namespace that left `ivf` whole, and the `memory_copies.delete` step a
+  namespace's rows ([the memory coded copies](#the-memory-coded-copies)).
+
 - **The clear pass** (`chunk_vector_clear`, `server/knowledge/workers/chunk_vector_clear.py`)
   empties the `chunks.embedding` of every namespace but an access mirror and a derived
-  shadow, whose vectors the coded copy already holds, with
+  shadow: a vector the coded copy holds, and one the upgrade left out, of another width
+  or another model, which no search reads, with
   `ALTER TABLE loom.chunks UPDATE embedding = CAST([] AS Array(BFloat16)) IN PARTITION ID`
   (`server/knowledge/store/chunk_vector_clear.py`). It removes no row and changes no
   other column: `embedding_dim` keeps the vector's width. It sends nothing until every
@@ -4474,8 +4935,10 @@ record's marker and the copy's that say whether it copies a namespace or fails
 erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
 listed document whose head holds none of the person's selected turns, or that has no
 head, and of the document's stored copies, which decide whether the rewrite records it
-`erased` or `already_removed` (`_copies_holding`), its judgement of the
-decisions mined from a document's versions (`_judged_decisions` in
+`erased` or `already_removed` (`_copies_holding`), its read of the documents it listed
+as held and of their wait rows (`speaker_saga._held`), both at sequential consistency,
+which decides what `speaker.purge_versions` and the census leave to a hold's release,
+its judgement of the decisions mined from a document's versions (`_judged_decisions` in
 `server/erasure/app/speaker_saga.py`, which its steps, the release runner and
 `after_mined` share), its read of a namespace's selection and the labels its preview
 showed, read once a namespace and kept for the steps and the census that read it next

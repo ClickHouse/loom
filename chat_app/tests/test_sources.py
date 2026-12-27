@@ -1,7 +1,8 @@
-"""An answer's citations as numbers and source lines, its statements as sentences, and the
-lines under it: what it could not back, where it stopped early, what an answer that found
-nothing searched and did not, who maintains its sources, and the attachments it did not
-read. The abstention and wrap-up lines are the dashboard's, case for case."""
+"""An answer's citations as numbers and source lines, its statements as sentences, its
+change histories, and the lines under it: what it could not back, where it stopped early,
+what an answer that found nothing searched and did not, who maintains its sources, and the
+attachments it did not read. The abstention and wrap-up lines are the dashboard's, case
+for case, and so are the decision lines."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from decision_lines import DECISION_LINES, DECISIONS, HISTORY, decided, history_citations
 from fake_loom import FakeLoom
 from loom.assistant import AssistantCitation, AssistantCompletion, AssistantNotChecked
 from loom.assistant import AssistantUsage as Usage
@@ -85,6 +87,39 @@ def test_two_markers_of_one_document_share_its_number_and_a_longer_marker_is_rep
     )
     assert body == "Fridays [1], weekends [1]."
     assert numbered == [Numbered(1, section)]
+
+
+def _quoted(kind: str, marker: str, quote: str, **fields: Any) -> AssistantCitation:
+    """A verified citation of `marker` that ends with `quote`."""
+    return AssistantCitation(kind, f'{marker[:-1]} | "{quote}"]', True, quote=quote, **fields)
+
+
+def test_two_quotes_of_one_memory_version_share_its_number_and_its_line_shows_the_version() -> None:
+    first = _quoted(
+        "memory", "[memory:freeze@alice@v3]", "Deploys freeze on Friday", ref="freeze@alice"
+    )
+    second = _quoted(
+        "memory", "[memory:freeze@alice@v3]", "until Monday morning", ref="freeze@alice"
+    )
+    newer = AssistantCitation("memory", "[memory:freeze@alice@v4]", True, ref="freeze@alice")
+    body, numbered = sources.number(
+        f"Friday {first.text}, Monday {second.text}, now Sunday {newer.text}.",
+        [first, second, newer],
+    )
+    assert body == "Friday [1], Monday [1], now Sunday [2]."
+    assert numbered == [Numbered(1, first), Numbered(2, newer)]
+    assert texts(line(numbered[0])) == ["[1] Memory freeze@alice, version 3"]
+
+
+def test_two_quotes_of_one_live_call_share_its_number() -> None:
+    first = _quoted("live", "[live:0123456789ab]", "INC-1 open since Monday", source="tickets")
+    second = _quoted("live", "[live:0123456789ab]", "INC-2 open since Tuesday", source="tickets")
+    other = AssistantCitation("live", "[live:ba9876543210]", True, source="tickets")
+    body, numbered = sources.number(
+        f"Two open {first.text} {second.text}, one closed {other.text}.", [first, second, other]
+    )
+    assert body == "Two open [1] [1], one closed [2]."
+    assert [n.number for n in numbered] == [1, 2]
 
 
 CHAT = AssistantCitation(
@@ -226,6 +261,68 @@ def test_each_kind_of_source_reads_its_own_line(
     citation: AssistantCitation, ui: UiConfig, shown: str
 ) -> None:
     assert texts(line(Numbered(1, citation), ui)) == [shown]
+
+
+FULL, LEAD = DECISIONS["full"], DECISIONS["lead"]
+# The decision the fixture's history is of, one citation per version, in the order of the
+# citations the history names.
+VERSIONS = history_citations()
+
+
+def history(text: str, citations: list[AssistantCitation], *groups: Any) -> list[str]:
+    """The change history lines of an answer with `text`, `citations` and `groups`."""
+    cited = answer(text=text, citations=tuple(citations), decision_history=groups)
+    _, numbered = sources.number(text, citations)
+    return texts(sources.history_blocks(cited, numbered))
+
+
+def test_a_decision_s_link_that_is_not_http_s_leaves_its_line_as_text() -> None:
+    odd = decided("decision:7a1b", FULL, link="javascript:alert(1)")
+    assert line(Numbered(1, odd)) == [ir.Context((ir.Text(f"[1] {FULL['line']}"),))]
+    # Whatever its kind, a citation of a decision reads as its line.
+    doc = AssistantCitation("doc", "[doc:x]", True, ref="x", title="Notes", decision=LEAD)
+    assert texts(line(Numbered(2, doc))) == [f"[2] {LEAD['line']}"]
+
+
+def test_a_version_whose_citation_got_no_number_is_left_out_and_a_history_of_one_goes() -> None:
+    first, second, third = VERSIONS
+    unverified = AssistantCitation(
+        "memory", second.text, False, ref=second.ref, decision=second.decision
+    )
+    text = f"Moved {first.text}, {second.text} and {third.text}."
+    shown = history(text, [first, unverified, third], HISTORY)
+    expected = {v["citation"]: v["line"] for v in HISTORY["versions"]}
+    assert shown == ["Change history", f"[2] {expected[3]}", f"[1] {expected[1]}"]
+    # A marker the text never writes gets no number: one version is left, and no history.
+    assert history(f"Moved {first.text}.", VERSIONS, HISTORY) == []
+    # A version naming no citation of the answer is left out too.
+    stray = {"versions": [*HISTORY["versions"], {"citation": 9, "line": "x"}]}
+    assert history(" ".join(c.text for c in VERSIONS), VERSIONS, stray)[1:] == [
+        f"[{v['citation']}] {v['line']}" for v in HISTORY["versions"]
+    ]
+
+
+def test_each_of_two_histories_names_the_source_its_first_version_was_said_in() -> None:
+    full, lead = decided("decision:7a1b", FULL), decided("decision:7a1b", LEAD)
+    cited = [*VERSIONS, full, lead]
+    second = {"versions": [{"citation": 5, "line": "first"}, {"citation": 4, "line": "second"}]}
+    shown = history(" ".join(c.text for c in cited), cited, HISTORY, second)
+    said_first = DECISION_LINES["history_citations"][HISTORY["versions"][0]["citation"] - 1]
+    assert shown[0] == f"Change history — {said_first['decision']['source_title']}"
+    assert shown[4:] == [f"Change history — {LEAD['source_title']}", "[5] first", "[4] second"]
+
+
+def test_version_numbers_follow_the_numbers_the_text_gives_never_the_citation_list_s() -> None:
+    first, second, third = VERSIONS
+    # The third citation is read first: it is [1], and the first [2].
+    shown = history(f"Moved {third.text}, {first.text}, {second.text}.", VERSIONS, HISTORY)
+    by_citation = {1: 2, 2: 3, 3: 1}
+    assert shown[1:] == [f"[{by_citation[v['citation']]}] {v['line']}" for v in HISTORY["versions"]]
+
+
+def test_an_answer_with_no_history_shows_none() -> None:
+    _, numbered = sources.number(FREEZE.text, [FREEZE])
+    assert sources.history_blocks(answer(text=FREEZE.text, citations=(FREEZE,)), numbered) == []
 
 
 def test_months_come_from_a_fixed_table_in_utc() -> None:

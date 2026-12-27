@@ -5,9 +5,10 @@ needs and the ones it refuses, the defaults a field left unset takes, whether th
 deployment can serve it at all), whether it seals a secret or an `obo` registration's
 signing key, whose account a person's operation reads, how it keeps its own options,
 which checklist proves a candidate, how it parses a spec, gives a stored one back to
-parse again and proves its operations with their golden parameters, which runners run an
-approved operation and an ad hoc statement, and the dialect the ad hoc guard reads a
-statement in. The handlers name no engine: they read the adapter.
+parse again and proves its operations with their golden parameters, which approved
+operations an admin attested only read, which runners run an approved operation and an
+ad hoc statement, and the dialect the ad hoc guard reads a statement in. The handlers
+name no engine: they read the adapter.
 """
 
 from __future__ import annotations
@@ -60,6 +61,10 @@ def _spec_field(i: int, _: Operation, loc: Sequence[int | str]) -> str:
     return spec.field_path(("operations", i, *loc))
 
 
+def _attests_nothing(_: Operation) -> bool:
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class EngineAdapter:
     engine: str
@@ -103,10 +108,13 @@ class EngineAdapter:
     # The spec and attestations of the set that gives a stored spec again, which an
     # approval parses against the source as it is now.
     spec_input: Callable[[Spec], tuple[Mapping[str, Any], tuple[str, ...]]] = _canonical_input
-    # The path of the key the set sent the field at a location of the stored definition
-    # of a parsed spec's operation under, by the operation's index: what a refusal of its
-    # card text names.
+    # What a refusal of an operation's card text names: for the operation at an index of a
+    # parsed spec and a location in its stored definition, the path of that field in the
+    # spec the set sent.
     op_field: Callable[[int, Operation, Sequence[int | str]], str] = _spec_field
+    # Whether an approved operation is one its admin attested only reads, which no stored
+    # spec holds unattested.
+    attested: Callable[[Operation], bool] = _attests_nothing
     # Whether each operation names the credential mode it runs under
     # (`Operation.credential_mode`), so the registration's own decides none of its calls.
     op_modes: bool = False
@@ -270,6 +278,7 @@ ENGINES: dict[str, EngineAdapter] = {
         check_spec=mapped.check_spec,
         spec_input=mapped.spec_input,
         op_field=mapped.op_field,
+        attested=mapped.attested,
         op_modes=True,
         runner=mapped.run,
     ),
@@ -297,6 +306,20 @@ def reads_callers_account(engine: str) -> bool:
     (`reads_callers_account`); False for an engine this build does not serve."""
     a = adapter(engine)
     return a is not None and a.reads_callers_account
+
+
+def attested(engine: str, op: Operation) -> bool:
+    """Whether `op`, an approved operation of an `engine` source, is one its admin attested
+    only reads (`attested`); False for an engine this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.attested(op)
+
+
+def runs_sql(engine: str) -> bool:
+    """Whether a source of `engine` whose ad hoc switch is on runs SQL a reader wrote:
+    False for an engine that runs other text or none, or one this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.adhoc_runner is not None and a.adhoc_field == "sql"
 
 
 def dialect_of(engine: str) -> Dialect:

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 # `code.repo.remote_branches` carry one too and are hidden for the clone they start.
 CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
     {
+        "code.repo.update",
         "knowledge.query_history.add",
         "knowledge.source.add",
         "knowledge.source.push_confirm",
@@ -552,6 +553,10 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 )
 
 
+# A reader with one known key needs neither a workspace pack nor an operation router.
+RECALL_TOOLSET = "recall"
+MCP_RECALL_OPS = frozenset({"memory.get", "search.query"})
+
 # The "context" toolset: the governed read surface. It lists the typed read tools, each
 # with a fixed set of options (server/transport/mcp_context.py), and `loom_op`, which
 # routes read ops only on a connection whose every part is read-only. Ordered: the listing
@@ -577,6 +582,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
     "assistant",
     "all",
     CONTEXT_TOOLSET,
+    RECALL_TOOLSET,
 )
 # `readonly` is a projection, not a curated roster: it lists the
 # `all` surface minus every write / higher-than-viewer tool, computed in
@@ -584,7 +590,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
 # CURATED_TOOLSETS and NOT a value of the `op_toolsets` catalogue facet — it is
 # a URL-selected view for a read-only registration, not a membership tier.
 # Ops MCP serves through a hand-written synthetic descriptor listed on every
-# toolset but `assistant` instead of the registry-derived one: the transport's
+# toolset but `assistant` and `recall` instead of the registry-derived one: the transport's
 # listing skips their registry entry (the synthetic descriptor carries the tool
 # name, text and schema clients already hold). The curated rosters above name only
 # registry-listed ops; `op_toolsets` counts these on every listing. The assistant
@@ -635,6 +641,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "memory.get",
         "memory.list",
         "memory.history",
+        # The decisions a decision restates or revises, its versions, and the decisions that
+        # restate or revise it, as far as the reader reads both ends of each link.
+        "memory.chain",
         "memory.provenance",
         "memory.aggregate",
         "facts.traverse",
@@ -700,9 +709,12 @@ def namespace_from_connection(op_name: str) -> bool:
 # point at one namespace of the set by `namespace`, and the searches that read the whole
 # set in one call, through their `namespaces` field: `knowledge.search` too, the one search
 # of documents an answer outside corpus mode is offered, as its roster leaves out
-# `search.query` (`server.assistant.domain.context.ROSTER`). Every other op reads the home
-# namespace (`server.assistant.app.tools.Tools.allowed`).
-ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+# `search.query` (`server.assistant.domain.context.ROSTER`). A memory read by key goes to
+# the member a hit named, so a decision is read and cited where it lives. Every other op
+# reads the home namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset(
+    {"knowledge.get", "insights.query", "memory.get", "memory.history", "memory.chain"}
+)
 ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search", "search.query"})
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
@@ -756,6 +768,8 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     # Its calls alone: the page read a cut result's `next` names is sent back as it came,
     # never offered (`server.assistant.app.tools._LIVE_PAGE`).
     "live.query": frozenset({"calls"}),
+    # The walk from one key: its side and how far.
+    "memory.chain": frozenset({"memory_key", "direction", "depth"}),
 }
 
 
@@ -820,6 +834,8 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "memory.list",
         "memory.inspect",
         "memory.history",
+        # Its seed's decision record verifies a memory citation of the seed's version.
+        "memory.chain",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
@@ -850,6 +866,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     # The subject's own and read rows (its counts come with them either way).
     "memory.inspect": ("own.newest", "others.newest"),
     "memory.history": ("rows",),
+    "memory.chain": ("nodes",),
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
@@ -899,7 +916,7 @@ CURATED_TOOLSETS: frozenset[str] = frozenset(
 # One MCP entry may list the union of curated rosters — `?toolset=coding+tracker`
 # is the coding listing plus the tracker plane, paid for on purpose by the
 # session that mounts it. Only curated rosters join (`all`,
-# `readonly` and `assistant` are whole surfaces); an unknown part makes the whole value
+# `readonly`, `recall` and `assistant` are whole surfaces). An unknown part makes the whole value
 # unknown, so a typo never widens a listing silently.
 def toolset_parts(toolset: str | None) -> tuple[str, ...]:
     """The lower-cased, de-duplicated parts of a toolset value, in the order
@@ -1009,9 +1026,8 @@ def op_toolsets(name: str) -> list[str]:
     """Every toolset whose listing carries the op named ``name`` (the
     catalogue's ``toolsets`` facet): ``all`` when `listed_under_all`,
     ``core`` (with the code tools flag for a code op), ``coding``,
-    ``atomic``, ``tasks``, ``tracker``, ``context``, ``assistant``. A hidden op is on the
-    assistant roster or nowhere; an unknown op is nowhere. Sorted for a stable
-    wire shape."""
+    ``atomic``, ``tasks``, ``tracker``, ``context``, ``recall``, ``assistant``. Hidden ops belong
+    only to the assistant roster, if listed. Sorted for a stable wire shape."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(name)
@@ -1021,6 +1037,8 @@ def op_toolsets(name: str) -> list[str]:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []
     if name in SYNTHETIC_TOOL_OPS:
         listed = {"all", *CURATED_TOOLSETS}
+        if name in MCP_RECALL_OPS:
+            listed.add(RECALL_TOOLSET)
         if name in MCP_ASSISTANT_OPS:
             listed.add(ASSISTANT_TOOLSET)
         return sorted(listed)
@@ -1039,6 +1057,8 @@ def op_toolsets(name: str) -> list[str]:
         out.add("tracker")
     if name in _MCP_CONTEXT_OPS:
         out.add(CONTEXT_TOOLSET)
+    if name in MCP_RECALL_OPS:
+        out.add(RECALL_TOOLSET)
     if name in MCP_ASSISTANT_OPS:
         out.add(ASSISTANT_TOOLSET)
     return sorted(out)

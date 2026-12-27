@@ -13,13 +13,14 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Final
 
+from server.core.ch import decision_reads
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import People, read_people
-from server.memory.domain.lineage import EXTRACTOR_AGENT, quotes_from_json
+from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER, quotes_from_json
 from server.memory.domain.review_state import (
-    CORRECTABLE_FIELDS,
     ReviewOutcome,
     ReviewRecord,
     adopted,
@@ -27,6 +28,7 @@ from server.memory.domain.review_state import (
     live_reviews,
     standing_reject,
 )
+from server.memory.domain.sensitive_retention import lapsed
 from server.memory.store import decision_reviews, records
 from server.memory.store.decision_sample import edges_on_items
 from server.memory.store.decision_sample import mined_candidates as mined_candidates
@@ -38,9 +40,6 @@ from server.memory.store.rows import MemoryRow
 STATED_BASES: Final = frozenset({"stated", "field"})
 # Each people field a record holds, by the name a precision item's body gives it.
 _PEOPLE_KEYS: Final = {"decision_maker": "maker", "owner": "owner", "due": "due"}
-# The people fields a review can correct, by those names; a field outside them reads
-# `not_measured`.
-CHECKED_PEOPLE: Final = frozenset(k for f, k in _PEOPLE_KEYS.items() if f in CORRECTABLE_FIELDS)
 
 _Ref = tuple[str, str]
 
@@ -111,7 +110,9 @@ async def mined_on_items(
     """The extractor's decisions of `namespaces` with a live edge on one of `items`
     (doc_namespace, source_uri, revision) at that revision, each with those edges' located
     quotes and the people fields its active record states under a stated basis. A quote
-    with no offsets is left out, and so is a decision with no located quote."""
+    with no offsets is left out, and so is a decision with no located quote, or with no
+    active record the request's label condition keeps: as a draw leaves it out of its
+    sample, a report counts no decision its caller's read hides."""
     quotes: dict[_Ref, list[tuple[str, str, int, int]]] = defaultdict(list)
     for r in await edges_on_items(org, namespaces, items):
         for q in quotes_from_json(str(r["quotes"])):
@@ -122,7 +123,8 @@ async def mined_on_items(
     people = await _people(org, quotes)
     out: list[MinedOn] = []
     for (namespace, key), located in quotes.items():
-        p = people.get((namespace, key), People())
+        if (p := people.get((namespace, key))) is None:
+            continue
         out.append(
             MinedOn(
                 namespace,
@@ -138,13 +140,31 @@ async def mined_on_items(
     return out
 
 
-async def records_read(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
-    """The `keys` of `namespace` whose active decision record the request's label
-    condition keeps: a sampled decision's lineage is named only with its record read under
-    the reader's scope. No key, no read."""
-    if not keys:
+async def served_decisions(
+    org: str, namespace: str, refs: Iterable[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(memory_key, memory_id)` pairs of `refs`, each a decision the extractor mined
+    (`mined_candidates`), whose row the request reads in `namespace` as `memory.get_by_id`
+    serves it: the extractor's live row at the key holds that id, the request's label
+    scope admits that row (`heads_by_ids`), and it is not a `high` row past its retention
+    (`lapsed`). A sampled decision's id, key and lineage are named only while the
+    decision is served to the reader, so one purged or deleted is not read, whichever
+    writer's record holds its key, nor one whose key the extractor holds under a new id,
+    nor one whose row carries a removal the reader does not hold. The read decides
+    whether an item is listed or its claim released, so its statements are decision
+    statements. No ref, no read."""
+    asked = set(refs)
+    if not asked:
         return set()
-    return {r.memory_key for r in await records.active_decision_records(org, namespace, list(keys))}
+    with decision_reads():
+        heads = await heads_by_ids(org, namespace, sorted({mid for _, mid in asked}))
+    now = naive_utc_now()
+    return {
+        (head.memory_key, memory_id)
+        for memory_id, head in heads.items()
+        if (head.agent, head.user_id, head.session_id) == EXTRACTOR_WRITER
+        and not lapsed(head.sensitivity, head.expires_at, now)
+    } & asked
 
 
 async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
@@ -213,7 +233,6 @@ def corrected_people(records: Sequence[ReviewRecord], *, current_sha256: str) ->
 
 
 __all__ = [
-    "CHECKED_PEOPLE",
     "STATED_BASES",
     "MinedOn",
     "Review",
@@ -221,6 +240,6 @@ __all__ = [
     "mined_candidates",
     "mined_on_items",
     "people_stated",
-    "records_read",
     "reviews",
+    "served_decisions",
 ]

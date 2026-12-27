@@ -129,18 +129,19 @@ The dialog is a lazy chunk. Every surface that records decisions mounts a host f
 while that surface's host is mounted. One that outlives its surface opens in the newest host still
 mounted, or else on Settings → Structure, and the Entity identity panel reads its lists again after
 such a commit it hosts. Controls ask `callReason` (`entity.decide` is an admin's op,
-`entity.history` a viewer's), and an `UNKNOWN_OP` or `SCHEMA_PENDING` answer from a server a release
-behind turns them off with the rollout line. A commit made from one of the panel's lists patches its
-rows from the answer, then reads the list's first page again behind them and merges it by the list's
-order (`mergeReRead`): shown rows up to the answer's last position give way to the answer's, later
-rows stay, and **Show more** keeps the cursor of the furthest row shown. A batch sends only the names
+`entity.history` a viewer's), and the answer of a server that does not serve the op (`UNKNOWN_OP`,
+or a 404 or 405 that carries no code) or a `SCHEMA_PENDING` answer turns them off with the rollout
+line (`rollingOut`). A commit made from one of the panel's lists patches its rows from the answer,
+then reads the list's first page again behind them and merges it by the list's order
+(`mergeReRead`): shown rows up to the answer's last position give way to the answer's, later rows
+stay, and **Show more** keeps the cursor of the furthest row shown. A batch sends only the names
 whose dry run is not already in force, and counts and offers to revoke only the decisions its
 commits applied. After a commit in the Graph, the canvas walks again (`afterDecision` in
 `views/explorer/notices.ts`) from the current seed, or from the node it lands on when the seed was a
 name of the changed cluster: the joined node after a `same`, the node the Inspector showed after a
-`different` or a revoke, and what is left of the node after a `not_entity`, or nothing once every name
-of it is hidden. In path mode the path is read again and selects the same node when the path holds
-it.
+`different` or a revoke, and what is left of the node after a `not_entity`, or nothing once every
+name of it is hidden. In path mode the path is read again and selects the same node when the path
+holds it.
 
 ## Entity kinds and records
 
@@ -339,12 +340,13 @@ and the turn backfill, before its insert. The backfill never changes a stored te
 map whose text the opt-out list would change keeps its listed participants for the
 stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
 of the same text, an upload and a source worker's transcript or recording store the keys
-their map holds, so a moved copy never links through its new namespace's identity streams. Nothing is stamped until
-every live replica runs migration 395 (`person_identity.identities_open`), so every
-replica that may answer a speaker preview finds the keys. A map written before then holds
-no keys until its item is written again: nothing stamps stored maps afresh. A map is never
-refused or deferred for its identities: when the entity hash key cannot load, it is stored
-without keys, and when the record read fails, its participants keep their emails' keys
+their map holds, so a moved copy never links through its new namespace's identity
+streams. Nothing is stamped until every live replica runs migration 395
+(`person_identity.identities_open`), so every replica that may answer a speaker preview
+finds the keys. A map written before then holds no keys until its item is written again:
+nothing stamps stored maps afresh. A map is never refused or deferred for its
+identities: when the entity hash key cannot load, it is stored without keys, and when
+the record read fails, its participants keep their emails' keys
 (`loom.person.identified` counts each case).
 
 An account's keys come from the directory (`identify_principal`): the keys of every
@@ -904,28 +906,28 @@ their record again, until the source drops them.
 ## Upgrades
 
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
-`UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
-`entity_spec` and the two entity tables; no spec or record is written until every live replica
-runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates entity pairs
-answers links without `entity` and never reads `loom.entity_pairs`; no suggestion or decision on
-entity addresses is written until every live replica runs migration 379
-([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
-leaves a person's entity rows behind; no person kind's record is written until every live replica
-runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates person
-identities ignores a participant's `person_keys` and `email_verified`; no participant's keys are
-written until every live replica runs migration 395, and a map such a build writes again loses them
-until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A build without the
-entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
-the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
-`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
-nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
-`knowledge.get` of an entity address as a missing document, which confirms nothing, serves
-entity nodes without `live`, and stores a new document at an entity address, which this build
-lists, searches and writes as one an earlier release stored
-([rule 876](rolling-upgrades.md#the-rules)). One that does not run an entity's live call answers
-a fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no
-current state. What an older build does with decisions, and what an erasure it runs leaves,
-while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
+a 404 that carries no code, which the dashboard reads as the rollout. A build that predates entity
+kinds ignores `entity_spec` and the two entity tables; no spec or record is written until every
+live replica runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates
+entity pairs answers links without `entity` and never reads `loom.entity_pairs`; no suggestion or
+decision on entity addresses is written until every live replica runs migration 379
+([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity
+step leaves a person's entity rows behind; no person kind's record is written until every live
+replica runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates
+person identities ignores a participant's `person_keys` and `email_verified`; no participant's
+keys are written until every live replica runs migration 395, and a map such a build writes again
+loses them until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A build
+without the entity suggestions list answers `entity.suggestions` as an unknown op, which the
+dashboard reads as the rollout. One that refuses entity addresses answers `entity.decide` and
+`entity.history` on an `entity:` address with 422 `entity_address_unsupported`, `detail.field`
+naming the field, and writes nothing; the call succeeds on a replica of this build. A build that
+reads no entity record answers `knowledge.get` of an entity address as a missing document, which
+confirms nothing, serves entity nodes without `live`, and stores a new document at an entity
+address, which this build lists, searches and writes as one an earlier release stored
+([rule 876](rolling-upgrades.md#the-rules)). One that does not run an entity's live call answers a
+fetch with `fresh` with `fresh_unavailable` and never with `fresh.rows`, so it claims no current
+state. What an older build does with decisions, and what an erasure it runs leaves, while it
+serves beside this one is in [rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

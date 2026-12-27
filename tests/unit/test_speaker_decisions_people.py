@@ -28,7 +28,7 @@ from server.erasure.store import speaker_items
 from server.memory.app import decision_versions_read as dvr
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import record_rewrites
@@ -255,7 +255,7 @@ async def test_a_rewrite_clearing_the_persons_keys_deletes_only_the_conflicts_ho
     ]
 
 
-E_KEY = (NS, sd.EXTRACTOR_AGENT, "-", "-", "k1")
+E_KEY = (NS, EXTRACTOR_AGENT, "-", "-", "k1")
 P_KEY = (NS, "planner", "-", "-", "k1")
 _EXTRACTOR = E_KEY[1:4]
 _PLANNER = P_KEY[1:4]
@@ -270,9 +270,9 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two writers each hold an active record of one key: each is its own decision, read
-    under its decision key with its own records, memory versions and pending proposals.
-    Fails on a read that answers one writer a key, whichever it keeps, or another writer's
-    versions under a writer's decision key."""
+    under its decision key with its own records, memory versions and proposals, a
+    superseded one too. Fails on a read that answers one writer a key, whichever it keeps,
+    another writer's versions under a writer's decision key, or only pending proposals."""
     asked: dict[str, Any] = {}
 
     async def active(org: str, ns: str, keys: Any) -> list[DecisionRecord]:
@@ -303,7 +303,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     async def first(org: str, ns: str, schema: str, keys: Any) -> dict[str, int]:
         return {"e0": 10, "e1": 20, "p0": 12, "p1": 15}
 
-    async def pending(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
+    async def stored(org: str, ns: str, keys: Any) -> dict[str, list[Proposal]]:
         proposal = Proposal(
             key=P_KEY,
             proposal_id="prop-1",
@@ -314,7 +314,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
             source_uri=PLANNING,
             doc_user_id="-",
             quotes=(),
-            state="pending",
+            state="superseded",
             decided_by="",
             decided_at=None,
             created_at=sw.WHEN,
@@ -327,7 +327,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
     monkeypatch.setattr(dvr.decision_sources, "edges_of_decisions", edges)
     monkeypatch.setattr(dvr.records, "writer_versions", writer_versions)
     monkeypatch.setattr(dvr.records, "first_versions", first)
-    monkeypatch.setattr(dvr.decision_proposals, "pending_of", pending)
+    monkeypatch.setattr(dvr.decision_proposals, "stored_of", stored)
     read = await dvr.versions("acme", NS, ["k1"], with_proposals=True)
     assert asked == {
         "history": [("k1", *_EXTRACTOR), ("k1", *_PLANNER)],
@@ -339,6 +339,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
         E_KEY: [("e0", False, (10,)), ("e1", True, (20,))],
         P_KEY: [("p0", False, ()), ("p1", True, (15,)), ("prop-1", False, ())],
     }
+    assert (read[P_KEY][-1].proposal, read[P_KEY][-1].status) == (True, "superseded")
 
 
 async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_versions(
@@ -398,8 +399,8 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     monkeypatch.setattr(sd.store, "stamp_versions", stamp)
     monkeypatch.setattr(sd.store, "unstamped", unstamped)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     quoted = sd.quoted_in({E_KEY: {"e0"}, P_KEY: {"p0"}})
     judged = await sd.judge_keys(
         "acme", [E_KEY, P_KEY], quoted, person_keys=PKEYS, needles=frozenset()
@@ -411,4 +412,4 @@ async def test_each_writer_at_a_key_is_judged_scrubbed_and_redacted_on_its_own_v
     for k in (E_KEY, P_KEY):
         assert await sd.scrub_versions("acme", k, judged[k].scrub, redacted_by="erasure") == 0
     assert stamped == [(E_KEY, ["e0"], "e1"), (P_KEY, ["p0"], "p1")]
-    assert redacted == [(f"m-{sd.EXTRACTOR_AGENT}", 10), ("m-planner", 12)]
+    assert redacted == [(f"m-{EXTRACTOR_AGENT}", 10), ("m-planner", 12)]

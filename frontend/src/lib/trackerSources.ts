@@ -1,6 +1,7 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
-import { adminEverywhere, rowRole, tokenRolesUnread, wieldedRoles } from "./role";
+import { roleOnRow } from "./namespaceUpdate";
+import { tokenRolesUnread, wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -416,24 +417,26 @@ export function advancedText(filled: TrackerStoreSpec | null | undefined, field:
   return v === undefined || v === null ? "" : JSON.stringify(v, null, 2);
 }
 
-/** The namespaces a tracker on Loom's store may read, as the dialogs offer them: those the
- *  caller administers by the role the server's gate gives its token there (`adminEverywhere`,
- *  else the row's own `rowRole`), every one while list_mine could not read the token's roles
- *  (`tokenRolesUnread`, and the server decides), never a pending or a tracker namespace, and
- *  those it reads now. */
+/** The namespaces of `org` a tracker on Loom's store may read, as the dialogs offer them:
+ *  those the caller administers by the role the server's gate gives its token there
+ *  (`roleOnRow`, a repository's own for a row of kind `code`), every one while list_mine did
+ *  not read the token's roles (`tokenRolesUnread`, and the server decides), never a pending
+ *  or a tracker namespace, and those it reads now. */
 export function readNamespaceChoices(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   read: readonly string[],
+  org: string,
 ): string[] {
-  const everywhere = adminEverywhere(whoami) || (whoami !== null && mine !== null && tokenRolesUnread(whoami, mine));
-  const admin = (mine ?? [])
+  const rows = mine ?? [];
+  const unread = !!whoami && tokenRolesUnread(whoami, rows);
+  const admin = rows
     .filter(
       (n) =>
         n.status !== "pending" &&
         n.kind !== "qa" &&
         n.kind !== "tracker" &&
-        (everywhere || (whoami !== null && rowRole(whoami, n) === "admin")),
+        (unread || roleOnRow(whoami, rows, n, org) === "admin"),
     )
     .map((n) => n.namespace);
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));

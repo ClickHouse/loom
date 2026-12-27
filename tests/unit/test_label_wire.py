@@ -73,8 +73,17 @@ def test_only_an_unread_record_is_retryable() -> None:
     lost = DerivationPendingError("m", run_incomplete=True)
     assert lost.headers() is None
     assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
-    # The hint served beside the message gives the message's own advice.
-    assert labels.RUN_INCOMPLETE_TEXT.endswith(lost.to_detail()["next_step"])
+    # The hint served beside the message gives the message's own advice. A person's write
+    # held by the namespace reads its run's chain lost is not held by the MCP session's
+    # run, so that message leaves the new MCP session out of the advice the hint begins.
+    step = lost.to_detail()["next_step"]
+    assert labels.RUN_ITEMS_LOST_TEXT.endswith(step)
+    run_only = labels.RUN_INCOMPLETE_TEXT.split("nothing was stored. ")[1]
+    assert step.startswith(run_only.removesuffix(".")) and "MCP" not in run_only
+    # A writer identity's hold passes, from any run, once its reads leave the window.
+    held = DerivationPendingError("m", held_s=90)
+    assert held.headers() == {"Retry-After": "90"} and "retryable" not in held.to_detail()
+    assert held.to_detail()["next_step"].startswith("Retry after 90 seconds")
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (

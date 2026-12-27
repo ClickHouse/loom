@@ -25,11 +25,10 @@ import pytest
 
 from server.core import ch as ch_mod
 from server.core import ch_stream
-from server.core.vectors.index import budget, ivf, methods
+from server.core.vectors.index import budget, copy_routers, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import ivf_routers
-from server.knowledge.store import vector_centroids
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "docs", "m1"
@@ -72,9 +71,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(ivf_routers, "serving_value", s.serving_value)
     monkeypatch.setattr(ivf_routers, "load_generation", s.load)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
     yield s
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
 
 async def test_callers_that_miss_together_share_one_load(store: _Store) -> None:
@@ -133,15 +132,18 @@ async def test_no_serving_generation_routes_by_none(store: _Store) -> None:
 async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none, but while a move from `ivf` to it
-    is still checked; a move to `ivf` routes by none until its check passed."""
+    """A namespace set to another method than `ivf` or `hnsw`, or following a default
+    whose graph is not asked for, keeps its `generation` row:
+    its reads route by no cluster, so its writers load and assign none, but while a move
+    from `ivf` to it is still checked; a move to `ivf` routes by none until its check
+    passed."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
     moves: dict[tuple[str, str], vi.Move] = {}
+    graphs: set[str] = set()
     loads: list[str] = []
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(values, moves=moves)
+        return index_state.SlotValues(values, moves=moves, graphs=graphs)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)
@@ -150,12 +152,33 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch.setattr(budget, "switched_off", lambda: False)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(ivf_routers, "load_generation", load)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
-    for method in ("", vi.BRUTE_FORCE, vi.HNSW):
+    for method in ("", vi.BRUTE_FORCE, "codes_first"):
         values[(NS, vi.METHOD)] = method
         assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert loads == []
+
+    # A namespace set to `hnsw` routes by the generation its clusters build named: its
+    # writers file their rows into its clusters, which a search its graph cannot serve
+    # reads.
+    values[(NS, vi.METHOD)] = vi.HNSW
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    loads.clear()
+    copy_routers.reset_cache()
+
+    # So does one that follows the class default, `hnsw`, once the build's discovery
+    # asked for its graph; with none asked for, it routes by none (above).
+    values[(NS, vi.METHOD)] = ""
+    graphs.add(NS)
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    graphs.clear()
+    loads.clear()
+    copy_routers.reset_cache()
 
     # A move to `ivf` whose check has not passed: what it moves from serves.
     values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED
@@ -167,11 +190,11 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     assert loads == ["2:a1"]
 
     # A move from `ivf` whose check has not passed keeps its reads and writers routed.
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
     values[(NS, vi.METHOD)] = "exact"
     moves[(NS, vi.BUILD)] = vi.Move("exact", vi.IVF)
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
 
 async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(
@@ -279,13 +302,13 @@ async def test_a_load_reads_its_generation_while_downloads_hold_every_stream_slo
     monkeypatch.setattr(ivf_routers, "serving_value", serving_value)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(vector_centroids, "get_client", lambda: client)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     async with AsyncExitStack() as downloads:
         for _ in range(ch_mod.STREAM_SLOTS):
             await downloads.enter_async_context(client.raw_stream("SELECT data FORMAT RawBLOB"))
         cents = await ivf_routers.centroids(ORG, NS, MODEL)
-    ivf_routers.reset_cache()
+    copy_routers.reset_cache()
 
     assert cents is not None and cents.generation == 2
     assert cents.ids.tolist() == [1, 2] and cents.sizes == {1: 5, 2: 6, 0: 0}
