@@ -21,7 +21,7 @@ from fastapi import HTTPException
 from starlette.requests import ClientDisconnect
 
 from server.auth.jwt import AuthInfo
-from server.core import leases
+from server.core import leases, tenant_pool
 from server.core.errors import BackendUnavailableError, OverloadedError, PreconditionFailedError
 from server.insights.api.models_compliance import CompliancePackBody
 from server.insights.app import admin_routes
@@ -328,6 +328,44 @@ async def test_a_pack_sent_whole_is_counted_ok_once_with_the_bytes_sent(monkeypa
     await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
     assert body and counted == [("ok", len(body))]
     assert [r["state"] for r in world.got.rows] == ["running", "done"]
+
+
+@pytest.mark.parametrize("spec_version", ["2.4", "2.3"])
+async def test_the_pack_reads_under_the_tenant_key_of_its_org(
+    monkeypatch, spec_version: str
+) -> None:
+    """The route holds no tenant slot and makes the pack's org its tenant key: a page a
+    section is asked for while the body is sent is read under that key, in the request's
+    task and, on an ASGI server before spec 2.4, in the task the response starts for it."""
+    world = World(monkeypatch, ["audit"])
+    keys: list[str] = []
+
+    class Keyed(Reader):
+        """Notes the tenant key each page is pulled under, as a streamed read takes it."""
+
+        async def pages(self, org: str, window: Any) -> AsyncIterator[list[dict[str, Any]]]:
+            for page in self.page_list:
+                keys.append(tenant_pool.current_key())
+                yield page
+
+    world.readers["audit"] = Keyed([AUDIT, AUDIT])
+
+    async def send(message: dict[str, Any]) -> None:
+        return None
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()  # a client that stays and sends nothing more
+        return {"type": "http.disconnect"}
+
+    before = tenant_pool.current_key()
+    try:
+        response = await world.post()
+        probed = len(keys)  # the first page, read before the stream
+        await response({"type": "http", "asgi": {"spec_version": spec_version}}, receive, send)
+    finally:
+        tenant_pool.set_key(before)  # the handler ran in this case's own task
+    assert before == tenant_pool.OUTSIDE and probed == 1
+    assert keys[probed:] == ["acme"]
 
 
 async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypatch) -> None:

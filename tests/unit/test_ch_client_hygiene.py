@@ -947,16 +947,48 @@ async def test_under_a_reserve_one_org_holds_three_streams_and_an_org_holding_no
     with pytest.raises(OverloadedError) as refused:
         await _open_a_stream(c, "org-a")
     assert time.perf_counter() - t0 >= 0.05  # after its wait
-    assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
-    assert refused.value.message == "every streaming read of this process is busy; retry shortly"
-    assert refused.value.to_detail()["retry_after_s"] == 1
+    assert refused.value.status_code == 503
+    assert refused.value.to_detail() == {
+        "code": "OVERLOADED",
+        "message": "every streaming read of this process is busy; retry shortly",
+        "retry_after_s": 1,
+    }
     assert len(fake.calls) == sent  # refused before its statement is sent
     # No stream closes meanwhile, so a stream that opens found its slot free.
     holders.append(asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave)))
     await _until(lambda: opened == ["org-a", "org-a", "org-a", "org-b"])
+    # All four slots are held: this stream finds the slots full.
     with pytest.raises(OverloadedError):
         await _open_a_stream(c, "org-b")
     assert c._stream_slots.held == {"org-a": 3, "org-b": 1}
+    leave.set()
+    await asyncio.gather(*holders)
+    assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
+
+
+async def test_past_the_unreserved_slots_only_an_org_that_holds_no_stream_takes_the_free_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the unreserved part of the slots an org that holds a stream gets none while a
+    slot is free, and an org that holds none takes it."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    c = _client(monkeypatch, _FakeAsync(), tenant_pool_reserve=0.25, ch_pool_wait_ms=100)
+    opened: list[str] = []
+    leave = asyncio.Event()
+    holders = [asyncio.create_task(_hold_a_stream(c, "org-a", opened, leave)) for _ in range(2)]
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-b", opened, leave)))
+    await _until(lambda: len(opened) == 3)
+    assert c._stream_slots.held == {"org-a": 2, "org-b": 1}
+    assert c._stream_slots.has_room()  # three of the four are held
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError):
+        await _open_a_stream(c, "org-b")
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    assert c._stream_slots.has_room()
+    # No stream closes meanwhile, so a stream that opens found its slot free.
+    holders.append(asyncio.create_task(_hold_a_stream(c, "org-c", opened, leave)))
+    await _until(lambda: len(opened) == 4)
+    assert c._stream_slots.held == {"org-a": 2, "org-b": 1, "org-c": 1}
     leave.set()
     await asyncio.gather(*holders)
     assert c._stream_slots.in_use == 0 and c._stream_slots.held == {}
@@ -990,7 +1022,7 @@ async def test_a_freed_stream_slot_goes_to_the_waiting_org_that_holds_none(
 
 
 @pytest.mark.parametrize(("reserve", "at_once"), [(0.25, 3), (0.5, 2)])
-async def test_five_streams_of_one_org_read_three_at_a_time_under_a_reserve(
+async def test_streams_of_one_org_past_its_part_wait_for_one_of_its_own(
     monkeypatch: pytest.MonkeyPatch, reserve: float, at_once: int
 ) -> None:
     """A stream past the org's part of the slots waits for one of its own to close: three

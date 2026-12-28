@@ -262,11 +262,11 @@ another cell or importing it does not carry its cap: set it again there.
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and
-conversation searches runs under one of its scan slots, counted across the cell in
-`loom.org_scan_slots` ([search cost per
-tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). The cell overlay
-(`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that authority; all are
-live.
+conversation searches but a streamed one runs under one of its scan slots, counted across
+the cell in `loom.org_scan_slots`
+([search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+The cell overlay (`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that
+authority; all are live.
 
 | Setting                               | Cell value | Why                                                                                                                                  |
 | ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |

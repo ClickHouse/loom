@@ -1161,8 +1161,8 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 
 A unit counts against the org of the request that takes it: for the process pools the
 verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
-of its tenant slot, and `-` outside a request, where the read of one org's namespace
-classifications counts against that org.
+of its tenant slot, and `-` for a request that holds none and outside a request, where the
+evidence pack and the read of one org's namespace classifications count against their org.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1191,9 +1191,10 @@ classifications counts against that org.
 - **The stream slots are four.** A read whose body its client pulls (`raw_stream`) waits on
   them, not on the pool. A reserve up to a quarter keeps one of them and a larger one two:
   an org opens a stream while the slots, with it, hold at most three (two), and past that
-  only an org that holds none does. A search opens one stream a mirror leg, so one org's
-  searches read three legs at once on a process, and a fourth waits `LOOM_CH_POOL_WAIT_MS`
-  for one of them to close.
+  only an org that holds none does, one such org at a reserve up to a quarter and two above
+  it. A search opens one stream a mirror leg, so an org alone reads three (two) legs at once
+  on a process; its next stream, or an earlier one while other orgs hold streams, waits up
+  to `LOOM_CH_POOL_WAIT_MS` for a slot and is then refused.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
@@ -1358,11 +1359,11 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   ClickHouse pool slot, and runs on at most `max_threads` =
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
   pool) × permits × threads threads, whatever its namespaces' sizes, beside its streamed
-  reads: at most four a process, each on its traffic class's threads
-  (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`). Each counted statement's `log_comment` ends with
-  `scan_slot` (`scan_slots.MARK`), the whole comment under private work, so
-  `system.query_log` and `system.processes` tell it from the request's other statements, and
-  `scripts/gates/scan_slots_check.py` judges a cell
+  reads: at most four a process, each on the `max_threads` its traffic class sets
+  (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`; none for `production` and `interactive` as shipped).
+  Each counted statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the
+  whole comment under private work, so `system.query_log` and `system.processes` tell it
+  from the request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
   [under load](../operations/cell-administration.md#check-a-cells-scan-slots-under-load)
   against the bound. A claim Postgres does not answer fails the request with 503
   `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds

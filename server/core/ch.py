@@ -961,7 +961,7 @@ _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
 # has room for them beside the pool. The slots keep the tenant reserve, as the
-# pool does, for the org of the request that opens the stream.
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -2343,8 +2343,9 @@ class CHClient:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. The slot counts against the org of the request that opens the
-        stream. A stream counts on no scan slot, because it stays open while the rows it
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
         yields are checked. `settings` are this statement's own ClickHouse settings."""
 
         if session := _coordination_session.get():
