@@ -8,10 +8,11 @@ and run locked down; the web and workers pods get the content endpoint's setting
 it through Loom's policy; the previous model's server renders beside it, or alone with the
 embedder off, under its own name with its own replica count, and the pods get its settings;
 the Postgres authority set through env, extraEnv, secrets.extra or settingsFile runs both
-servers as postgres.host does; off, nothing of it renders; and each value the chart refuses
-is refused with its message, a release whose pods would not run the Postgres authority as
-the render reads them, a revision that is not a commit id, a missing model context, a
-previous model that is the served one and no replica of it among them.
+servers as postgres.host does, each value over the ones the pods read before it; off,
+nothing of it renders; and each value the chart refuses is refused with its message, a
+release whose pods would not run the Postgres authority as the render reads them, a revision
+that is not a commit id, a missing model context, a previous model that is the served one
+and no replica of it among them.
 
     python -m scripts.gates.helm_content_embedder
 
@@ -46,19 +47,24 @@ PG = (
     "postgres.passwordSecret.name=pg",
     "postgres.caSecret.name=pg-ca",
 )
-KEYED = ("contentEmbedder.enabled=true", CONTEXT, "secrets.contentEmbedderKey=" + "k" * 24)
+EMBEDDER_KEY = "secrets.contentEmbedderKey=" + "k" * 24
+KEYED = ("contentEmbedder.enabled=true", CONTEXT, EMBEDDER_KEY)
 ON = (*KEYED, *PG, *HUB)
 # The Postgres authority without the postgres block, through each value the render reads.
-AUTHORITY = (
-    ("env.LOOM_STORAGE_AUTHORITY=postgres",),
-    ("secrets.extra.LOOM_STORAGE_AUTHORITY=postgres",),
-    ("extraEnv[0].name=LOOM_STORAGE_AUTHORITY", "extraEnv[0].value=postgres"),
-    ("settingsFile.storage_authority=postgres",),
-)
-NEEDS_PG = (
+ENV_ROUTE = ("env.LOOM_STORAGE_AUTHORITY=postgres",)
+SECRET_ROUTE = ("secrets.extra.LOOM_STORAGE_AUTHORITY=postgres",)
+EXTRA_ENV_ROUTE = ("extraEnv[0].name=LOOM_STORAGE_AUTHORITY", "extraEnv[0].value=postgres")
+FILE_ROUTE = ("settingsFile.storage_authority=postgres",)
+AUTHORITY = (ENV_ROUTE, SECRET_ROUTE, EXTRA_ENV_ROUTE, FILE_ROUTE)
+_NEEDS_PG = (
     "contentEmbedder needs the Postgres authority, which content namespaces embed under: set"
-    " postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in env, extraEnv, secrets.extra or"
-    " settingsFile"
+    " postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in "
+)
+NEEDS_PG = _NEEDS_PG + "env, extraEnv, secrets.extra or settingsFile"
+# With existingSecret no release Secret renders, so secrets.extra is no route.
+NEEDS_PG_EXISTING_SECRET = _NEEDS_PG + (
+    "env, extraEnv or settingsFile (the render cannot read secrets.existingSecret, and"
+    " secrets.extra reaches no pod beside it)"
 )
 PEERS = [{"ipBlock": {"cidr": "192.0.2.10/32"}}]
 DOWNLOAD = ("--set-json", f"contentEmbedder.download.to={json.dumps(PEERS)}")
@@ -74,6 +80,7 @@ PREVIOUS_SETTINGS = {
     "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL": f"http://{PREVIOUS_NAME}:8080/v1",
 }
 CALLERS = (("Deployment", "loom"), ("StatefulSet", "loom-workers"))
+DOWNLOAD_EGRESS = {"to": PEERS, "ports": [{"port": 443, "protocol": "TCP"}]}
 DNS = {
     "to": [
         {"namespaceSelector": {}, "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}},
@@ -231,8 +238,7 @@ def check_callers(
 def check_on(overlay: str) -> None:
     docs = render(*sets(*ON, "networkPolicy.enabled=true"), *DOWNLOAD, overlay=overlay)
     check_server(docs)
-    want = {"to": PEERS, "ports": [{"port": 443, "protocol": "TCP"}]}
-    assert check_isolated(docs) == [want, DNS]
+    assert check_isolated(docs) == [DOWNLOAD_EGRESS, DNS]
     check_callers(docs, policy_on=True)
     quiet = sets(
         *ON, "contentEmbedder.download.allowDns=false", "contentEmbedder.download.port=3128"
@@ -269,9 +275,8 @@ def check_previous(overlay: str) -> None:
         assert f"--revision={OLD_REVISION}" in container["args"]
         assert f"--served-model-name=org/embed-older@{OLD_REVISION}" in container["args"]
         assert named(docs, "Deployment", PREVIOUS_NAME)["spec"]["replicas"] == 1
-        want = {"to": PEERS, "ports": [{"port": 443, "protocol": "TCP"}]}
         for server in servers:
-            assert check_isolated(docs, server) == [want, DNS]
+            assert check_isolated(docs, server) == [DOWNLOAD_EGRESS, DNS]
         check_callers(docs, policy_on=True, settings=settings, servers=servers)
         rendered = {d["metadata"]["name"] for d in docs if d["kind"] == "Deployment"}
         assert (NAME in rendered) == (NAME in servers), rendered
@@ -284,22 +289,28 @@ def check_previous(overlay: str) -> None:
 
 def check_authority_routes() -> None:
     """The Postgres authority set through env, secrets.extra, extraEnv or settingsFile, with
-    no postgres block, runs the embedder and the previous model's server as postgres.host
-    does."""
-    want = {"to": PEERS, "ports": [{"port": 443, "protocol": "TCP"}]}
+    no postgres block, runs the embedder and, alone, the previous model's server as
+    postgres.host does, and each value wins over the ones the pods read before it."""
     for route in AUTHORITY:
         docs = render(*sets(*KEYED, *HUB, *route, "networkPolicy.enabled=true"), *DOWNLOAD)
         check_server(docs)
-        assert check_isolated(docs) == [want, DNS], route
+        assert check_isolated(docs) == [DOWNLOAD_EGRESS, DNS], route
         check_callers(docs, policy_on=True)
-    env = AUTHORITY[0]
-    alone = sets(*PREVIOUS, "secrets.contentEmbedderKey=" + "k" * 24, *env)
-    docs = render(*alone, *sets("networkPolicy.enabled=true"), *DOWNLOAD)
-    check_server(docs, PREVIOUS_NAME)
-    assert check_isolated(docs, PREVIOUS_NAME) == [want, DNS]
-    check_callers(docs, policy_on=True, settings=PREVIOUS_SETTINGS, servers=(PREVIOUS_NAME,))
+        alone = sets(*PREVIOUS, EMBEDDER_KEY, *route, "networkPolicy.enabled=true")
+        docs = render(*alone, *DOWNLOAD)
+        check_server(docs, PREVIOUS_NAME)
+        assert check_isolated(docs, PREVIOUS_NAME) == [DOWNLOAD_EGRESS, DNS], route
+        check_callers(docs, policy_on=True, settings=PREVIOUS_SETTINGS, servers=(PREVIOUS_NAME,))
+    # Each value wins over the one the pods read before it, set to clickhouse: the pods read
+    # the settings file, secrets.extra, env, then extraEnv.
+    for values in (
+        (*SECRET_ROUTE, "settingsFile.storage_authority=clickhouse"),
+        (*ENV_ROUTE, "secrets.extra.LOOM_STORAGE_AUTHORITY=clickhouse"),
+        (*EXTRA_ENV_ROUTE, "env.LOOM_STORAGE_AUTHORITY=clickhouse"),
+    ):
+        check_server(render(*sets(*KEYED, *HUB, *values), *DOWNLOAD))
     # The EKS overlay's Secret is the operator's, which env wins over.
-    docs = render(*sets(*KEYED, *HUB, *env), *DOWNLOAD, overlay="values-eks.yaml")
+    docs = render(*sets(*KEYED, *HUB, *ENV_ROUTE), *DOWNLOAD, overlay="values-eks.yaml")
     check_server(docs)
     check_callers(docs, policy_on=False)
 
@@ -321,7 +332,7 @@ def check_refusals() -> None:
     refused("contentEmbedder.revision is required", *on, *sets("contentEmbedder.revision="))
     for moving in ("main", "v1.0", REVISION[:12], REVISION.upper()):
         refused("40-character commit id", *on, *sets(f"contentEmbedder.revision={moving}"))
-    keyed = (*sets(*KEYED, *HUB), *DOWNLOAD)
+    embedder_on = (*sets(*KEYED, *HUB), *DOWNLOAD)
     unknown = (
         "extraEnv[0].name=LOOM_STORAGE_AUTHORITY",
         "extraEnv[0].valueFrom.secretKeyRef.name=loom-authority",
@@ -331,18 +342,20 @@ def check_refusals() -> None:
         (),
         ("env.LOOM_STORAGE_AUTHORITY=clickhouse",),
         # The pods take an extraEnv entry, which comes after the chart's own, over env.
-        (*AUTHORITY[0], "extraEnv[0].name=LOOM_STORAGE_AUTHORITY", "extraEnv[0].value=clickhouse"),
+        (*ENV_ROUTE, "extraEnv[0].name=LOOM_STORAGE_AUTHORITY", "extraEnv[0].value=clickhouse"),
         # A value the render cannot read, alone or over env.
         unknown,
-        (*AUTHORITY[0], *unknown),
-        # env wins over the settings file.
-        (*AUTHORITY[3], "env.LOOM_STORAGE_AUTHORITY=clickhouse"),
+        (*ENV_ROUTE, *unknown),
+        # env wins over secrets.extra and the settings file, secrets.extra over the file.
+        (*SECRET_ROUTE, "env.LOOM_STORAGE_AUTHORITY=clickhouse"),
+        (*FILE_ROUTE, "env.LOOM_STORAGE_AUTHORITY=clickhouse"),
+        (*FILE_ROUTE, "secrets.extra.LOOM_STORAGE_AUTHORITY=clickhouse"),
         # The settings file holds settingsFileWithPostgres only beside postgres.host.
         ("settingsFileWithPostgres.storage_authority=postgres",),
     ):
-        refused(NEEDS_PG, *keyed, *sets(*values))
+        refused(NEEDS_PG, *embedder_on, *sets(*values))
     # With existingSecret the chart renders no Secret, so secrets.extra reaches no pod.
-    refused(NEEDS_PG, *keyed, *sets(*AUTHORITY[1]), overlay="values-eks.yaml")
+    refused(NEEDS_PG_EXISTING_SECRET, *embedder_on, *sets(*SECRET_ROUTE), overlay="values-eks.yaml")
     refused("maxInputTokens is required", *on, *sets("contentEmbedder.maxInputTokens=0"))
     refused("at most maxBatchTokens", *on, *sets("contentEmbedder.maxInputTokens=32768"))
     refused("set contentEmbedder.download.to", *sets(*ON))
@@ -371,7 +384,7 @@ def check_refusals() -> None:
             f"contentEmbedder.models.volume={json.dumps(VOLUME)}")  # fmt: skip
     refused("previous.replicaCount must be at least 1", *previous,
             *sets("contentEmbedder.previous.replicaCount=0"))  # fmt: skip
-    refused(NEEDS_PG, *sets(*PREVIOUS, "secrets.contentEmbedderKey=" + "k" * 24))
+    refused(NEEDS_PG, *sets(*PREVIOUS, EMBEDDER_KEY))
     refused("needs secrets.contentEmbedderKey", *sets(*PG, *PREVIOUS), *DOWNLOAD)
     for name in PREVIOUS_SETTINGS:
         refused(f"set {name} through", *previous, *sets(f"env.{name}=x"))

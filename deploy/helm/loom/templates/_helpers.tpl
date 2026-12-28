@@ -607,6 +607,9 @@ appended after the chart's own entries. An extraEnv valueFrom reads as "": the c
 see that value. Nor can it read existingSecret or envFrom, so a value there is not counted,
 and one that overrides secrets.extra or the settings file is not seen. */}}
 {{- define "loom.postgresAuthority" -}}
+{{- if dig "host" "" (.Values.postgres | default dict) -}}
+true
+{{- else -}}
 {{- $name := "LOOM_STORAGE_AUTHORITY" -}}
 {{- $file := dict -}}
 {{- $_ := include "loom.settingsFileMap" (list . $file) -}}
@@ -614,7 +617,8 @@ and one that overrides secrets.extra or the settings file is not seen. */}}
 {{- if and (hasKey .Values.secrets.extra $name) (not (include "loom.existingSecret" .)) }}{{ $value = get .Values.secrets.extra $name }}{{ end -}}
 {{- if hasKey .Values.env $name }}{{ $value = get .Values.env $name }}{{ end -}}
 {{- range .Values.extraEnv }}{{ if eq .name $name }}{{ $value = .value | default "" }}{{ end }}{{ end -}}
-{{- if or (dig "host" "" (.Values.postgres | default dict)) (eq (toString $value) "postgres") }}true{{ end -}}
+{{- if eq (toString $value) "postgres" }}true{{ end -}}
+{{- end -}}
 {{- end }}
 
 {{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON

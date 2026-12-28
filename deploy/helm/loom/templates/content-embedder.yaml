@@ -12,7 +12,11 @@ namespaces served before, which embeds only their queries until each has switche
 renders with or without contentEmbedder.enabled, so a rollback keeps it too. */}}
 {{- if include "loom.contentEmbedderRuns" . }}
 {{- if not (include "loom.postgresAuthority" .) }}
-{{- fail "contentEmbedder needs the Postgres authority, which content namespaces embed under: set postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in env, extraEnv, secrets.extra or settingsFile" }}
+{{- $routes := "env, extraEnv, secrets.extra or settingsFile" }}
+{{- if include "loom.existingSecret" . }}
+{{- $routes = "env, extraEnv or settingsFile (the render cannot read secrets.existingSecret, and secrets.extra reaches no pod beside it)" }}
+{{- end }}
+{{- fail (printf "contentEmbedder needs the Postgres authority, which content namespaces embed under: set postgres.host, or LOOM_STORAGE_AUTHORITY=postgres in %s" $routes) }}
 {{- end }}
 {{- with .Values.contentEmbedder }}
 {{- $e := . }}

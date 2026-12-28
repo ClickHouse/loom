@@ -994,9 +994,10 @@ embedding provider's 1,024-dimension prefix; it becomes the default at scale onl
 answer-quality gate and the cost gate pass ([the cost
 check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs the Postgres
 authority: `postgres.host`, or `LOOM_STORAGE_AUTHORITY=postgres` in `env`, `extraEnv`,
-`secrets.extra` or `settingsFile`. Content embeds only under it, so the render refuses the
-embedder otherwise. The render cannot read `secrets.existingSecret`, `envFrom` or an
-`extraEnv` `valueFrom`, so a release setting the authority only there sets it in `env` too.
+`settingsFile` or, without `secrets.existingSecret`, `secrets.extra`. Content embeds only
+under it, so the render refuses the embedder otherwise. The render cannot read
+`secrets.existingSecret`, `envFrom` or an `extraEnv` `valueFrom`, so a release setting the
+authority only there sets it in `env` too.
 
 ```yaml
 contentEmbedder:
