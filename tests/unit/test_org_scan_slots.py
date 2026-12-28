@@ -14,6 +14,7 @@ ClickHouse is a driver stand-in behind the real client."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
@@ -110,9 +111,16 @@ class _Result:
     summary: dict[str, Any] = {}
 
 
+class _Described:
+    column_names = ("name", "type")
+    result_rows = [("a", "Int64")]
+    summary: dict[str, Any] = {}
+
+
 class _Driver:
     """ClickHouse stand-in: each query records its settings and how many ran at once, sets
-    `reached` once `want` run at once, and waits for `gate` when one is set."""
+    `reached` once `want` run at once, and waits for `gate` when one is set. An insert
+    raises the next of `insert_errors` while any is left."""
 
     def __init__(self) -> None:
         self.settings: list[dict[str, Any]] = []
@@ -121,6 +129,7 @@ class _Driver:
         self.gate: asyncio.Event | None = None
         self.want = 0
         self.reached = asyncio.Event()
+        self.insert_errors: list[str] = []
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         self.settings.append(dict(settings or {}))
@@ -131,9 +140,13 @@ class _Driver:
         try:
             if self.gate is not None:
                 await self.gate.wait()
-            return _Result()
+            return _Described() if sql.startswith("DESCRIBE TABLE ") else _Result()
         finally:
             self.running -= 1
+
+    async def insert(self, table: str, data: Any, **_kw: Any) -> None:
+        if self.insert_errors:
+            raise RuntimeError(self.insert_errors.pop(0))
 
     async def close(self) -> None:
         pass
@@ -680,6 +693,64 @@ async def test_a_child_that_reads_after_its_search_counts_once_and_lets_go(
     assert table.sent == ["claim", "release", "claim", "release"]
     assert account.row is None
     assert all(held_until == float("-inf") for _, _, held_until in table.rows.values())
+
+
+async def test_a_claim_a_deferred_task_sends_waits_for_postgres_as_its_search_does(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The search answers a request, so its claim and renewal wait for a Postgres connection
+    # at the request's bound, also when a deferred task, which waits as background work
+    # does, sends them.
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    table.seed("acme", 2, 0)
+    client, _ = _client()
+    sent = pg.fetchrow
+    waits: list[tuple[str, float]] = []
+    child_waits: list[float] = []
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
+        waits.append((kind, pg.acquire_wait_s()))
+        return await sent(sql, *args)
+
+    async def _child(sql: str) -> None:
+        child_waits.append(pg.acquire_wait_s())
+        await client.query_all(sql)
+
+    async def _search() -> None:
+        pg.answer_request()
+        with scan_slots.counting("acme"):
+            account = scan_slots.ACCOUNT.get()
+            assert account is not None
+            await background.create_deferred_task(_child("SELECT 'first'"))
+            account.confirmed_at -= scan_slots.RENEW_AFTER_S
+            await background.create_deferred_task(_child("SELECT 'renewed'"))
+
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    await asyncio.create_task(_search(), context=contextvars.copy_context())
+    assert child_waits == [5.0, 5.0]
+    assert waits == [("claim", 0.25), ("renew", 0.25)]
+    assert table.sent == ["claim", "renew"]
+
+
+async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:
+    # A deferred insert and one awaited inside the search, each a quorum insert whose first
+    # attempt fails: neither its column types nor its retry's replica count counts.
+    client, driver = _client()
+    quorum_error = (
+        "Code: 285. DB::Exception: Number of alive replicas (1) is less than requested "
+        "quorum (2/3). (TOO_FEW_LIVE_REPLICAS)"
+    )
+    with scan_slots.counting("acme"), ch_mod.quorum_writes():
+        driver.insert_errors = [quorum_error]
+        await background.create_deferred_task(client.insert("loom.deferred", [{"a": 1}]))
+        driver.insert_errors = [quorum_error]
+        await client.insert("loom.inline", [{"a": 1}])
+    assert driver.insert_errors == []
+    assert len(driver.settings) == 4  # two describes, two replica counts
+    assert not any(scan_slots.MARK in str(s.get("log_comment")) for s in driver.settings)
+    assert table.sent == []
 
 
 async def test_the_per_process_share_refuses_nothing_under_postgres(

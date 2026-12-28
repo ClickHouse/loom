@@ -181,13 +181,19 @@ class _Account:
         self.pending: asyncio.Task[None] | None = None
         self.linger: asyncio.TimerHandle | None = None
         self.permits = asyncio.Semaphore(permits) if permits > 0 else None
+        # The search's own context: its claims and renewals wait for Postgres as the
+        # search does, also when a deferred task of it (`background.outside_request`)
+        # sends one.
+        self.context = contextvars.copy_context()
 
     async def _held(self) -> None:
         """Return once the hold was confirmed under `RENEW_AFTER_S` ago, sending its claim
         or renewal unless another statement is."""
         while self.row is None or time.monotonic() - self.confirmed_at >= RENEW_AFTER_S:
             if self.pending is None:
-                self.pending = asyncio.get_running_loop().create_task(self._claim_or_renew())
+                self.pending = asyncio.get_running_loop().create_task(
+                    self._claim_or_renew(), context=self.context.copy()
+                )
                 self.pending.add_done_callback(_claim_done)
             await asyncio.shield(self.pending)
 
@@ -281,8 +287,9 @@ class Statement:
 
 
 # The request's account: every task the request starts sees the same object, a deferred
-# one included (`background.outside_request`). A load other requests join starts without
-# it (`ch.shared_context`, `ch.shared_work`): one request's refusal is never theirs.
+# one included (`background.outside_request`). A load other requests join that starts
+# through `ch.shared_context` or `ch.shared_work` runs without it: one request's refusal
+# is never theirs.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )

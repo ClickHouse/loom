@@ -13,12 +13,13 @@ task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_s
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
 takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
 request's scan slot account (`server.core.scan_slots`): its reads are the request's work and
-count where the request's own do, while a load other requests join starts under
-`server.core.ch.shared_work` and counts on none. Nor does it wait for Postgres as the
-request does (`server.core.pg.leave_request`): it runs after the response, where a short
-wait would only fail work nobody retries. Nor is it inside the memory refusal fence block
-that started it (`server.core.lease_writes.leave_refusal_block`): that block never waits
-for it, so it may take refusal fences of its own.
+count where the request's own do, while one started under `server.core.ch.shared_work` (a
+load other requests join) counts on none. Nor does it wait for Postgres as the request does
+(`server.core.pg.leave_request`): it runs after the response, where a short wait would only
+fail work nobody retries. A scan slot claim it sends is its search's and waits as the search
+does. Nor is it inside the memory refusal fence block that started it
+(`server.core.lease_writes.leave_refusal_block`): that block never waits for it, so it may
+take refusal fences of its own.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task

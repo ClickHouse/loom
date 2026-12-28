@@ -1320,18 +1320,24 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `memory.stack`'s procedure match and knowledge layer, and a `context.pack`'s search
   sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
   passes' and spawned tasks' included. A task that reads after its search answered counts
-  too. A load other requests join (a fill of a process-wide cache or snapshot, a namespace's
-  map of user corrections) counts on none, so one request's refusal is never every caller's
-  answer. A `loom_search`, a `memory.stack` and a `context.pack` each count on one claim, a
-  pack's stack on the pack's; a `code.ask` enrichment counts on the asking org, and a search
-  a worker runs outside a request counts too. A request keeps one claim, which its first
-  statement sends and its concurrent statements await; once its last statement ends the
-  claim lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within
-  it sends no claim, and then the release is sent. A model or embed call longer than the
-  linger holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's
-  lowest free row, else, once all the org's rows exist, the pool's, so no org within its own
-  slots is refused because others hold the pool and the pool holds only orgs past their own.
-  A claim that finds no row adds the org's rows and the pool's and claims again, also when a
+  too. An insert counts on none, the reads it sends for itself (its column types, a quorum
+  retry's replica count) included. A load other requests join that starts through
+  `shared_context()`, `shared_work()` or `detached_task` (a fill of a process-wide cache or
+  snapshot, a namespace's map of user corrections, the mentor's profile read) counts on
+  none, so one request's refusal is never every caller's answer; a single-flight load
+  started with no context of its own (`SingleFlight.run`, `start`) copies its starter's and
+  counts on the claim of the search that started it. A `loom_search`, a `memory.stack` and a
+  `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
+  enrichment counts on the asking org, and a search a worker runs outside a request counts
+  too. A request keeps one claim, which its first statement sends and its concurrent
+  statements await. The claim and each renewal wait for Postgres as the search that opened
+  the claim does, whichever of its tasks sends them. Once its last statement ends the claim
+  lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
+  sends no claim, and then the release is sent. A model or embed call longer than the linger
+  holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest
+  free row, else, once all the org's rows exist, the pool's, so no org within its own slots
+  is refused because others hold the pool and the pool holds only orgs past their own. A
+  claim that finds no row adds the org's rows and the pool's and claims again, also when a
   concurrent claim added them first, so a new org, a raised
   `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a table a crash or failover emptied get the
   org's own rows before the pool. Where no row is free a request's first claim answers 429

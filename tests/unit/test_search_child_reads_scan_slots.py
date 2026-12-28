@@ -1,9 +1,10 @@
 """Under the Postgres authority every task a search starts for its own reads counts them
-on the search's scan slot account, and a load other searches join counts on none
-(server/core/background.py `outside_request`, server/core/scan_slots.py `ACCOUNT`). Each
-case starts its tasks through their real start sites inside `scan_slots.counting` and
-records the account the task's read would count on (`scan_slots.current_account`), as
-`scan_slots.start` reads it. Under the ClickHouse authority no task sees an account.
+on the search's scan slot account, and a load other searches join, started outside the
+account, counts on none (server/core/background.py `outside_request`,
+server/core/scan_slots.py `ACCOUNT`). Each case starts its tasks through their real start
+sites inside `scan_slots.counting` and records the account the task's read would count on
+(`scan_slots.current_account`), as `scan_slots.start` reads it. Under the ClickHouse
+authority no task sees an account.
 
 A defect these fail on: a side leg, a scope read or another read a search spawns that
 counts on no account (its statements run beside the org's slots), or a load every caller
@@ -229,10 +230,12 @@ async def test_the_other_reads_a_search_spawns_count_on_it(
         ]
         await asyncio.gather(*(t for t in tasks if t is not None))
         # A parked page's governed hits are read again by the term leg's read.
+        monkeypatch.setattr(term_leg, "_read", seen.read("parked refresh", TermLeg("empty")))
         await term_leg.refresh_parked("o", HOME, "acme", [governed], whole=False)
     reads = [
         "key match",
         "term leg",
+        "parked refresh",
         "taken-up namespaces",
         "taken-up hits",
         "private reach",
