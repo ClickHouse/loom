@@ -637,18 +637,22 @@ def test_turning_mining_on_for_a_rolling_source_says_its_decisions_go_with_the_w
 ) -> None:
     """Fails when an update that turned mining on for a rolling source does not say that
     its decisions, confirmed ones too, are purged with the window, or says so for a
-    source that is not rolling."""
-    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks", "--mining"]
-    stamp = "2026-12-01T09:00:00+00:00"
-    answer_every_call(monkeypatch, 200, {"name": "decks", "mining_enabled_at": stamp})
-    assert run_source(update) == 0
+    source under no window or for mining turned off."""
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    rolling = {"name": "decks", "kind_options": {"rolling_days": 14}}
+    answer_every_call(monkeypatch, 200, rolling)
+    assert run_source([*update, "--mining"]) == 0
     assert capsys.readouterr().err.strip() == (
         "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
         "derived from them are purged with its window."
     )
-    answer_every_call(monkeypatch, 200, {"name": "decks", "mining_enabled_at": ""})
-    assert run_source(update) == 0
+    assert run_source([*update, "--no-mining"]) == 0
     assert capsys.readouterr().err == ""
+    # An attested source keeping no window, and a source of another kind.
+    for answer in ({"name": "decks", "kind_options": {"rolling_days": None}}, {"name": "decks"}):
+        answer_every_call(monkeypatch, 200, answer)
+        assert run_source([*update, "--mining"]) == 0
+        assert capsys.readouterr().err == ""
 
 
 def test_remove_without_confirm_sends_nothing(
@@ -2403,8 +2407,8 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
         ]
-    # One an admin turned mining on for: its decisions go with the window.
-    mined = {**short, "mining_enabled_at": since}
+    # One that mines, which an admin turned on: its decisions go with the window.
+    mined = {**short, "mine_decisions": True}
     assert _list_lines(monkeypatch, capsys, mined) == [
         "decks: 14-day window: 0 copies re-derived",
         "decks: mining on: decisions purged with the 14-day window",

@@ -2304,7 +2304,6 @@ async def handle_knowledge_source_list(
                     mail=s.name in cards.mailed,
                 ),
                 mine_decisions=_mines(s, views.get(s.name)),
-                mining_enabled_at=_mining_shown(s),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
@@ -2992,7 +2991,6 @@ async def handle_knowledge_source_inspect(
                 mail=src.name in cards.mailed,
             ),
             mine_decisions=_mines(src, views.get(src.name)),
-            mining_enabled_at=_mining_shown(src),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -5888,7 +5886,6 @@ def _registration_answer(src: KnowledgeSource, recording_links: bool) -> dict[st
         "include": _answered_include(src),
         "config": domain.answered_config(src),
         "repo": src.repo,
-        "mining_enabled_at": _mining_shown(src),
         **options_shown(src),
         "recording_links": recording_links,
     }
@@ -6302,12 +6299,6 @@ def _require_mining_window(window: rolling.Rolling) -> None:
             f"{rolling.MINING_MIN_DAYS} days; this source keeps copies {window.days} days",
             reason="mine_decisions",
         )
-
-
-def _mining_shown(src: KnowledgeSource) -> str:
-    """An entry's `mining_enabled_at`: when mining was turned on for a source that mines
-    (`mining.served_mines`), else ''."""
-    return src.mining_enabled_at if mining.served_mines(src) else ""
 
 
 def _added_source(

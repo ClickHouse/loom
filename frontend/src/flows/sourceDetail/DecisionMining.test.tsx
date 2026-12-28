@@ -295,8 +295,11 @@ describe("DecisionMining", () => {
     expect(screen.queryByText(help)).toBeNull();
     cleanup();
     useStore.setState(roleState("viewer"));
-    shown(source({ mine_decisions: true }, { ...drive, mining_enabled_at: "2026-12-01T09:30:00+00:00" }));
+    shown(source({ mine_decisions: true }, drive));
     expect(screen.getByText("On: decisions purged with the window, even when confirmed")).toBeInTheDocument();
+    cleanup();
+    shown(source({ mine_decisions: true }, { ...drive, terms_attested_at: "2026-12-02T09:00:00Z", kind_options: {} }));
+    expect(screen.getByText("On")).toBeInTheDocument();
     cleanup();
     shown(source({}, drive));
     expect(screen.getByText("Off")).toBeInTheDocument();

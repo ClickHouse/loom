@@ -781,6 +781,17 @@ async def test_a_short_stamp_is_incomplete_and_a_cause_must_be_a_privacy_one(
         await decision_lineage.mark_source(
             "o", "docs", "drive", cause="source_retired", pass_id="p1", held=lambda u: False
         )
+    # A due stamp turns kept edges live, which only a provider's terms may do.
+    with pytest.raises(ValueError, match="provider's terms"):
+        await decision_lineage.mark_source(
+            "o",
+            "docs",
+            "drive",
+            cause="optout",
+            pass_id="p1",
+            held=lambda u: False,
+            due=lambda e: True,
+        )
 
 
 async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_terms(
@@ -814,7 +825,6 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
         pass_id="p1",
         held=lambda u: u == "held.md",
         due=lambda e: e.source_uri != "later.md",
-        restate_kept=True,
     )
     assert (out.marked, out.restated, out.held, out.complete) == (1, 2, ["held.md"], True)
     assert out.pending == ["marked.md"]
@@ -823,7 +833,7 @@ async def test_mark_source_stamps_due_edges_and_restates_kept_ones_under_the_ter
         (["decision:1"], dict(state="live", cause="rolling_expired", kept_by="", pass_id="p1")),
         (["decision:3", "decision:4"], dict(state="live", cause="rolling_expired", pass_id="p1")),
     ]
-    # Without `restate_kept`, a kept edge stays as it is.
+    # Without `due`, a kept edge stays as it is.
     marks.sets.clear()
     out = await decision_lineage.mark_source(
         "o", "docs", "drive", cause="rolling_expired", pass_id="p2", held=lambda u: False

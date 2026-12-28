@@ -498,7 +498,6 @@ async def mark_source(
     after: tuple[str, str] = ("", ""),
     stop: Callable[[], bool] | None = None,
     due: Callable[[LineageEdge], bool] | None = None,
-    restate_kept: bool = False,
 ) -> Marked:
     """Stamp `cause`, a privacy cause, on the markable edges (`MARKABLE_STATES`) of the
     extractor's decisions in `namespace` citing `source_name`'s documents of the namespace
@@ -509,21 +508,23 @@ async def mark_source(
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
     and the judged version stay, and the cascade then decides each decision by its rules,
     purging an unfrozen one and keeping one a person stood behind, except under a
-    provider's terms (`TERMS_CAUSES`), which keep nothing. With `restate_kept`, a `kept`
-    edge is written `live` under the same `held` test, so the cascade purges its decision:
-    at once with its cause when that is a provider's terms (a keep made before that rule),
-    and once `due` with `cause` when `cause` is one, whatever kept it (a person's removal
-    of the document, or any other cause, keeps a row only until the terms reach it).
-    Such a due edge that still carries another privacy cause's mark is left to the
+    provider's terms (`TERMS_CAUSES`), which keep nothing.
+    `due` is given only with a provider's terms as `cause` (ValueError otherwise): a
+    `kept` edge is then written `live` too, under the same `held` test, so the cascade
+    purges its decision: at once with its cause when that is a provider's terms (a keep
+    made before that rule), and once `due` with `cause` whatever kept it (a person's
+    removal of the document, or any other cause, keeps a row only until the terms reach
+    it). Such a due edge that still carries another privacy cause's mark is left to the
     cascade, and its address answered in `Marked.pending`: a keep the cascade then makes
     for that cause is turned live only by a later call over it.
     ValueError for a cause that is no privacy cause."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
+    if due is not None and cause not in TERMS_CAUSES:
+        raise ValueError(f"a due stamp needs a provider's terms: {cause!r}")
     out = Marked()
     kept: set[str] = set()
     pending: set[str] = set()
-    terms = restate_kept and cause in TERMS_CAUSES
 
     def stamped(e: LineageEdge) -> bool:
         return (
@@ -531,14 +532,10 @@ async def mark_source(
         )
 
     def restated(e: LineageEdge) -> bool:
-        if not restate_kept or e.state != "kept":
-            return False
-        return e.cause in TERMS_CAUSES or (terms and (due is None or due(e)))
+        return due is not None and e.state == "kept" and (e.cause in TERMS_CAUSES or due(e))
 
     def awaited(e: LineageEdge) -> bool:
-        return (
-            terms and privacy_marked(e) and e.cause not in TERMS_CAUSES and (due is None or due(e))
-        )
+        return due is not None and privacy_marked(e) and e.cause not in TERMS_CAUSES and due(e)
 
     async def stamp(edges: Sequence[LineageEdge]) -> None:
         groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)

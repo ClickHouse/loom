@@ -20,7 +20,8 @@ rolling copy, confirmed or not, is purged before the copy's window ends; before 
 every decision citing the source was mined before the window and is stamped once a
 window. While the heartbeats cannot be read, no decision is stamped. The edges are judged
 under the source's mining lease, under which the mining worker records each copy's
-revision before it mines the copy.
+revision before it mines the copy; a sweep that finds a mining turn holding it asks the
+turn to yield it and has the pass come back at its behind interval.
 
 Each source is swept at most every `SWEEP_EVERY`, under its turn lease, so no turn rewrites
 a copy the leg removes; with its legal holds unread nothing is removed, and a held document
@@ -99,7 +100,8 @@ class Tally:
     removed with none derived again, the retired copies and the versions it removed, the
     documents a hold kept, the decision edges it stamped, the kept ones it turned live and
     the addresses a hold left unstamped, and the active sources counted overdue
-    (`Clock.overdue`)."""
+    (`Clock.overdue`). `behind`: the leg, or a sweep, stopped at its deadline with sources
+    or copies left, or a sweep's decision step found a mining turn holding its lease."""
 
     sources: int = 0
     removed_sources: int = 0
@@ -111,8 +113,7 @@ class Tally:
     decisions_restated: int = 0
     decisions_held: int = 0
     overdue: int = 0
-    # The leg, or a sweep, stopped at its deadline with sources or copies left. Not a count.
-    behind: bool = False
+    behind: bool = False  # not a count
 
     def add(self, other: Tally) -> None:
         for f in fields(self):
@@ -163,7 +164,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
             try:
                 await _sweep_leased(src, budget, swept, beats)
             except leases.LeaseBusy:
-                pass  # a turn, or the source's mining, holds it: next pass
+                pass  # a turn holds it: next pass
             except Exception as e:  # noqa: BLE001 — one source's sweep must not stop the others
                 pass_context.note_failure(e, "rolling sweep")
             if not swept.sources + swept.removed_sources:
@@ -258,9 +259,7 @@ async def sweep(
     decisions citing the source (with the pass's `beats`, else its own), and record what
     it found. It starts no read, removal or purge past `budget` (`out.behind`). Once it
     has read the copies, it counts, reports and records what it removed however it stops,
-    on `out` when given, which a caller still holds when the sweep raises. LeaseBusy while
-    the source's mining holds the lease the decision step takes: the sweep records no
-    time, so the next pass takes the source again."""
+    on `out` when given, which a caller still holds when the sweep raises."""
     out = Tally() if out is None else out
     beats = _Heartbeats() if beats is None else beats
     detail = await _read_state(src)
@@ -573,7 +572,10 @@ async def _decisions(
     under it: the mining worker records a copy's range, and mines the copy, only under
     that lease (`decision_mining._record_rolling`), so every edge the step reads cites a
     range it read, and no range is recorded while it judges them and drops the ones due.
-    LeaseBusy while a mining turn holds the lease. Whether the step is done."""
+    A mining turn holding the lease leaves the step for later: the sweep records the time
+    (`rolling.STAMP_WANTED_KEY`), at which the turn stops before its next document, and
+    counts itself behind, so the pass comes back at its behind interval, not its next one.
+    Whether the step is done."""
     if ns != src.namespace:
         # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
         # in its namespace is another source's, under holds this sweep did not read.
@@ -591,16 +593,23 @@ async def _decisions(
         return False  # heartbeats that cannot be read are not taken for a fleet at the gate
     if (done := _unread(src, detail, older, clock)) is not None:
         return done
-    async with leases.cluster_lease(
-        decision_mining.lease_name(src.org, src.source_id),
-        ttl_s=decision_mining.MINING_LEASE_TTL_S,
-    ):
-        detail = await _read_state(src)
-        if (done := _unread(src, detail, older, clock)) is not None:
-            return done
-        if older > clock.now:
-            return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
-        return await _stamp_due(src, detail, older, clock, held, pass_id, budget, changes, out)
+    try:
+        async with leases.cluster_lease(
+            decision_mining.lease_name(src.org, src.source_id),
+            ttl_s=decision_mining.MINING_LEASE_TTL_S,
+        ):
+            detail = await _read_state(src)
+            if detail.get(rolling.STAMP_WANTED_KEY):
+                changes[rolling.STAMP_WANTED_KEY] = ""
+            if (done := _unread(src, detail, older, clock)) is not None:
+                return done
+            if older > clock.now:
+                return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
+            return await _stamp_due(src, detail, older, clock, held, pass_id, budget, changes, out)
+    except leases.LeaseBusy:
+        changes[rolling.STAMP_WANTED_KEY] = clock.now.isoformat()
+        out.behind = True
+        return False
 
 
 class _Heartbeats:
@@ -724,12 +733,14 @@ async def _stamp_due(
     a hold left, and those where a due edge carries another removal's mark, which the
     cascade may keep for that cause and only a later read turns live; else nothing
     (`_unread`). The mining worker records each copy's range before it mines it, and mines
-    a copy only while its range comes due later (`decision_mining._record_rolling`), so
-    once every edge was judged at one time no edge comes due before a range does, and
-    under the terms no stamped edge is kept and released again. An older build reads only
-    `rolling.DECISIONS_DONE_KEY`, set with the time a read of every edge began, so it
-    stamps none of the decisions of a window stamped by revision, as this build's own step
-    beside an older process does not.
+    a copy only while its range comes due past the cascade's backfill of a missing edge
+    (`decision_mining._record_rolling`, `rolling.MINING_MARGIN`), so once every edge was
+    judged at one time no edge comes due before a range does, and under the terms no
+    stamped edge is kept and released again. An older build reads only
+    `rolling.DECISIONS_DONE_KEY`, which the sweep that begins a read of every edge sets,
+    under the turn lease that build's sweep takes too, so it stamps none of the decisions
+    of a window stamped by revision, as this build's own step beside an older process
+    does not.
 
     A read of every edge cut between two pages resumes at the next sweep past its last
     page written whole (`rolling.DECISIONS_AFTER_KEY`), never at the once-a-window step's
@@ -763,7 +774,6 @@ async def _stamp_due(
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
         due=due,
-        restate_kept=True,
     )
     out.decisions_marked, out.decisions_restated = marked.marked, marked.restated
     found = {*marked.held, *marked.pending}

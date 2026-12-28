@@ -276,7 +276,7 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.DECISIONS_DONE_KEY] is False and keys[rolling.DECISIONS_HELD_KEY] == []
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
     assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_READ_AT_KEY] == ""
-    assert keys[rolling.TERMS_SWEPT_KEY] is False
+    assert keys[rolling.TERMS_SWEPT_KEY] is False and keys[rolling.STAMP_WANTED_KEY] == ""
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
     assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
@@ -303,8 +303,12 @@ def test_a_mined_decision_comes_due_well_before_its_copy_expires() -> None:
 def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
     """Fails when the cascade's forced sweep, the purge's bound or the governance sweep's
     interval grows past what `DECISION_LEAD` holds: a decision stamped at its revision's
-    due time could then outlive its copy's window."""
+    due time could then outlive its copy's window. Fails too when the cascade's forced
+    sweep and a governance sweep grow past `MINING_MARGIN`: an edge the cascade's backfill
+    writes for a copy mined just past it could land after the read its range coming due
+    starts, and wait for another range."""
     from server.knowledge.app import rolling_sweep
+    from server.knowledge.workers import source_governance
     from server.memory.app import decision_cascade, decision_cascade_acts
 
     needed = (
@@ -313,6 +317,9 @@ def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
         + rolling_sweep.SWEEP_EVERY
     )
     assert rolling.DECISION_LEAD >= needed
+    assert rolling.MINING_MARGIN >= decision_cascade.FORCED_SWEEP_EVERY + rolling_sweep.SWEEP_EVERY
+    # A mining turn yields its lease for longer than a pass, so a pass left behind takes it.
+    assert rolling.STAMP_WAIT.total_seconds() > source_governance.MAX_PASS_SECONDS
 
 
 def test_a_mined_copy_is_recorded_at_its_derivation_time_or_the_clock_start() -> None:

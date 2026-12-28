@@ -2563,7 +2563,7 @@ class KnowledgeSourceSync(BaseModel):
     # failed), out_of_time (its model reads ran past the pass's read deadline),
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
     # documents wait: not_searchable (their chunks are not searchable yet), rolling_due (a
-    # rolling copy whose decisions would come due at once waits for its next derivation),
+    # rolling copy whose decisions would come due too soon waits for its next derivation),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
     # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
@@ -3052,11 +3052,6 @@ _AUTHOR_TAG_TYPES = (
     "The document item types (metadata `source_item_type`, '' for a kind's plain "
     "documents) the stored `author_tags` choice covers; None when `kind_options` is."
 )
-_MINING_ENABLED_AT = (
-    "When an admin turned decision mining on for the source while it was rolling, ISO UTC: "
-    "its decisions, confirmed or not, and the rows derived from them are purged with its "
-    "window. '' for a source that is not mined, and for one mined without a window."
-)
 _TERMS_ATTESTED_AT = (
     "When an org admin recorded the content owner's written permission for the source "
     "(kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown "
@@ -3423,7 +3418,6 @@ class KnowledgeSourceEntry(BaseModel):
         description="The source's decision mining state, as its card shows it, to a caller "
         "shown its sync block; null otherwise.",
     )
-    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -4850,7 +4844,6 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     proposed_channels: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
-    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
@@ -5314,7 +5307,6 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="The source's decision mining state, as its card shows it, to a caller "
         "shown its sync block; null otherwise.",
     )
-    mining_enabled_at: str = Field(default="", description=_MINING_ENABLED_AT)
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.

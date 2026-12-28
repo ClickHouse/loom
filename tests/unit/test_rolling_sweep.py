@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import leases
+from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import (
     decision_mining,
     document_removals,
@@ -1090,23 +1091,67 @@ async def test_a_range_recorded_during_a_sweep_is_neither_stamped_nor_dropped(
     assert world.state(src)[rolling.MINED_KEY] == _ranges(b=[(7, 7, fresh)])
 
 
-async def test_the_step_waits_for_a_mining_turn_and_runs_at_the_next_pass(
+async def test_an_edge_the_cascade_writes_late_is_stamped_when_its_range_comes_due(
+    world: World,
+) -> None:
+    """Fails when an edge the decision cascade's backfill writes after a read of every
+    edge (one the extractor's write left out, citing no revision) is never read: the
+    mining worker mines a copy only while its range comes due past the backfill's forced
+    sweep and one more sweep (`rolling.MINING_MARGIN`), so the read that the range coming
+    due starts finds the edge and stamps it beside the extractor's own."""
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    # The soonest the worker mines a copy: its range comes due just past the margin.
+    due = NOW + rolling.MINING_MARGIN + timedelta(minutes=1)
+    mined = due - window.expire_age + rolling.DECISION_LEAD
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, mined)])
+    world.edges = [_edge("decision:a", A_URI)]
+    await world.sweep()
+    assert _stamped(world) == [] and world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+    # Within its forced sweep, the cascade's backfill writes the edge the extractor left out.
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0))
+    world.now += FORCED_SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    world.now = due
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:a", "decision:late"]
+    assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+async def test_a_mining_turn_holding_the_lease_defers_the_stamp_within_its_lead(
     world: World,
 ) -> None:
     """Fails when the step reads the edges while a mining turn holds the source's mining
-    lease, under which a range is recorded and an edge citing it written, or when such a
-    sweep records its time, which leaves the step until the next interval."""
+    lease, under which a range is recorded and an edge citing it written; when such a
+    sweep records its time, or leaves the pass to its next run rather than its behind
+    interval; or when it does not ask the turn for the lease (`STAMP_WANTED_KEY`), at
+    whose time a turn stops before its next document. A source with a mining backlog
+    holds the lease most of the time, so a step put off pass after pass would stamp past
+    the lead the cascade and the purge need; once the lease is free, the stamp lands and
+    the ask is withdrawn."""
     src = _mining(world)
-    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=26))])
+    window = rolling.Rolling(28, True)
+    derived = NOW - window.expire_age + rolling.DECISION_LEAD  # its range comes due now
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, derived)])
     world.edges = [_edge("decision:a", A_URI)]
     world.busy = {decision_mining.lease_name(src.org, src.source_id)}
-    tally = await world.sweep()
-    assert tally.sources == 1 and world.calls["edges_of_source"] == []
-    assert rolling.EXPIRY_SWEPT_KEY not in world.state(src)
+    behind = timedelta(seconds=30)  # the pass's behind interval
+    for _ in range(3):
+        tally = await world.sweep()
+        assert tally.behind and tally.sources == 1 and world.calls["edges_of_source"] == []
+        state = world.state(src)
+        assert state[rolling.STAMP_WANTED_KEY] == world.now.isoformat()
+        assert rolling.EXPIRY_SWEPT_KEY not in state
+        world.now += behind
     world.busy = set()
-    world.now += timedelta(minutes=15)
-    await world.sweep()
-    assert _stamped(world) == ["decision:a"]
+    tally = await world.sweep()
+    assert not tally.behind and _stamped(world) == ["decision:a"]
+    assert world.state(src)[rolling.STAMP_WANTED_KEY] == ""
+    slack = rolling.DECISION_LEAD - FORCED_SWEEP_EVERY - PURGE_DUE_BY
+    assert world.now - rolling.decision_due(derived, window) < slack
 
 
 async def test_the_heartbeats_are_read_once_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:

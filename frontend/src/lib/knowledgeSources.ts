@@ -1017,10 +1017,6 @@ export interface KnowledgeSource {
   /** The source's decision mining, to a caller shown its sync block: the one view the
    *  card's Decision mining block prints. Absent from an older server. */
   mining?: MiningView | null;
-  /** When an admin turned mining on for the source while it was rolling (ISO UTC): its
-   *  decisions, confirmed or not, are purged with its window. "" otherwise, absent from an
-   *  older server. */
-  mining_enabled_at?: string;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;

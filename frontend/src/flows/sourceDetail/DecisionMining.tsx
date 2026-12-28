@@ -225,7 +225,7 @@ function MiningBlock({
           </p>
         </div>
       ) : (
-        <p className="text-sm">{on ? (detail.mining_enabled_at ? ROLLING_MINED_LINE : "On") : "Off"}</p>
+        <p className="text-sm">{on ? (underWindow(detail) ? ROLLING_MINED_LINE : "On") : "Off"}</p>
       )}
       {!!reason && <p className="text-sm">{reason}</p>}
       {!!progress && <p className="text-sm">{progress}</p>}

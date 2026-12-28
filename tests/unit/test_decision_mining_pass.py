@@ -2155,17 +2155,20 @@ def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
 
 def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World) -> None:
     """Fails when the worker spends model calls on a rolling copy whose decisions the
-    governance pass would stamp at once: one near its expire age, one with no derivation
-    time and no clock, or a legacy one counted from a clock that started long ago. Each
-    waits for its next derivation, recording nothing; a clock that started lately counts
-    one derived before it, or naming no time, from it."""
+    governance pass would stamp at once, or within `rolling.MINING_MARGIN`, before the
+    cascade's backfill could write an edge the extractor's write left out: one near its
+    expire age, one with no derivation time and no clock, or a legacy one counted from a
+    clock that started long ago. Each waits for its next derivation, recording nothing; a
+    clock that started lately counts one derived before it, or naming no time, from it."""
     src = _rolling()
     window = rolling.rolling_of(src)
     assert window is not None
     world.sources = [src]
     fresh = NOW - timedelta(days=1)
+    due_now = NOW - window.expire_age + rolling.DECISION_LEAD
     world.write("fresh", derived_at=fresh.isoformat())
-    world.write("old", derived_at=(NOW - window.expire_age + rolling.DECISION_LEAD).isoformat())
+    world.write("old", derived_at=due_now.isoformat())
+    world.write("near", derived_at=(due_now + rolling.MINING_MARGIN).isoformat())
     world.write("legacy")
 
     def clock(since: datetime) -> None:
@@ -2178,7 +2181,7 @@ def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World
     world.run()
     assert world.uris_mined() == ["fresh"]
     assert list(_mined_ranges(world)) == ["fresh"]
-    for uri in ("old", "legacy"):
+    for uri in ("old", "near", "legacy"):
         assert (world.table.of(uri).state, world.table.of(uri).reason) == ("waiting", "rolling_due")
         # Only a new derivation or a new clock moves its due time: no shorter wait.
         assert world.table.of(uri).ripe_at == NOW + timedelta(seconds=mining.LAST_WAIT_S)
@@ -2189,19 +2192,58 @@ def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World
     clock(fresh)
     world.shift = timedelta(hours=2)
     world.run()
-    assert sorted(world.uris_mined()) == ["fresh", "legacy", "old"]
-    assert sorted(_mined_ranges(world)) == ["fresh", "legacy", "old"]
+    assert sorted(world.uris_mined()) == ["fresh", "legacy", "near", "old"]
+    assert sorted(_mined_ranges(world)) == ["fresh", "legacy", "near", "old"]
 
 
 def test_a_rolling_source_records_only_the_copies_its_turn_mines(world: _World) -> None:
-    """Fails when a rolling source records the range of a copy its turn settles unmined, a
-    machine-authored one: the range would come due with no decision to stamp and have the
+    """Fails when a rolling source records the range of a copy its turn settles unmined: a
+    machine-authored one, one waiting for its chunks or one waiting for every live build
+    to keep its label. The range would come due with no decision to stamp and have the
     governance pass read every edge of the source for it."""
     world.sources = [_rolling()]
     fresh = (NOW - timedelta(days=1)).isoformat()
     world.write("person", derived_at=fresh)
     world.write("bot", derived_at=fresh, author_kind="bot")
+    world.write("labelled", derived_at=fresh, searchable=False)
     world.run()
     assert world.uris_mined() == ["person"]
     assert world.table.of("bot").reason == "machine_authored"
+    assert world.table.of("labelled").reason == "not_searchable"
     assert list(_mined_ranges(world)) == ["person"]
+    world.docs[(NS, "labelled")]["live"] = True
+    row = world.table.of("labelled")
+    world.table.rows[(ORG, DECKS, NS, "labelled")] = dataclasses.replace(
+        row, reason=dm._ROLLOUT_WAIT, ripe_at=NOW
+    )
+    world.removals_ready = False
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("labelled").reason == dm._ROLLOUT_WAIT
+    assert list(_mined_ranges(world)) == ["person"]
+
+
+def test_a_rolling_turn_yields_its_lease_to_the_governance_pass_that_asked(
+    world: _World,
+) -> None:
+    """Fails when a turn of a rolling source mines on past a fresh ask of the governance
+    pass for its mining lease (`rolling.STAMP_WANTED_KEY`), which then waits for it pass
+    after pass and stamps late, or when a stale ask still stops it: the rows it leaves
+    are chosen again, and the next turn mines them."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("u1", derived_at=fresh)
+    world.write("u2", derived_at=fresh)
+
+    def ask(at: datetime) -> None:
+        detail = json.loads(world.states.get("decks", {}).get("detail", "{}"))
+        detail[rolling.STAMP_WANTED_KEY] = at.isoformat()
+        world.states["decks"] = {"state_value": "", "detail": json.dumps(detail)}
+
+    ask(NOW - timedelta(minutes=1))
+    world.run()
+    assert world.uris_mined() == []
+    assert {world.table.of(u).state for u in ("u1", "u2")} == {"pending"}
+    ask(NOW - rolling.STAMP_WAIT)
+    world.run()
+    assert sorted(world.uris_mined()) == ["u1", "u2"]

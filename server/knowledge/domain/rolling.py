@@ -61,6 +61,15 @@ DECISION_LEAD: Final = timedelta(hours=30)
 # well after its copy was derived (the expire age less DECISION_LEAD is 42 h or more)
 MINING_MIN_DAYS: Final = 4
 MINED_MAX: Final = 4  # not a setting: the mined revision ranges kept per address
+# not a setting: how far past now the decisions of a copy the mining worker mines come due
+# at the earliest: the decision cascade's forced sweep (6 h), by which its backfill writes
+# an edge the extractor's write left out, and a governance sweep's interval, so the read of
+# every edge that the copy's range coming due starts finds that edge
+MINING_MARGIN: Final = timedelta(hours=7)
+# not a setting: how long a mining turn of a rolling source yields its lease to the
+# governance pass that asked for it (`STAMP_WANTED_KEY`): the pass's cadence, within which
+# a pass left behind comes back
+STAMP_WAIT: Final = timedelta(minutes=15)
 # The `source_terms` stamp of a copy derived under a rolling window.
 TERMS: Final = "rolling"
 # The source's options, in its `kind_options`.
@@ -83,12 +92,13 @@ REDERIVE_QUEUED_KEY: Final = "rederive_queued"
 # source's copies it removed, a document map: file id -> the revision removed, which no
 # turn fetches again; the age of the oldest live copy and the copies removed with none
 # derived again; whether the decisions mined from the source before its window are
-# stamped (also set once a stamping by revision began in the window: an older build reads
-# only this key, and stamps none of them), the addresses a later sweep reads alone (those
-# a legal hold left unstamped, and those whose decisions another removal marked, which the
-# cascade may keep for that cause), and where a stamping that stopped early resumes (the
-# keyset position of its edges, [] with none under way); and, for a removed source, that
-# every copy it left is gone.
+# stamped (also set by the sweep that begins a stamping by revision in the window, under
+# the turn lease an older build's sweep takes too: that build reads only this key, and
+# stamps none of them), the addresses a later sweep reads alone (those a legal hold left
+# unstamped, and those whose decisions another removal marked, which the cascade may keep
+# for that cause), and where a stamping that stopped early resumes (the keyset position
+# of its edges, [] with none under way); and, for a removed source, that every copy it
+# left is gone.
 EXPIRY_SWEPT_KEY: Final = "rolling_expiry_at"
 EXPIRED_KEY: Final = "rolling_expired"
 MAX_AGE_KEY: Final = "max_derived_age_s"
@@ -106,6 +116,10 @@ MINED_KEY: Final = "rolling_mined"
 # position.
 TERMS_READ_AT_KEY: Final = "rolling_terms_read_at"
 TERMS_SWEPT_KEY: Final = "rolling_terms_swept"
+# When the governance pass last found a mining turn holding the source's mining lease that
+# its decision step takes (ISO UTC; '' none since the step last took it): a turn of the
+# source stops before its next document for `STAMP_WAIT` after it.
+STAMP_WANTED_KEY: Final = "rolling_stamp_wanted_at"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
 # purge's tables) needs no step to keep text derived from a rolling copy within the window.
@@ -199,6 +213,7 @@ def cleared() -> dict[str, Any]:
         MINED_KEY: {},
         TERMS_READ_AT_KEY: "",
         TERMS_SWEPT_KEY: False,
+        STAMP_WANTED_KEY: "",
     }
 
 
@@ -295,9 +310,8 @@ class Clock:
         return swept_at is None or self.now - swept_at >= self.sweep_every
 
     def derived(self, derived_at: datetime | None) -> datetime | None:
-        """A copy's derivation time; None for a legacy copy, derived before the source
-        began rolling (`since`) or naming no time."""
-        return derived_at if derived_at is not None and derived_at >= self.since else None
+        """A copy's derivation time; None for a legacy copy (`_own`)."""
+        return _own(derived_at, self.since)
 
     def due_at(self, derived_at: datetime | None, uri: str) -> datetime:
         """When the copy at `uri` derived at `derived_at` is due to be derived again: a
@@ -352,14 +366,17 @@ def decision_due(derived_at: datetime, window: Rolling) -> datetime:
     return derived_at + window.expire_age - DECISION_LEAD
 
 
+def _own(derived_at: datetime | None, since: datetime | None) -> datetime | None:
+    """A copy's own derivation time; None for a legacy copy, derived before the source
+    began rolling at `since` or naming no time."""
+    return derived_at if derived_at is not None and (since is None or derived_at >= since) else None
+
+
 def counted_from(derived_at: datetime | None, since: datetime | None) -> datetime | None:
-    """The derivation time a copy's age counts from, which a mined copy's range is recorded
-    at: its own (`derived_at`), or for a legacy copy, derived before the source began
-    rolling at `since` or naming no time, `since`, as `Clock.due` counts it; None when
-    neither is known."""
-    return (
-        derived_at if derived_at is not None and (since is None or derived_at >= since) else since
-    )
+    """The time a copy's age counts from, as `Clock.due` counts it, which a mined copy's
+    range is recorded at: its own derivation time, else `since`; None for a legacy copy of
+    a source whose clock has not started."""
+    return _own(derived_at, since) or since
 
 
 class Mined(NamedTuple):
@@ -453,6 +470,7 @@ __all__ = [
     "MAX_ATTESTED_DAYS",
     "MINED_KEY",
     "MINED_MAX",
+    "MINING_MARGIN",
     "MINING_MIN_DAYS",
     "MIN_DAYS",
     "NEVER_WRITTEN",
@@ -465,6 +483,8 @@ __all__ = [
     "REDERIVE_QUEUED_KEY",
     "REMOVED_DONE_KEY",
     "SINCE_KEY",
+    "STAMP_WAIT",
+    "STAMP_WANTED_KEY",
     "SWEPT_KEY",
     "TERMS",
     "TERMS_READ_AT_KEY",

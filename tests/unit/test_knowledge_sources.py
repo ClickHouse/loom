@@ -1196,12 +1196,11 @@ def mining_fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def _listed_mining(name: str) -> tuple[bool, str]:
+def _listed_mining(name: str) -> bool:
     listed = asyncio.run(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
-    entry = {s.name: s for s in listed.sources}[name]
-    return entry.mine_decisions, entry.mining_enabled_at
+    return {s.name: s for s in listed.sources}[name].mine_decisions
 
 
 def test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on(
@@ -1219,28 +1218,24 @@ def test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on(
     asyncio.run(app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True)))
     plans = fake.rows[(ORG, NS, "plans")]
     assert (plans.mine_decisions, plans.mining_enabled_at) == (True, now.isoformat())
-    assert mining.served_mines(plans) and _listed_mining("plans") == (True, now.isoformat())
+    assert mining.served_mines(plans) and _listed_mining("plans")
     assert domain.ROLLING_MINING_MIGRATION in mining_fleet["asked"]
     off = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="plans", mine_decisions=False)
-    out = asyncio.run(app.handle_knowledge_source_update(off))
+    asyncio.run(app.handle_knowledge_source_update(off))
     plans = fake.rows[(ORG, NS, "plans")]
-    assert (plans.mine_decisions, plans.mining_enabled_at, out.mining_enabled_at) == (
-        False,
-        "",
-        "",
-    )
+    assert (plans.mine_decisions, plans.mining_enabled_at) == (False, "")
     # A row stored on before the switch, with no stamp, is not mined...
     fake.rows[key] = dataclasses.replace(fake.rows[key], mine_decisions=True)
     assert not mining.served_mines(fake.rows[key])
-    assert _listed_mining("design-decks") == (False, "")
+    assert not _listed_mining("design-decks")
     # ...until an admin turns it on.
-    out = asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
-    assert out.mining_enabled_at == fake.rows[key].mining_enabled_at == now.isoformat()
-    assert _listed_mining("design-decks") == (True, now.isoformat())
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert fake.rows[key].mining_enabled_at == now.isoformat()
+    assert _listed_mining("design-decks")
     # Kept as any source (a terms attestation and no `rolling_days`), it is mined with no
     # stamp: its decisions are kept as any source's.
     _mined(fake, "plans")
-    assert _listed_mining("plans") == (True, "")
+    assert _listed_mining("plans") and fake.rows[(ORG, NS, "plans")].mining_enabled_at == ""
 
 
 def test_mining_a_rolling_source_needs_a_window_of_four_days_and_the_fleet(

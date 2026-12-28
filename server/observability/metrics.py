@@ -1073,7 +1073,8 @@ def _init_rolling_instruments(meter: Any) -> None:
         name="loom.knowledge.rolling.decisions_stamped",
         description="Decision edges citing a rolling source that the governance pass stamped "
         "with the removal cause rolling_expired, for the decision cascade to purge their "
-        "decisions before the copy's window ends",
+        "decisions before the copy's window ends: each once the copy revision it cites is due, "
+        "or, while a process of an older build may still write, every edge once a window",
         unit="1",
     )
 

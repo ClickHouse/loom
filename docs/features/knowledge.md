@@ -435,7 +435,7 @@ operation.
   `loom call knowledge.source.add`. Not served over MCP, as the add is not
   ([a shared page store's paths](#a-shared-page-stores-paths)).
 - Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
-  `.update`, answered as `mining_enabled_at` by `knowledge.source.list`): in the
+  `.update`, answered as `mine_decisions` by `knowledge.source.list`): in the
   dashboard, the **Mine decisions from these documents** switch of Add a source and of the
   source's Decision mining block, whose line says that the decisions, confirmed or not,
   and what is derived from them are purged with the window;
@@ -5559,8 +5559,8 @@ and its switch is on. A mirrored source never mines, and a rolling Drive source 
 only once an admin turned mining on for it, its decisions then purged with its window
 ([rolling Drive sources](#rolling-drive-sources)): before the worker mines one of its
 copies, it records the copy's revision and derivation time, and a copy whose decisions
-would come due at once waits for its next derivation (`rolling_due`). The rows go to the
-source's namespace, each citing its document in `source_resource_id`, written through
+would come due within 7 hours waits for its next derivation (`rolling_due`). The rows go
+to the source's namespace, each citing its document in `source_resource_id`, written through
 `decision.record` as agent `loom-decisions` with the actor `worker:knowledge-source-sync`
 and the audit row the transport would write.
 
@@ -6020,8 +6020,8 @@ while the switch cannot be read are left the same way, with no try counted. A de
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `rolling_due` for a rolling copy whose
-decisions would come due at once (looked at again every 30 minutes until it is derived
-again), `facets_pending` for a source with exclusion rules, `pending_notice` or
+decisions would come due within 7 hours (looked at again every 30 minutes until it is
+derived again), `facets_pending` for a source with exclusion rules, `pending_notice` or
 `no_entry` for a Slack channel that waits for its notice, or
 `label:<reason>` while its decisions' label cannot be derived or kept yet
 ([labels](../architecture/labels.md#mined-decisions)): the label its document gives them,
@@ -6232,11 +6232,10 @@ shared source in its namespace shows the three; a connected, crawl or mirrored s
 shows none. A rolling source is mined for decisions only once an admin turns mining on
 for it with an explicit `mine_decisions: true` on add or update, with a window of at
 least 4 days; an add that sends none stores it off, whatever origin default the
-deployment lists, and the entry answers when mining was turned on as
-`mining_enabled_at`. Its decisions, confirmed, pinned or restored ones included, and the
-rows derived from them are then purged with the window: each decision before its copy is
-a day short of the window's end, and one mined before mining was turned on early in the
-window. `loom decisions extract` refuses a copy of one: only the decision mining worker
+deployment lists, and the entry's `mine_decisions` reads false until an admin turns it
+on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
+them are then purged with the window: each decision before its copy is a day short of the
+window's end, and one mined before mining was turned on early in the window. `loom decisions extract` refuses a copy of one: only the decision mining worker
 mines it, after it records the copy's revision. From the command line it is
 `loom knowledge source update --mining`, which prints that the decisions are purged with
 the window, and `list` says so per source; the dashboard's mining switch on a rolling

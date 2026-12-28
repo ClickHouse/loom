@@ -354,14 +354,20 @@ names none); only erasing the namespace does.
 copy removed at the end of its window.
 
 **A rolling source's decisions.** The decision mining worker mines a rolling copy only
-while the decisions mined from it would come due later (a copy near its expire age, or one
-derived before the source began rolling, which counts from `rolling_since`, waits for its
-next derivation as `rolling_due`, looked at again every 30 minutes). Under the source's
-mining lease, before it mines, it reads the copies again and records each one's revision
-and derivation time in `rolling_mined`, one write for every copy the turn hands to the
-extractor (none its options leave out, a machine wrote or that is mined at its revision
-already), at most four revision ranges an address: past that the two oldest merge at the
-earlier time, so a revision comes due early, never late. The extractor then mines a copy
+while the decisions mined from it come due more than 7 hours later: the decision
+cascade's forced sweep, by which its backfill writes an edge the extractor's write left
+out, and one governance sweep, so the read of every edge when the copy's range comes due
+finds that edge. A copy near its expire age, or one derived before the source began
+rolling, which counts from `rolling_since`, waits for its next derivation as
+`rolling_due`, looked at again every 30 minutes. Under the source's mining lease, before
+it mines, it reads the copies again and records each one's revision and derivation time
+in `rolling_mined`, one write for every copy the turn hands to the extractor (none the
+turn settles unmined: one its options leave out, a machine wrote, that waits or that is
+mined at its revision already), at most four revision ranges an address: past that the
+two oldest merge at the earlier time, so a revision comes due early, never late. A copy
+the turn does not reach before it ends is recorded too: a later turn mines it at the same
+revision, and a range no turn mines costs one read of the source's edges when it comes
+due. The extractor then mines a copy
 only at the revision recorded: one derived again since waits, and its next mining records
 the new revision. The leg stamps the markable edges of the extractor's decisions in the
 source's namespace that cite its documents with the privacy cause `rolling_expired`, state
@@ -390,8 +396,11 @@ not yet due, and under the terms no stamped edge is kept and released again. A s
 reads edges holds the source's mining lease and reads the state again under it, so no
 range is recorded and no copy mined while it judges the edges against the ranges; it drops
 the ranges past due from the state as it is then, under the same lease, so a range
-recorded later stays. A sweep that finds a mining turn holding the lease records no time,
-and the next pass takes the source again. It leaves an address a document hold covers, and
+recorded later stays. A sweep that finds a mining turn holding the lease records the time
+in `rolling_stamp_wanted_at` and no sweep time, and leaves the pass behind, so the next
+pass comes at the behind interval; for 15 minutes after that time a mining turn of the
+source stops before its next document, and its rows are chosen again once the step has
+run. It leaves an address a document hold covers, and
 one where a due edge still carries another removal's mark that the cascade has yet to act
 on: the cascade may keep that decision for the other cause, and the next read turns the
 kept edge `live`. A sweep the deadline cuts between two pages of edges leaves the rest to
@@ -416,8 +425,8 @@ the shutdown drain past it. While the heartbeats cannot be read, the step stamps
 With an older process beside this build again (a rollback or a canary), a source that
 mines, holds a mined range or was stamped by revision in its window is not stamped at all,
 since once a window would stamp the decisions of fresh copies. The older process reads
-only `rolling_decisions_done`, which a read by revision sets as it begins, so it stamps
-none of them either. An older process that may have written after a read of every edge
+only `rolling_decisions_done`, which the sweep that begins a read by revision sets, under
+the turn lease the older process's sweep also takes, so it stamps none of them either. An older process that may have written after a read of every edge
 began, even one that ran only between two sweeps, has the next sweep read every edge again
 from the first.
 

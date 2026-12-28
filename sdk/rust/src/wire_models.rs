@@ -82826,8 +82826,6 @@ pub struct KnowledgeSourceInspectOutput {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_mining")]
     pub mining: Option<KnowledgeSourceMiningView>,
-    #[serde(default = "default_knowledge_source_inspect_output_mining_enabled_at")]
-    pub mining_enabled_at: String,
     #[serde(default = "default_knowledge_source_inspect_output_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
@@ -83245,8 +83243,6 @@ pub struct KnowledgeSourceEntry {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_entry_mining")]
     pub mining: Option<KnowledgeSourceMiningView>,
-    #[serde(default = "default_knowledge_source_entry_mining_enabled_at")]
-    pub mining_enabled_at: String,
     #[serde(default = "default_knowledge_source_entry_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_entry_repo")]
@@ -85877,8 +85873,6 @@ pub struct KnowledgeSourceUpdateOutput {
     pub proposed_channels: Vec<String>,
     #[serde(default = "default_knowledge_source_update_output_repo")]
     pub repo: String,
-    #[serde(default = "default_knowledge_source_update_output_mining_enabled_at")]
-    pub mining_enabled_at: String,
     #[serde(default = "default_knowledge_source_update_output_kind_options")]
     pub kind_options: Option<KnowledgeSourceKindOptions>,
     #[serde(default = "default_knowledge_source_update_output_author_tag_types")]
