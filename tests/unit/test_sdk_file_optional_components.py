@@ -325,6 +325,9 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
         "if options: raise TypeError('unexpected options')",
         "if len(options) > 0: raise TypeError('unexpected options')",
         "assert not options",
+        "for key in options: raise TypeError(key)",
+        "for key, value in options.items(): raise TypeError(key)",
+        "options.setdefault('fragment', '')",
     ],
 )
 def test_the_call_and_the_parser_must_keep_the_supplied_option(mutation: str) -> None:
@@ -430,3 +433,27 @@ def test_the_property_setter_can_discard_the_parsed_component() -> None:
     @property""",
     )
     _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
+
+
+def test_a_field_annotation_can_describe_the_stored_component() -> None:
+    writer = _RENDER.replace("class Destination:", "class Destination:\n    parts: object")
+    _check({**_FILES, _WRITER: writer}, _QUERY, _EXPECT, links=_LINKS)
+
+
+@pytest.mark.parametrize("caller", [True, False])
+def test_a_key_inserted_before_the_guard_can_enable_a_destructive_branch(caller: bool) -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(text, **opts):\n"
+        "    if 'path' in opts: opts.pop('fragment', None)\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    )
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "parse_address(name)", "parse_address(name, **options)"
+    )
+    if caller:
+        writer = writer.replace("self.parts =", "options['path'] = name\n        self.parts =")
+    else:
+        read = read.replace("if 'path'", "opts['path'] = text\n    if 'path'")
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)

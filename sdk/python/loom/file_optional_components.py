@@ -219,7 +219,33 @@ def _write(fn: ast.FunctionDef, receiver: str) -> str:
     return ""
 
 
-def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
+def _option_keys(steps: list[ast.stmt], mapping: str) -> set[str]:
+    """The constructor and the parser can both introduce additional options."""
+    return {
+        node.slice.value
+        for step in steps
+        for node in ast.walk(step)
+        if isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, ast.Store)
+        and _name(node.value) == mapping
+        and isinstance(node.slice, ast.Constant)
+        and isinstance(node.slice.value, str)
+    }
+
+
+def _rejects_options(node: ast.AST, mapping: str) -> bool:
+    # A direct raise rejects the mapping. A nested loop may instead check types.
+    if not isinstance(node, (ast.If, ast.Assert, ast.For, ast.While)):
+        return False
+    term = node.iter if isinstance(node, ast.For) else node.test
+    if not any(_name(n) == mapping for n in ast.walk(term)):
+        return False
+    return isinstance(node, ast.Assert) or any(
+        isinstance(child, ast.Raise) for child in (*node.body, *node.orelse)
+    )
+
+
+def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: set[str]) -> bool:
     """Check the path where the component is supplied without other options."""
     pending: list[ast.AST] = list(steps)
     while pending:
@@ -234,18 +260,11 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
                 return True
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
-            ) if receiver == mapping and key != field:
+            ) if receiver == mapping and key != field and key not in writes:
                 pending.extend(other)
                 continue
-            case ast.If() | ast.Assert() if any(
-                isinstance(term, ast.Name) and term.id == mapping for term in ast.walk(node.test)
-            ):
-                # Rejecting the entire mapping prevents an explicit empty option.
-                # A nested loop may instead validate the types of individual keys.
-                if isinstance(node, ast.Assert) or any(
-                    isinstance(child, ast.Raise) for child in (*node.body, *node.orelse)
-                ):
-                    return True
+            case _ if _rejects_options(node, mapping):
+                return True
             case ast.Subscript(ast.Name(receiver), index, ast.Store() | ast.Del()) if (
                 receiver == mapping
             ):
@@ -254,9 +273,17 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
             case ast.Call(ast.Attribute(ast.Name(receiver), method), args, _) if (
                 receiver == mapping
             ):
-                if method in {"clear", "popitem", "update", "__init__", "__ior__"}:
+                if method in {
+                    "clear",
+                    "popitem",
+                    "update",
+                    "__init__",
+                    "__ior__",
+                    "setdefault",
+                    "__setitem__",
+                }:
                     return True
-                if method in {"pop", "__delitem__", "__setitem__"} and (
+                if method in {"pop", "__delitem__"} and (
                     not args or not isinstance(args[0], ast.Constant) or args[0].value == field
                 ):
                     return True
@@ -305,14 +332,18 @@ def _input(
         # The conditional store accepts only strings. None cannot take that path.
         return not isinstance(_body(caller)[-1], ast.If)
     init = caller.args
+    setup = _body(caller)[:-1]
     if (
         not fn.args.kwarg
         or names[fn.args.kwarg.arg] != 1
         or not init.kwarg
         or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
-        or _rejects(_body(caller)[:-1], field)
-        or _changes(_body(caller)[:-1], init.kwarg.arg, field)
-        or _changes(before, fn.args.kwarg.arg, field)
+        or _rejects(setup, field)
+    ):
+        return False
+    writes = _option_keys(setup, init.kwarg.arg) | _option_keys(before, fn.args.kwarg.arg)
+    if _changes(setup, init.kwarg.arg, field, writes) or _changes(
+        before, fn.args.kwarg.arg, field, writes
     ):
         return False
     # A mapping lookup must distinguish an empty value from a missing one.
@@ -490,7 +521,7 @@ def sites(
         or b.name in module.redirected
         or not (receiver := _stored(member[1], parser))
         # A property setter can discard the parsed component during assignment.
-        or bindings(member[0])[receiver]
+        or _bindings(member[0], namespace_only=True)[receiver]
         or (owner.name, receiver) in changed
     ):
         return frozenset()
