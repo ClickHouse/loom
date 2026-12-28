@@ -28,7 +28,10 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 220, "clickhouse": 205, "lite": 80, "content": 125}
+JOB_TIMEOUT_MIN = {"postgres": 280, "clickhouse": 265, "lite": 80, "content": 185}
+# The leakage file, serial: the tenant-isolation job, on the same runner, takes 41 to 65
+# minutes for it and one short file.
+LEAKAGE_MIN = 75
 # The preload of the replicated profiles: its 100,000 memories and 20,000 chunks took 15
 # minutes with six CPUs for the whole deployment, and a runner has four.
 PRELOAD_MIN = 25
@@ -334,7 +337,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase(
             "leakage",
-            16,
+            LEAKAGE_MIN,
             (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
         ),
         Phase("oracle 2", 10, (Step("oracle"),)),
@@ -461,7 +464,7 @@ def _leakage() -> Phase:
     while it runs, as in the tenant-isolation job."""
     return Phase(
         "leakage",
-        17,
+        LEAKAGE_MIN,
         (
             Step("restart_bc", args={"workers": "off"}),
             Step("leakage"),

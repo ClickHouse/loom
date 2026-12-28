@@ -15,12 +15,13 @@ from dataclasses import replace
 import pytest
 import yaml
 
-from scripts.gates.testsupport.fault_gate import cases, oracle, rungs, schedule
+from scripts.gates.testsupport.fault_gate import cases, embedder, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
     PostgresDeployment,
 )
 from server.core import paths
+from server.embedding.fake import fake_model_name
 from server.settings import Settings, settings
 from server.workers import registry
 
@@ -104,9 +105,17 @@ def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile
     assert step.after == "org_d_left_wait" and step.at_s == 0
 
 
+@pytest.mark.parametrize("profile", schedule.PROFILES)
+def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str) -> None:
+    """Under a name of its own the servers calibrate it as a real model, and facts that share
+    a few words are stored in conflict."""
+    served = fake_model_name(embedder.DIM)
+    assert schedule.gate_env(profile)["LOOM_EMBEDDING_MODEL"] == served
+
+
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 190), ("clickhouse", 174), ("lite", 58), ("content", 108)],
+    [("postgres", 248), ("clickhouse", 233), ("lite", 58), ("content", 166)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -169,7 +178,7 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
     assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
-    assert schedule.total_budget_min(content) == 96 + 6
+    assert schedule.total_budget_min(content) == 154 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
