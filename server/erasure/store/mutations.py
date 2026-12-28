@@ -265,6 +265,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "item's address and revision, and a label's spans and dates, never its text; a "
         "privacy removal deletes them by item namespace and address"
     ),
+    "loom.decision_mining": (
+        "the mining worker's state of a document: no document a hold keeps, it names an "
+        "address, a revision and where its mining stands, never its text; the worker "
+        "deletes the row of a document it reads as removed"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None

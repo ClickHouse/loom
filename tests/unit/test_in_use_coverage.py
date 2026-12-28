@@ -83,7 +83,11 @@ EXEMPT: dict[str, str] = {
     "loom.decision_mining": (
         "where the decision mining of a source's documents stands: addresses, revisions, "
         "times and codes, no text; read only by the source id or the document address it was "
-        "written for, and the namespace erasure deletes the rows of both"
+        "written for, and the namespace erasure deletes the rows of both. A later owner's "
+        "registered source has an id of its own; the id of a name's uploads is made from the "
+        "name, so a row left for an upload an earlier owner removed still says where the "
+        "mining of that text at that address ended, which is not mined again, and may name "
+        "decision keys to compare"
     ),
     "loom.decision_mining_spend": (
         "a source's daily spend on mining and on stating decisions again after a removal: "

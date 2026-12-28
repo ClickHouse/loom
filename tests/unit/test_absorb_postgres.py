@@ -1056,3 +1056,20 @@ async def test_a_rerun_reads_a_table_the_earlier_build_did_not_record_as_empty(
         return
     report = await cp._copied_before(None, {}, names, ["acme"], before)
     assert report.copied_before and report.tables == {"memory": 3}
+
+
+async def test_a_rerun_names_a_changed_table_before_one_the_copy_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rerun whose source changed a recorded table and holds rows of one the
+    copy left out sends the operator to the earlier build, which refuses the change too."""
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (4, 11), "publication_requests": (2, 77)}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+    names = ["memory", "publication_requests"]
+    with pytest.raises(cp.Diverged, match="changed since.*: memory. The orgs") as refused:
+        await cp._copied_before(None, {}, names, ["acme"], before)
+    assert "Finish the absorb" not in str(refused.value)
