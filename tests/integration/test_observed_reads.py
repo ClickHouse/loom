@@ -4,7 +4,8 @@ Q by the set of ada and zoe, both presenting with a fresh complete listing: ada 
 lists and reads P and Q, zoe Q alone, and bob, who reads the collection and does not
 present, neither, on `knowledge.search`, `search.query`, `knowledge.list` and
 `knowledge.get`. A presenter whose last complete listing aged past the bound, who stopped
-or who never completed one reads nothing, and neither does a service token. A person who
+or who never completed one reads nothing, and neither does a service token. A
+presenter's `not_linked` search leaves out the copy a visible link reaches. A person who
 could present and does not, in a primary sign-in session or on a token that reads as its
 creator, is told in the coverage block to connect and present, by the source's name, its
 collection and where to connect, never by an item of it; a service token and a caller who
@@ -116,13 +117,14 @@ class World:
             timeout=60.0,
         )
 
-    async def search(self, token: str, namespace: str = "") -> dict[str, Any]:
+    async def search(self, token: str, namespace: str = "", **extra: Any) -> dict[str, Any]:
         body = {
             "query": self.word,
             "top_k": 10,
             "search_mode": "lexical",
             "namespace_scope": "this",
             "coverage": "full",
+            **extra,
         }
         r = await self.post(token, "knowledge.search", body, namespace)
         assert r.status_code == 200, r.text[:400]
@@ -206,6 +208,29 @@ async def test_each_presenter_reads_what_their_own_listing_holds_on_every_path(
         assert await w.reads(token) == dict.fromkeys(PATHS, copies), person
         told = bool(_connect_notes(await w.search(token)))
         assert told is (person == w.bob), person
+
+
+async def test_a_presenter_s_not_linked_search_leaves_out_the_copy_a_visible_link_reaches(
+    world: World, ch_client: Any
+) -> None:
+    """Fails when ada's `not_linked` search keeps P once a change of the collection fixes
+    it: P's list stores no key, so its mirror's candidates are read by its source's tag.
+    The control: before the fix the same search finds both copies."""
+    from tests.integration import _mirrored_copy
+    from tests.integration._item_links import Link, write_links
+
+    w = world
+    ada, copies = w.session(w.ada), {w.p.public_uri, w.q.public_uri}
+
+    async def found() -> set[str]:
+        answer = await w.search(ada, not_linked={"relations": ["fixes"], "direction": "in"})
+        return {hit["source_uri"] for hit in answer["results"]} & copies
+
+    assert await found() == copies
+    change = "changes/7.md"
+    await _mirrored_copy.document(w.org, w.ns, change, "A change.", title=change)
+    write_links(ch_client, w.org, Link(w.ns, change, change, w.p.public_uri))
+    assert await found() == {w.q.public_uri}
 
 
 async def test_a_reader_the_sets_do_not_name_is_told_to_connect_and_never_shown_an_item(
