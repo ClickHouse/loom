@@ -99,6 +99,7 @@ export function Access({
   namespace,
   caller,
   detail,
+  read,
   exclusions,
   rule,
   holdFacts,
@@ -115,6 +116,9 @@ export function Access({
   namespace: string;
   caller: SourceCaller;
   detail: KnowledgeSourceDetail;
+  /** The number of the read of the details that answered `detail`: the disclosure setting
+   *  gives a choice saved there up to a later one. */
+  read: number;
   /** The source's exclusion list; undefined where it keeps none (a mirrored source, a
    *  source worker's registration) or the server answers none. */
   exclusions: KnowledgeSourceExclusion[] | undefined;
@@ -256,6 +260,7 @@ export function Access({
           name={detail.name}
           value={detail.disclosure}
           unread={(detail.degraded ?? []).some((note) => note.startsWith(DISCLOSURE_UNREAD))}
+          read={read}
         />
       )}
       {exclusions && (

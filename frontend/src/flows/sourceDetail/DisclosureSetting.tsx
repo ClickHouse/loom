@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { updateKnowledgeSource, type SourceDisclosure } from "../../api/knowledgeSources";
 import { toast } from "../../components/Toast";
 import { Alert, SectionHeading } from "../../components/ui";
@@ -21,7 +21,8 @@ export const DISCLOSURE_OPTIONS = [
  * A mirrored source's disclosure setting, shown to the place's administrator: who may
  * publish a memory drawn from its items to readers their lists do not admit. A change is
  * saved as soon as it is picked, alone, as the server takes it. A setting the server could
- * not read shows no choice: either pick is sent, and the saved one shows from then on.
+ * not read shows no choice: either pick is sent. A choice saved here shows until a later
+ * read of the details reads the setting.
  */
 export function DisclosureSetting({
   org,
@@ -29,6 +30,7 @@ export function DisclosureSetting({
   name,
   value,
   unread,
+  read,
 }: {
   org: string;
   namespace: string;
@@ -37,10 +39,17 @@ export function DisclosureSetting({
   /** The server could not read the stored choice: `value` is the `off` it answers then,
    *  which says nothing of what is stored. */
   unread: boolean;
+  /** The number of the read of the details that answered `value` and `unread`. */
+  read: number;
 }) {
   const mounted = useMounted();
   // The choice saved here; until one is, the choice the server read, or none.
   const [saved, setSaved] = useState<SourceDisclosure | null>(null);
+  // A later read that read the setting replaces the choice saved here, which another
+  // administrator may have changed since; a read that could not read it keeps the choice.
+  useEffect(() => {
+    if (!unread) setSaved(null);
+  }, [read, unread]);
   const held: SourceDisclosure | "" = saved ?? (unread ? "" : value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);

@@ -2695,3 +2695,50 @@ describe("the Jobs section's history import", () => {
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("the disclosure setting across reads of the details", () => {
+  afterEach(() => vi.useRealTimers());
+  // A mirrored source whose running history import has the dialog read the details again
+  // every POLL_MS.
+  const MIRRORED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: ARCHIVE_FIXTURE.source,
+    kind: "slack",
+    channels: [],
+    access: "mirrored",
+    disclosure: "declassify_role",
+    archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+  };
+  const HOLDERS = /Holders of the declassify role/;
+  /** Opens the details as the place's administrator, on timers the case advances. */
+  async function open() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name={MIRRORED.name}
+        noun="collection"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Disclosure" });
+  }
+  const nextRead = () => act(async () => void vi.advanceTimersByTime(POLL_MS));
+
+  // Fails when the dialog does not tell the setting that a later read answered: a choice
+  // saved there would show over the one the read answered.
+  it("shows the choice a later read answered over one saved before it", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    // Another administrator set the choice back before the dialog read the details again.
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
+  });
+});

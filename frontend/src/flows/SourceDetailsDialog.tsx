@@ -117,6 +117,9 @@ export function SourceDetailsDialog({
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
+  // How many reads of the details have answered: Access gives a disclosure choice saved
+  // there up to a later one.
+  const [reads, setReads] = useState(0);
   // A change's failure, shown until the dialog closes.
   const [error, setError] = useState<unknown>(null);
   // The last read of the details failed: the next read that succeeds clears it, so a poll
@@ -137,6 +140,7 @@ export function SourceDetailsDialog({
         .then((d) => {
           if (!live()) return;
           setDetail(d);
+          setReads((n) => n + 1);
           setReadError(null);
         })
         .catch((e) => live() && setReadError(e));
@@ -382,6 +386,7 @@ export function SourceDetailsDialog({
                   namespace={namespace}
                   caller={caller}
                   detail={detail}
+                  read={reads}
                   exclusions={exclusions}
                   rule={view.rule}
                   holdFacts={holdFacts}
