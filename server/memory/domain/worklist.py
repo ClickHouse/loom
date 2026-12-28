@@ -146,9 +146,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="user_contradicted",
         reason=(
-            "Two or more people said in coding sessions that were served this memory that "
-            "it is wrong, and it still holds the text they saw. A writer revises it, which "
-            "clears the mark; if it still holds, an admin dismisses the corrections with "
+            "At least two people flagged this text as wrong in coding sessions. A writer "
+            "clears the mark by revising it. If it holds, an admin uses "
             "memory.user_corrections.dismiss."
         ),
         settle_op="memory.update_by_id",
@@ -179,22 +178,15 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=UPSTREAM_CHANGED,
         reason=(
-            "The memory rests on another through a depends_on or derived_from edge, and that "
-            "memory was revised, superseded, retired, expired, refuted or set aside after "
-            "this one was written or last confirmed; a refutation or set-aside counts even "
-            "when it came before someone other than this memory's writer linked the two. "
-            "Read the change first. A writer settles the note on the edge by writing the edge "
-            "again with memory.link, which settles it for every row at the memory's key; when "
-            "the upstream was replaced at another key, point the edge at the replacement "
-            "instead, since an edge left on the old key never raises a note again. Revising "
-            "the memory (memory.update_by_id), verifying it (memory.verify) or, for a "
-            "requirement, hypothesis, experiment or decision not already set aside or "
-            "refuted, setting it aside (memory.set_aside) also settles its note and leaves "
-            "its edges where they are. A memory set aside with reason premise and the "
-            "upstream's key as its note also waits when that upstream is no longer refuted or "
-            "set aside (reinstated): writing the edge again keeps the memory set aside, and "
-            "memory.set_aside with restore brings it back. The settle applies to the memory "
-            "that rests on the change, never to the upstream."
+            "An upstream memory linked by depends_on or derived_from changed, expired or was "
+            "retired since this memory was written or confirmed. An earlier refutation or "
+            "decision to set it aside also counts if someone other than the writer linked it. "
+            "Read the change. To settle the link for every row at this key, a writer repeats "
+            "memory.link. Point it at any replacement key, since the old key gives no further "
+            "notice. To settle just this memory, use memory.update_by_id or memory.verify, or "
+            "set aside an eligible requirement, hypothesis, experiment or decision. If a "
+            "premise named in the note is reinstated, repeating the link keeps this memory set "
+            "aside. Use memory.set_aside with restore to bring it back."
         ),
         settle_op="memory.link",
         settle_role="writer",
@@ -215,11 +207,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=STALE_SECTION,
         reason=(
-            "A document section may no longer match what it describes: code it is anchored "
-            "to changed, moved or went, or a document it was built from changed. A writer "
-            "fixes the text where it is owned (knowledge.upsert; a repository document's "
-            "file, which the mirror copies) or, after reading the change, confirms it with "
-            "knowledge.update_metadata."
+            "A section's code changed, moved or disappeared, or its source document changed. A "
+            "writer updates the repository file or uses knowledge.upsert. After checking the "
+            "change, a writer can confirm the section with knowledge.update_metadata."
         ),
         settle_op="knowledge.update_metadata",
         settle_role="writer",
@@ -229,10 +219,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=STALE_TERM,
         reason=(
-            "A team vocabulary term may no longer match its code: a code ref it points at was "
-            "renamed, changed or removed since the term was accepted or last confirmed. A "
-            "namespace admin reads what changed, then confirms it still holds "
-            "(namespace.confirm_ontology) or edits the term (namespace.register_ontology)."
+            "A vocabulary term points to renamed, changed or missing code. A namespace admin "
+            "checks the change and confirms the term with namespace.confirm_ontology or edits "
+            "it with namespace.register_ontology."
         ),
         settle_op="namespace.confirm_ontology",
         settle_role="admin",
@@ -242,10 +231,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="report",
         reason=(
-            "Someone reported that knowledge is missing, incorrect or outdated, and the "
-            "report is open, taken or waits for evidence. A namespace admin takes it, then "
-            "resolves it with the revision that corrected the target or dismisses it with "
-            "a reason."
+            "A knowledge report is open, taken or awaiting evidence. An admin takes it and "
+            "cites the revision that resolved it or gives a reason for dismissal."
         ),
         settle_op="knowledge.reports.update",
         settle_role="admin",
@@ -268,10 +255,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="stale_verification",
         reason=(
-            "The row's verification went stale: its content changed after someone "
-            "verified it, or its stored content hash cannot confirm the verification. "
-            "Verifying it again stands behind the content as it is, and revoking "
-            "withdraws the verification."
+            "The text changed or its hash no longer confirms verification. Verify the current "
+            "text or revoke the verification."
         ),
         settle_op="memory.verify",
         settle_role="writer",
@@ -293,13 +278,11 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DISCUSSION_DECISION,
         reason=(
-            "A decision of the last 30 days waits for a person: a later statement proposed a "
-            "revision of it, it was mined from a source and no person confirmed it (readers "
-            "are served it as unconfirmed), or no person confirmed its owner or decision "
-            "maker. A writer of the namespace confirms it, corrects it, marks it wrong or "
-            "accepts or declines its revision, and a person who took part in the item it "
-            "was mined from confirms it with read access. The count can hold a decision a "
-            "review settled moments ago."
+            "A decision from the past 30 days has a proposed revision or awaits confirmation "
+            "of its text, owner or decision maker. A writer confirms, corrects or marks it "
+            "wrong, or accepts or declines the revision. Participants with read access can "
+            "confirm a mined decision. Readers see it as unconfirmed until then. Counts can "
+            "briefly include settled decisions."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -309,13 +292,10 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DECISION_OWNER_INACTIVE,
         reason=(
-            "Open decisions whose owner's account was deactivated or removed wait for a new "
-            "owner: one entry per person and namespace, with the count, whatever the "
-            "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
-            "each one with decision.review. A decision stops counting once its own row "
-            "names another owner, or once it is superseded, rejected, deleted, expired or "
-            "past its stated validity, or its outcome is known; a decision of the same key "
-            "another writer records is a row of its own and leaves it counted."
+            "An account was removed or deactivated. Each namespace lists the count and oldest "
+            "open decision per former owner. A writer reviews each with decision.review. A row "
+            "leaves the count on reassignment, replacement, rejection, deletion, expiry or a "
+            "known outcome. Another writer's row at the same key leaves it open."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -357,11 +337,10 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CHANGE_REQUEST,
         reason=(
-            "An agent asks to change a memory that a person pinned or verified, or that is "
-            "pinned, and its own write was refused. A person who may write to the namespace "
-            "reads what it asks with memory.change_requests and rejects it, or accepts a new "
-            "text, which is then their own change and keeps the pin. They make any other "
-            "change on the memory, which settles the request."
+            "An agent could not change a pinned or verified memory. A person with write access "
+            "reads the request with memory.change_requests and rejects it or accepts new text "
+            "as their own edit, keeping the pin. Editing the memory separately also settles "
+            "the request."
         ),
         settle_op="memory.change_request_decide",
         settle_role="writer",
@@ -371,11 +350,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DUPLICATE,
         reason=(
-            "The row was stored as a duplicate of another live row of the namespace, the "
-            "same fact in other words, and readers are served the other row in its place. "
-            "An admin keeps one of the two, which deletes the other (it can be restored for "
-            "14 days), or keeps both. A duplicate whose other row was deleted is made active "
-            "again by memory.resolve_orphan_duplicates."
+            "Readers see another live row for the same fact. An admin can keep both or delete "
+            "one, which remains restorable for 14 days. If the other row was deleted, "
+            "memory.resolve_orphan_duplicates reactivates this one."
         ),
         settle_op="memory.dedup_resolve",
         settle_role="admin",
@@ -408,10 +385,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=LIVE_OPERATION_DRAFT_KIND,
         reason=(
-            "People ran one statement shape on a live source often enough that Loom "
-            "proposes it as a named operation of the source. No reader can call it until "
-            "an admin approves it into the source's spec, which runs its golden check, or "
-            "rejects it."
+            "A recurring query on a live source could become a named operation. An admin "
+            "rejects it or approves it, running its golden check before readers can call it."
         ),
         settle_op="learnings.review",
         settle_role="admin",
@@ -432,9 +407,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=DOCUMENT_DRAFT,
         reason=(
-            "An agent's edit to a published document, or its new document that replaces one, "
-            "is held as a draft: readers get the published revision until a person with "
-            "writer role publishes the draft, or rejects it with a note."
+            "An agent edited or replaced a document. Readers get the published revision until "
+            "a person with write access publishes the draft or rejects it with a note."
         ),
         settle_op="knowledge.draft_decide",
         settle_role="writer",
@@ -444,9 +418,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="suite_draft",
         reason=(
-            "An agent filed a draft case for the regression suite, and nobody has taken or "
-            "dismissed it. A draft is in no revision of the suite until an admin publishes "
-            "a case under its id; an admin who dismisses it ends the wait too."
+            "An agent drafted a regression case. An admin dismisses it or publishes a case "
+            "under its id to include it in a suite revision."
         ),
         settle_op="knowledge.suites.publish",
         settle_role="admin",
@@ -469,15 +442,11 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CHANNEL_PENDING_NOTICE,
         reason=(
-            "The source's app joined a channel its follow item matches, and nothing of the "
-            "channel is read until a namespace admin posts the source's notice in it and "
-            "confirms it with knowledge.source.update confirm_channels and members_notified. A "
-            "channel not to be read leaves the list, with nothing read, after two syncs once the "
-            "app is removed from it, or at once under an exclude pattern. A channel read "
-            "before the source's decision mining was turned on waits too, with state "
-            "mining_pending_notice: it is read, and none of its documents is mined until an "
-            "admin posts the notice, which now says a model reads the channel, and confirms "
-            "it the same way."
+            "A channel awaits notice. An admin posts the source notice and confirms it with "
+            "knowledge.source.update using confirm_channels and members_notified. A "
+            "pending_notice channel stays unread. An exclude pattern clears it immediately, or "
+            "removing the app clears it after two syncs. For mining_pending_notice, reading "
+            "continues but mining waits for notice of model use."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",
@@ -487,11 +456,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=CHANNEL_PROPOSED,
         reason=(
-            "A public channel the source's propose item matches. Loom never joins a channel: "
-            "a namespace admin who wants it read posts the source's notice there, confirms "
-            "it with knowledge.source.update confirm_channels and members_notified, and adds "
-            "the app. A channel not to be read leaves the list at once under an exclude "
-            "pattern."
+            "A public channel matches a proposal rule. To read it, an admin posts the source "
+            "notice, confirms it with knowledge.source.update using confirm_channels and "
+            "members_notified, then adds the app. An exclude pattern clears it immediately."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",
@@ -520,9 +487,8 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind="question",
         reason=(
-            "An agent asked a person a question and waits for the answer. A writer of the "
-            "namespace answers it with question.answer, or dismisses it with task.cancel; "
-            "the list holds the questions for the caller and for anyone."
+            "An agent has a question for you or anyone. A writer answers with question.answer "
+            "or dismisses it with task.cancel."
         ),
         settle_op="question.answer",
         settle_role="writer",
@@ -581,13 +547,10 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=LABEL_ITEM_GONE,
         reason=(
-            "A memory whose label carries an item that left Loom: its document was deleted, "
-            "or its source or mirror removed, so no list admits it and nobody reads the "
-            "memory. A memory kept for you is listed to you; a labelled memory, one kept for "
-            "a writer that names no person, and one kept for a person who left, to the "
-            "namespace's admins. Delete it with "
-            "memory.delete_unreadable, which reads none of its content; it reads again once "
-            "the item is shared again with a list that admits its readers."
+            "A document, source or mirror left Loom. Its label blocks reads of this memory "
+            "until sharing admits its readers again. You see entries kept for you. Admins see "
+            "labelled entries and those kept for departed people or writers without a person. "
+            "Use memory.delete_unreadable to delete by id without reading content."
         ),
         settle_op="memory.delete_unreadable",
         settle_role="viewer",
@@ -597,11 +560,9 @@ KINDS: tuple[Kind, ...] = (
     Kind(
         kind=KEPT_PERSON_INACTIVE,
         reason=(
-            "A memory kept in this namespace for a person whose account was deactivated or "
-            "removed, which nobody else reads: one entry per memory, named by its id, the "
-            "person's first entry with the count of the person's memories. An admin of the "
-            "namespace deletes each with memory.delete_unreadable, reading none of its "
-            "content."
+            "A deactivated or removed account left private memories. Each entry names a memory "
+            "by id. The first entry per person gives the count. An admin uses "
+            "memory.delete_unreadable to delete each by id without reading its content."
         ),
         settle_op="memory.delete_unreadable",
         # Above the op's viewer role: only an admin deletes another person's kept memory.
