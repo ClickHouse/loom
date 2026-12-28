@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.core import jobs, pg
+from server.core import jobs, naming, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.pg_lease import PublicationPending
@@ -115,16 +115,17 @@ async def send(held: Sequence[jobs.Job]) -> None:
 @asynccontextmanager
 async def conversation_reads(org: str, namespaces: Collection[str]) -> AsyncIterator[None]:
     """The block's ClickHouse reads of the projection, read sequentially when a
-    publication landed in one of `namespaces` within the read-your-writes window (and the
-    second a mark may skip), or when the probe fails: one probe of
-    `loom.conversation_marks`. Without the Postgres authority, or with a window of 0, the
-    block reads as it would."""
+    publication landed in one of `namespaces` or its derived shadow, which holds its turns
+    drawn from per-item reads, within the read-your-writes window (and the second a mark
+    may skip), or when the probe fails: one probe of `loom.conversation_marks`. Without the
+    Postgres authority, or with a window of 0, the block reads as it would."""
     window = float(settings.ch_read_your_writes_window_s)
     if not pg.enabled() or window <= 0:
         yield
         return
+    names = naming.every_key_name(namespaces)
     try:
-        recent = await states.marked_within(org, namespaces, window + 1)
+        recent = await states.marked_within(org, names, window + 1)
     except Exception:  # noqa: BLE001 — a failed probe reads sequentially, never stale
         recent = True
     with sequential_reads() if recent else contextlib.nullcontext():

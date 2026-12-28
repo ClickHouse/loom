@@ -670,6 +670,9 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World, tracker
     tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
     first = _sync()
     assert (first.changed, _detail(world)["status"]) == (2, "ok")
+    # As a turn that ends ok leaves it where the upstream names its organization
+    # (`overlap.after_turn`), which this fake does not: a quiet turn asks for none.
+    world.sources = [dataclasses.replace(world.sources[0], tenant_key="linear:org-1")]
     tracker.requests.clear()
     world.upserts.clear()
     quiet = _sync()

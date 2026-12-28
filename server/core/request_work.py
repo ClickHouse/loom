@@ -256,10 +256,8 @@ class RequestWork:
     # The private notes the call's texts are compared with (`memory.app.private_echo`), by
     # (org, namespace, person), read once; None where they could not be read.
     private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
-    # The audience label lookup of each (org, namespace) a reply of the request named
-    # (`audience_label_lookups`): a namespace keeps its first label in every task of the
-    # request, a search's sections included, and a lookup in flight is awaited, not made
-    # again. Each holds a lookup task and its labels: kept out of the repr.
+    # The request's audience label lookups by (org, namespace) (`audience_label`): a task
+    # each, kept out of the repr.
     audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(
         default_factory=dict, repr=False
     )

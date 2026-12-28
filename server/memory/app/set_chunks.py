@@ -1,4 +1,4 @@
-"""Verbatim chunks for a long `memory.set` value.
+"""Verbatim chunks for a long `memory.set` value, and a long `memory.import` item.
 
 `memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
 a long value (an investigation note, an evidence dump, a report stored as one memory) would
@@ -36,7 +36,11 @@ from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
-from server.memory.domain.set_chunk_session import SESSION_PREFIX, set_chunk_session_id
+from server.memory.domain.set_chunk_session import (
+    SESSION_PREFIX,
+    SetChunks,
+    set_chunk_session_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -393,6 +397,22 @@ def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
     """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
     that the row's own excerpt does not hold whole."""
     return bool(_chunked_text(value, memory_type, memory_key, None))
+
+
+def planned(row: Mapping[str, Any], value: Any) -> SetChunks:
+    """What `write_set_chunks` does with `value`, the value of the memory row `row` a write
+    stores or would store: cut into chunks unless the row is not embedded (`high`, or a
+    type search leaves out), stores a duplicate (its canonical answers for it) or the
+    excerpt holds the value whole; clipped when the chunk cap leaves out its tail."""
+    from server.memory.domain.memory_types import is_embedded
+
+    memory_type = str(row.get("memory_type") or "")
+    if row.get("status") == "duplicate" or not is_embedded(
+        memory_type, str(row.get("sensitivity") or "")
+    ):
+        return SetChunks()
+    chunks, truncated = plan_set_chunks(value, memory_type, str(row.get("memory_key") or ""))
+    return SetChunks(chunked=bool(chunks), clipped=truncated > 0)
 
 
 def plan_set_chunks(

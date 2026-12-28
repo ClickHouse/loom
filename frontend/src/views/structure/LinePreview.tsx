@@ -85,7 +85,8 @@ export interface PreviewState<R> {
    *  answer renders a line or refuses again, since that answer checks the field again: an
    *  edit in the meantime neither hides it nor has it said again. */
   refused: R | null;
-  /** The current ask's other failure, in words. */
+  /** Why the current ask has no line, in words: a refusal in the caller's words, or the
+   *  failure behind the preview's lead-in. */
   failed: string | null;
   /** On a seed relation, what a save of the form as asked does; null while no answer to the
    *  current ask holds it. */
@@ -96,10 +97,10 @@ export interface PreviewState<R> {
  * The line an agent reads for the term `ask` describes, rendered by the server from the form
  * as it stands, `PREVIEW_WAIT_MS` after its last change; an answer to an older ask is dropped.
  * `place` puts a refusal on the field it names, as a save's refusal is put; one that names no
- * field is shown as a failure, in the caller's words when `place` gives them, else in the
- * error's (null). The answer of a server without the op (`isOpAbsent`) ends the previews for
- * the dialog's life. While `typing` (the form holds a value still being typed, which a save
- * would be refused for) no line is asked, and the last answer stays.
+ * field is said as the refusal it is when `place` gives its words, else (null) as the line's
+ * failure, in the error's words. The answer of a server without the op (`isOpAbsent`) ends
+ * the previews for the dialog's life. While `typing` (the form holds a value still being
+ * typed, which a save would be refused for) no line is asked, and the last answer stays.
  */
 export function useLinePreview<R>(
   scope: { org: string; namespace: string },
@@ -143,8 +144,13 @@ export function useLinePreview<R>(
             setRefused(placed);
             return setAnswered({ key, failed: null });
           }
-          // The preview's own lead-in comes before these words.
-          setAnswered({ key, failed: typeof placed === "string" ? placed : errorLine(e, { read: true }) });
+          // Only the error's words take the preview's lead-in: the caller's are a refusal the
+          // person can act on, not a line that failed to render.
+          const failed =
+            typeof placed === "string"
+              ? placed
+              : t("ui.structure.preview.failed", { error: errorLine(e, { read: true }) });
+          setAnswered({ key, failed });
         });
     }, PREVIEW_WAIT_MS);
     return () => {
@@ -190,8 +196,7 @@ export function LinePreview({
   const fixNote = fix !== null && <p className={note}>{t("ui.structure.preview.fix", { field: fix })}</p>;
   let body: ReactNode;
   if (state.idle) body = fixNote || <p className={note}>{t("ui.structure.preview.no_name")}</p>;
-  else if (state.failed)
-    body = <p className="m-0 text-xs text-danger">{t("ui.structure.preview.failed", { error: state.failed })}</p>;
+  else if (state.failed) body = <p className="m-0 text-xs text-danger">{state.failed}</p>;
   else if (!shown) body = fixNote || <p className={note}>{t("ui.structure.preview.rendering")}</p>;
   else {
     const { preview: p, budget } = shown;

@@ -9,21 +9,25 @@ counts rows answers even where nothing else counted. A request that serves only 
 rows of items its check admits (an earlier client's keyed read) counts the items of the
 sets whose other writers' rows it leaves out; one whose items are `none` and rows its own
 checks the sets that hold a row its writer wrote as one that serves items, and serves its
-own rows of them alone, and one whose rows are `none` checks none. The
-count reaches the answer of a read that counts rows (`memory.list`, `context.pack`) or of
-another read of the request that counts, never of a read that counts nothing.
-`memory.list` by score with its total, the pinned and recent sections of
-the memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the
-rows the request's writer wrote, as the recency order of `memory.list` does; the score
-page and `memory.for_file` under the Postgres authority look each row's head up under the
-namespace it is stored under, a shadow's included, and `memory.for_file` counts a private
-note of its namespace's shadow for the team; and the stack's and `memory.for_file`'s
-statements select each row's label columns, so each row they and `memory.list` serve is
-noted on the run's record with its label set. Every render of a request is bounded by the
-per-item rows the request serves (`per_item_scope.rows_served`), which a cached answer
-keys on, with the request's writer only where a term binds it. The cases over the listing
-and bulk statements, the labels `memory.list` and `memory.bulk_get` answer and the score
-page's head lookup are regression cover for what those reads already did."""
+own rows of them alone; one whose items are `none` and that counts checks the lists of
+every label set's items for its count apart, as a count does, and counts the documents of
+the rows it leaves out, unless it is a listing that counts those rows themselves
+(`memory.list`, `per_item_scope.counting_listed_rows`); one that serves no such row and
+counts nothing checks none. The count reaches the answer of a read that counts rows
+(`per_item_scope.counting_rows` names them; these cases read `memory.list` and
+`context.pack`) or of another read of the request that counts, never of a read that counts
+nothing. `memory.list` by score with its total, the pinned and recent sections of the
+memory stack and `memory.for_file` name `loom.memory`, so they read those rows on the rows
+the request's writer wrote, as the recency order of `memory.list` does; the score page and
+`memory.for_file` under the Postgres authority look each row's head up under the namespace
+it is stored under, a shadow's included, and `memory.for_file` counts a private note of its
+namespace's shadow for the team; and the stack's and `memory.for_file`'s statements select
+each row's label columns, so each row they and `memory.list` serve is noted on the run's
+record with its label set. Every render of a request is bounded by the per-item rows the
+request serves (`per_item_scope.rows_served`), which a cached answer keys on, with the
+request's writer only where a term binds it. The cases over the listing and bulk
+statements, the labels `memory.list` and `memory.bulk_get` answer and the score page's head
+lookup are regression cover for what those reads already did."""
 
 from __future__ import annotations
 
@@ -104,8 +108,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The loader of `c`'s scope over `SETS`, whose item check admits the items of
     `admits` and answers apart those a limit of the request's clamp refuses (`LIMITS`), as
     `item_check.check` does, or raises with `fail`. Under a scope whose items are `none` it
-    admits none, as the read plan it checks through binds no source there. The label sets
-    of `own_sets` hold a row `ME` wrote."""
+    admits none, as the read plan it checks through binds no source there, unless it checks
+    them for a count (`label_scope.counts_items`), as the check of a label set's items for
+    a request that counts does. The label sets of `own_sets` hold a row `ME` wrote."""
     w = SimpleNamespace(
         admits={P, Q}, fail=False, unverified=0, principal=SimpleNamespace(), own_sets=set()
     )
@@ -114,7 +119,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         if w.fail:
             raise RuntimeError("directory unreachable")
         scope = per_item_scope.current()
-        if scope.items is Items.NONE:
+        if scope.items is Items.NONE and not label_scope.counts_items():
             return ItemsChecked(frozenset())
         listed = {i for i in items if i in w.admits}
         refused = {i: per_item_scope.refusing(scope, LIMITS[i.mirror]) for i in listed}
@@ -174,18 +179,24 @@ async def _read(
     *,
     documents: Sequence[Hashable] | None = None,
     listing: bool = True,
+    rows_listed: bool = False,
 ) -> tuple[list[dict[str, Any]], Applied | None]:
     """One request that takes the label scope of `c` and keeps the rows of `rows` it admits
     on `loom.memory`, with its answer's `include_per_item` entry. `listing`: the read's
-    answer counts the rows its scope leaves out, as `memory.list`'s does. `documents`:
-    another read of the request counts what its scope leaves out, as a pack's knowledge
-    section does, and left these copies out."""
+    answer counts the rows its scope leaves out (`per_item_scope.counting_rows`), as
+    `memory.keys`'s does. `rows_listed`: it is a listing that counts those rows themselves
+    under `own` and `none` (`per_item_scope.counting_listed_rows`), as `memory.list` is.
+    `documents`: another read of the request counts what its scope leaves out, as a pack's
+    knowledge section does, and left these copies out."""
     namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
     namespace_labels.scope_memo.set(None)
     with per_item_scope.bound(scope or _scope()):
         if documents is not None:
             per_item_scope.note_left_out(documents)
-        with per_item_scope.counting_rows() if listing else nullcontext():
+        with (
+            per_item_scope.counting_rows() if listing else nullcontext(),
+            per_item_scope.counting_listed_rows() if rows_listed else nullcontext(),
+        ):
             label = await namespace_labels.request_scope(ORG, ("c",))
         kept = [r for r in rows if label_scope.admits(r, label, table="loom.memory")]
         return kept, per_item_scope.applied_entry()
@@ -318,36 +329,50 @@ async def test_an_earlier_clients_keyed_read_counts_the_documents_of_the_rows_it
 
 
 @pytest.mark.parametrize(
-    ("sent", "cls"),
+    ("sent", "cls", "kept"),
     [
-        pytest.param("own", CensusClass.READ, id="own"),
-        pytest.param(None, CensusClass.BULK, id="bulk unsent"),
+        pytest.param(False, CensusClass.RECALL, [], id="false"),
+        pytest.param(None, CensusClass.RECALL, [], id="recall unsent"),
+        pytest.param("own", CensusClass.READ, [_row(SHADOW, 21, ME)], id="own"),
+        pytest.param(None, CensusClass.BULK, [_row(SHADOW, 21, ME)], id="bulk unsent"),
     ],
 )
-async def test_a_request_whose_items_are_none_serves_its_own_rows_of_a_set_that_carries_one(
-    world: Any, sent: Any, cls: CensusClass
+async def test_a_request_at_false_or_own_counts_the_documents_of_the_rows_it_leaves_out(
+    world: Any, sent: Any, cls: CensusClass, kept: list[dict[str, Any]]
 ) -> None:
-    """Fails when a request whose items are `none` and whose rows are its own is served
-    another writer's row that carries an item, none of its own, or answers a count of rows
-    it did not count: it checks the items of the sets that hold a row its writer wrote as
-    a request that serves them, and reads those on its own rows alone."""
+    """Fails when a request whose items are `none` serves another writer's row that carries
+    an item, serves none of its own under `own` of a set that holds one, or leaves the other
+    rows of a set the caller's check admits out uncounted and answers its count as exact:
+    each of P and Q counts once, the same whether or not a row of them matched, and a
+    document another read left out as a copy counts once too. Under `own` it checks the
+    items of the sets that hold a row its writer wrote as a request that serves them, and
+    reads those on its own rows alone. A listing that counts the rows it leaves out
+    themselves (`memory.list`) counts none of their documents."""
     world.own_sets = {(SHADOW, 21)}
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
     served, entry = await _read(world, rows, _scope(sent, cls))
-    assert served == [_row(SHADOW, 21, ME), _row(SHADOW, 24, OTHER)] and entry is None
+    _, unmatched = await _read(world, [_row(SHADOW, 24, OTHER)], _scope(sent, cls))
+    assert served == [*kept, _row(SHADOW, 24, OTHER)] and entry == unmatched
+    assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 2)
+    r = ItemRef(ANY, "https://docs.example.com/r")
+    _, both = await _read(world, rows, _scope(sent, cls), documents=[_left_out(P), _left_out(r)])
+    assert both is not None and both.left_out == 3
+    listed, entry = await _read(world, rows, _scope(sent, cls), rows_listed=True)
+    assert listed == served and entry is None
 
 
 @pytest.mark.parametrize(
     "cause", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX", "unread item sets", "failed"]
 )
-async def test_a_request_whose_items_are_none_checks_no_item_its_writer_holds_no_row_of(
+async def test_a_request_whose_items_are_none_names_no_count_once_rows_go_unchecked(
     world: Any, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
-    """Fails when a request whose items are `none` checks the items of a set that holds no
-    row its writer wrote: no read of it serves a row of that set, so a set a bound leaves
-    unchecked, an item set it could not read or a check that fails leaves out no row it
-    would serve, yet each marked its count incomplete and another read's count answered
-    `left_out: null`."""
+    """Fails when a request whose items are `none` keeps its count exact once a set a bound
+    leaves unchecked, an item set it could not read or a check that fails left rows out
+    that no check judged, or serves another writer's row of such a set. A listing that
+    counts the rows it leaves out themselves (`memory.list`) checks no item of a set its
+    writer holds no row of: no read of it serves a row of that set, so none of those marks
+    its count incomplete, and another read's count stays exact."""
     if cause == "failed":
         world.fail = True
     elif cause == "unread item sets":
@@ -359,9 +384,13 @@ async def test_a_request_whose_items_are_none_checks_no_item_its_writer_holds_no
     else:
         monkeypatch.setattr(label_scope, cause, 1)
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 22, OTHER), _row(SHADOW, 24, OTHER)]
-    served, entry = await _read(world, rows, _scope("own", CensusClass.READ), documents=())
-    assert served == [_row(SHADOW, 24, OTHER)] and world.unverified == 0
+    scope = _scope("own", CensusClass.READ)
+    listed, entry = await _read(world, rows, scope, documents=(), rows_listed=True)
+    assert listed == [_row(SHADOW, 24, OTHER)] and world.unverified == 0
     assert entry is not None and (entry.reason, entry.left_out) == ("left_out", 0)
+    served, entry = await _read(world, rows, scope, documents=())
+    assert _row(SHADOW, 22, OTHER) not in served and _row(SHADOW, 24, OTHER) in served
+    assert entry is not None and (entry.reason, entry.left_out) == ("left_out", None)
 
 
 @pytest.mark.parametrize("cause", ["unread item sets", "failed"])
@@ -387,21 +416,21 @@ async def test_a_request_whose_own_rows_go_unchecked_names_no_count(
 
 
 @pytest.mark.parametrize(
-    ("sent", "cls"),
+    ("sent", "cls", "rows_listed"),
     [
-        pytest.param(None, CensusClass.RENDERED, id="rendered"),
-        pytest.param(False, CensusClass.RECALL, id="false"),
-        pytest.param(None, CensusClass.RECALL, id="recall unsent"),
+        pytest.param(None, CensusClass.RENDERED, False, id="rendered"),
+        pytest.param(False, CensusClass.BULK, True, id="listing at false"),
     ],
 )
-async def test_a_request_that_serves_no_per_item_row_checks_no_item(
-    world: Any, sent: Any, cls: CensusClass
+async def test_a_request_that_serves_no_per_item_row_and_counts_nothing_checks_no_item(
+    world: Any, sent: Any, cls: CensusClass, rows_listed: bool
 ) -> None:
-    """Fails when a request whose rows are `none` checks every set's items: no read of it
-    serves a row that carries them, so the check is spent on rows no read serves."""
+    """Fails when a rendered read, which serves no row carrying items and counts nothing,
+    or a listing at `false`, which counts the rows it leaves out themselves, checks every
+    such set's items: the check is spent on a count no answer carries."""
     world.fail = True
     rows = [_row(SHADOW, 21, ME), _row(SHADOW, 24, OTHER)]
-    kept, entry = await _read(world, rows, _scope(sent, cls))
+    kept, entry = await _read(world, rows, _scope(sent, cls), rows_listed=rows_listed)
     assert kept == [_row(SHADOW, 24, OTHER)] and world.unverified == 0 and entry is None
 
 
@@ -478,6 +507,9 @@ async def test_memory_list_and_context_pack_count_the_rows_their_scopes_leave_ou
     listed_entry = await entry(True, CensusClass.BULK, query.handle_memory_list_op(listing))
     assert listed_entry is not None
     assert (listed_entry.setting, listed_entry.left_out) == (BULK_LIMIT, 1)
+    # Under `own` the list counts the rows it leaves out themselves (`rows_left_out`), so
+    # its label scope counts none of their documents.
+    assert await entry("own", CensusClass.BULK, query.handle_memory_list_op(listing)) is None
     pack = ContextPackInput(org=ORG, namespace="c", agent="a", query="q")
     alone = await entry(True, CensusClass.RECALL, context_pack.handle_context_pack(pack))
     assert alone is not None and (alone.setting, alone.left_out) == (RECALL_LIMIT, 1)

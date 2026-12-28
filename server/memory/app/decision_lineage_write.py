@@ -100,6 +100,7 @@ from server.memory.store import (
     WriterRecord,
     active_decision_records,
     decision_proposals,
+    decision_rederivations,
     decision_sources,
     get_by_key,
     live_writer_record,
@@ -133,8 +134,9 @@ class Placed:
     the current one), `proposal` (a change to `key` waiting for a reviewer) or `deferred`
     (left for the source's next mining: the model call was lost or its reply unreadable,
     the target or this document's edge on it moved since it was read, its lease was busy,
-    this document's stored edge on it is one a fresh edge never replaces, or the label of
-    the decisions found cannot be derived or kept yet)."""
+    its remaining sources are stating it again after a privacy removal, this document's
+    stored edge on it is one a fresh edge never replaces, or the label of the decisions
+    found cannot be derived or kept yet)."""
 
     kind: PlacedKind
     key: str = ""
@@ -143,13 +145,18 @@ class Placed:
     # or this document's edge on it moved since it was read. '' for every other deferral:
     # a lost model call (the caller reports it), a change before the versions gate, a
     # stored edge a fresh one never replaces, which another mining of the same revision
-    # finds again, and a label wait.
+    # finds again, a label wait, and a target being stated again.
     retry: str = ""
     # The reason the 503 of the decisions' joined label names (`derivation_pending`,
     # `rollout_incomplete`) when it cannot be derived or kept yet: a label wait, which the
     # caller waits out as it waits out its document's (`ExtractReport.label_wait`). ''
     # for any other placement.
     label_wait: str = ""
+    # The target's remaining sources are stating a version of it again after a privacy
+    # removal (`_rederiving`), which may take until the removal's deadline: a wait the
+    # caller settles with no try counted (`ExtractReport.rederive_wait`), placed by a
+    # mining of the same revision once the re-derivation ended.
+    rederiving: bool = False
 
 
 _UNREADABLE: Final = "the model's placement reply could not be read"
@@ -528,13 +535,18 @@ async def place_candidate(
     one a decision cannot carry leaves it compared with none, new. When the model names
     none of them as the target, a second call shows it the farther decisions `_shown` left
     out, which join the label in turn, so a candidate that restates one of them is not
-    written beside it."""
+    written beside it. A decision found whose remaining sources are stating a version of
+    it again after a privacy removal (`_rederiving`) defers the candidate, with no model
+    call, as a wait for a mining of the same revision: only that call names the decision
+    the candidate goes onto, and a placement onto one being stated again waits anyway."""
     classify = ctx.classify
     if not ctx.widened or classify is None:
         return None
     found = await _search(ctx, inp, hits)
     if not found:
         return _counted(None)
+    if held := await _rederiving(ctx.org, found):
+        return _counted(Placed("deferred", held, rederiving=True))
     before = reads.removals
     first, later = _shown(found, reads.sources(ctx.head))
     shown: list[_Found] = []
@@ -570,10 +582,13 @@ async def place_change(
     """Place what this document now states of the decision `row`, of which it is one
     source and no longer states what it stated, as a change to it: a version by said time
     or a proposal, with no search or model call. Before the versions gate holds, it is
-    deferred."""
+    deferred, and so is a decision being stated again after a privacy removal
+    (`_rederiving`), as a wait, before its review lease is asked for."""
     if not ctx.widened:
         return Placed("deferred", row.memory_key)
     hit = _Found(row.memory_key, str(row.memory_id), "", "", 1.0, row)
+    if await _rederiving(ctx.org, [hit]):
+        return _counted(Placed("deferred", hit.key, rederiving=True))
     return _counted(await _place(ctx, hit, "changes", inp, quotes, people, names, ctx.removals))
 
 
@@ -831,8 +846,9 @@ async def _place(
     and so does a stored edge of this document that a fresh one never replaces, before
     anything is written. An edge that did not land defers it too: a version or proposal
     written before it then rests on no edge of this document, which the retire step or
-    the next mining settles. A lease lost while its writes ran goes up, and so does a
-    version or a proposal the blacklist refuses."""
+    the next mining settles. A target whose remaining sources are stating it again
+    (`_rederiving`), read under its lease, defers it as a wait. A lease lost while its
+    writes ran goes up, and so does a version or a proposal the blacklist refuses."""
     from server.memory.app.decision import version_payload
     from server.memory.app.decision_review import review_lease
 
@@ -842,6 +858,8 @@ async def _place(
             await stack.enter_async_context(review_lease(ctx.org, hit.memory_id))
         except OverloadedError:
             return Placed("deferred", hit.key, _BUSY)
+        if await _rederiving(ctx.org, [hit]):
+            return Placed("deferred", hit.key, rederiving=True)
         for _attempt in range(2):
             read = await _reread(ctx, hit, removals)
             if read is None:
@@ -873,6 +891,15 @@ async def _place(
             await _audited(ctx, target, where, written, edge_landed=landed)
             return _with_edge(where, target.key, landed=landed)
     return Placed("deferred", hit.key, _MOVED)
+
+
+async def _rederiving(org: str, found: Sequence[_Found]) -> str:
+    """The key of the first decision of `found` whose remaining sources are stating a
+    version again after a privacy removal (a pending `decision_rederivations` row); ''
+    for none."""
+    keys = {decision_lineage.memory_key_of(f.row): f.key for f in found}
+    pending = await decision_rederivations.pending_of(org, keys)
+    return next((key for mk, key in keys.items() if mk in pending), "")
 
 
 def _with_edge(kind: PlacedKind, key: str, *, landed: bool) -> Placed:

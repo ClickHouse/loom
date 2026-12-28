@@ -12,10 +12,11 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.core import audit_label, label_scope, org_quota, pg, pg_lease
-from server.core.background import gather_or_cancel
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
@@ -51,6 +52,7 @@ from server.memory.app import (
     pin_guard,
     restates,
     scan_ceiling,
+    set_chunks,
     suite_holds,
     webhooks,
     write_notes,
@@ -116,6 +118,7 @@ from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
@@ -158,6 +161,9 @@ detect_updates_override: ContextVar[bool | None] = ContextVar(
     "detect_updates_override", default=None
 )
 last_value_updates_linked: ContextVar[int] = ContextVar("last_value_updates_linked", default=0)
+
+# The long values of one batch whose chunks embed at once.
+_CHUNK_WRITES_AT_ONCE: Final = 4  # not a setting: one request's share of the embedder
 
 
 def value_updates_enabled(request_value: bool | None = None) -> bool:
@@ -1873,6 +1879,7 @@ async def handle_memory_bulk_set(
     conflict_check_cap: int | None = None,
     reinforce: bool = True,
     strict_append: bool = False,
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
     as memory.set flags its write. Each entry's ontology notes, and the types its row is
@@ -1889,6 +1896,7 @@ async def handle_memory_bulk_set(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        chunk_long_values=chunk_long_values,
     )
     if not dry_run and any(r.memory_id for r in out.written):
         scan_ceiling.flag_write(input.org, input.namespace)
@@ -1937,6 +1945,7 @@ async def _write_batch(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool,
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
@@ -1945,6 +1954,9 @@ async def _write_batch(
       rows that would land; no row is inserted.
     - `conflict_check_cap`: overrides `bulk_conflict_check_max_entries`.
     - `reinforce=False`: no `evidence` event for a restatement, merge or identity duplicate.
+    - `chunk_long_values`: a stored value its excerpt does not hold whole is also cut into
+      verbatim chunks, as memory.set cuts its own, and each result says what its row's
+      chunk step did, or on a dry run would do (`_answer_chunks`).
 
     Under the Postgres authority the batch's verdicts are checked again at its
     commit; a batch whose scope or keys changed meanwhile starts over, reusing its
@@ -1962,6 +1974,7 @@ async def _write_batch(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        chunk_long_values=chunk_long_values,
     )
     from server.settings import settings
 
@@ -1998,6 +2011,7 @@ async def _bulk_set_once(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool = False,
+    chunk_long_values: bool = False,
 ) -> MemoryBulkSetOutput:
     ch = get_client()
     # The write names its phases on the response.
@@ -2010,6 +2024,7 @@ async def _bulk_set_once(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        chunk_long_values=chunk_long_values,
         states_scope=input._states_scope,
         extracted=input._extracted,
     )
@@ -2109,6 +2124,7 @@ async def _bulk_phases(
         # The rows the insert would send: its commit refuses the batch for one value its
         # writer deleted, which no phase before it reads.
         await refusals.check_rows(ch, state.memory_rows)
+        _answer_chunks(state, _long_values(state))
         _bulk_clock.finish()
         return _bulk_output(input, state, plan, _bulk_work)
     # After the verdicts: settling the batch moves entries to unchanged or pinned.
@@ -2130,15 +2146,8 @@ async def _bulk_phases(
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
     try:
-        await _bulk_follow_ups(
-            ch,
-            input,
-            state,
-            plan,
-            embedder,
-            entity_embeddings,
-            _intra_pairs,
-            _bulk_clock,
+        await _follow_ups_beside_chunks(
+            ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
         )
     except Exception as e:
         _raise_unpublished(state, e)
@@ -2155,6 +2164,82 @@ async def _bulk_phases(
         raise state.unpublished
     _bulk_clock.finish()
     return _bulk_output(input, state, plan, _bulk_work)
+
+
+# A stored row whose value the chunk step cuts, that value, and what the step does with it.
+type _LongValue = tuple[dict[str, Any], Any, SetChunks]
+
+
+def _long_values(state: _BulkWriteState) -> list[_LongValue]:
+    """With `chunk_long_values`, the rows the batch stores, or on a dry run would store,
+    whose value the chunk step cuts into chunks (`set_chunks.planned`). Of a key the batch
+    writes twice, only the last row counts: the key's chunks are its value's."""
+    if not state.chunk_long_values:
+        return []
+    long: list[_LongValue] = []
+    for row in kept_versions(state.memory_rows).values():
+        value = json.loads(row["value"])
+        if (plan := set_chunks.planned(row, value)).chunked:
+            long.append((row, value, plan))
+    return long
+
+
+def _answer_chunks(
+    state: _BulkWriteState, long: list[_LongValue], done: list[SetChunks] | None = None
+) -> None:
+    """Each result of a row of `long` says what the row's chunk step did with its value
+    (`done`, one per row), or on a dry run (`done` None) would do."""
+    if done is None:
+        done = [plan for _, _, plan in long]
+    by_row = {
+        (str(row["memory_key"]), int(row["version"])): chunks
+        for (row, _, _), chunks in zip(long, done, strict=True)
+    }
+    for result in state.results:
+        if (chunks := by_row.get((result.memory_key, result.version))) is not None:
+            result._set_chunks = chunks
+
+
+async def _follow_ups_beside_chunks(
+    ch: Any,
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    plan: BulkVerdictPlan,
+    embedder: Any,
+    entity_embeddings: dict[str, list[float]],
+    intra_pairs: list[tuple[str, str]],
+    clock: StageClock,
+) -> None:
+    """`_bulk_follow_ups`, with a long value's chunks written beside them, as memory.set
+    writes its own; a failed follow-up is raised once the chunks are in. The follow-ups run
+    in the request's task, not a task of their own: the caller reads a context variable
+    they set (`last_value_updates_linked`)."""
+    long = _long_values(state)
+    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch)) if long else None
+    try:
+        await _bulk_follow_ups(
+            ch, input, state, plan, embedder, entity_embeddings, intra_pairs, clock
+        )
+    finally:
+        if chunk_writes is not None:
+            _answer_chunks(state, long, await chunk_writes)
+
+
+async def _write_long_value_chunks(long: list[_LongValue], ch: Any) -> list[SetChunks]:
+    """The verbatim chunks of each stored row of `long` (`_long_values`), written once the
+    row is in and never as a condition of it, as memory.set writes its own
+    (`set_chunks.write_set_chunks_fail_open`, which fetches the embedder itself, so this
+    never raises), over the row's label columns; returns what each row's step did."""
+    written = await bounded_gather(
+        _CHUNK_WRITES_AT_ONCE,
+        [
+            set_chunks.write_set_chunks_fail_open(
+                SimpleNamespace(**{**row, "value": value}), head=row, ch=ch
+            )
+            for row, value, _ in long
+        ],
+    )
+    return [plan.stored(n) for (_, _, plan), n in zip(long, written, strict=True)]
 
 
 def _bulk_output(

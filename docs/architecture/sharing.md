@@ -359,10 +359,13 @@ answer never reads as complete. The documents leg, and the memory leg of an `all
 search, count instead: their ranked reads also rank the namespaces the audience cut,
 which the gate noted after the caller's own check passed, serve none of their rows, and
 count in `withheld.audience` those their ranking windows held ahead of the last row
-served. Such a leg stays `searched` unless the audience also cost it what no count covers
-(the mirrored copies of the namespaces it reads, the memories of one user). An answer
-that lost no candidate reads complete for the audience, and the summary never states the
-count ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
+served. They count in `withheld.label` the rows of a namespace's shadow whose label the
+caller reads and the audience does not, read the same way
+([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
+also cost it what no count covers (the mirrored copies of the namespaces it reads, the
+memories of one user, the rows of a label set that carries items). An answer that lost no
+candidate reads complete for the audience, and the summary never states either count
+([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
 alone, never for the audience of the request that reads it. A route that verifies a
@@ -560,6 +563,11 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
+- a link's edge, in a graph and on a search hit, by the values of its two ends and of
+  every item that asserts the link, one of which stored its attributes, taken together,
+  each under the namespace that stores it: an attribute under a name hidden in any of them
+  reads `masked`, and its text is masked in one pass, so a value of one item inside a
+  longer value of another is replaced whole. A derived link's edge carries no attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -625,8 +633,7 @@ the title of each document `governance.labelled_list` names (a listed row, a cit
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
-item, an edge by the item the hit's links were read from and by each item that asserts
-it), and the live broker mask.
+item, an edge as a graph's), and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads

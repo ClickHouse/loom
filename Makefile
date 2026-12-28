@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version test-mixed-version-pg test-deployment-moves write-shapes write-parity previous-release test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-capture-precision bench-decision-strata-check bench-quality-gate bench-revision bench-revision-dry bench-raw-vs-extracted bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay bench-living-docs lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -218,6 +218,12 @@ test-sdk-adapter-%:
 # instead).
 test-mixed-version:
 	$(PYTHON) scripts/gates/mixed_version.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
+
+# The same two builds on one throwaway Postgres and ClickHouse under the Postgres
+# authority: commits, a lane killed mid-send, erasures and redactions through both, and
+# each build's redaction replay after a ClickHouse restore.
+test-mixed-version-pg:
+	$(PYTHON) scripts/gates/mixed_version_pg.py $(if $(BASE),--base $(BASE),) $(if $(REQUIRE),--require,)
 
 # The upgrade from the newest release (BASE overrides it), every move up the deployment
 # ladder and team deployments absorbed into a central one of each shape, on throwaway

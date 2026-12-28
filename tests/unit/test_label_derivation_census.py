@@ -368,14 +368,20 @@ NOT_STORING: dict[str, str] = {
     ),
 }
 
+# Ops that store a conversation turn (`Operation.stores_turns`) with the per-item outcome of
+# the reads that attribute it alone (`labels.turn_label`) and no namespace entry: a turn no
+# item attributes is stored in the thread's namespace, one drawn from per-item reads in its
+# derived shadow.
+TURNS: dict[str, str] = {
+    "conversation.append": "stores a turn",
+    "conversation.import": "stores imported turns",
+    "conversation.save_message": "stores a turn the transcript does not hold",
+}
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # The copies, the forks and the move take no content field and write a row read from
 # another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
-    "conversation.append": "stores a turn in the thread's namespace",
-    "conversation.import": "stores imported turns in the thread's namespace",
-    "conversation.save_message": "stores a turn in the thread's namespace",
     "decision.outcome": (
         "rewrites a decision with the outcome it sends, under its row's label; an outcome "
         "per-item reads attribute is refused"
@@ -571,18 +577,20 @@ def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in UNLABELLED, f"{where}: {name}"
+            assert _marked(name) or name in UNLABELLED or name in TURNS, f"{where}: {name}"
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
+    listed = {**NOT_STORING, **UNLABELLED, **DERIVES, **TURNS}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
+    registries = (NOT_STORING, UNLABELLED, DERIVES, TURNS)
+    assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
+    assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}
 
 
 def test_an_unlisted_op_with_text_under_an_unregistered_name_fails() -> None:

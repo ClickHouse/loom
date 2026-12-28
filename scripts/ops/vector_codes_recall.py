@@ -590,10 +590,28 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.memory_embeddings",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
+    Unprobed(
+        name="mirror_set_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="set_candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of the reader's access sets in the leg's mirrors "
+        "(`(namespace, set_id) IN {set_ranges}`), codes first, in rounds from the page's "
+        "candidates up to `vector_index_candidate_ceiling`, each served once it fills the "
+        "pool, and only while the sets cover at most `vector_access_set_fallback_share` of "
+        "each mirror's granules (`SetRanges.fallback`): past it the search reads the whole "
+        "mirror exact. Under that share the sets can still hold more rows than a round "
+        "rescores (its LIMIT times `vector_codes_first_multiplier_documents`): a first "
+        "round's from a few thousand copy rows across the leg's mirrors. No probe reads a "
+        "mirror's stamped rows; knowledge_copy measures the same column, codec and "
+        "multiplier on unstamped rows (set 0)",
+    ),
 )
 
-# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
-# its table: that entry's probe of the cell's largest namespaces measures them.
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or
+# label sets of its table: that entry's probe of the cell's largest namespaces measures
+# them.
 SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_audience_count",
@@ -612,6 +630,15 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         reason="knowledge_scan's statement, and the audience count's, over every namespace "
         "but a derived shadow, ranked from the copy rows under the same scope: the values "
         "knowledge_copy probes, under the same codec and multiplier",
+    ),
+    Unprobed(
+        name="knowledge_label_count",
+        file="server/knowledge/app/search.py",
+        function="_label_nearest",
+        table="loom.chunks",
+        reason="knowledge_scan's statement over the rows of readable shadows that a "
+        "request's audience withheld for their label; it ranks them to count them under "
+        "`withheld.label` and serves none",
     ),
 )
 
