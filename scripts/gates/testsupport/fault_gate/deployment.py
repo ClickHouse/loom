@@ -91,11 +91,12 @@ def owed_sql(orgs: str, stopped: float | None) -> str:
     published, and stays until no earlier insert of it can still land. Once the writers have
     `stopped` (a Unix time), the settled ones of later commits are left out: the workers go
     on rewriting memories (the entity extractor each minute), so some are always there."""
-    counts = [f"(SELECT count(*) FROM {t} WHERE org {orgs}" for t in _OWED]
-    if stopped is not None:
-        at = _OWED.index("loom.memory_deliveries")
-        counts[at] += f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
-    return "SELECT " + " + ".join(f"{count})" for count in counts)
+    late = (
+        "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
+    )
+    only = {"loom.memory_deliveries": late}
+    counts = (f"(SELECT count(*) FROM {t} WHERE org {orgs}{only.get(t, '')})" for t in _OWED)
+    return "SELECT " + " + ".join(counts)
 
 
 class GateError(RuntimeError):
