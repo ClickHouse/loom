@@ -41,7 +41,6 @@ const SETTINGS: CodeRepoSettings = {
     depends_on: "at_once",
     forge: "next_pass",
     access_token_stored: "next_pass",
-    access_token_stored: "next_pass",
   },
   at_default: ["path_prefixes", "ignore_file"],
 };
