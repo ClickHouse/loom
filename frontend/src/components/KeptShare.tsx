@@ -113,7 +113,7 @@ function ShareKeptDialog({
     >
       <div className="space-y-4">
         {error !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: count === null })} />}
-        {count === null && error === null && <Loading label="Loading reader count" />}
+        {count === null && error === null && <Loading layout="inline" label="Loading reader count" />}
         {count !== null && <p className="m-0 text-sm">{shareCountLine(count, namespace)}</p>}
       </div>
       <ModalFooter>
