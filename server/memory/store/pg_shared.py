@@ -569,13 +569,13 @@ async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
     the send ran is left to them: its fence waited the send out."""
     try:
         pg_lease.check_lease(job.deadline)
-        with rmt_carry.claim_writes(job.deadline) as unanswered:
+        with rmt_carry.claim_writes(job.deadline, keep_resent=True) as unanswered:
             await send()
     except Exception as e:  # released, then raised to the writer
         await _release(job, e)
         raise
     try:
-        await (jobs.complete(job) if unanswered else jobs.finish_held(job))
+        await jobs.end_held(job, unanswered)
     except jobs.JobLost:
         pass  # a fence took the job while the send ran, and waited the send out
     except Exception as e:  # noqa: BLE001 — the rows landed; the loop's resend changes nothing

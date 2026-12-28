@@ -1270,21 +1270,24 @@ async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("answers", "unanswered"),
+    ("answers", "keep_resent", "unanswered"),
     [
-        pytest.param([None], 0, id="written at the first send"),
-        pytest.param([_Resent(None)], 1, id="written at the driver's resend"),
-        pytest.param([_no_answer(), None], 1, id="written at the client's resend"),
+        pytest.param([None], True, 0, id="written at the first send"),
+        pytest.param([_Resent(None)], True, 1, id="written at the driver's resend"),
+        pytest.param([_Resent(None)], False, 0, id="a claim that takes the resend's answer"),
+        pytest.param([_no_answer(), None], True, 1, id="written at the client's resend"),
     ],
 )
 async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_landed(
-    monkeypatch, no_cached_column_types, answers, unanswered
+    monkeypatch, no_cached_column_types, answers, keep_resent, unanswered
 ) -> None:
     """Fails when the answer to a batch sent again clears the send before it, which may
-    still run on another replica: a claim would then end as if nothing of it could land."""
+    still run on another replica, from a claim that keeps it: a held job would then be
+    deleted as if nothing of it could land. Fails too when a claim that did not ask keeps a
+    send whose rows are written: its op would answer an unknown outcome."""
     client = _client(monkeypatch, _Answers(*answers))
     rmt_carry = writes.rmt_carry
-    with rmt_carry.claim_writes(time.monotonic() + 60) as pending:
+    with rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
         await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
     assert len(pending) == unanswered
 

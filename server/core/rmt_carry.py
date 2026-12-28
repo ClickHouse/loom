@@ -120,6 +120,13 @@ _carried: contextvars.ContextVar[_Write | None] = contextvars.ContextVar(
 _lease_ends: contextvars.ContextVar[tuple[Callable[[], float], ...]] = contextvars.ContextVar(
     "rmt_carry_lease_ends", default=()
 )
+
+
+class _EverySend(set[str]):
+    """The unanswered sends of a claim that keeps a batch the driver sent again by itself
+    (`claim_writes` with `keep_resent`)."""
+
+
 # All enclosing claims retain unanswered sends, including sends in nested claims.
 _claim_writes: contextvars.ContextVar[tuple[set[str], ...]] = contextvars.ContextVar(
     "rmt_claim_writes", default=()
@@ -350,11 +357,14 @@ async def writing() -> AsyncIterator[None]:
         _carried.reset(token)
 
 
-def note_ended(query_id: str) -> None:
+def note_ended(query_id: str, *, resent: bool = False) -> None:
     """The server answered this send (its rows, or an error of its own): the query
-    is over and holds nothing back."""
+    is over and holds nothing back. With `resent`, the driver sent the batch again by
+    itself under the same id: the send before it may still run on another replica, so a
+    claim that asked for it keeps the id (`claim_writes`)."""
     for pending in _claim_writes.get():
-        pending.discard(query_id)
+        if not (resent and isinstance(pending, _EverySend)):
+            pending.discard(query_id)
     write = _carried.get()
     if write is not None:
         write.ended.add(query_id)
@@ -417,10 +427,14 @@ def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def claim_writes(ends_at: float | Callable[[], float]) -> Iterator[set[str]]:
+def claim_writes(
+    ends_at: float | Callable[[], float], *, keep_resent: bool = False
+) -> Iterator[set[str]]:
     """Track sends without server completion in every enclosing claim; `ends_at` as
-    `under_lease` takes it."""
-    pending: set[str] = set()
+    `under_lease` takes it. With `keep_resent`, a batch the driver sent again by itself
+    counts as unanswered though its rows are written, for a claim whose end says that no
+    send of it can still land."""
+    pending: set[str] = _EverySend() if keep_resent else set()
     token = _claim_writes.set((*_claim_writes.get(), pending))
     try:
         with under_lease(ends_at):

@@ -40,7 +40,7 @@ async def send_held(job: jobs.Job, **made: Any) -> None:
     raises PublicationPending with `made`."""
     try:
         pg_lease.check_lease(job.deadline)
-        with rmt_carry.claim_writes(job.deadline) as unanswered:
+        with rmt_carry.claim_writes(job.deadline, keep_resent=True) as unanswered:
             await send([job])
     except Exception as e:  # noqa: BLE001 — the commit stands; the publish loop sends the job
         try:
@@ -51,7 +51,7 @@ async def send_held(job: jobs.Job, **made: Any) -> None:
             log.warning("record job %s not released: %s", job.id, error_summary(lost))
         raise pg_lease.PublicationPending.after(e, **made) from None
     try:
-        await (jobs.complete(job) if unanswered else jobs.finish_held(job))
+        await jobs.end_held(job, unanswered)
     except jobs.JobLost:
         pass  # fenced while the send ran: the fence waited it out and cleaned after it
     except Exception as e:  # noqa: BLE001 — the rows are in; the loop resends once the lease ends
