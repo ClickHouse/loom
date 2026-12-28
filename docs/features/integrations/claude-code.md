@@ -12,8 +12,10 @@ The `clickhouse-loom` plugin for Claude Code does three things in one install:
   grep for a symbol with its definition. An edit gets the file's rules before it, and its
   blast radius and the tests linked to the file after it.
 
-Installed for one of the two, memory or the code index, it does only that one's part
-([Modes](#modes)).
+**Default setup.** The plugin uses `toolset=coding` and runs both memory and code
+hooks. Leave these settings alone for normal coding. For [memory or code alone](#modes),
+set the mode in the endpoint. See the [setup guide](mcp-clients.md#which-settings-do-i-need)
+for read-only access and [automatic case lookup](#one-case-per-session).
 
 Source: `integrations/claude-code-plugin/`, Node ESM scripts with no dependencies. The
 Codex build runs the same scripts; see [codex.md](codex.md).
@@ -1650,17 +1652,23 @@ inactive rows. A known checkout excludes leads tagged only for other repositorie
 The stored confidence must reach `LOOM_PROMPT_RECALL_MIN_CONF`. Verify the lead
 against current evidence.
 
-Set the Claude Code plugin's `server_url` to a memory endpoint such as
-`https://loom.example.com/mcp?toolset=recall&schema_profile=plugin&mode=memory`.
-With the relevant plugin installed, run one of these commands for the case.
+For the Claude Code plugin, set `server_url` to
+`https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=memory`
+on your server. Keep `coding` to let the agent save a finding with a writer token.
+For a reader that needs only two MCP tools, change just `toolset=coding` to
+`toolset=recall` and use a viewer token. The hook reads the key in either setup.
+
+For the [Codex plugin](codex.md#one-case-per-session), the command below sets
+memory mode for the hooks. Start one client per investigation with the same
+team namespace as the writer.
 
 ```bash
 LOOM_CASE_KEY=cases/OPS-42 claude "Investigate OPS-42. Writes have stopped."
 LOOM_MODE=memory LOOM_CASE_KEY=cases/OPS-42 codex "Investigate OPS-42. Writes have stopped."
 ```
 
-Pass the key only to that process. Omit it for normal memory recall. Both
-`code` and `both` ignore it. `loom: no-recall` skips a prompt and
+Pass the key only to that process. Omit it for normal memory recall.
+The `code` and `both` modes ignore it. `loom: no-recall` skips a prompt and
 `LOOM_PROMPT_RECALL=off` disables the read. Other hooks and explicit tool calls
 keep their own settings. The MCP toolset alone runs no hooks.
 
