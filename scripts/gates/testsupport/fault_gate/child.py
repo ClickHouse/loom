@@ -516,11 +516,10 @@ def _extracted(port: int, keys: list[oracle.Ident]) -> dict[oracle.Ident, dict[i
     try:
         rows = client.query(
             "SELECT org, namespace, agent, user_id, session_id, memory_key,"
-            " arraySort(groupArray((version, content_sha256, named))) FROM ("
-            " SELECT *, notEmpty(entities) AS named"
+            " arraySort(groupArray((version, content_sha256, notEmpty(entities))))"
             " FROM loom.memory_versions FINAL"
             " WHERE (org, namespace, agent, user_id, session_id, memory_key) IN wanted"
-            ") GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(named)",
+            " GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(notEmpty(entities))",
             external_data=wanted,
         ).result_rows
     finally:

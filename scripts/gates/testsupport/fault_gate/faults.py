@@ -648,8 +648,8 @@ class Runner:
 
     async def wait_f4_done(self) -> None:
         """Every erasure completed, org D deleted, each owed retirement done and a compaction
-        pass through its tables since B and C restarted; or org D's deletion ended short of
-        `done`, an I2 violation."""
+        pass through its tables since B and C restarted; or, each an I2 violation, org D's
+        deletion ended short of `done`, or past the wait only failed erasures are open."""
         org = schedule.ORGS[3]
         d = self._replicated()
         end = time.monotonic() + 3000
