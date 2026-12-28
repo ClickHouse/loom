@@ -29,12 +29,13 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
-from server.knowledge.domain import access_list, failures
+from server.knowledge.domain import access_list, failures, mining
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.parts import PLACEHOLDER
 from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirror_store
+from server.memory.app import decision_extract
 from server.settings import settings
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.source_claims_fake import claims as claims  # the fixture
@@ -56,6 +57,7 @@ from tests.unit.test_knowledge_source_sync import (
     _source,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
+from tests.unit.test_knowledge_sources import ATTESTED
 
 pytestmark = pytest.mark.usefixtures("draw_scope")
 
@@ -214,11 +216,19 @@ def test_an_incomplete_listing_records_no_listing_row(world: Any, mirror: Any) -
     assert len(world.upserts) == 1 and mirror["listings"] == []
 
 
-def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
+def test_a_mirrored_source_is_never_mined(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extract = AsyncMock()
+    monkeypatch.setattr(decision_extract, "extract_document", extract)
+    src = _mirrored(kind_options=ATTESTED, mine_decisions=True)
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z", permissions=READERS)]
-    result = _turn(world, _mirrored())
-    # Left out before its stored copies are read, not failed while reading them.
-    assert world.mined == [] and result.errors == [] and result.failed == 0
+    result = _turn(world, src)
+    assert result.errors == [] and result.failed == 0
+    [(written, _)] = world.upserts
+    assert written.namespace == MIRROR
+    extract.assert_not_called()
+    assert mining.refusal(src) == mining.NOT_SHOWN_TO_ALL
 
 
 def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
