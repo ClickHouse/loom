@@ -15,8 +15,8 @@ longer sets `pulls`, of one the turn left in a status other than `ok` (withdrawn
 installation, say), or of an installation that no longer reads pull requests is skipped,
 as the turn leaves it, so the pass reads nothing past what its turn reads; so is one whose
 read fails otherwise: a repository GitHub no longer answers for, or a page that fails with
-a server error or no answer, which the revalidator asks once (`page_step.ONCE`). A source
-none of whose items sets `pulls` runs no pass.
+a server error, a body that is not JSON or no answer, which the revalidator asks once
+(`page_step.ONCE`). A source none of whose items sets `pulls` runs no pass.
 """
 
 from __future__ import annotations
