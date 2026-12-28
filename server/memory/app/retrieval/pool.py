@@ -486,7 +486,7 @@ async def _row_values(
         return {
             row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
             for h in heads.values()
-            if label_scope.admits(h, label)
+            if label_scope.admits(h, label, table="loom.memory")
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
     sql = f"""

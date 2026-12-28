@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.per_item_scope import Rows
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -916,6 +917,49 @@ async def test_a_parked_hit_with_no_head_is_tested_on_its_own_label_columns(
     kept = await guidance.attach_search_guidance(_INPUT, [hit], parked=True, same_parked_scope=True)
     assert kept == ([hit] if served else [])
     assert not [k for k in asked if k[-1] == hit.memory_key], "no head of the hit's own key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "scope", "writer", "served"),
+    [
+        (Rows.OWN, {"per_item": {"n~derived": frozenset({7})}}, "sa:x", True),
+        (Rows.OWN, {"per_item": {"n~derived": frozenset({7})}}, "sa:w", False),
+        (Rows.ADMITTED, {"own_only": {"n~derived": frozenset({7})}}, "sa:x", True),
+        (Rows.ADMITTED, {"own_only": {"n~derived": frozenset({7})}}, "sa:w", False),
+    ],
+    ids=["own", "own-other", "limit", "limit-other"],
+)
+async def test_a_parked_row_read_on_the_readers_own_rows_is_served_to_its_writer(
+    monkeypatch, rows, scope, writer, served
+):
+    """A later page tests a parked fact on its head, which names its writer: a row of a set
+    the reading caller reads on its own rows alone (one that carries items under `own`, or
+    one a collection limit refuses) is served when the caller wrote it, as its first page
+    served it, and another writer's is not. A chunk of the set names no writer, so the
+    page serves none of it."""
+    from server.core import label_scope, per_item_scope
+    from server.core.per_item_scope import Items, PerItemScope
+
+    shadows = {"n~derived": (7,)} if "per_item" in scope else {}
+
+    async def held(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(sorted(targets)), org="o", shadows=shadows, own_actor="sa:x", **scope
+        )
+
+    async def heads(keys):
+        return {_SHADOW_KEY: _head(label_set_id=7, actor=writer)} if _SHADOW_KEY in keys else {}
+
+    monkeypatch.setattr(label_scope, "scope", held)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
+    assert page is not None
+    chunk = _parked_leg_hit("chunk", "n~derived", (7, (), ()), identity=("a", "u", "s"))
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, rows, own_actor="sa:x")):
+        assert await guidance.label_withheld(_INPUT, [page, chunk]) == ({1} if served else {0, 1})
+        kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert kept == ([page] if served else [])
 
 
 @pytest.mark.asyncio

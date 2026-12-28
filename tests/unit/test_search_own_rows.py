@@ -1,0 +1,265 @@
+"""The reads of `memory.search` beside its fact and chunk legs, under `own` rows
+(`per_item_scope.Rows`): each renders the label condition on the table it reads, so it
+keeps the caller's own rows of a set that carries items, and no other writer's. The anchor
+pool, key match and the digest descent rank search documents by the memory row each is of
+(`label_scope.OWN_ACTOR_KEYS`), as the fact leg does; the reads of the found rows' tags, of
+the entities the mention boost weighs and of a chunk's parent classes take the same term on
+the embeddings, and the read of their usage counters the writer column of `loom.memory`. A
+hit of the caller's own row is labelled by the shadow it is stored in, and under the
+Postgres authority the heads a hit is checked against keep the caller's own by writer."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import label_scope, per_item_scope
+from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.memory.api.models_search import MemorySearchInput
+from server.memory.domain.search_sql import EMBEDDINGS
+
+ORG, NS, SHADOW = "acme", "eng", "eng~derived"
+ME, OTHER = "sa:x", "sa:w"
+# A set of entries alone, and one that carries items.
+PLAIN, ITEMS = 11, 12
+# The caller reads set 11 and set 12, whose items its per-item check admits.
+SCOPE = LabelScope(
+    targets=(NS,),
+    org=ORG,
+    shadows={SHADOW: (PLAIN, ITEMS)},
+    per_item={SHADOW: frozenset({ITEMS})},
+    own_actor=ME,
+)
+# What an earlier release's client's `memory.search` serves (`client_build`).
+EARLIER = PerItemScope(Items.ADMITTED, Rows.OWN, own_actor=ME)
+# The writer term of a read of `loom.memory`: the caller's rows of the set that carries items.
+WRITER_TERM = "(label_set_id IN {ls_l0_k:Array(UInt64)} AND actor = {ls_o:String})"
+
+
+@pytest.fixture
+def earlier() -> Iterator[None]:
+    """A read under what an earlier release's client's search serves."""
+    with per_item_scope.bound(EARLIER):
+        yield
+
+
+@pytest.fixture
+def scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`label_scope.scope` answers `SCOPE` for the namespace."""
+
+    async def scope_of(_org: str, targets: Any) -> LabelScope:
+        assert set(targets) == {NS}
+        return SCOPE
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+
+
+def _document_term(alias: str) -> str:
+    """The shared condition on the embeddings, which keeps a document whose memory row of
+    the set that carries items the caller wrote."""
+    term = label_scope.namespaces_sql(SCOPE, {}, alias=alias, table=EMBEDDINGS)
+    assert "FROM loom.memory FINAL" in term and "actor = {ls_o:String}" in term
+    return term
+
+
+def _own_bound(params: dict[str, Any]) -> tuple[Any, ...]:
+    return params["ls_l0"], params["ls_l0_k"], params["ls_o"], params["ls_oo"]
+
+
+def _input(**kw: Any) -> MemorySearchInput:
+    return MemorySearchInput(org=ORG, namespace=NS, query="list price", **kw)
+
+
+def _anchor_pool() -> tuple[str, dict[str, Any]]:
+    from server.memory.app.search.sql import _anchor_pool_where
+
+    params: dict[str, Any] = {}
+    return " AND ".join(_anchor_pool_where(_input(), params, SCOPE)), params
+
+
+def _key_match() -> tuple[str, dict[str, Any]]:
+    from server.memory.app.search.sql import _key_match_where
+
+    params: dict[str, Any] = {}
+    return " AND ".join(_key_match_where(_input(), params, SCOPE)), params
+
+
+def _digest_descent() -> tuple[str, dict[str, Any]]:
+    from server.memory.app.search.sql import _digest_descent_where
+
+    params: dict[str, Any] = {}
+    return " AND ".join(_digest_descent_where(_input(), params, SCOPE)), params
+
+
+@pytest.mark.parametrize(
+    ("render", "alias"),
+    [
+        pytest.param(_anchor_pool, "e", id="anchor pool"),
+        pytest.param(_key_match, "e", id="key match"),
+        pytest.param(_digest_descent, "", id="digest descent"),
+    ],
+)
+def test_each_ranked_arm_reads_the_readers_own_rows(earlier: None, render: Any, alias: str) -> None:
+    """Fails when an arm that ranks search documents beside the fact leg reads none of the
+    caller's own rows of a set that carries items under `own`, or reads another writer's."""
+    sql, params = render()
+    assert _document_term(alias) in sql
+    assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
+
+
+async def test_the_side_reads_of_a_search_read_the_readers_own_rows(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the found rows' tags, the entities the mention boost weighs,
+    a chunk's parent classes or the rows' usage counters leaves out the caller's own rows of
+    a set that carries items: a tag filter would drop the row a leg found, its chunk would
+    name no class, and its boost and usage would be lost."""
+    from server.memory.app.search import payload, ranking
+    from server.memory.app.search_tag_filter import read_row_tags
+    from server.memory.store import lookups
+
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            statements.append((sql, params))
+            return []
+
+    monkeypatch.setattr("server.memory.app.search_tag_filter.get_client", lambda: _CH())
+    monkeypatch.setattr(ranking, "get_client", lambda: _CH())
+    monkeypatch.setattr(lookups.probation, "held_out", lambda: False)
+    await read_row_tags(ORG, [NS], ["k"])
+    hit = SimpleNamespace(memory_key="k", entities=None)
+    ctx = SimpleNamespace(
+        input=_input(mention_boost=0.5), all_hits=[hit], namespaces=[NS], actual_work={}
+    )
+    await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
+    chunk = {"parent_memory_key": "k"}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=_CH())  # type: ignore[arg-type]
+    await payload._usage_rows(_CH(), ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+    tags, entities, parents, usage = statements
+    for sql, params in (tags, entities, parents):
+        assert "FROM loom.memory_embeddings FINAL" in sql and _document_term("") in sql
+        assert _own_bound(params) == ([PLAIN], [ITEMS], ME, ORG)
+    sql, params = usage
+    assert "FROM loom.memory FINAL" in sql and WRITER_TERM in sql
+    assert (params["ls_l0_k"], params["ls_o"]) == ([ITEMS], ME)
+
+
+@pytest.mark.parametrize(
+    ("rows", "home"), [(Rows.OWN, SHADOW), (Rows.NONE, NS)], ids=["own", "none"]
+)
+async def test_a_hit_is_labelled_by_the_shadow_its_own_row_is_read_in(
+    monkeypatch: pytest.MonkeyPatch, rows: Rows, home: str
+) -> None:
+    """Fails when a hit served from a shadow whose only readable set is read on the
+    caller's own rows alone is labelled by the namespace, whose audience is wider than the
+    shadow's; or when a read that serves no row of the shadow is labelled by it."""
+    from server.memory.app.search import hit_labels
+
+    async def scope_of(_org: str, targets: Any) -> LabelScope:
+        return replace(SCOPE, shadows={SHADOW: (ITEMS,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, rows, own_actor=ME)):
+        assert await hit_labels._homes(ORG, {NS}) == {NS: home}
+
+
+def _pg_reads() -> list[Any]:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.search_types import RowKey
+    from server.memory.store import pg_memory
+
+    row = RowKey(SHADOW, "a", "u1", "s1", "k")
+    return [
+        pytest.param(
+            lambda: pg_memory.superseded_heads(ORG, [row], scope=WHOLE_NAMESPACE),
+            id="superseded_heads",
+        ),
+        pytest.param(
+            lambda: pg_memory.chunk_heads(ORG, [(SHADOW, "a", "u1", "k")]), id="chunk_heads"
+        ),
+        pytest.param(
+            lambda: pg_memory.parent_heads(ORG, NS, [("a", "u1", "s1", "k")], ["k"]),
+            id="parent_heads",
+        ),
+        pytest.param(lambda: pg_memory.usage_rows(ORG, [NS], ["k"]), id="usage_rows"),
+        pytest.param(
+            lambda: pg_memory.live_versions(ORG, [(SHADOW, "a", "u1", "s1", "k", "", 1, "")]),
+            id="live_versions",
+        ),
+        pytest.param(
+            lambda: pg_memory.duplicate_status(ORG, [row], scope=WHOLE_NAMESPACE),
+            id="duplicate_status",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("read", _pg_reads())
+async def test_the_postgres_heads_a_hit_is_checked_against_keep_the_readers_own(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch, read: Any
+) -> None:
+    """Fails when a head read the Postgres authority checks a search hit against renders
+    `own` without the writer: the caller's own heads of a set that carries items would
+    read as gone, and their hits would be dropped."""
+    from server.core import pg
+
+    statements: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        statements.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await read()
+    sql, args = statements[0]
+    term = re.search(
+        r"\(c\.namespace = (\$\d+)::text AND \(c\.row->>'label_set_id'\)::numeric"
+        r" = ANY\((\$\d+)::numeric\[\]\) AND c\.row->>'actor' = (\$\d+)::text\)",
+        sql,
+    )
+    assert term is not None, sql
+    shadow, sets, actor = (args[int(n[1:]) - 1] for n in term.groups())
+    assert (shadow, sets, actor) == (SHADOW, [ITEMS], ME)
+
+
+async def test_a_set_chunks_postgres_row_is_the_readers_own(
+    earlier: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the private fold, under the Postgres authority, keeps no value of the
+    caller's own head of a set that carries items, so none of its set chunks folds; or
+    keeps another writer's head of the set."""
+    from server.core import pg
+    from server.memory.app.retrieval import pool
+    from server.memory.store import pg_memory
+
+    def head(key: str, actor: str) -> dict[str, Any]:
+        return {
+            "namespace": SHADOW,
+            "agent": "a",
+            "user_id": "u1",
+            "session_id": "s1",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": f"{key} of {actor}",
+            "label_set_id": ITEMS,
+            "reach_removed": [],
+            "actor": actor,
+        }
+
+    heads = [head("mine", ME), head("theirs", OTHER)]
+
+    async def heads_by_keys(_keys: Any) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {(h["memory_key"],): h for h in heads}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    q = SimpleNamespace(scope="private", org=ORG, namespace=NS, label=SCOPE)
+    values = await pool._row_values(None, q, heads)  # type: ignore[arg-type]
+    assert [key.memory_key for key in values] == ["mine"]

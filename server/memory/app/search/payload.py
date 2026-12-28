@@ -116,7 +116,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
     params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 

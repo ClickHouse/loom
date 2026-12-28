@@ -311,14 +311,23 @@ caller's writer to that column: the reads of `memory.get`, `memory.bulk_get`,
 `memory.list`, `memory.keys`, `memory.for_file`, `memory.proposals` (its counts, listing
 and previews), the pinned and recent sections of the memory stack, and the two key reads
 an evidence export and `memory.backlinks` judge links and chunks by name it. The ranked
-legs of `memory.search` and an evidence export's chunk page, which read embeddings and
-chunks that name no writer, let in a document whose memory row of such a set the caller
-wrote, by the row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an
-anonymous user or session, and a key's point-write chunk by its agent, user and key alone.
-An export keeps each chunk by the row it was cut from, judged by those key reads
-([labels](labels.md#reading-labelled-rows)). A read whose statement names neither serves
-none of the caller's own labelled rows: a read by key and a search at another time are
-among them, and their vector leg lets none in either
+legs of `memory.search` (the fact leg, the anchor pool, key match, the digest descent and
+the chunk leg) and an evidence export's chunk page, which read embeddings and chunks that
+name no writer, let in a document whose memory row of such a set the caller wrote, by the
+row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user
+or session, and a key's point-write chunk by its agent, user and key alone. An export
+keeps each chunk by the row it was cut from, judged by those key reads
+([labels](labels.md#reading-labelled-rows)). The reads beside a search's legs render the
+condition on the table each reads, so they keep the rows the legs ranked: the found rows'
+tags, the entities the mention boost weighs and a chunk's parent classes on the
+embeddings, and the found rows' usage, the shadow a hit's audience label is read from
+(`hit_labels._homes`) and, under the Postgres memory authority, the heads each hit is
+checked against on the memory table. A page served from parked hits tests a fact or
+anchor hit on its row's head, which names its writer, so it serves the caller's own rows
+the first page ranked, and a chunk, record or observation on the label columns its leg
+read, which name none, so it serves none of those of such a set. A read whose statement
+names neither serves none of the caller's own labelled rows: a read by key and a search at
+another time are among them, and their vector leg lets none in either
 ([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
 sections under a scope bound for its statement that serves every row the check admits
 with no collection limit, and a snapshot reads its memories under one that admits every

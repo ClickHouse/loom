@@ -19,7 +19,7 @@ from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
 from server.core.tag_sql import tags_match
 from server.memory.api.models_crud import _MemoryListEntry
-from server.memory.domain.search_sql import hard_tag_filter
+from server.memory.domain.search_sql import EMBEDDINGS, hard_tag_filter
 from server.memory.domain.search_types import is_shared_row
 from server.observability import degradations
 
@@ -84,9 +84,10 @@ RowTags = dict[tuple[str, str], dict[tuple[str, str, str], tuple[str, ...]]]
 
 async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> RowTags:
     """One keyed statement: the tags of each live row of `keys` across `namespaces` that
-    the request reads (`label_scope.where`)."""
+    the request reads (`label_scope.where`), its own rows of a set that carries items
+    included, as the legs that found them read them."""
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(params, org=org, targets=namespaces, table=EMBEDDINGS)
     rows = await get_client().query_all(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(tags) AS tags

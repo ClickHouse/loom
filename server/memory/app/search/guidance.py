@@ -588,9 +588,7 @@ async def label_withheld(
         for i, hit in enumerate(hits)
         if _head_tested(hit)
         and (
-            bool(held.shadows.get(stored[i])) or stored[i] in held.capped
-            if is_shadow(stored[i])
-            else held.leaves_out(stored[i])
+            _reads_a_set_of(held, stored[i]) if is_shadow(stored[i]) else held.leaves_out(stored[i])
         )
     }
     rows: dict[IdentityKey, dict[str, Any]] | None = {}
@@ -603,6 +601,12 @@ async def label_withheld(
     return await _label_denied(input, hits, keys, rows)
 
 
+def _reads_a_set_of(held: label_scope.LabelScope, shadow: str) -> bool:
+    """Whether `held` may read a row of `shadow` by its head: it reads a label set there,
+    judges its sets in SQL, or reads some on the reader's own rows alone."""
+    return bool(held.shadows.get(shadow) or held.own_only.get(shadow)) or shadow in held.capped
+
+
 async def _label_denied(
     input: MemorySearchInput,
     hits: Sequence[_LabelTested],
@@ -613,8 +617,10 @@ async def _label_denied(
     (`label_scope.admits`). A parked page is served to whoever sends its handle, so the
     scope that ranked its rows is not the one that reads them. A hit of `keys` (a fact or
     anchor row, `_head_tested`) is tested on its row's current head in `rows` (None when
-    the read failed); any other hit on the label columns its leg read (`_row_label`: a
-    chunk, a record, an observation). A hit stored in a derived shadow that neither can
+    the read failed), which names its writer, so the reading caller's own rows of a set
+    read on those rows alone pass as on its first page; any other hit on the label
+    columns its leg read (`_row_label`: a chunk, a record, an observation), which name no
+    writer, so none of those passes. A hit stored in a derived shadow that neither can
     test is left out: one whose head is gone or was not read, and one whose leg read no
     label columns. A hit of a target that neither tests passes."""
     stored = [hit_row(hit, input.namespace)[0] for hit in hits]
@@ -625,9 +631,11 @@ async def _label_denied(
     denied = set()
     for i, hit in enumerate(hits):
         columns: dict[str, Any] | None = None
+        table = ""
         if i in keys:
             row = None if rows is None else rows.get(keys[i])
             columns = None if row is None else dict(row, namespace=stored[i])
+            table = "loom.memory"
         elif (label := hit._row_label) is not None:
             columns = {
                 "namespace": stored[i],
@@ -638,7 +646,7 @@ async def _label_denied(
         if columns is None:
             if is_shadow(stored[i]):
                 denied.add(i)
-        elif not label_scope.admits(columns, held):
+        elif not label_scope.admits(columns, held, table=table):
             denied.add(i)
     return denied
 
