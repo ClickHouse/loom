@@ -84,6 +84,7 @@ class Write:
     code: str = ""
     committed: bool | None = None
     unknown_outcome: bool = False
+    retryable: bool = False
     version: int = 0
     memory_id: str = ""
     row_status: str = ""

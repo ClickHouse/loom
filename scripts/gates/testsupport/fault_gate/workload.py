@@ -34,11 +34,9 @@ AGENT = "fg"
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-# What a runner's four CPUs answer, over every org. A write of the mix below costs about 1.3
-# CPU seconds over the three servers, two replicas and Keeper, a read about 0.5, and the
-# idle deployment 0.8 CPUs. At a rate past that the servers refuse nearly every request, and
-# the run acknowledges fewer writes, not more. Once erasures complete, the probe
-# (`Workload._probe`) adds its searches to the readers', one in flight at a time.
+# What a runner's four CPUs answer, over every org: past that rate the servers refuse nearly
+# every request, and the run acknowledges fewer writes, not more. The probe
+# (`Workload._probe`) adds its searches once erasures complete.
 WRITES_PER_S = 1.0
 READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
@@ -47,12 +45,11 @@ TIMEOUT_S = 60.0
 # How long a preload call or a person's preview the server refuses as busy, or a read after
 # a quiesce it refuses for its rate, is sent again.
 RESEND_S = 120.0
-# How long an erasure request is sent again. Under the Postgres authority a web process runs
-# its sagas one at a time (LOOM_PG_DEDICATED_LONG_MAX_SESSIONS) and refuses the others, and
-# F4 sends one server six; F4's wait is longer.
+# How long an erasure request is sent again: under the Postgres authority a web process runs
+# one saga at a time and refuses the others, and F4, which waits longer, sends one server six.
 TAKEN_S = 1800.0
-# How long after its answer was lost an erasure request may still get its row: a server that
-# is alive waits LOOM_PG_ACQUIRE_WAIT_MS, 5 s, for the session of a saga, then writes it.
+# How long after its answer was lost an erasure request may still get its row: a live server
+# waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
 LOST_S = 10.0
 # The local rung's preload calls in flight, each worth a CPU of work or more.
 PRELOAD_CALLS = 4
@@ -94,6 +91,8 @@ class Answer:
     error: str = ""
     # No connection was made, so no server has the request.
     unsent: bool = False
+    # The server says the same request can succeed later, whatever the status.
+    retryable: bool = False
 
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
@@ -188,6 +187,7 @@ class Client:
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
             str(detail.get("message") or ""),
+            retryable=detail.get("retryable") is True,
         )
 
     async def close(self) -> None:
@@ -351,6 +351,7 @@ class Workload:
     def _record(self, w: Write, a: Answer) -> None:
         w.answered = time.time()
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
+        w.retryable = a.retryable
         self.ledger.writes.append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
@@ -713,10 +714,11 @@ class Workload:
 
     async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
         """Send the request until erasure.list names its saga; the cut is the last send's. One
-        no server took (a busy server answers 503 before the saga's row exists, a dead one
-        makes no connection) is sent again once the list answers without the row, and one
-        whose answer was lost once the list has gone on without it for LOST_S. A request
-        refused for good, or that no server took within TAKEN_S, leaves `e` refused."""
+        no server took (a busy server answers 503 before the saga's row exists, one that could
+        not read the caller's reach a retryable 403, a dead one makes no connection) is sent
+        again once the list answers without the row, and one whose answer was lost once the list
+        has gone on without it for LOST_S. A request refused for good, or that no server took
+        within TAKEN_S, leaves `e` refused."""
         end = time.monotonic() + TAKEN_S
         while True:
             e.t_send = time.time()
@@ -727,13 +729,15 @@ class Workload:
             self.ledger.other.append(
                 {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
             )
-            if 400 <= a.status < 500 and a.status != 429:
+            if 400 <= a.status < 500 and a.status != 429 and not a.retryable:
                 break
-            refused = a.unsent or (a.status in (429, 503) and not a.unknown)
-            again = time.monotonic() + (0.0 if refused else LOST_S)
+            answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
+            again = time.monotonic() + (0.0 if a.unsent or answered else LOST_S)
+            # A last request whose answer was lost past `end` may have its row all the same.
+            until = max(end, again)
             row: dict[str, Any] | None = None
             # None is a list that did not answer, which says nothing of the row.
-            while (row is None or time.monotonic() < again) and time.monotonic() <= end:
+            while (row is None or time.monotonic() < again) and time.monotonic() <= until:
                 # A row the refused request still wrote is there by the time it is sent again.
                 await asyncio.sleep(2.0)
                 row = await self.listed(e, server)
@@ -752,7 +756,7 @@ class Workload:
             a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
             if 200 <= a.status < 300:
                 break
-            if a.status not in (0, 429, 503) or time.monotonic() > end:
+            if (a.status not in (0, 429, 503) and not a.retryable) or time.monotonic() > end:
                 raise RuntimeError(f"erasure.speaker_preview answered {a}")
             await asyncio.sleep(2.0)
         body = speaker_request_from_preview(
@@ -1031,14 +1035,15 @@ class Workload:
         }
 
     async def _taken(self, send: Callable[[], Awaitable[Answer | None]]) -> Answer:
-        """A preload call's answer, the call sent again while the servers are too busy for it;
-        each send has ledger rows of its own. `_check_preload` judges a refusal for what the
+        """A preload call's answer, the call sent again while the servers cannot take it; each
+        send has ledger rows of its own. `_check_preload` judges a refusal for what the
         call says."""
         end = time.monotonic() + RESEND_S
         while True:
             a = await send()
             assert a is not None, "the preload runs before any erasure"
-            if a.committed or (a.status < 500 and a.status not in (0, 429)):
+            refused = a.status in (0, 429) or a.status >= 500 or a.retryable
+            if a.committed or not refused:
                 return a
             if time.monotonic() > end:
                 raise RuntimeError(f"the preload was refused for {RESEND_S:.0f} s: {a}")
@@ -1070,7 +1075,7 @@ class Workload:
         run would go on to judge a store that holds next to nothing. memory.bulk_set answers
         200 and names a refused entry's reason in its verdict."""
         for w in self.ledger.writes[self._checked :]:
-            refused = 400 <= w.status < 500 and w.status != 429
+            refused = 400 <= w.status < 500 and w.status != 429 and not w.retryable
             if w.op == "memory.bulk_set":
                 skipped = any(n.startswith("skipped_") or n == "rejected_pinned" for n in w.lists)
                 nowhere = skipped or not (w.version or w.lists or w.keeper)
@@ -1231,20 +1236,21 @@ class Workload:
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, retried through a transient refusal; the last answer. A
+        """A read after the quiesce, retried through a transient refusal; the last answer. One
+        whose caller is refused says nothing of the row, so it fails the run. A
         rate limit refuses for as long as the gate reads faster than it refills, so only its
         429 is waited out for RESEND_S."""
         end = time.monotonic() + RESEND_S
         a = await call()
         tries = 0
-        while a.status in (0, 429, 502, 503, 504):
+        while a.status in (0, 429, 502, 503, 504) or a.retryable:
             tries += a.status != 429
             if tries > 5 or (a.status == 429 and time.monotonic() > end):
                 break
             await asyncio.sleep(2.0)
             a = await call()
-        if a.status == 0 or a.status >= 500 or a.status == 429:
-            raise RuntimeError(f"a read after the quiesce kept failing: {a}")
+        if a.status in (0, 401, 403, 429) or a.status >= 500 or a.retryable:
+            raise RuntimeError(f"a read after the quiesce was not answered: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
@@ -1291,10 +1297,12 @@ class Workload:
             end = math.inf
             while time.monotonic() < end:
                 async with gate:  # for the call alone: a row not found yet holds no turn
-                    # From its first search: a write waiting for its turn is not one a
-                    # search missed.
-                    end = min(end, time.monotonic() + bound)
-                    a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
+                    a = await self._retry(
+                        lambda: self.client.call(self.url("A"), "memory.search", body, org=w.org)
+                    )
+                # From its first answer: a write waiting for its turn, or whose search was
+                # refused, is not one a search missed.
+                end = min(end, time.monotonic() + bound)
                 if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
                     return
                 await asyncio.sleep(5.0)
