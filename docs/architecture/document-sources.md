@@ -7181,8 +7181,8 @@ writes sends nothing from this one (`source_state_notices.record`).
   sends no recovery. A turn held because its upstream did not answer its fetches
   (`dependency_hold` with an `upstream` hold, `sources.dependency_hold_of`) does the same
   until it wrote a document (`changed`), so a listing that answers while every fetch fails
-  is no recovery. A hold of a dependency the deployment shares (the embedder, the object
-  store) reads `ok`, as sync health reads it. A status outside `sync_health.KNOWN`, which
+  is no recovery. A hold of another dependency (the embedder, the database, an extractor
+  service) reads `ok`, as sync health reads it. A status outside `sync_health.KNOWN`, which
   a newer build wrote during a rolling upgrade, sends nothing and leaves the record too,
   so an older replica never reads a newer failing status as a recovery.
 - **Where sync health reads differently.** The notice reads only the status a write
