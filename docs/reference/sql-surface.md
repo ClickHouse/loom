@@ -293,9 +293,10 @@ categorisation from that set:
 
 Each test is `source_uri IN docs_<name>` followed by a single-quoted label, the last
 string labels a document no tested set holds, and the field takes an `AS` alias. So
-the counts sum to the documents of `docs_incidents`. Each tested set repeats the filters
-of `docs_incidents`, so its cap (below) is spent on those documents: a tested set that was
-cut (`truncated`) moves the documents it lost to a later label.
+the counts sum to the documents of `docs_incidents`. When a tested set is cut
+(`truncated`), each document of `docs_incidents` that the tested set lost is counted
+under a later label, so each tested set here repeats the filters of `docs_incidents` and
+spends its cap (below) on those documents.
 
 A set's titles and tags, and those of `loom.documents`, are served as stored. So where
 the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)

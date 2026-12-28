@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, Protocol, cast
+from typing import Any, BinaryIO, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -76,7 +76,8 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.slots import acquire_slot
+from server.core.provider_process import client_name
+from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
@@ -623,6 +624,19 @@ def _written_rows(result: Any) -> int:
         return int(summary.get("written_rows") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+# not a setting: the size of each read of a copied block, which runs off the event loop
+_BLOCK_READ = 1 << 20
+
+
+async def _from_start(block: BinaryIO) -> AsyncIterator[bytes]:
+    """`block` from its start, a chunk at a time. The driver closes a file it is handed once
+    the request ends, so an attempt sends this instead and the file stays open for the
+    next attempt."""
+    await asyncio.to_thread(block.seek, 0)
+    while chunk := await asyncio.to_thread(block.read, _BLOCK_READ):
+        yield chunk
 
 
 # Every statement belongs to a class with its own deadline.
@@ -2446,17 +2460,6 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
-    async def _acquire_stream_slot(self, key: str) -> None:
-        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
-        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
-        `settings` is the statement's."""
-        wait_ms = int(settings.ch_pool_wait_ms)
-        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
-            raise OverloadedError(
-                "every streaming read of this process is busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
-            )
-
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2499,7 +2502,7 @@ class CHClient:
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
         key = current_key()
-        await self._acquire_stream_slot(key)
+        await enter_slot(self._stream_slots, key, "streaming read")
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2681,6 +2684,34 @@ class CHClient:
         await unconfirmed.mark_direct(table, landed)
         if refused:
             raise OrgRowsRefused(table, refused)
+
+    async def insert_native(
+        self, table: str, columns: Sequence[str], block: BinaryIO, *, token: str
+    ) -> int:
+        """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
+        name, as they stand: no stamps, markers or governance journal, which the rows
+        already carry. `block` is a file, sent from its start by every attempt
+        (`_from_start`), under `token` with deduplication on (`dedup_settings`), so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not token:
+            raise ValueError("a copied block needs its own insert_deduplication_token")
+        sql = f"INSERT INTO {table}"
+        wanted = dedup_settings(token, {"async_insert": 0})
+        settings = await _guard_statement(sql, table, wanted) or {}
+
+        async def _q() -> int:
+            _check_attempt()
+            summary = await self._statement_client().raw_insert(
+                table,
+                column_names=list(columns),
+                insert_block=_from_start(block),
+                settings=statement_settings(sql, settings, cls="write"),
+                fmt="Native",
+            )
+            note_result_summary(summary)
+            return _written_rows(summary)
+
+        return int(await self._with_retry("insert_native", _q, cls="write"))
 
     async def _insert_by_org(
         self,
@@ -3113,7 +3144,9 @@ _PROJECTION_WARNED: set[tuple[str, str]] = set()
 
 
 class ExternalCHClient(CHClient):
-    """The statement wrapper for an operator's separately owned record database."""
+    """The statement wrapper for an operator's separately owned record database, or another
+    cell's ClickHouse (`loom cell move`). Its statements carry this process's participant
+    tag as the deployment's do, so a process that takes over another's work can end them."""
 
     def __init__(
         self,
@@ -3135,6 +3168,7 @@ class ExternalCHClient(CHClient):
             database=database,
             username=username,
             password=password,
+            client_name=client_name(),
         )
         self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
@@ -3238,6 +3272,21 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a read by key of a content table on object storage adds: 64 KiB cache segments and
+# reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
+# blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
+SHARD_KEYED_READ: Final = {
+    "filesystem_cache_boundary_alignment": 65536,
+    "filesystem_cache_prefer_bigger_buffer_size": 0,
+    "max_read_buffer_size_remote_fs": 65536,
+    "remote_read_min_bytes_for_seek": 65536,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 1,
+    "merge_tree_min_read_task_size": 1,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 1,
+    "filesystem_prefetch_step_marks": 1,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
+    "max_streams_for_merge_tree_reading": 256,
+}
 
 
 class ContentShardClient(CHClient):

@@ -78,7 +78,8 @@ class FilterWorld(LinkWorld):
     """A LinkWorld whose documents also answer the candidate read of a `not_linked`
     filter, each page recorded, and whose reach answers a check of a named namespace.
     `beyond` holds the namespaces of the reach a search's fan-out leaves out, which a
-    call may still name. Its plan answers the stored keys a mirror read takes, and a case
+    call may still name. Its plan answers the stored keys and the observed sources' tags a
+    mirror read takes, which the read applies to each copy's `stored_keys`, and a case
     may hand the reader a plan that is unread or failed, one whose check fails, or one
     whose asks have waited `asked_s`."""
 
@@ -96,6 +97,10 @@ class FilterWorld(LinkWorld):
     checks: int = 0
     # How long the asks of each plan `prepare` hands over have waited.
     asked_s: float = 0.0
+    # The keys each copy's list stores; one not named stores `anyone`.
+    stored_keys: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
+    # The tags of the observed sources the reader presents to (`ReadPlan.discovery_tags`).
+    observed_tags: list[str] = field(default_factory=list)
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach - self.beyond), list(self.skipped))
@@ -106,6 +111,7 @@ class FilterWorld(LinkWorld):
         plan.failed, plan.unread = self.plan_state == "failed", self.plan_state == "unread"
         plan._asked_s = self.asked_s
         plan.discovery_keys = lambda: ["anyone"]
+        plan.discovery_tags = lambda: list(self.observed_tags)
 
         async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
             """As `ReadPlan.check`: a plan that failed or is unread admits nothing, and a
@@ -143,6 +149,11 @@ class FilterWorld(LinkWorld):
             if f.source_homes and not {(ns, tag) for tag in head.tags} & set(f.source_homes):
                 continue
             if f.source_tags and not set(head.tags) & set(f.source_tags):
+                continue
+            if f.access_keys is not None and not (
+                set(self.stored_keys.get((ns, uri), ("anyone",))) & set(f.access_keys)
+                or set(head.tags) & set(f.observed_tags)
+            ):
                 continue
             if f.tags is not None and not _tags_pass(f.tags, head.tags):
                 continue
@@ -394,6 +405,33 @@ async def test_attributes_match_as_masked_where_a_field_class_is_hidden_from_the
     classes.held.clear()
     with pytest.raises(field_masking.FieldClassesUnavailable):
         await kept(status="Blockers")
+
+
+async def test_attributes_match_as_masked_under_the_item_an_asserting_namespace_stores_at_the_address_named(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pub` and `team` each hold an item at the address `linked_to` names, read in
+    `pub`, and `team`'s holds a value under the class `team` hides. An item of `team`
+    asserts a link toward the address whose attribute is that value: a filter that names
+    the value keeps nothing, and one that names `masked` keeps the link's end, as the
+    link's edge serves the attribute. Fails when the attributes are matched under fewer
+    items than the edge is masked under: without the item an asserting namespace stores
+    at the address named."""
+    world.reach.add("team")
+    world.registries["pub"] = relations.index([TRACKS])
+    for ns in ("pub", "team"):
+        world.doc(ISSUE, ns=ns)
+    world.doc(FIX, ns="team")
+    declared = [Declaration("team", "customer", "customer_id", "facet:tracker/customer")]
+    classed_world(monkeypatch, declared).value(ISSUE, "Acme", ns="team")
+    world.link(FIX, FIX, ISSUE, ns="team", relation="tracks", attributes={"status": "Acme"})
+
+    async def kept(status: str) -> tuple[tuple[str, str], ...] | None:
+        named = {"address": ISSUE, "relations": ["tracks"], "attributes": {"status": status}}
+        return (await search(namespaces=("pub", "team"), linked_to=named)).linked
+
+    assert await kept("Acme") == ()
+    assert await kept(MASKED) == (("team", FIX),)
 
 
 async def test_a_mirrored_end_is_kept_as_the_one_copy_it_resolves_to(world: FilterWorld) -> None:
@@ -1025,10 +1063,13 @@ async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_key
 ) -> None:
     """Fails when a mirror's copies are read with the documents of the namespaces searched,
     without the `source-id:` tags of the sources the plan binds there, or without the stored
-    keys that may admit the reader; under the Postgres authority no key term is sent."""
+    keys that may admit the reader and the tags of the observed sources it presents to;
+    under the Postgres authority no key term is sent."""
+    tag = f"source-id:{SID}"
     world.mirror_sources[(MIRROR, SID)] = "pub"
     # a source registered on a namespace the search does not read binds no mirror read
     world.mirror_sources[("acl-2", "22222222-2222-4222-8222-222222222222")] = "team"
+    world.observed_tags = [tag]
 
     await unlinked(tags=["state:closed"])
 
@@ -1038,15 +1079,32 @@ async def test_a_mirror_is_read_apart_under_its_sources_tags_and_the_readers_key
     assert mirror == CandidateFilter(
         namespaces=(MIRROR,),
         tags=closed,
-        source_tags=(f"source-id:{SID}",),
+        source_tags=(tag,),
         access_keys=("anyone",),
+        observed_tags=(tag,),
     )
 
     monkeypatch.setattr(link_filters.pg, "enabled", lambda: True)
     await unlinked()
     assert world.candidate_reads[-1][0] == CandidateFilter(
-        namespaces=(MIRROR,), source_tags=(f"source-id:{SID}",), access_keys=None
+        namespaces=(MIRROR,), source_tags=(tag,), access_keys=None, observed_tags=(tag,)
     )
+
+
+async def test_an_observed_copy_that_holds_a_link_is_left_out_though_it_stores_no_key(
+    world: FilterWorld,
+) -> None:
+    """Fails when a mirror read by the reader's keys skips the copies of the observed
+    sources the reader presents to, whose lists store no key: the copy its presenter is
+    shown that a fix reaches is read by its source's tag and left out, as the search legs
+    read it; by keys alone no read keeps it."""
+    copy = _mirrored(world, ONE)
+    world.stored_keys[copy] = ()
+    _fix_in_team(world, ONE)
+
+    assert await unlinked() == ()
+    world.observed_tags = [f"source-id:{SID}"]
+    assert await unlinked() == (copy,)
 
 
 async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_namespaces_is_not(

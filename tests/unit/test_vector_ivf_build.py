@@ -1060,10 +1060,10 @@ async def test_a_clusters_build_keeps_the_graph_it_kept_through_every_reset(
     assert written[0][1]["phase"] == vi.PHASE_TRAIN
     assert all(d.get(vi.GRAPH_KEPT) is True for _, d in written)
     assert ivf_build._carried({vi.GRAPH_KEPT: True, "generation": 3}) == {
-        ivf_build._NUMBERED: 3,
+        ivf_build.NUMBERED: 3,
         vi.GRAPH_KEPT: True,
     }
-    assert ivf_build._carried({"generation": 3}) == {ivf_build._NUMBERED: 3}
+    assert ivf_build._carried({"generation": 3}) == {ivf_build.NUMBERED: 3}
 
 
 async def test_a_queued_clusters_build_takes_its_place_by_when_it_was_queued(
@@ -1535,8 +1535,8 @@ def test_probes_that_cover_every_cluster_widen_nothing(world: Any) -> None:
         sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
         band=0,
     )
-    assert ivf_build._widens(cents, 1) and ivf_build._widens(cents, BLOBS - 1)
-    assert not ivf_build._widens(cents, BLOBS) and not ivf_build._widens(cents, BLOBS * 2)
+    assert ivf_build.widens(cents, 1) and ivf_build.widens(cents, BLOBS - 1)
+    assert not ivf_build.widens(cents, BLOBS) and not ivf_build.widens(cents, BLOBS * 2)
 
 
 def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> None:
@@ -1554,8 +1554,8 @@ def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> Non
         band=0,
         empty=(BLOBS,),
     )
-    assert ivf_build._widens(cents, 1)
-    assert not ivf_build._widens(cents, BLOBS - 1)
+    assert ivf_build.widens(cents, 1)
+    assert not ivf_build.widens(cents, BLOBS - 1)
 
 
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
@@ -1703,6 +1703,8 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
 
     async def read_slots(spec: Any, slots: list[str], **_: Any) -> list[dict[str, Any]]:
         read.append(list(slots))
+        if slots == [methods.SHADOW_BUILD_SLOT]:
+            return []  # no derived shadow's build is under way
         return [
             {"org": o, "namespace": n, "slot": methods.CLUSTERS_SLOT, "value": v}
             for (o, n), v in rows.items()
@@ -1710,11 +1712,12 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
 
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     plane = vector_index_build.DOCUMENTS
+    shadow_builds = [methods.SHADOW_BUILD_SLOT]  # `IndexSpec.side_builds`, read by every pass
 
     clusters = await build.clusters_rows(plane.spec, states)
     flights = await build.pass_flights(plane, states, {}, ["globex"], clusters)
 
-    assert read == [[methods.CLUSTERS_SLOT]]
+    assert read == [[methods.CLUSTERS_SLOT], shadow_builds]
     # acme's clustering graph and initech's graph build, then initech's clusters check,
     # and the clusters of hooli's graph the class default asks for
     held = budget.Flights(4, Counter({ORG: 1, "initech": 2, "hooli": 1}))
@@ -1723,14 +1726,14 @@ async def test_a_graph_namespaces_clusters_build_holds_a_build_slot_of_its_org(
     read.clear()
     others = {plane.spec: states}
     flights = await build.pass_flights(memory_build.MEMORY, [], others, ["globex"], [])
-    assert read == [[methods.CLUSTERS_SLOT]]
+    assert read == [[methods.CLUSTERS_SLOT], shadow_builds]
     assert flights == held
-    # with no namespace whose method is `hnsw`, nothing is read
+    # with no namespace whose method is `hnsw`, no `clusters` row is read
     read.clear()
     ivf_only = [state(ORG, "c", vi.IVF)]
     assert await build.clusters_rows(plane.spec, ivf_only) == []
     flights = await build.pass_flights(plane, ivf_only, {}, [], [])
-    assert read == [] and flights == budget.Flights()
+    assert read == [shadow_builds] and flights == budget.Flights()
 
 
 async def test_a_memory_index_reads_no_clusters_rows(monkeypatch: pytest.MonkeyPatch) -> None:

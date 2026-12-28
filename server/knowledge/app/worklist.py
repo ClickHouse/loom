@@ -1,7 +1,8 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
 the regression suites whose draft cases wait, the Slack channels waiting for their
-notice (the one that names decision mining among them), the ones a propose item offered
-and the source extractor versions whose links serve as leads, to its admins, the
+notice (the one that names decision mining among them), the ones a propose item offered,
+the source extractor versions whose links serve as leads and the observed sources where
+people wait to be listed, to its admins, the
 corrections that stopped or whose change plan waits for review and the agents' document
 drafts waiting for a person, to its writers, and the document sections that may be stale,
 to every reader, each with the open drafts of its document to a writer."""
@@ -11,12 +12,19 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
-from server.knowledge.app import copy_freshness, drafts, slack_sources, suite_stores
+from server.knowledge.app import (
+    copy_freshness,
+    drafts,
+    observed_cadence,
+    slack_sources,
+    suite_stores,
+)
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain import slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
@@ -28,6 +36,7 @@ from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
     follow_item,
+    is_observed,
     propose_item,
     served,
     slack_mirrored,
@@ -45,6 +54,7 @@ from server.memory.domain.worklist import (
     DOCUMENT_DRAFT,
     EXTRACTOR_AUDIT_DUE,
     LISTING_ROLES,
+    OBSERVED_WAITING,
     STALE_SECTION,
     Caller,
     Entry,
@@ -363,6 +373,61 @@ async def extractors_due(
         for d in due[:limit]
     ]
     return len(due), False, entries
+
+
+async def observed_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's observed sources where people wait to be listed, one entry a
+    source, the longest waiting first: the whole count, and at most `limit` of them. The
+    kind's listing role already asked the caller for admin, the role that sets a source's
+    cadence. An entry names the source and, in its label, the smallest listing cadence
+    that lists every presenter and every waiting person (`observed_cadence.waiting`), or,
+    when that is above the largest a source may set (`cadence_ceiling_s`), that no
+    cadence a source may set does and what settles it (`_waiting_label`); it waits since
+    the first of them presented. Never a person, and no count of them. The count is
+    exact: a namespace holds few observed sources."""
+    rows: list[tuple[datetime, str, int]] = []
+    # A cadence an admin just set, or a present just made, counts on the next read.
+    with own_write_reads():
+        for src in await sources_store.list_sources(org, namespace):
+            if is_observed(src) and (found := await observed_cadence.waiting(src)) is not None:
+                rows.append((found.since, src.name, found.smallest_cadence_s))
+    rows.sort()
+    ceiling = observed_cadence.cadence_ceiling_s()
+    bound_helps = observed_cadence.bound_raises_ceiling()
+    entries = [
+        Entry(
+            kind=OBSERVED_WAITING,
+            target_kind="source",
+            # The source whose cadence knowledge.source.update sets.
+            target_key=name,
+            agent="-",
+            ref="",
+            revision=None,
+            state="waiting",
+            label=_waiting_label(smallest, ceiling, bound_helps=bound_helps)[:LABEL_CHARS],
+            waiting_since=to_naive_utc(since),
+        )
+        for since, name, smallest in rows[:limit]
+    ]
+    return len(rows), False, entries
+
+
+def _waiting_label(smallest: int, ceiling: int, *, bound_helps: bool) -> str:
+    """What settles an observed source where people wait: a cadence of `smallest` or
+    more, while the largest a source may set (`ceiling`) holds it; else, since no cadence
+    an update takes lists everyone, the source's declared rate, and the listing bound
+    while raising it raises the ceiling (`bound_helps`,
+    `observed_cadence.bound_raises_ceiling`)."""
+    if smallest <= ceiling:
+        return f"listing_cadence_s {smallest} or more lists everyone waiting"
+    if bound_helps:
+        return (
+            "no cadence within the bound lists everyone: raise "
+            "knowledge_source_acl_stale_seconds or the source's declared rate"
+        )
+    return "no cadence a source may set lists everyone: raise the source's declared rate"
 
 
 # The stale sections one count reads; past it the count is capped.

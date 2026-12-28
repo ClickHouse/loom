@@ -45789,7 +45789,7 @@
     "stewardship": {
      "prog": "loom stewardship",
      "usage": null,
-     "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` records that the content is still right and\nattests a memory as `memory.verify` does. `correction-requested` records that it needs a\ncorrection and `needs-evidence` that it needs a source; each removes a live attestation\nof a memory. A document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items\nwhose review waits and `loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
+     "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` verifies the content and attests a memory\nas `memory.verify` does. If the start is at or after the end, only the stored text\nremains to review. Check memory history for earlier dates. If the end is before the\nstart, request a correction.\n`correction-requested` records that the content needs a correction. `needs-evidence`\nrecords that it needs a source. Both remove a live attestation of a memory.\nA document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. For a memory, check when it stops applying.\nConfirmation leaves that end date in place. After that date, current searches skip the\nmemory. The review schedule continues until an admin stops it.\nIf the guidance still applies, request a correction to the end date.\nIf the dates change, read the period again before confirming. The content hash\nchecks the text alone.\n`loom worklist --kind review` lists the items whose review waits and\n`loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -45845,7 +45845,7 @@
         "list": {
          "prog": "loom stewardship list",
          "usage": null,
-         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` records that the content is still right and\nattests a memory as `memory.verify` does. `correction-requested` records that it needs a\ncorrection and `needs-evidence` that it needs a source; each removes a live attestation\nof a memory. A document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items\nwhose review waits and `loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
+         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` verifies the content and attests a memory\nas `memory.verify` does. If the start is at or after the end, only the stored text\nremains to review. Check memory history for earlier dates. If the end is before the\nstart, request a correction.\n`correction-requested` records that the content needs a correction. `needs-evidence`\nrecords that it needs a source. Both remove a live attestation of a memory.\nA document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. For a memory, check when it stops applying.\nConfirmation leaves that end date in place. After that date, current searches skip the\nmemory. The review schedule continues until an admin stops it.\nIf the guidance still applies, request a correction to the end date.\nIf the dates change, read the period again before confirming. The content hash\nchecks the text alone.\n`loom worklist --kind review` lists the items whose review waits and\n`loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -46019,7 +46019,7 @@
         "show": {
          "prog": "loom stewardship show",
          "usage": null,
-         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` records that the content is still right and\nattests a memory as `memory.verify` does. `correction-requested` records that it needs a\ncorrection and `needs-evidence` that it needs a source; each removes a live attestation\nof a memory. A document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items\nwhose review waits and `loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
+         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` verifies the content and attests a memory\nas `memory.verify` does. If the start is at or after the end, only the stored text\nremains to review. Check memory history for earlier dates. If the end is before the\nstart, request a correction.\n`correction-requested` records that the content needs a correction. `needs-evidence`\nrecords that it needs a source. Both remove a live attestation of a memory.\nA document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. For a memory, check when it stops applying.\nConfirmation leaves that end date in place. After that date, current searches skip the\nmemory. The review schedule continues until an admin stops it.\nIf the guidance still applies, request a correction to the end date.\nIf the dates change, read the period again before confirming. The content hash\nchecks the text alone.\n`loom worklist --kind review` lists the items whose review waits and\n`loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -46195,7 +46195,7 @@
         "assign": {
          "prog": "loom stewardship assign",
          "usage": null,
-         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` records that the content is still right and\nattests a memory as `memory.verify` does. `correction-requested` records that it needs a\ncorrection and `needs-evidence` that it needs a source; each removes a live attestation\nof a memory. A document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items\nwhose review waits and `loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
+         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` verifies the content and attests a memory\nas `memory.verify` does. If the start is at or after the end, only the stored text\nremains to review. Check memory history for earlier dates. If the end is before the\nstart, request a correction.\n`correction-requested` records that the content needs a correction. `needs-evidence`\nrecords that it needs a source. Both remove a live attestation of a memory.\nA document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. For a memory, check when it stops applying.\nConfirmation leaves that end date in place. After that date, current searches skip the\nmemory. The review schedule continues until an admin stops it.\nIf the guidance still applies, request a correction to the end date.\nIf the dates change, read the period again before confirming. The content hash\nchecks the text alone.\n`loom worklist --kind review` lists the items whose review waits and\n`loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -46444,7 +46444,7 @@
         "review": {
          "prog": "loom stewardship review",
          "usage": null,
-         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` records that the content is still right and\nattests a memory as `memory.verify` does. `correction-requested` records that it needs a\ncorrection and `needs-evidence` that it needs a source; each removes a live attestation\nof a memory. A document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items\nwhose review waits and `loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
+         "description": "`loom stewardship`: who answers for a namespace's shared memories and documents, and\nthe review of one by the hash of the content read.\n\n  loom stewardship list --namespace team --mine\n  loom stewardship show --kind memory glossary/sla --agent support-bot --namespace team\n  loom stewardship assign --kind document handbook/refunds.md --namespace team \\\n      --steward ana@example.com --every 90 --apply\n  loom stewardship review --kind memory glossary/sla --agent support-bot \\\n      --namespace team --result confirmed --sha256 <content_sha256> --apply\n\n`list` and `show` need the viewer role. `assign` needs an admin of the namespace and is\naudited. `review` needs a signed-in person who can write the namespace, never a service\naccount or an agent's token, and is audited; being named the steward grants nothing.\n\nA target is one of three kinds. A memory is named by its key and `--agent`, the agent\nthat wrote it, which `list` prints. A document is named by its `source_uri`. The\nnamespace's steward (`--kind namespace`, no key) is the fallback for the items whose own\nsteward cannot act. Only a row the namespace shares is a target: one user's or one\nsession's memory and one user's document are not.\n\nEach item has a state, the first of these that holds:\n\n  missing               it has no content a steward can review\n  never_reviewed        nobody has reviewed it\n  out_of_date           the content changed after its newest review\n  correction_requested  the newest review asked for a correction\n  needs_evidence        the newest review asked for evidence\n  overdue               the interval has passed since the newest confirming review\n  due                   the interval passes within 14 days\n  current               reviewed, unchanged and inside the interval\n\nand a problem when its steward cannot act:\n\n  unassigned            it has no steward\n  steward_revoked       the steward can no longer sign in\n  steward_no_grant      the steward holds no direct writer or admin grant on the namespace\n  group_inactive        the steward is a group that no longer exists or has no member\n\nA state changes nothing about how the item is served or ranked.\n\n`list` prints one line an item: its kind, its key, its agent, its steward and who acts\nin the steward's place, the interval, the state, the next review and the problem; then\nthe counts over every item and the fallback steward. `--mine` lists the items you are\nresponsible for and `--problems` the ones whose steward has a problem. `list` takes the\nop's other fields as `name=value` after the flags (`state=overdue`, one token a state);\n`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and\ngoes with `--json`.\n\n`assign` names the steward (`--steward`), the days between reviews (`--every`), or both;\na flag left out keeps what is stored. A steward is a Loom account with a direct writer\nor admin grant on the namespace, or `group:<id>`. The interval is 30 to 730 days.\n`--every 0 --steward ''` ends stewardship of an item and removes its steward. Without\n`--apply` it stores nothing: the server judges the assignment by the checks of the write,\nand the command prints the change beside what is stored, or the refusal `--apply` would\nget. A server that does not list `dry_run` among the fields of `stewardship.assign`\n(`ops.capabilities`) does not judge an assignment without storing it, so the command\nsends it nothing and says so. During a rolling upgrade a replica of an older build can\nanswer the dry run: one refuses the field and stores nothing, another makes the\nassignment, and the command says which.\n\nA review is a loop: `list --mine`, then `show`, then the command `show` printed. A\nreview binds the hash served with the content: `show` and `review` without `--apply`\nprint it with the text, the command computes no hash, and content that changed since is\nrefused. `review --apply` needs `--sha256` and sends one request.\n\n`--result` says what you found. `confirmed` verifies the content and attests a memory\nas `memory.verify` does. If the start is at or after the end, only the stored text\nremains to review. Check memory history for earlier dates. If the end is before the\nstart, request a correction.\n`correction-requested` records that the content needs a correction. `needs-evidence`\nrecords that it needs a source. Both remove a live attestation of a memory.\nA document has no attestation. A review holds no text: what is wrong is\nsaid in a report filed first with `loom reports file`, and `review --result\ncorrection-requested` without `--apply` prints that command.\n\n`show` and `review` without `--apply` read the content with `memory.get` or\n`knowledge.get`, a read like any other. For a memory, check when it stops applying.\nConfirmation leaves that end date in place. After that date, current searches skip the\nmemory. The review schedule continues until an admin stops it.\nIf the guidance still applies, request a correction to the end date.\nIf the dates change, read the period again before confirming. The content hash\nchecks the text alone.\n`loom worklist --kind review` lists the items whose review waits and\n`loom curator status` counts them.\n\n`--json` prints the operation's answer: of `stewardship.list` for `list`, of\n`stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without\n`--apply`, the content read for `review` without `--apply`, and the write's answer with\n`--apply`.\n\nExit 0 when a listing, an item or a dry run was printed, when an assignment was stored\nor was already stored, and when a review was recorded. Exit 1 for `show` of a target\nthat was never assigned, for `assign` without `--apply` when the server would refuse the\nassignment, for `review` without `--apply` when there is nothing to review, for content\nthat changed after it was read, and when the server refused the call or the call failed.\nExit 2 for a usage error, before any request, and for `assign` without `--apply` when\nthe server does not judge an assignment without storing it, or a server of an older\nbuild made it.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -59213,6 +59213,7 @@
                 "retention_scope",
                 "rule_json",
                 "follow_store",
+                "collection_wide_ack",
                 "dry_run",
                 "profile_file",
                 "mining",
@@ -59400,7 +59401,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set",
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive, and recording with config.audience participants); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set. A recording source's access follows its config.audience: leave it out or send the matching one (another is refused access_audience_mismatch)",
                "metavar": null
               },
               {
@@ -59663,6 +59664,21 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the add's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -59673,7 +59689,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Probe and store nothing",
+               "help": "Probe and store nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -60076,6 +60092,8 @@
                 "class_rps",
                 "no_rate_budget",
                 "recheck_after_s",
+                "collection_wide_ack",
+                "upstream_rights",
                 "profile_file",
                 "dry_run",
                 "apply",
@@ -60957,6 +60975,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the update's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--profile-file"
                ],
                "dest": "profile_file",
@@ -60982,7 +61033,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "With --profile-file: preview the change and write nothing (the default)",
+               "help": "With --profile-file: preview the change and write nothing (the default); alone, or with --upstream-rights: print the acknowledgement the source takes now and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -61719,6 +61770,8 @@
                 "mining",
                 "mining",
                 "preview_sha256",
+                "collection_wide_ack",
+                "upstream_rights",
                 "dry_run"
                ]
               }
@@ -62219,6 +62272,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the assignment's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -62229,7 +62315,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Preview the assignment and write nothing",
+               "help": "Preview the assignment and write nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               }
              ]
@@ -67154,7 +67240,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations, and ivf for documents; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
                "metavar": null
               },
               {
@@ -84046,6 +84132,514 @@
           }
          ]
         },
+        "move": {
+         "prog": "loom cell move",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "move_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "move_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "plan": {
+             "prog": "loom cell move plan",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_plan"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "precopy": {
+             "prog": "loom cell move precopy",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_precopy"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "abort": {
+             "prog": "loom cell move abort",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_abort"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "statement_timeout",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--statement-timeout"
+               ],
+               "dest": "statement_timeout",
+               "action": "_StoreAction",
+               "default": 3600.0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:float",
+               "required": false,
+               "help": "The deadline in seconds of each ClickHouse statement, which may delete one whole partition of the org's rows (default 3600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "status": {
+             "prog": "loom cell move status",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_status"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "plan": "loom cell move plan",
+            "precopy": "loom cell move precopy",
+            "abort": "loom cell move abort",
+            "status": "loom cell move status"
+           },
+           "choices_help": [
+            {
+             "dest": "plan",
+             "help": "Check what moving the org needs; change nothing.",
+             "metavar": "plan"
+            },
+            {
+             "dest": "precopy",
+             "help": "Copy the org's rows; refused in this build.",
+             "metavar": "precopy"
+            },
+            {
+             "dest": "abort",
+             "help": "End the org's open move and delete its copy here.",
+             "metavar": "abort"
+            },
+            {
+             "dest": "status",
+             "help": "Print the org's moves and this cell's copied units.",
+             "metavar": "status"
+            }
+           ]
+          }
+         ]
+        },
         "prepare": {
          "prog": "loom cell prepare",
          "usage": null,
@@ -84710,6 +85304,7 @@
         "which": "loom cell which",
         "remove": "loom cell remove",
         "place": "loom cell place",
+        "move": "loom cell move",
         "prepare": "loom cell prepare",
         "attach": "loom cell attach",
         "restore": "loom cell restore",
@@ -84755,6 +85350,11 @@
          "dest": "place",
          "help": "Place an org in this cell and record its tenancy.",
          "metavar": "place"
+        },
+        {
+         "dest": "move",
+         "help": "Move an org's rows from another cell into this one.",
+         "metavar": "move"
         },
         {
          "dest": "prepare",

@@ -346,11 +346,12 @@ def _refuses(check: Callable[[str], object], trace: str) -> bool:
 
 
 def test_the_command_refuses_the_source_traces_the_op_refuses() -> None:
-    marks = [v for n, v in vars(delete_marks).items() if n.endswith(("_TRACE", "_MARK"))]
+    assert cli_memory_import.RESERVED_TRACES == delete_marks.RESERVED_TRACES
+    assert cli_memory_import.MOVE_MARK == delete_marks.MOVE_MARK
+    marks = [*delete_marks.RESERVED_TRACES, delete_marks.MOVE_MARK]
     traces = [
         trace for mark in marks for trace in (mark, f"{mark}x", mark.lstrip("\n"), f"notes:1{mark}")
     ]
-    assert marks
     for trace in [*traces, "notes:1", "moved", "amend"]:
         assert _refuses(cli_memory_import._check_trace, trace) == _refuses(
             delete_marks.caller_trace, trace

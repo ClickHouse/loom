@@ -289,11 +289,9 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
-/** Picks who reads a recording source's copies. */
+/** Picks who reads a recording source's copies: Per item or Collection-wide. */
 async function chooseReaders(option: string) {
-  await userEvent.click(screen.getByLabelText("Who reads the copies"));
-  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
-  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+  await userEvent.click(screen.getByRole("radio", { name: option }));
 }
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
@@ -428,6 +426,7 @@ async function fillAssignment() {
   set("Generation", "3");
   set("Profile digest", "ab".repeat(32));
   set("Items", "page-1");
+  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
 }
 async function reviewAssignment() {
   await waitFor(() => expect(reviewButton()).toBeEnabled());
@@ -1028,10 +1027,10 @@ describe("the add-source dialog's destination", () => {
     open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
     const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     expect(described()).toHaveTextContent(ATTENDEES_READ);
     expect(described()).not.toHaveTextContent(namespaceReads);
-    await chooseReaders("Everyone in the namespace");
+    await chooseReaders("Collection-wide");
     expect(described()).toHaveTextContent(namespaceReads);
     expect(described()).not.toHaveTextContent(ATTENDEES_READ);
   });
@@ -1041,7 +1040,7 @@ describe("the add-source dialog's destination", () => {
   it("keeps who can see a collection above the attendees' line", async () => {
     open();
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     await waitFor(() => expect(described()).toHaveTextContent("Only you"));
     const text = described().textContent ?? "";
     expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));

@@ -1046,9 +1046,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         if existing is not None and bool(getattr(existing, "memory_id", ""))
         else str(_uuid.uuid4())
     )
-    # Captured here because `existing` is rebound inside the merge branch below. It
-    # distinguishes a first write to this key from a new version of one that already
-    # existed — both insert a row and reuse the same memory_id, but "learning something new"
+    # A first write to this key and a new version of one that already existed both insert
+    # a row and reuse the same memory_id. This tells them apart: "learning something new"
     # vs "restating what we had" is the question the writes panel asks.
     had_existing_row = existing is not None
 
@@ -1121,7 +1120,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     }
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
-    memory_row |= _stored_support(w)
+    memory_row |= _stored_support(w, source_trace, source_resource_id)
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -1272,34 +1271,35 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
-    held = carried_trace(w.existing.source_trace)
-    named = trace not in ("", held) or bool((requested or "").strip())
+    served = w.existing
+    carried = carried_trace(served.source_trace)
+    named = trace not in ("", carried) or bool((requested or "").strip())
     return (
-        trace or held,
-        decided if named else w.existing.source_class,
-        input.source_resource_id or w.existing.source_resource_id,
+        trace or carried,
+        decided if named else served.source_class,
+        input.source_resource_id or served.source_resource_id,
     )
 
 
-def _stored_support(w: _SetWrite) -> dict[str, str]:
-    """The `grounding` and `evidence` columns the write sets. What the row rests on, when
-    the server set it for the write (`MemorySetInput._grounding`): the document an
-    accepted curator's draft cites, or the checked references of a proposal's citations.
-    Else, for a memory.pin that restates the live value and stores the trace and the
-    resource id of the version the request is served (`_stored_source`), the grade and
-    the evidence of that version: they are about that trace and that resource. A pin
-    that names another trace or another resource id sets neither, as any other write,
-    and a revision resets both (`REVISION_RESETS`)."""
+def _stored_support(w: _SetWrite, trace: str, resource_id: str) -> dict[str, str]:
+    """The `grounding` and `evidence` columns the write sets, given the trace and the
+    resource id its row stores (`_stored_source`). What the row rests on, when the
+    server set it for the write (`MemorySetInput._grounding`): the document an accepted
+    curator's draft cites, or the checked references of a proposal's citations. Else,
+    for a memory.pin that restates the live value and stores the trace and the resource
+    id of the version the request is served, the grade and the evidence of that version:
+    they are about that trace and that resource. A pin that names another trace or
+    another resource id sets neither, as any other write, and a revision resets both
+    (`REVISION_RESETS`)."""
     input = w.input
     if input._grounding:
         return {"grounding": input._grounding, "evidence": input._evidence}
     if not _restating_pin(w):
         return {}
-    held = w.existing
-    trace, _, resource_id = _stored_source(w)
-    if (trace, resource_id) != (carried_trace(held.source_trace), held.source_resource_id):
+    served = w.existing
+    if (trace, resource_id) != (carried_trace(served.source_trace), served.source_resource_id):
         return {}
-    return {"grounding": held.grounding, "evidence": held.evidence}
+    return {"grounding": served.grounding, "evidence": served.evidence}
 
 
 def _restating_pin(w: _SetWrite) -> bool:

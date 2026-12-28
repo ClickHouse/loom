@@ -292,8 +292,8 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
-  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
-   *  failing and behind first, at most 50. Absent from an older server. */
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories
+   *  and boards, failing and behind first, at most 50. Absent from an older server. */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
@@ -324,11 +324,12 @@ export interface KnowledgeSourceRevalidation {
   last_held: number;
 }
 
-/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
- *  its own health. */
+/** One container of a source: a Slack channel, a Linear project, or a GitHub repository or
+ *  board, with its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>
+   *  (its id until a turn first records it); a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;
@@ -451,6 +452,18 @@ export interface AccessRule {
    *  serving it; 0 when off. Null or absent for a source that takes none, which is offered
    *  no age. */
   recheck_after_s?: number | null;
+  /** A collection-wide source a person acknowledged: when, and the readers it counted.
+   *  Null or absent for any other source and from an older server. */
+  acknowledged_at?: string | null;
+  reader_count?: number | null;
+  /** A collection-wide source that takes an acknowledgement: `ok` while it holds a current
+   *  one, `ack_due` while it lacks one or a grant widened it since, `declaration_due` while
+   *  a worker source has not declared its upstream's rights. Null or absent for a source
+   *  that takes none, and from an older server. */
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
+   *  opens its collection past any reader count. */
+  public_grant?: boolean;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -1563,6 +1576,41 @@ export function digestPrefix(digest: string): string {
   return digest ? digest.slice(0, 8) : "none";
 }
 
+/** An observed source's presenters and listing, as inspect answers them to an
+ *  administrator of its namespace. */
+export interface KnowledgeSourceObserved {
+  /** People presenting their own account to the source. */
+  presenters: number;
+  /** Presenters whose last complete listing is past the bound, or who have none. */
+  stale: number;
+  /** People admitted once the source's rate can list them at its cadence. */
+  waiting: number;
+  /** Presenters whose first listing has not completed. */
+  in_progress: number;
+  /** Seconds between two listings of each presenter. */
+  cadence_s: number;
+  /** The smallest cadence the source's rate meets for every presenter and waiting person. */
+  smallest_cadence_s: number;
+  /** Listing requests a day the presenters' own accounts send at the cadence, estimated. */
+  listing_requests_per_day: number;
+}
+
+/** The Presenters row of an observed source's Who reads, one line each. */
+export function observedLines(o: KnowledgeSourceObserved): string[] {
+  const people = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+  const lines = [`${people(o.presenters)} presenting their own account`];
+  if (o.in_progress) lines.push(`${o.in_progress.toLocaleString()} still on their first listing`);
+  if (o.stale) {
+    lines.push(`${o.stale.toLocaleString()} past the listing bound: they read nothing until their next listing`);
+  }
+  if (o.waiting) lines.push(`${people(o.waiting)} waiting until the source's rate can list them`);
+  lines.push(
+    `Each listed every ${durationWords(o.cadence_s)} (the rate meets ${durationWords(o.smallest_cadence_s)} at the ` +
+      `least) · about ${o.listing_requests_per_day.toLocaleString()} listing requests a day`,
+  );
+  return lines;
+}
+
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
@@ -1599,6 +1647,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  source's own or the other registration's, goes to a platform admin alone. Null or
    *  absent before a pass counted them, to anyone else and from an older server. */
   overlaps?: KnowledgeSourceOverlap[] | null;
+  /** Of an observed source, to an administrator of its namespace: its presenters, cadence
+   *  and listing requests, counts only. Null or absent for any other source and caller,
+   *  and from an older server. */
+  observed?: KnowledgeSourceObserved | null;
   /** To a caller shown the source's details: why an administrator keeps it beside another
    *  registration of its upstream; "" for none, absent from an older server. */
   duplicate_reason?: string;
@@ -2118,6 +2170,34 @@ export interface KnowledgeSourceAddResult {
   /** What the add stored the source despite, a dry run's included; absent from an older
    *  server. */
   warnings?: KnowledgeSourceWarning[];
+  /** A dry run's Who reads offers; null or absent where the credential mode or the
+   *  source's options set who reads it, and from an older server. */
+  paths?: PathOffer[] | null;
+  /** With an offer, or a source, that needs the acknowledgement: what it exposes, the
+   *  readers and the hash an add sends as `collection_wide_ack`. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
+}
+
+/** A permission path a dry run offers: the `access` the add takes, whether picking it needs
+ *  the acknowledgement, and the capability word the kind proved for it. */
+export interface PathOffer {
+  access: string;
+  needs_ack: boolean;
+  word?: string;
+}
+
+/** What a source exposes to every reader of its collection: its roots, the largest first,
+ *  and the counts. */
+export interface SourceExposure {
+  roots: { id: string; title: string; kind: string; items?: number | null }[];
+  more_roots: number;
+  other: number;
+  counted: number;
+  complete: boolean;
+  narrower?: string;
+  flagged?: string[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2306,18 +2386,55 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
 
 // The same rules in a list's few words: who reads the copies.
 const POLICY_SHORT = new Map<string, string>([
-  ["collection_wide", "Everyone here"],
-  ["source_permission_checked", "Per provider permissions"],
-  ["owner_only", "Its owner"],
-  ["current_team_access", "Its owner and linked members"],
-  ["presenters_listed", "Presenters who can open it"],
+  ["collection_wide", "Collection-wide"],
+  ["source_permission_checked", "Per item"],
+  ["owner_only", "Own account"],
+  ["current_team_access", "Own account"],
+  ["presenters_listed", "Observed"],
   ["unavailable", "Nobody for now"],
 ]);
 
 /** Who reads a source's copies, in a list column's few words; "—" where the server states
- *  no rule, or one this dashboard does not know. */
+ *  no rule, or one this dashboard does not know. A collection-wide source a person
+ *  acknowledged names the readers it counted and when, or, while a public grant opens its
+ *  collection, that grant in place of the count. */
 export function readerPolicyShort(rule: AccessRule | null | undefined): string {
-  return POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  const short = POLICY_SHORT.get(rule?.reader_policy ?? "") ?? "—";
+  if (rule?.reader_policy !== "collection_wide") return short;
+  const n = rule.reader_count;
+  const at = typeof n === "number" ? rule.acknowledged_at : null;
+  const readers = rule.public_grant ? "public grant" : at ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}` : "";
+  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
+}
+
+/** The source card's Renew confirm: what the source exposes and who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+  const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
+  const named = exposure?.roots
+    .slice(0, 5)
+    .map((r) => r.title || r.id)
+    .join("; ");
+  return [
+    `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
+    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
+    "Renewing records you as acknowledging it at this count.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The reader policy each Who reads offer's `access` stores. */
+export const PATH_POLICY: Readonly<Record<string, string>> = {
+  mirrored: "source_permission_checked",
+  namespace: "collection_wide",
+  observed: "presenters_listed",
+};
+
+/** A Who reads offer in the Library column's word for its policy, so a radio and the column
+ *  never name one path two ways; its `access` code for one this dashboard does not know. */
+export function pathWord(offer: Pick<PathOffer, "access">): string {
+  const policy = PATH_POLICY[offer.access];
+  return (policy && POLICY_SHORT.get(policy)) || offer.access;
 }
 
 const UNAVAILABLE_WORDS = new Map([
@@ -2337,6 +2454,14 @@ const LIMIT_WORDS = new Map([
   ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
   ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
   ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+  [
+    "single_presenter_items_held",
+    "An item only one presenter's account lists is kept only once that person opts in, and only they read it.",
+  ],
+  [
+    "enumeration_incomplete",
+    "A presenter's listing may not name every item their account opens, so an item leaves their list only once their account is refused it.",
+  ],
 ]);
 
 /** The policies under which the provider's permissions decide who reads a copy. */
@@ -3400,8 +3525,8 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
 }
 
 /** The name a surface shows for a container of a source of `kind`: a Linear project by its
- *  id, which is all its turn reads, and any other container (a channel, a repository) by its
- *  name. */
+ *  id, which is all its turn reads, and any other container (a channel, a repository, a
+ *  board) by its name. */
 export function containerLabel(kind: string, name: string): string {
   return kind === "linear" ? `project ${name}` : name;
 }
@@ -4191,6 +4316,8 @@ export const MAX_TEAMS = 100;
 export interface SourceForm {
   name: string;
   kind: SourceKind;
+  /** The Who reads pick, an offer's `access` from the check; "" until picked. */
+  access: string;
   credentialMode: "shared" | "connected" | "worker";
   inputMode: "ids" | "links";
   links: string;
@@ -4481,6 +4608,7 @@ export function emptySourceForm(): SourceForm {
   return {
     name: "",
     kind: "gdrive",
+    access: "",
     credentialMode: "shared",
     inputMode: "ids",
     links: "",
@@ -4935,14 +5063,21 @@ export const SUMMARIES_LABEL = "Copy the meeting store's summary of each meeting
 export const TRANSCRIBE_LABEL = "Transcribe meetings that have no transcript from their audio";
 export const TRANSCRIBE_NOTICE =
   "A meeting with no transcript is transcribed from its audio by a speech-to-text service this deployment runs or calls.";
-export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: string }[] = [
-  { value: "namespace", label: "Everyone in the namespace" },
-  { value: "participants", label: "Only attendees" },
+/** What Per item means for a recording source, whose meetings have no sharing list. */
+export const RECORDING_PER_ITEM_LINE =
+  "Only attendees: each meeting's host, its participants with an email, and the groups you name";
+/** A recording audience as Who reads names it: its path in the Library column's word. */
+export function recordingPathWord(audience: RecordingAudience): string {
+  return pathWord({ access: audience === "participants" ? "mirrored" : "namespace" });
+}
+/** A recording add's Who reads choice, which is its `config.audience`: Per item with what
+ *  it means for a meeting. */
+export const RECORDING_WHO_READS: readonly { value: RecordingAudience; label: string; hint?: string }[] = [
+  { value: "namespace", label: recordingPathWord("namespace") },
+  { value: "participants", label: recordingPathWord("participants"), hint: RECORDING_PER_ITEM_LINE },
 ];
-/** The audience select before a choice: a scope other than listed meetings needs one. */
-export const AUDIENCE_PLACEHOLDER = "Who reads the copies";
 /** The server's `recording_scope.ATTENDEES_ONLY_TEXT`, word for word: the form shows it under
- *  Only attendees, and a refused control on such a source answers it. */
+ *  Per item, and a refused control on such a source answers it. */
 export const ATTENDEES_ONLY_TEXT =
   "Only attendees: this source keeps each copy where only that meeting's attendees read it, so retention, following the meeting store's deletions and recording links do not apply to it (exclusion rules and legal holds do), and its audience cannot change once it is added.";
 /** The server's wire bounds of `config.users`, `config.exclude_users` and
@@ -4952,9 +5087,9 @@ export const MAX_AUDIENCE_GROUPS = 20;
 
 /** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
-/** Why a group on an attendees-only source's lists admits nobody. */
+/** When a group on an attendees-only source's lists admits its members. */
 export const AUDIENCE_GROUPS_HELP =
-  "Each group goes on every copy's list, but the meeting store does not report who is in a group and Loom reads no group's members for this source, so a group admits nobody.";
+  "Each group goes on every copy's list, but the meeting store does not report who is in a group: a group admits its members only once the source takes its group evidence from the org's identity source, and nobody until then.";
 
 /** Why the retention switch is off for a source only attendees read. */
 export const ATTENDEES_NO_RETENTION = "Retention does not apply to a source only attendees read.";
@@ -5073,7 +5208,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
+    return "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5151,11 +5286,8 @@ export function recordingReadsRows(config: Record<string, unknown>): { label: st
     label: "No transcript",
     value: config.transcribe === true ? "Transcribed from the audio" : "Waits for one",
   });
-  const attendees = recordingAudienceOf(config) === "participants";
-  rows.push({
-    label: "Who reads the copies",
-    value: attendees ? "Only attendees" : "Everyone in the namespace",
-  });
+  // Not "Who reads", which labels the Access section's rule in the same dialog.
+  rows.push({ label: "Who reads the copies", value: recordingPathWord(recordingAudienceOf(config)) });
   const groups = Array.isArray(config.audience_groups) ? config.audience_groups.map(String) : [];
   if (groups.length) rows.push({ label: "Groups", value: groups.join(", ") });
   return rows;
@@ -5169,11 +5301,11 @@ export function recordingAudienceOf(config: Record<string, unknown> | null | und
 /** The row menu's item that edits a recording source's meetings, people and window. */
 export const EDIT_RECORDING_LABEL = "Edit settings";
 
-/** Why the edit shows who reads the copies and does not change it: the server's
- *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the field named as the form
- *  names it. */
+/** Why the edit shows Who reads and does not change it: the server's
+ *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the audience named as Add a
+ *  source's Who reads control names it. */
 export const AUDIENCE_FIXED_TEXT =
-  "Who reads the copies cannot change on a source: remove the source and add it again with the other audience. The new source writes every meeting again where that audience reads it, and the removed source's copies retire with it.";
+  "Who reads cannot change on a recording source: remove the source and add it again with the other Who reads choice. The new source writes again only the meetings within its backfill_days that the meeting store still holds, and the removed source's copies retire with it. Decisions a person confirmed, pinned or edited from those copies stay where they are, so after a narrowing the namespace still reads them until a writer deletes them.";
 
 /** The add form's recording fields as a source's stored config fills them, for its edit. */
 export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
@@ -5769,6 +5901,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
+          // Namespace is the add's default, so it is never sent: an older server would name
+          // the key in `ignored_args` of an add it stored as asked. A recording source's
+          // readers follow its audience, which the server reads `access` from.
+          ...(f.kind !== "recording" && f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5812,6 +5948,8 @@ export function sourceFormFingerprint(f: SourceForm): string {
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
+    // The Who reads pick is made from the check's own offers: a pick keeps the check.
+    access: ______,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -6307,6 +6445,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
   duplicate_reason: "the reason for keeping both",
+  access: "the Who reads choice",
+  collection_wide_ack: "the acknowledgement",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6355,6 +6495,9 @@ export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
   kind_options: "Set the source's options in Edit items after the upgrade.",
+  access:
+    "It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
+  collection_wide_ack: "Renew its acknowledgement on the source card once every replica runs this build.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and
@@ -7262,6 +7405,9 @@ export interface AssignmentDraft {
   paused: boolean;
   /** Who reads the copies: every reader of the namespace, or each copy's own list. */
   access: "namespace" | "mirrored";
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person; "" until chosen. */
+  upstreamRights: "" | "per_item" | "none";
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
@@ -7311,6 +7457,7 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     maxDocuments: "2000",
     paused: false,
     access: "namespace",
+    upstreamRights: "",
     trust: "",
     trustUnit: "hours",
     ownerWebhook: "",
@@ -7369,6 +7516,12 @@ export const ASSIGN_WORDS = {
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
   mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
+  upstreamRights: "The provider's item permissions",
+  perItemRights: "Some items are only for some people",
+  noRights: "Every item is meant for the whole namespace",
+  upstreamRightsNote:
+    "Every reader of this namespace reads every copy. Say whether the provider lets only some people open some items.",
+  ackChanged: `What the source exposes, or who reads it, changed since the review. Review again. ${NOTHING_SAVED}`,
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

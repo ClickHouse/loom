@@ -1,10 +1,13 @@
 """Conflicts surface — list + resolve + allowlist management.
 
-memory.set flags semantically-close-but-different rows `status='conflicted'`
-and cross-links them via `conflict_with`. `resolve` decisions:
-  - revise:   chosen memory wins; peer(s) superseded behind it
-  - contract: chosen memory is wrong; tombstone it, restore peer(s)
-  - allow:    both legitimate; reactivate both + allowlist the pair
+memory.set flags similar memories that disagree and links them in `conflict_with`.
+A decision can cover one pair or all the flagged peers of a memory.
+  - revise keeps the chosen memory and supersedes its selected peers.
+  - contract deletes the chosen memory and keeps its peers.
+  - allow keeps both sides and records eligible exceptions.
+  - confirm records a disagreement between two definitions.
+
+Kept memories with other open comparisons stay in conflict.
 
 `allow` with a `peer_id` the memory does not list in `conflict_with` is a decision about
 two definitions of one name: both apply, and the pair is allowlisted with the content
@@ -45,9 +48,8 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     count_only: bool = False
     # Read rows with sequential consistency or, with count_only, skip the minute-long cache.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # The Memories view marks cards that have a
-    # conflict and needs only the keys. With keys_only the answer is `keys`
-    # from one FINAL read of the key columns — no value column.
+    # Return conflicted keys without reading values. Memories in different sessions
+    # can share a key. Use a memory's own status to check that record.
     keys_only: bool = False
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. Every row keeps `memory_key` and
@@ -150,18 +152,18 @@ class ConflictsResolveInput(BaseModel):
     # The conflicted memory the decision is about (an org-wide id); it must live in
     # `namespace`.
     memory_id: str
-    # `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by`
-    # then names it; `contract` tombstones it and reactivates them; `allow` reactivates it
-    # and them and allowlists each key pair for the two texts it read; `confirm` records
-    # that two definitions disagree. An `allow` records no pair for a peer that was
-    # superseded or is a duplicate. A later edit of either memory of an allowed pair is
-    # checked again, and a `confirm` settles no conflict: it takes the two definitions
-    # `memory_id` and `peer_id` name as they read now.
+    # Choose `revise` to keep this memory, `contract` to delete it, `allow` to keep both
+    # sides or `confirm` to record a disagreement between definitions. A `revise`
+    # supersedes the selected peers and names the winner in `superseded_by`. Kept
+    # memories with other open comparisons stay in conflict. An `allow` skips superseded
+    # and duplicate peers. A later edit to an allowed pair is checked again. A `confirm`
+    # settles no conflict and concerns the current text of the two definitions named by
+    # `memory_id` and `peer_id`.
     decision: ResolveDecision
-    # Optional: scope the resolve to one specific peer (revise against just that one),
-    # which must be flagged against it too: conflicted and naming it in its own
-    # conflict_with. If unset, the resolve fans out across the peers flagged against it; a
-    # peer flagged only against other rows is left as it is. An `allow` whose `peer_id` the
+    # Select one peer for a conflict decision or omit this field to include every peer
+    # flagged against the chosen memory. The peer must be in conflict and list the chosen
+    # memory in `conflict_with`. A peer flagged only against other rows is left as it is.
+    # Retiring a memory takes it out of all comparisons. An `allow` whose `peer_id` the
     # memory does not list in conflict_with settles no conflict: it is a decision that
     # two definitions both apply. The two must be live definitions saved for the whole
     # namespace under a `definition/` key that share a name and differ in text (the
@@ -198,7 +200,7 @@ class ConflictsResolveOutput(BaseModel):
     # False when the memory or the peer named in `peer_id` is unknown, is not in
     # `namespace`, or is not one side of an unresolved conflict (a memory that is not
     # flagged, or a proposal awaiting review), also when a row the resolve would write
-    # stopped being one while the call ran; no memory was written then. Without
+    # changed while the call ran. Nothing was written then. Without
     # `peer_id`, a peer that is not flagged or not in `namespace` is left as it is.
     # An allow of two definitions or a confirm is true once the pair is recorded, and
     # false, as for an unknown memory, when the caller lacks the admin role on
@@ -206,8 +208,8 @@ class ConflictsResolveOutput(BaseModel):
     resolved: bool
     # The decision, echoed.
     decision: ResolveDecision
-    # Every memory id this call superseded, tombstoned or reactivated; empty for an allow
-    # of two definitions and for a confirm, which change no memory.
+    # Every memory ID this decision wrote, including kept rows that remain
+    # conflicted. Empty for an allow of two definitions and for a confirm.
     affected_memory_ids: list[str]
     # The conflicted version the write settled for each affected memory ID, as decimal text.
     affected_versions: dict[str, str] = Field(default_factory=dict)

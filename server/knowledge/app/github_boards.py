@@ -3,14 +3,28 @@ its repository items select become `member_of` links from each board item the so
 stores to the board, and its board rules' matches are proposed for approval
 (`server.knowledge.domain.kinds.github_boards`).
 
-Each turn proposes boards when due (`_propose`), then lists each selected board due a
-listing whole (`_list`, `_refresh`) and writes its members' links as the source's asserter
-of that board, which owns neither another board's rows nor those another source of the
-namespace writes for the same board (`item_links_write.assert_batch`). A board no item
-selects any more has its links retracted and its entry dropped, so a board's entry is
-stored before its first listing. Without the installation's organization projects read,
-no board is read, every selected board reads `no_permission`, and nothing is removed but
-the links of a board no item selects any more.
+Each turn proposes boards when due (`_propose`), then lists whole each selected board
+(`_list`, `_refresh`), the one whose last listing started longest ago (`tried_at`) first,
+while the pass has time: a pass's turn lists every board, as it reads the repositories, so
+a board whose listings end `ok` lags no more than they do, and a turn a hint or a sync
+request starts between passes lists only the boards whose last listing started a sync
+interval before, so those turns add at most one listing of a board a sync interval to the
+passes' turns. It writes the members' links as the source's asserter of that board, which
+owns neither another board's rows nor those another source of the namespace writes for the
+same board (`item_links_write.assert_batch`). A board no item selects any more has its
+links retracted and its entry dropped, so a board's entry is stored before its first
+listing. Without the installation's organization projects read, no board is read: every
+selected board reads `no_permission` and is recorded as a `no_access` container without
+being listed, the turn's note (`sync.error`) names the missing permission
+(`NO_PERMISSION_NOTE`), and nothing is removed but the links of a board no item selects
+any more.
+
+Each board whose listing ended this turn is recorded as a container of its source
+(`_record_container`), so a board whose listing fails or stops holds its source behind
+once it passes the source's freshness bound, as a repository does. A failed listing holds
+nothing of the turn's own, as it writes no document, and adds nothing to the turn's note;
+a rate limit still ends the turn `rate_limited`. A board the turn did not list, or left
+`pending`, records no container and keeps its stored entry.
 
 The state of the boards is the source's own row (`store.source_boards`), read on every
 replica's writes and written only when the step changed it (`_save`); whether it holds
@@ -28,7 +42,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.clients import github_issues
@@ -72,6 +86,10 @@ NO_PERMISSION_NOTE: Final = "boards: organization projects read missing"
 # and the label columns every row derived from the item copies.
 _HEAD_COLUMNS: Final = ("revision", *label_scope.DEPENDENT_COLUMNS)
 _closed_logged = False  # the links' write gate read closed: logged once a process
+
+
+class _Cut(Exception):
+    """The pass cut a board's listing short: its entry stays as it was."""
 
 
 def due(at: str | None, interval_s: int, now: datetime) -> bool:
@@ -122,6 +140,7 @@ async def step(
         if not github.boards_readable(inst.permissions):
             for b in chosen:
                 boards[b.text()]["status"] = "no_permission"
+                _record_container(result, b, "no_permission")
             result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
         else:
             # A deselection finds a board's links through its stored entry alone: a board
@@ -172,19 +191,26 @@ async def _list(
     *,
     complete: bool,
 ) -> None:
-    """Refresh each board of `listed`, the selected boards whose entry is stored, due a
-    listing, the one whose last listing started longest ago first, while the pass has
-    time and no rate limit ended the step."""
+    """Refresh each board of `listed`, the selected boards whose entry is stored, the one
+    whose last listing started longest ago (`tried_at`) first, while the pass has time and
+    no rate limit ended the step. A board the pass did not reach keeps its `tried_at`, so
+    the next turn lists it before every board this one listed. A pass's turn lists every
+    board; a request worker's turn (`run.prompt`), which a hint or a sync request starts as
+    soon as a request gap after the last turn, lists only a board whose last listing started
+    a sync interval before, so those turns add at most one listing of a board a sync
+    interval."""
     now = utc_now()
+    interval_s = int(settings.knowledge_source_sync_interval_seconds)
     boards = state["boards"]
     order = sorted(listed, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
         if run.cut_by():
             return
-        if due(boards[b.text()].get("tried_at"), github_boards.BOARD_REFRESH_S, now):
-            entry = boards[b.text()]
-            if not await _refresh(src, inst, b, inside, entry, run, result, complete=complete):
-                return
+        entry = boards[b.text()]
+        if run.prompt and not due(entry.get("tried_at"), interval_s, now):
+            continue
+        if not await _refresh(src, inst, b, inside, entry, run, result, complete=complete):
+            return
 
 
 async def _propose(
@@ -296,9 +322,10 @@ async def _listing(
     inst: Installation, b: BoardId, entry: dict[str, Any], run: sync.Pass
 ) -> github_issues.BoardPage | None:
     """Every page of the board, as one page holding every item; None when the listing
-    ended incomplete, with the board's status set (`no_access`, `failed`, `too_large`)
-    unless the pass cut it, which leaves the entry as it was. A board whose item count is
-    past the pages' bound is `too_large` at its first page. RateLimited goes on."""
+    ended incomplete, with the board's status set (`no_access`, `failed`, `too_large`).
+    `_Cut` when the pass cut it, which leaves the entry as it was. A board whose item
+    count is past the pages' bound is `too_large` at its first page. RateLimited goes
+    on."""
     bound = github_boards.BOARD_ITEM_PAGES * github_issues.BOARD_ITEM_PAGE
     items: list[github_issues.BoardItem] = []
     after = ""
@@ -311,7 +338,7 @@ async def _listing(
             if not (after := page.next_cursor):
                 return github_issues.BoardPage(page.title, page.fields, items, "", page.total)
             if run.cut_by():
-                return None
+                raise _Cut
     except github_issues.NotFound:
         entry.update(status="no_access", error="")
         return None
@@ -336,24 +363,30 @@ async def _refresh(
     complete: bool,
 ) -> bool:
     """List the board whole and write its members' links (`_written`); False when a rate
-    limit ended the step, or when the source was removed while it wrote: its links are
-    then retracted, as the removal's own pass may have run before they landed
-    (`retract_removed`). The listing's start is the entry's `tried_at` however it ends,
-    so a board whose listing never completes is asked for no more often than one that
-    does. A repository not `inside` is outside the installation when its list was
-    `complete`; after a list that stopped early, only one the board's last listing
-    counted so is, and the others are `not_indexed`, so the counts do not move between
-    turns that read the list whole and turns that do not. The heads of the board's items
-    and of its live links' owners are read once, for what the source stores and the label
-    columns each link carries."""
+    limit ended the step, or when the source was removed while it wrote: its links are then
+    retracted, as the removal's own pass may have run before they landed
+    (`retract_removed`). The listing's start is the entry's `tried_at` however it ends, so a
+    board whose listing the pass cut is listed last at the next turn, after the boards
+    listed before it at this one. A repository not `inside` is outside the installation when
+    its list was `complete`; after a list that stopped early, only one the board's last
+    listing counted so is, and the others are `not_indexed`, so the counts do not move
+    between turns that read the list whole and turns that do not. The heads of the board's
+    items and of its live links' owners are read once, for what the source stores and the
+    label columns each link carries. A listing that ended, a rate limit's too, records the
+    board as a container of its source (`_record_container`); one the pass cut, a closed
+    write gate or the source's removal records none, and the board keeps its stored entry."""
     started = utc_now()
     entry["tried_at"] = started.isoformat()
     try:
         page = await _listing(inst, b, entry, run)
+    except _Cut:
+        return True
     except github_issues.RateLimited:
         result.fail("rate_limited", "rate_limited")
+        _record_container(result, b, "rate_limited")
         return False
     if page is None:
+        _record_container(result, b, entry["status"])
         return True
     readable = github.pulls_readable(inst.permissions)
     indexed = {
@@ -365,6 +398,7 @@ async def _refresh(
     try:
         if (live := await _live(src, board, cls)) is None:
             entry.update(status="too_large", error="")
+            _record_container(result, b, "too_large")
             return True
         heads = await _heads(src, {*wanted, *live})
         planned = github_boards.plan(
@@ -401,6 +435,10 @@ async def _refresh(
         counts=dict(planned.counts),
         withheld_by_repository=dict(planned.withheld_by_repository),
     )
+    # An `ok` listing is synced through its start less the stamp's margin, as a
+    # repository's is; a refused one keeps the time its last `ok` listing reached.
+    synced = None if refused else (started - timedelta(seconds=sync.STAMP_SKEW_S)).isoformat()
+    _record_container(result, b, entry["status"], synced_through=synced)
     record_board_items("member", planned.counts["member"])
     record_board_items("withheld", planned.counts["withheld"])
     log.info(
@@ -415,6 +453,26 @@ async def _refresh(
         f", refused: {refused}" if refused else "",
     )
     return True
+
+
+def _record_container(
+    result: sync.TurnResult, b: BoardId, code: str, *, synced_through: str | None = None
+) -> None:
+    """Record the board as a container of its source with the health its status or
+    `rate_limited` maps to (`github_boards.CONTAINER_HEALTH`), and `code` as why it is not
+    `ok`. One recorded with no `synced_through` keeps its time. Its failure holds only its
+    own entry (`marks_turn`) and adds nothing to the turn's note: the listing writes links,
+    never a document, so the stamp, the retirements and the listing of the source's
+    documents do not wait on it."""
+    health = github_boards.CONTAINER_HEALTH[code]
+    result.container(
+        github_boards.container_id(b),
+        name=github_boards.container_name(b),
+        health=health,
+        synced_through=synced_through,
+        error="" if health == "ok" else code,
+        marks_turn=False,
+    )
 
 
 def _refused(counts: WriteCounts) -> str:

@@ -28,24 +28,32 @@ _LITERAL = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+")
 _SETTING = re.compile(r"(?<!\S)([A-Z][A-Z0-9]*_[A-Z0-9_]+)=[a-zA-Z0-9]+(?= |,|$)")
 _MEDIA = re.compile(
     r"(?<!\S)(text|application|audio|video|image|message|multipart)/[a-z0-9+.-]+ "
-    r"without (?:a |an |the )?([a-z]+)(?= |,|$)"
+    r"(?:without (?:a |an |the )?|with no )([a-z]+)(?= |,|$)"
 )
 _DEFAULT = re.compile(
     r"(?:which (?:code|helper|function) (?:picks|selects|returns|chooses) (?:the|that|this) default"
     r"|where is (?:the|that|this) default (?:selected|chosen|returned))"
 )
+_VALUE = r"(?:it|that value|the result)"
 _ASSIGN = re.compile(
-    r"(?:which (?:code|function|method) (?:assigns|writes|applies) |where is )"
-    r"(?:it|that value|the result) (?:assigned )?(?:to|on) (?:the |a )?"
-    r"(?:newly (?:built|created) |new )?([a-z]+)"
+    rf"(?:which (?:code|function|method) (?:assigns|writes|applies|sets) {_VALUE} "
+    rf"|where is {_VALUE} (?:(?:assigned|written|applied|set) )?)"
+    r"(?:to|on) (?:the |a )?(?:newly (?:built|created) |new )?([a-z]+)"
 )
 _READ = re.compile(
-    r"where is (?:that|the|this) environment (?:variable|value|setting) (?:read|interpreted|parsed)"
+    r"where is (?:that|the|this) (environment )?(?:variable|value|setting) "
+    r"(?:read|interpreted|parsed)"
 )
+_ACTOR = r"(?:the )?((?:command-line )?[a-z]+)"
 _OPTION = re.compile(
-    r"(?:how|where) does (?:the )?((?:command-line )?[a-z]+) use (?:it|the result|that value) "
-    r"when (?:I omit (?:the )?([a-z]+)(?: flag| option)?|"
+    rf"(?:(?:how|where) does {_ACTOR} (?:use|apply)|what does {_ACTOR} do with) {_VALUE} "
+    r"(?:when|if) (?:I (?:omit|leave out) (?:the )?([a-z]+)(?: flag| option)?|"
     r"(?:the )?([a-z]+)(?: flag| option)? is (?:omitted|missing))"
+)
+_IN_ENV = re.compile(r"in (?:the|my|our) environment(?:, (.+))?")
+_UNREAD = re.compile(
+    r"^(?:I|We) (?:have not|haven't) read the (?:body|payload|content|input) "
+    r"(?:yet |yet, )?(?:and|but) "
 )
 _SCOPE = re.compile(
     r"\b(?:under|within|outside|inside|path|directory|folder|module|package|revision|branch|"
@@ -98,34 +106,38 @@ def request(query: str) -> Request | None:
             return None
         report = report.replace(media[0], "content", 1).replace(values[0], "value", 1)
         report = re.sub(r"\bbefore I read the ([a-z]+)$", r"before reading the \1", report)
-        report = report.replace(", yet ", ", ")
+        # An unread body describes when the default was visible. Never
+        # remove a negation attached to the value or its assignment.
+        report = _UNREAD.sub("", report)
+        report = re.sub(r", (?:yet|although|even though) ", ", ", report)
         choice = Default(_digest(":".join((media[1], media[2], values[0]))), _digest(assign[1]))
-    elif _READ.fullmatch(first.lower()) and (option := _OPTION.fullmatch(second)):
+    elif (read := _READ.fullmatch(first.lower())) and (option := _OPTION.fullmatch(second)):
         setting = _SETTING.search(report)
         if not setting or len(_SETTING.findall(report)) != 1:
             return None
-        prefix = re.fullmatch(
-            r"(?:(After|When) )?(?:I|[Ww]e) (?:set|export) ", report[: setting.start()]
-        )
-        tail = report[setting.end() :]
-        if not prefix or (tail and not tail.startswith(", ")):
-            return None
-        # Keep the report visible to the imperative check after a time clause.
-        if prefix[1] and tail:
-            report = tail[2:]
+        before, after = report[: setting.start()], report[setting.end() :]
+        # Either the report or the question must identify the environment.
+        if before == "With " and (env := _IN_ENV.fullmatch(after.removeprefix(" "))):
+            report = env[1] or ""
+        elif read[1] and (
+            prefix := re.fullmatch(r"(?:(After|When) )?(?:I|[Ww]e) (?:set|export) ", before)
+        ):
+            if after and not after.startswith(", "):
+                return None
+            report = after[2:] if prefix[1] and after else prefix[0] + "the setting" + after
         else:
-            report = prefix[0] + "the setting" + tail
+            return None
         if re.match(r"^[a-z]{3,}ing (?:a|an|the) ", report):
             report = "The " + report
 
-        subject = option[1].replace("command-line", "cli")
+        subject = (option[1] or option[2]).replace("command-line", "cli")
         required = frozenset(
             _digest(word) for word in subject.split() if word not in {"caller", "code"}
         )
-        choice = Default(_digest(setting[1]), _digest(option[2] or option[3]), required)
+        choice = Default(_digest(setting[1]), _digest(option[3] or option[4]), required)
     else:
         return None
-    if (
+    if report and (
         not simple_report(report)
         or _SCOPE.search(report)
         or _ordered_anchors(report)

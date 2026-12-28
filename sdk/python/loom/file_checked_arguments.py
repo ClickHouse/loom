@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -13,6 +13,7 @@ from loom import file_bindings
 from loom.file_flow_roles import module_import, package_names
 from loom.file_intent import paired_locations
 from loom.file_keyed_records import private, replacements
+from loom.file_local_calls import probes
 from loom.file_lookups import _assigned, _body, _function, _params
 from loom.file_selection import _OTHER_INTENT, _locations, _ordered_anchors, _parts, _root
 from loom.file_subjects import _direct_import, _module_path, _scope
@@ -23,37 +24,53 @@ if TYPE_CHECKING:
     from loom.file_links import Link
 
 
+_CHECK = (
+    r"(?:(?:what|which) (?:test|check|predicate|helper|function) "
+    r"(?:decides|determines|checks|verifies)|"
+    r"(?:how|where) does (?:the )?(?:code|helper|function) (?:decide|determine|check|verify|tell)|"
+    r"(?:how|where) is it (?:decided|determined|checked|verified))"
+)
+_CONSUMER = r"(?:where|how) does (?:the )?([a-z]+)"
 _SEQUENCE = re.compile(
-    r"(?:what|which) (?:test|check|predicate|helper|function) (?:decides|determines|checks) "
-    r"(?:which (?:inputs|values|objects|arguments) (?:qualify|count) as sequences|"
-    r"whether (?:an? |the )?(?:input|value|object|argument) is a sequence)"
+    rf"{_CHECK} (?:which (?:inputs|values|objects|arguments) (?:qualify|count) as sequences|"
+    r"(?:whether|if) (?:an? |the )?(?:input|value|object|argument) "
+    r"(?:is|counts as|qualifies as) a sequence)"
 )
 _REPORT = re.compile(
-    r"where does (?:the )?([a-z]+) (?:use|apply) (?:this|that|the) (?:check|result) "
+    rf"{_CONSUMER} (?:use|apply|rely on) (?:this|that|the) (?:check|result) "
     r"to (?:report|record|store|flag) (?:a |the )?(?:batch|bulk) type error"
 )
+_ACCEPTED = r"(?:a |the )?(?:list|tuple)"
+_READING = r"(?:reading|processing|loading)"
+_UNREAD = re.compile(rf" without {_READING} (?:even )?(?:one|a single [a-z]+)", re.I)
 _BATCH = re.compile(
-    r"(?:my|our|the|an?) (?:(?:batch|bulk) )?([a-z]+) (?:rejects|fails (?:on|for|with)) "
-    r"(?:a |the )?(?:generator|iterator)(?: of [a-z]+)?"
-    r"(?: before (?:reading|processing|loading) (?:the |a )?(?:first |single )?[a-z]+)?"
-    r"(?:,? (?:but|though|while|whereas) (?:a |the )?(?:list|tuple) (?:works|succeeds))?"
+    r"(?:my|our|the|an?) (?:(?:batch|bulk) )?([a-z]+) "
+    rf"(?:accepts {_ACCEPTED},? (?:but|yet) )?(?:rejects|fails (?:on|for|with)) "
+    r"(?:an? |the )?(?:generator|iterator)(?: of [a-z]+)?"
+    rf"(?: before {_READING} (?:the |a )?(?:first |single )?[a-z]+|{_UNREAD.pattern})?"
+    rf"(?:,? (?:but|though|while|whereas) {_ACCEPTED} (?:works|succeeds))?"
 )
+_ATTRIBUTE = r"(?:an? |the )?(?:named )?(?:attribute|property)"
 _CALLABLE = re.compile(
-    r"(?:where is (?:an? |the )?(?:named )?(?:attribute|property) "
-    r"(?:checked|tested|verified) for callability|"
-    r"(?:which|what) (?:helper|function) checks (?:whether|if|that) "
-    r"(?:an? |the )?(?:named )?(?:attribute|property) is callable)"
+    rf"(?:(?:where|how) is {_ATTRIBUTE} (?:checked|tested|verified) for callability|"
+    rf"{_CHECK} (?:whether|if|that) {_ATTRIBUTE} is callable)"
 )
 _STORE = re.compile(
-    r"where does (?:the )?([a-z]+) (?:keep|store|save|retain|cache) (?:that|the|this) "
-    r"(?:checked|validated|verified) (?:callback|method|function|callable) for (?:later )?([a-z]+)"
+    rf"{_CONSUMER} (?:keep|store|save|retain|cache) (?:that|the|this) "
+    r"(?:checked|validated|verified) (?:callback|method|function|callable) "
+    r"for (?:later )?([a-z]+)(?: later)?"
 )
+_CALLBACK = r"(?:my|our|the|an?) (?:named )?(?P<receiver>[a-z]+) (?:callback|method|attribute|hook)"
+_INVALID = r"(?:an? |the )?(?:constant|number|string|integer|non-callable)"
+_FIELD = r"(?:my|our|the|an?) (?:computed )?(?:(?P<direction>input|output) )?(?P<owner>[a-z]+)"
+_SETUP = r"(?: (?:at|during) (?:setup|binding|initialization))?"
 _CHANGED = re.compile(
-    r"(?:(?:changing|replacing|setting) )?(?:my|our|the|an?) (?:named )?([a-z]+) "
-    r"(?:callback|method|attribute|hook)(?: (?:with|to) (?:a |the )?"
-    r"(?:constant|number|string|integer|non-callable))? "
-    r"(?:broke|breaks|fails on) (?:my|our|the|an?) (?:computed )?(?:(input|output) )?([a-z]+)"
-    r"(?: during (?:setup|binding|initialization))?"
+    rf"(?:(?:changing|replacing|setting) )?{_CALLBACK}(?: (?:with|to) {_INVALID})? "
+    rf"(?:broke|breaks|fails on) {_FIELD}{_SETUP}"
+)
+_FAILED = re.compile(
+    rf"{_FIELD} (?:fails|failed|breaks|broke){_SETUP} after (?:i|we) "
+    rf"(?:swapped|changed|replaced|set) {_CALLBACK} (?:for|with|to) {_INVALID}"
 )
 
 
@@ -96,14 +113,15 @@ def request(query: str) -> Request | None:
         owner, action = store.groups()
         receiver = b""
         if report:
-            changed = _CHANGED.fullmatch(report)
-            if not changed or changed[3] != owner:
+            changed = _CHANGED.fullmatch(report) or _FAILED.fullmatch(report)
+            if not changed or changed["owner"] != owner:
                 return None
-            if changed[2] == "output" and action in {"deserialization", "decoding", "loading"}:
+            direction = changed["direction"]
+            if direction == "output" and action in {"deserialization", "decoding", "loading"}:
                 return None
-            if changed[2] == "input" and action in {"serialization", "encoding", "dumping"}:
+            if direction == "input" and action in {"serialization", "encoding", "dumping"}:
                 return None
-            receiver = _digest(changed[1])
+            receiver = _digest(changed["receiver"])
         return Request(
             "callable",
             _digest(_root(owner)),
@@ -119,25 +137,33 @@ class _Candidate(NamedTuple):
     check: str
 
 
-def _candidates(catalog: FileCatalog) -> list[_Candidate]:
+def _is_sequence(words: set[str]) -> bool:
+    return not words.isdisjoint({_root("sequence"), "bulk", "batch"})
+
+
+def _check(link: Link, words: Callable[[str], set[str]] = _parts) -> str:
+    name = link.target.name.lower()
+    if (
+        not any(w in name for w in ("sequence", "bulk", "batch", "callable"))
+        and "bind" not in link.caller.name.lower()
+    ):
+        return ""
+    parts = words(link.target.name)
+    if _is_sequence(parts):
+        return "sequence"
+    if _root("callable") in parts or "bind" in words(link.caller.name):
+        return "callable"
+    return ""
+
+
+def _candidates(catalog: FileCatalog, local_calls: tuple[Link, ...] = ()) -> list[_Candidate]:
     paths = {m.path for m in catalog._modules}
     candidates = []
-    for link in catalog._links:
+    for link in catalog._links or local_calls:
         caller, target = link.caller, link.target
         if link.kind != "calls" or target.kind != "function":
             continue
-        name = target.name.lower()
-        if (
-            not any(w in name for w in ("sequence", "bulk", "batch", "callable"))
-            and "bind" not in caller.name.lower()
-        ):
-            continue
-        parts = _parts(target.name)
-        if parts & {_root("sequence"), "bulk", "batch"}:
-            check = "sequence"
-        elif _root("callable") in parts or "bind" in _parts(caller.name):
-            check = "callable"
-        else:
+        if not (check := _check(link)):
             continue
         module, _, name = caller.qualified.rpartition("::")[0].rpartition("::")
         owners = [
@@ -169,35 +195,59 @@ def _named_receiver(name: str) -> str:
     return source.removeprefix("bind_to_") if source.startswith("bind_to_") else ""
 
 
+def _possible(catalog: FileCatalog, req: Request) -> Iterator[Link]:
+    operations: set[tuple[str, str]] | None = None
+
+    def allowed(caller: _Declaration) -> bool:
+        nonlocal operations
+        if req.check == "sequence":
+            return any(req.owner == _digest(_actor(op)) for op in _parts(caller.name))
+        receiver = _named_receiver(caller.name)
+        if req.receiver and receiver and req.receiver != _digest(receiver):
+            return False
+        # The later operation has to be declared on this same class.
+        if operations is None:
+            operations = {
+                (row.path, row.qualified.rpartition("::")[0])
+                for name, rows in catalog._owners.items()
+                if _digest(_root(name.strip("_"))) == req.operation
+                for row in rows
+                if row.kind in ("function", "method") and row.qualified.endswith("::" + name)
+            }
+        return (caller.path, caller.qualified.rpartition("::")[0]) in operations
+
+    if not catalog._links_omitted:
+        for link, _, check in _candidates(catalog):
+            if check == req.check and allowed(link.caller):
+                yield link
+        return
+    # The probe has already checked the indexed class, method and module paths.
+    sizes = {m.path: m.size_bytes or 0 for m in catalog._modules}
+    words = cache(_parts)
+    for link in probes(
+        catalog,
+        caller_ok=allowed,
+        target_name=lambda name: _is_sequence(words(name)) == (req.check == "sequence"),
+        scope="method",
+        unique=False,
+    ):
+        if (
+            sizes[link.caller.path] + sizes[link.target.path] <= 512 * 1024
+            and _check(link, words) == req.check
+        ):
+            yield link
+
+
 def paths(
     catalog: FileCatalog, query: str, evidence: tuple[Site, ...] | None = None
 ) -> tuple[str, ...] | None:
     if not (req := request(query)) or any(not m.path.endswith(".py") for m in catalog._modules):
         return None
+    if req.check == "sequence":
+        # Keep other exclusions visible to the location check.
+        query = _UNREAD.sub("", query, count=1)
     if evidence is None:
-        operations: set[tuple[str, str]] | None = None
-        for link, owner, check in _candidates(catalog):
-            if req.check != check:
-                continue
-            if check == "sequence":
-                if not any(req.owner == _digest(_actor(op)) for op in _parts(link.caller.name)):
-                    continue
-            else:
-                receiver = _named_receiver(link.caller.name)
-                if req.receiver and receiver and req.receiver != _digest(receiver):
-                    continue
-                # The later operation has to be declared on this same class.
-                if operations is None:
-                    operations = {
-                        (row.path, row.qualified.rpartition("::")[0])
-                        for name, rows in catalog._owners.items()
-                        if _digest(_root(name.strip("_"))) == req.operation
-                        for row in rows
-                        if row.kind in ("function", "method")
-                        and row.qualified.endswith("::" + name)
-                    }
-                if (owner.path, owner.qualified) not in operations:
-                    continue
+        if link := next(_possible(catalog, req), None):
             return _locations(query, (link.target.path, link.caller.path))
         return ()
     pairs = {
@@ -417,10 +467,17 @@ def _callbacks(
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    local_calls: tuple[Link, ...] = (),
 ) -> tuple[Site, ...]:
     """Reuse the catalog's parse trees and retain only the facts needed at lookup."""
-    if not sources or not catalog._links or not (candidates := _candidates(catalog)):
+    if (
+        not sources
+        or not (catalog._links or local_calls)
+        or not (candidates := _candidates(catalog, local_calls))
+    ):
         return ()
     paths = {row.path for item in candidates for row in (item.owner, item.link.target)}
     try:

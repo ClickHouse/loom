@@ -49,9 +49,10 @@ CREATE TABLE access_principal_groups
     `ns_id` UInt64,
     `principal` FixedString(16),
     `source` UUID,
-    `groups` AggregateFunction(groupBitmap, UInt32),
+    `groups` AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes),
     `row_count` SimpleAggregateFunction(sum, UInt64),
-    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3)
+    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
+    `indexes` Array(UInt32) EPHEMERAL
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY ns_id % 64
@@ -747,7 +748,7 @@ CREATE TABLE heads
     `doc_key` FixedString(16),
     `content_version` UInt64,
     `head_version` UInt64,
-    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5),
+    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, 'taken_back' = 6),
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     `agent` LowCardinality(String) DEFAULT '-',

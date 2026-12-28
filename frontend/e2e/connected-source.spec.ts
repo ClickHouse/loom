@@ -813,6 +813,13 @@ for (const width of [1400, 375]) {
       );
       await tabTo(page, field("Items"));
       await page.keyboard.type("space-1");
+      // Every reader of the collection reads the copies: the provider's permissions are declared.
+      await tabTo(page, dialog.getByRole("radio", { name: "Some items are only for some people", exact: true }));
+      await arrowTo(
+        page,
+        "ArrowDown",
+        dialog.getByRole("radio", { name: "Every item is meant for the whole namespace", exact: true }),
+      );
       const since = dialog.getByRole("checkbox", { name: "Changed since", exact: true });
       await tabTo(page, since);
       await page.keyboard.press("Space");
@@ -844,6 +851,7 @@ for (const width of [1400, 375]) {
         items: [{ id: "space-1" }],
         max_documents: 2000,
         paused: false,
+        upstream_rights: "none",
       });
       expect(state.assigns).toEqual([]);
 

@@ -240,7 +240,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 
 Approve another person's draft or publish your draft after an administrator approved it.
 
-`POST /v1/skill.review` · not served over MCP · role `writer` · idempotent · experimental
+`POST /v1/skill.review` · not served over MCP · role `writer` · idempotent, no replay · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

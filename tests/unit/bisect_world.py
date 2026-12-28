@@ -81,6 +81,9 @@ class BisectSource:
     async def repos(self) -> list[str]:
         return list(self.repo_names)
 
+    async def reads_loom(self) -> bool:
+        return False
+
     async def items_by_number(
         self, org: str, ns: str, nums: list[int]
     ) -> dict[int, dict[str, Any]]:

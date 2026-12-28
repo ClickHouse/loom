@@ -40,12 +40,14 @@ reads them again, and a plain read never answers a decision's.
 
 Which items left Loom (`gone`) depends on no reader: a mirror removed, a document deleted, or
 a source removed. Both it and the evidence a check reads (`_evidence`) take these facts from
-one read of the items (`_facts`). A check for readers also refuses an item whose listing is
-stale, which the next sync may freshen, and one whose source reads under a credential other
-than a shared one, whose copies a read may still admit to some reader (its owner, its
-worker's readers): neither is gone. The label item upkeep lists the rows that carry a gone
-item for the people who may delete them, and that delete asks again; neither decides a
-read.
+one read of the items (`_facts`), whose sources are the registrations a read's plan binds,
+observed ones included. A check for readers also refuses an item whose listing is stale,
+which the next sync may freshen, one whose source reads under a credential other than a
+shared one, whose copies a read may still admit to some reader (its owner, its worker's
+readers), and one of an observed source, which no source listing vouches for and which its
+presenters read: none of them is gone. The label item upkeep lists the rows that carry a
+gone item for the people who may delete them, and that delete asks again; neither decides
+a read.
 """
 
 from __future__ import annotations
@@ -199,9 +201,9 @@ async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
     retired marker of a set that loads short (an erasure or a privacy removal took an item
     of it), and each item `_Facts.key` holds no key for. An item whose listing is stale, or
     whose list admits nobody, is not gone: the next sync may admit readers again; nor is
-    one whose source reads under a credential other than a shared one, which a read may
-    admit to some reader though a check for readers refuses it. Reads no reader and decides
-    no read (`check` does); raises what a read raises."""
+    one whose source reads under a credential other than a shared one, or is observed,
+    which a read may admit to some reader though a check for readers refuses it. Reads no
+    reader and decides no read (`check` does); raises what a read raises."""
     left = {i for i in items if i == label_scope.RETIRED_ITEM}
     rest = [i for i in dict.fromkeys(items) if i not in left]
     if rest:
@@ -213,9 +215,9 @@ async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
 @dataclass(frozen=True, slots=True)
 class _Facts:
     """What a read of some items found, whoever reads them: the namespace each live mirror
-    copies, the active mirrored registrations of those namespaces a read joins, by
-    (namespace, source id), and the current document at each item's address that still
-    serves it."""
+    copies, the active mirrored and observed registrations of those namespaces a read
+    joins, by (namespace, source id), and the current document at each item's address that
+    still serves it."""
 
     owner_of: Mapping[str, str]
     sources: Mapping[tuple[str, str], Mapping[str, Any]]
@@ -224,7 +226,7 @@ class _Facts:
     def key(self, item: ItemRef) -> SourceKey | None:
         """The (mirror, source id) `item` is read under; None when it left Loom: its mirror
         is not live, its document no longer serves it, or its source is no longer an active
-        mirrored registration of the namespace its mirror copies."""
+        mirrored or observed registration of the namespace its mirror copies."""
         namespace = self.owner_of.get(item.mirror)
         doc = self.docs.get((item.mirror, item.source_uri))
         if namespace is None or doc is None:
@@ -250,11 +252,13 @@ async def _facts(org: str, items: Sequence[ItemRef]) -> _Facts:
     if not live:
         return _Facts(owner_of, {}, {})
     # The registrations a read's plan joins (`source_access.prepare`), whatever their
-    # credential mode: some reader may still read an item of any of them.
+    # credential mode, observed ones included: some reader may still read an item of any
+    # of them.
     sources = await store.active_sources(
         org,
         sorted(set(owner_of.values())),
         workers=settings.knowledge_source_worker_copies_enabled,
+        observed=True,
     )
     registered = {(r["namespace"], r["source_id"]): r for r in sources}
     return _Facts(owner_of, registered, await _documents(org, live))
@@ -333,7 +337,8 @@ async def _evidence(
     """Each item's list with the (mirror, source id) it is read under, and the group
     evidence of each of those sources that declares `group_evidence: org`; None when some
     item admits nobody: it left Loom (`_Facts.key`), its source reads under a credential
-    other than a shared one, or its source's listing is stale."""
+    other than a shared one, or its source's listing is stale or, for an observed source,
+    which its presenters' own listings list, absent."""
     facts = await _facts(org, items)
     keys = [facts.key(i) for i in items]
     held = [k for k in keys if k is not None]

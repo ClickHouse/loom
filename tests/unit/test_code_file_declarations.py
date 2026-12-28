@@ -13,7 +13,9 @@ from server.code.app import file_declarations as declarations
 from server.code.app import file_links, files
 from server.code.domain.units import estimate_json_tokens, reply_chars
 from server.code.store.index import CodeRepo
+from server.core.errors import BackendTimeoutError
 from server.settings import settings
+from tests.unit.ch_fake import server_error
 
 HEAD = "f" * 40
 REV = "a" * 40
@@ -636,6 +638,7 @@ async def test_one_inconsistent_site_withholds_all_links_and_keeps_declarations(
     repo.edges_for_symbols.return_value.append({**edge, **change})
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
+    repo.chunk_tag_owners.assert_not_awaited()
 
 
 @pytest.mark.parametrize("glob", ["**", "**/*.py"])
@@ -675,11 +678,25 @@ async def test_inheritance_cannot_point_to_a_function(connected):
     assert all(not row.get("links") for row in out.files)
 
 
-async def test_a_failed_edge_read_keeps_verified_declarations(connected):
+@pytest.mark.parametrize(
+    ("read", "error", "route"),
+    [
+        ("edges_for_symbols", TimeoutError(), "timeout"),
+        ("edges_for_symbols", BackendTimeoutError(), "timeout"),
+        ("chunk_tag_owners", server_error("Timeout exceeded", 159), "timeout"),
+        ("chunk_tag_owners", server_error("Cannot read all data", 33), "unavailable"),
+    ],
+)
+async def test_a_failed_link_read_keeps_verified_declarations(
+    connected, monkeypatch, read, error, route
+):
     repo, _ = connected
-    repo.edges_for_symbols.side_effect = TimeoutError
+    attrs = Mock()
+    monkeypatch.setattr(file_links, "span_attrs", attrs)
+    getattr(repo, read).side_effect = error
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in r and r["declarations"] for r in out.files)
+    assert attrs.call_args.kwargs["route"] == route
 
 
 async def test_a_file_reply_too_small_for_links_still_fits_its_declarations(connected):
@@ -795,6 +812,49 @@ async def test_more_endpoints_than_owner_slots_skips_verification(connected, mon
     out = await _call(include_declarations=True, include_links=True)
     assert all("links" not in f and f["declarations"] for f in out.files)
     repo.chunk_tag_owners.assert_not_awaited()
+
+
+async def test_disputed_pairs_leave_the_last_two_owner_reads_for_an_unrelated_link(
+    connected, monkeypatch
+):
+    repo, edge = connected
+    monkeypatch.setattr(file_links, "EDGE_READ_IDS_MAX", 1)
+    _extra_callers(repo, 3)
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[MODULE].append(
+        {
+            **rows[MODULE][0],
+            "name": "helper",
+            "symbol_id": "helper",
+            "qualified_name": "pkg.run::helper",
+        }
+    )
+    other = {
+        **edge,
+        "from_symbol_id": "other1",
+        "from_qualified_name": "entry::other1",
+        "to_symbol_id": "helper",
+        "to_qualified_name": "pkg.run::helper",
+    }
+    reverse = {
+        **edge,
+        "path": MODULE,
+        "indexed_commit": REV,
+        "from_symbol_id": "helper",
+        "from_qualified_name": "pkg.run::helper",
+        "to_symbol_id": "other1",
+        "to_qualified_name": "entry::other1",
+    }
+    # An out-of-span site disqualifies other1 in both directions. Only it uses helper.
+    sites = [edge, other, reverse, {**other, "line": 5}]
+    repo.edges_for_symbols.side_effect = lambda org, ns, ids, **kw: [
+        site for site in sites if site["from_symbol_id"] in ids
+    ]
+    repo.chunk_tag_owners.side_effect = [[r] for r in repo.chunk_tag_owners.return_value]
+    out = await _call(include_declarations=True, include_links=True)
+    assert repo.edges_for_symbols.await_count == 6
+    assert [c.args[2] for c in repo.chunk_tag_owners.await_args_list] == [["run"], ["start"]]
+    assert [f["links"] for f in out.files] == [[[0, 1, 0, "calls"]], []]
 
 
 @pytest.mark.parametrize(

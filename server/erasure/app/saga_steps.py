@@ -476,6 +476,22 @@ async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_delete_presenter_listing_by_user(org: str, user_id: str) -> int:
+    """What the user's own account listed for the org's observed sources, under any
+    spelling the directory ties to the user."""
+    return await ledger_steps.delete_presenter_listing_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_presenter_sets_by_user(org: str, user_id: str) -> int:
+    """Every presenter set that names the user: a copy that named one admits nobody until
+    the next listing pass writes its set without them."""
+    return await ledger_steps.delete_presenter_sets_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
     """The runs' reads that name the user in `subjects`: as end user, token subject, run
     family or one of the request's principals, under any of the user's spellings
@@ -1906,20 +1922,36 @@ async def _clustered_of(
     chunk rows not copied yet, and the build trains again (a build where the user wrote
     nothing keeps its progress); and those that serve a generation, whose every cluster
     the erasure moves, since a centroid may hold the vector of a row of the user's the
-    copy's retention TTL took."""
+    copy's retention TTL took. A derived shadow is building when its target's
+    `build/documents/derived` row is clustering or verifying, and serving when its
+    target's `generation/documents/derived` row names a generation; the erasure drops its
+    clusters (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     states, rows = state
     graphs = {s.namespace for s in states if s.asks_graph()}
-    building = {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)} | {
-        str(r["namespace"])
-        for r in rows
-        if r["slot"] == methods.CLUSTERS_SLOT
-        and clusters_in_flight(str(r["value"]))
-        and r["namespace"] in graphs
-    }
+    building = (
+        {s.namespace for s in states if s.method == IVF and clusters_in_flight(s.build)}
+        | {
+            str(r["namespace"])
+            for r in rows
+            if r["slot"] == methods.CLUSTERS_SLOT
+            and clusters_in_flight(str(r["value"]))
+            and r["namespace"] in graphs
+        }
+        | {
+            shadow_of(str(r["namespace"]))
+            for r in rows
+            if r["slot"] == methods.SHADOW_BUILD_SLOT and clusters_in_flight(str(r["value"]))
+        }
+    )
     serving = {
         str(r["namespace"])
         for r in rows
         if r["slot"] == methods.GENERATION_SLOT and methods.generation_of(str(r["value"] or ""))
+    } | {
+        shadow_of(str(r["namespace"]))
+        for r in rows
+        if r["slot"] == methods.SHADOW_GENERATION_SLOT
+        and methods.generation_of(str(r["value"] or ""))
     }
     with own_write_reads(), decision_reads():
         written = set(
@@ -1969,10 +2001,12 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
     `chunks.supersede` ended would write its copy row back after the delete, and a
     training that sampled it would write centroids the erasure did not see. The back-fill
     records each one's start on the namespace's `copy/documents` row first, and a shadow's
-    fill on its target's row of it."""
+    fill on its target's row of it. A shadow's clusters build stamps its own row, which
+    the erasure waits out under the shadow's clusters lease
+    (`vector_ivf_maintenance.drop_shadow_clusters`)."""
     targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
-    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    copy_s = await index_state.slot_fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await index_state.slot_fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
     if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
@@ -2050,7 +2084,7 @@ async def _wait_out_terms_fill(org: str, namespaces: Sequence[str] | None, sleep
     The worker records each fill statement's start before it sends it, and a statement
     that starts later reads no erased chunk. Nothing, unless a namespace filled inside
     the fence."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
+    wait_s = await index_state.slot_fill_wait_seconds(memory_steps.TERMS_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 
@@ -2962,6 +2996,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("delegation_consents.delete", _step_delete_consents_by_user),
     # The user's presents to observed sources: no pass lists with their account after it.
     ("knowledge_source_presenters.delete", _step_delete_presenters_by_user),
+    # Then what their listings held, and every presenter set that names them.
+    ("knowledge_presenter_listing.delete", _step_delete_presenter_listing_by_user),
+    ("knowledge_presenter_sets.delete", _step_delete_presenter_sets_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -3163,6 +3200,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_passes.delete", ledger_steps.delete_source_passes_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_source_presenters.delete", ledger_steps.delete_presenters_by_namespace),
+    ("knowledge_presenter_listing.delete", ledger_steps.delete_presenter_listing_by_namespace),
+    ("knowledge_presenter_sets.delete", ledger_steps.delete_presenter_sets_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.

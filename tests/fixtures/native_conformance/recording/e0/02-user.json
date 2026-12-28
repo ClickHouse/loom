@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v2/users/u-acme-host",
+    "query": {}
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"id\":\"u-acme-host\",\"email\":\"host@example.test\",\"type\":2,\"status\":\"active\"}"
+  }
+}

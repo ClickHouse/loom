@@ -5,7 +5,10 @@ bucket's lease, and an operation asks a holder to hand its lease over. Postgres 
 (`content_writer`), which calls it.
 
 Every request carries the listener's own secret (`content_writer_secret`). A forward's
-(org, namespace) are the sending process's caller's, from its token.
+(org, namespace) are the sending process's caller's, from its token. It goes only to the
+address the lease's row names, a pod of this deployment that no outbound host allowlist
+lists (`own_address_client`), and never through a proxy the environment names, which would
+read the secret and the rows.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from typing import Any, Final
 
 import httpx
 
+from server.clients._http import own_address_client
 from server.core import rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
@@ -165,8 +169,10 @@ async def _post(address: str, path: str, body: dict[str, Any]) -> dict[str, Any]
     to take; one that no longer holds the bucket, NotHeld; one that took the request and did
     not answer, or failed, OutcomeUnknown."""
     try:
-        async with httpx.AsyncClient(timeout=_timeout(_timeout_s())) as client:
-            answer = await client.post(f"http://{address}{path}", json=body, headers=headers())
+        async with own_address_client(
+            f"http://{address}", timeout=_timeout(_timeout_s()), trust_env=False
+        ) as client:
+            answer = await client.post(path, json=body, headers=headers())
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.UnsupportedProtocol):
         raise WriterStarting(settings.content_writer_lease_ttl_seconds) from None
     except httpx.HTTPError:
@@ -208,9 +214,12 @@ async def forward_vectors(
     return [bool(x) for x in found["landed"]]
 
 
-async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int | None:
-    """Ask the holder at `address` to hand its lease to `lease`: the token it drew, None
-    when it did not answer within the TTL or no longer holds it."""
+async def ask_hand_over(
+    address: str, lease: RowLease, own_address: str
+) -> tuple[int, float] | None:
+    """Ask the holder at `address` to hand its lease to `lease`: the token it drew and the
+    seconds to wait before the first insert, None when it did not answer within the TTL, no
+    longer holds it, or answered an error because its stop failed."""
     body = {
         "name": lease.name,
         "holder": lease.holder,
@@ -218,11 +227,15 @@ async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int 
         "pod_address": own_address,
     }
     try:
-        async with httpx.AsyncClient(timeout=_timeout(float(lease.ttl_s))) as client:
-            answer = await client.post(
-                f"http://{address}{HAND_OVER_PATH}", json=body, headers=headers()
-            )
-        token = answer.json().get("token") if answer.status_code == 200 else None
-    except (httpx.HTTPError, ValueError, AttributeError):
+        async with own_address_client(
+            f"http://{address}", timeout=_timeout(float(lease.ttl_s)), trust_env=False
+        ) as client:
+            answer = await client.post(HAND_OVER_PATH, json=body, headers=headers())
+        if answer.status_code != 200:
+            return None
+        handed = answer.json()
+        if handed.get("token") is None:
+            return None
+        return int(handed["token"]), float(handed["wait_s"])
+    except (httpx.HTTPError, ValueError, AttributeError, KeyError, TypeError):
         return None
-    return None if token is None else int(token)

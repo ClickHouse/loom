@@ -49,7 +49,11 @@ released when it places the namespace: an empty holder, no address, an expiry al
 past.
 
 - **Take.** A take reads the row (`WRITER_STATE`) and replaces it only while it is expired
-  or released (`WRITER_TAKEOVER`), or inserts a missing one (`WRITER_INSERT`). Before its
+  or released (`WRITER_TAKEOVER`), or inserts a missing one (`WRITER_INSERT`). A take
+  statement that fails may have committed, as when its answer is lost in a Postgres
+  failover: when the row it read was missing or released, nothing ran under it, and the take
+  releases it by the lease's nonce; a row it took from a holder that stopped unheard is left
+  to expire, which keeps the next take's wait. The take then raises the error. Before its
   first insert it waits the lease's TTL plus the send bound (`rmt_carry.send_bound_s`:
   the transit allowance, the write limit and a margin), past any insert a holder that
   stopped unheard could still have running. A released row under
@@ -57,9 +61,18 @@ past.
   under `local` durability it waits too. A synchronous write that would wait more than
   `content_writer_start_wait_seconds` answers 503 `BACKEND_UNAVAILABLE`
   (`reason: "writer_starting"`) with the wait as `retry_after_s`, having written nothing.
+  The bucket then starts: its epoch, the close of what the holders before it left open
+  ([epochs](#epochs)) and its holds read. A start that fails answers as a batch that fails
+  before its log ([the batch](#the-batch)), and the next write starts the bucket again.
   A take reads the namespace's directory row from Postgres (`read_for_write`), so a
   `dropping` namespace refuses with `ERASURE_RUNNING`. A process runs one take of a bucket
-  at a time, which every write of the bucket waits for; writes of other buckets do not.
+  at a time, which every write of the bucket waits for; writes of other buckets do not. A
+  live row under the process's own holder, of a bucket it no longer runs, answers
+  `writer_starting`, and the write is never forwarded to the process's own address, which
+  would refuse it. While the process is still releasing the bucket the retry comes in a
+  sixth of the TTL. When the bucket was let go with its row left unrenewed, as a placement
+  refusal does, the retry comes when the row expires, and the next take of the expired row
+  waits the full wait.
 - **Renewal.** One statement a tick renews every writer lease a process holds
   (`WRITER_RENEW`, over arrays of names and nonces), a tick being a sixth of
   `content_writer_lease_ttl_seconds`. A lease missing from its answer was taken over and is
@@ -69,19 +82,28 @@ past.
 - **Release.** A holder that ran no batch under a lease for
   `content_writer_idle_release_seconds` releases it, and a process releases every lease at
   shutdown, all at once, within 10 seconds: no batch starts, the running one ends, every
-  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the
-  closing record is written, and the row goes back to the released form
-  (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing. A
-  lease not released by then expires. A release that fails stops the renewals all the
-  same: the row expires, and its next take waits the full wait.
+  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the closing
+  record is written while the lease is held (else the next take writes it), and the row goes
+  back to the released form (`WRITER_RELEASE`), so the next take under synchronous
+  durability waits for nothing. A lease not released by then expires. A release that fails
+  stops the renewals all the same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
-  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`), and the
-  operation needs no wait. A holder that does not answer within the TTL, or whose stop
-  fails and answers an error, is waited out, and the operation takes the lease with the
-  full wait. While an operation holds the
-  lease, a write forwarded to it answers `writer_starting`. Its hand-back releases the row.
+  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
+  carries what is left of its take's wait, which the operation waits before its first
+  insert: none once the holder's bucket started. The operation reads the row each second and
+  asks each holder the row names once, so a write's take that won the row after the
+  operation read it is asked too. A request that arrives while the holder's take of the row
+  runs, after the take committed the row and before it made the bucket, waits for the take,
+  at most half the TTL, then hands over the bucket the take made. A write that waited for
+  the same take writes no batch: the take's end wakes the request first, so the write finds
+  the bucket let go and answers `writer_starting`. A request that arrives once the bucket is
+  made can find a write's epoch started; it closes it as a release does, and the write's
+  batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
+  stop fails and answers an error, is waited out, and the operation takes the lease once the
+  row expires, with the full wait. While an operation holds the lease, a write forwarded to
+  it answers `writer_starting`. Its hand-back releases the row.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -107,20 +129,52 @@ no row in `heads`; a version that already has one keeps its acknowledged head. T
 carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no
 row below its epoch, the bucket's rows left with the table's TTL ([the batch
 log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
-did not land then keep no head, and no read serves them. In both cases the namespace is
-first marked for the recount of its term counts, before any `withdrawn` head is written.
+did not land then keep no head, and no read serves them unless a write whose clock still
+trails their version takes it again ([the batch](#the-batch), step 4). In both cases the
+namespace is first marked for the recount of its term counts, before any `withdrawn` head is
+written. When the newest row below its epoch is older than the bucket's newest epoch, or
+there is none, that epoch holds no row: the take ends it with a closing row at its batch 0.
+It writes that row after a batch row's closing record, so the retry of a take that fails
+before the record still reads the batch row as the newest and closes it, or, with no batch
+to close, before it inserts its own epoch, so a take that fails reads the same epochs again.
+A take that fails between its epoch insert and that row leaves that epoch without one, since
+its retry ends the failed take's epoch instead, and a batch row a stalled holder lands there
+stays unmarked ([the batch log](#the-batch-log)).
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
 failed, before its next batch or its release, once the batch's sends can no longer run. It
 checks the batch as a take does, marks the recount, and then, for one that did not land,
-writes the `withdrawn` heads as a batch of their own, logged like any other. A close whose
-own outcome is unknown answers the batch it runs before `writer_starting`, since none of
-that batch's entries was sent. A `withdrawn` head never names an acknowledged state: step 1
-and the hold check skip it, so a document's head stays its acknowledged one, and only an
-erasure step acts on a withdrawn version.
+writes the `withdrawn` heads as a batch of their own, logged like any other. Before the
+`withdrawn` heads, a close by a holder or by a take codes again the versions the batch left
+coded under a group their heads do not name ([code rows](content-shards.md#code-rows)). A
+close runs before the log of the batch it precedes, so a close that fails, or whose own
+outcome is unknown, answers that batch as a failure before its log ([the
+batch](#the-batch)). A `withdrawn` head never names an acknowledged state: the choice of a
+document's head and the hold check skip it, so the head stays the acknowledged one, and only
+an erasure step acts on a withdrawn version.
+
+A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
+`withdrawn`: its document then has no head, and the version the taken-back one superseded
+stays superseded. The next write reads no head, so a write built on the superseded version
+is refused `HeadMoved`. A take-back acts only on the head it read, as every head change but
+an erasure step does ([the batch](#the-batch), step 1). As for a withdrawn version, only an
+erasure step acts on a taken-back one, whose rows stay on the shard; `taken_back` is no
+erasure evidence.
 
 ## The batch
+
+Until its log is written (step 3), a batch has sent none of its entries. A store failure
+before then, in the bucket's start or the close of its last batch ([epochs](#epochs)) too,
+answers `writer_starting` with the store's own `retry_after_s`, at least 1: a ClickHouse
+statement past its deadline, a lost connection, a full pool, a state of ClickHouse's own
+that clears, a Postgres outage, or a close whose own outcome is unknown. The next write runs
+the batch again. Any other failure raises as it is, since a retry would meet it again: a
+refusal, such as new access groups past the bucket's indexes, a stored key that does not
+open, or a bug. The writer's own answers pass unchanged too: `writer_starting`, and what a
+placement refusal answers once it reads the directory row again (step 5): `namespace_moved`,
+`ERASURE_RUNNING`, `namespace_restoring`, or a missing row's internal error, which only a
+bug leaves.
 
 1. **Heads.** One statement reads the newest head of every version of the batch's
    documents, and of each document an entry carries columns from (`built_from`), on its
@@ -128,7 +182,11 @@ erasure step acts on a withdrawn version.
    version it read or a `built_from` version has an `erased` head; `HeadMoved` when the
    document's head is past the one it read (`over`), or another entry of the batch writes
    the same document first; and `conflict` when its `expected_revision` is not the live
-   revision. An erasure step is refused only for a version with no head.
+   revision. An erasure step is refused only for a version with no head. Every other entry
+   that acts on a stored version is refused for one whose newest head is `withdrawn` or
+   `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
+   read is of that version: a row of another version would sort above the head and replace
+   it.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
@@ -141,33 +199,48 @@ erasure step acts on a withdrawn version.
    alone: a write's sealing key, or the stored version's key a sealed head change seals
    again.
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
-   before any shard insert ([the batch log](#the-batch-log)). A log that fails stops the
-   batch with an error: while the cell's ClickHouse takes no write, writes stop and reads
-   go on.
+   before any shard insert ([the batch log](#the-batch-log)), each attempt only while the
+   lease is held. A log that fails stops the batch with an error: while the cell's
+   ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
    their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version
-   by input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row
-   as this process caches it at the batch; the live versions' vectors are read at once;
-   the `access_groups` and `access_members` rows of every group the batch names, and the
-   per-document rows an entry carries (`dataset_rows`, `held_keys`, `hold_waits`,
-   `document_blobs`). A new version's `content_version` is the writer's clock in
-   nanoseconds, past the version its entry read. A change that keeps the content (a
-   metadata change, a narrowing, `hidden_visible`) writes one head row and none of these;
-   a restore that carries its version's segments indexes them again.
+   own deduplication token), the `vectors` rows reused from the document's live version by
+   input digest and the `embed_queue` rows of the other chunks, under each model the
+   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
+   this process caches it at the batch; the live versions' vectors are read at once; the
+   `access_groups`, `access_members` and `access_principal_groups` rows of every group the
+   batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for each
+   `vectors` row and for each stored vector of a version the batch narrows, widens or
+   restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
+   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
+   `content_version` is the writer's clock in nanoseconds, past every version of its
+   document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
+   Every earlier batch of the bucket is closed before step 1, so a write retried after its
+   heads did not land takes a version of its own: a version's rows are sealed only under the
+   document key its newest head wraps. A retried insert resends the same bytes, and a replay
+   inserts the logged sealed rows and never seals them again. The one exception is a batch
+   whose log row left with the TTL before its close ([epochs](#epochs)): it gets no
+   `withdrawn` head, so a retry whose clock still trails its version can take that version
+   again and seal it under a second key. A change that keeps the content (a metadata change,
+   a narrowing, `hidden_visible`) writes one head row and, of these, only the rows of the
+   groups it names and the code rows of a version it narrows, widens or restores; a restore
+   that carries its version's segments indexes them again.
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
    step's `erased` heads, `draining` on a move's source copy. A refused head reads the
-   directory row again and answers `ERASURE_RUNNING` for a `dropping` namespace, or
-   `reason: "namespace_moved"`. A head insert that fails otherwise, a cut connection or a
-   driver error, may have landed: the batch answers `outcome_unknown`.
+   directory row again and answers `ERASURE_RUNNING` for a `dropping` namespace,
+   `reason: "namespace_restoring"` for one being restored, or `reason: "namespace_moved"`.
+   A head insert that fails otherwise, a cut connection or a driver error, may have landed:
+   the batch answers `outcome_unknown`.
 6. **Lease re-check.** The renewal statement by name and nonce (`ROW_RENEW`), which finds
    nothing once another take replaced the row: the batch then answers 503
    `BACKEND_UNAVAILABLE` with `reason: "outcome_unknown"` and `outcome_unknown: true`, never
    success, and so it does when the re-check is not answered.
 7. **Sync entries.** Last, so a source's cursor never passes an entry that did not land.
+   The batch is committed by then: a sync entries insert that fails is logged and the batch
+   answers its results, as a crash at that point would leave it. The source's cursor stays
+   behind entries that landed, and its next sync sends them again.
 
 A batch that ends a version (a write over a live one, a deletion, a take-back, an erasure)
 or moves one to another access group marks its namespace for the recount of `term_df`
@@ -187,14 +260,14 @@ flag and passage. A vector whose values are not int8 or not as many as its model
 is made (`content_batch.Embedded`), so it never fails the batch it would join. The bucket's
 next batch, `content_writer_batch_seconds` after the first change queued, reads the heads of
 the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
-row with the rows of step 4, logged with them, only while its version's newest head is
-`live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
-whose version was superseded, deleted, withdrawn or erased after it was queued, or whose
-model a switch retired (as the batch's cached directory row names the models), is dropped,
-and its caller is told which. A batch of vectors alone writes no head: its rows are of
-versions already committed, and it answers `outcome_unknown` when its lease re-check fails.
-The writer is the only process that inserts vectors, so its lease fences embedding as it
-fences every other write.
+row, with its code row, among the rows of step 4, logged with them but for its code row,
+only while its version's newest head is `live`, no entry of the same batch ends it and its
+model is one of the namespace's. A vector whose version stopped being `live` after it was
+queued, or whose model a switch retired (as the batch's cached directory row names the
+models), is dropped, and its caller is told which. A batch of vectors alone writes no head:
+its rows are of versions already committed, and it answers `outcome_unknown` when its lease
+re-check fails. The writer is the only process that inserts vectors, so its lease fences
+embedding as it fences every other write.
 
 ## A change of bucket count
 
@@ -202,8 +275,8 @@ fences every other write.
 are stopped:
 
 1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
-   request, or after the full wait from a holder that does not answer, so the namespace
-   waits for its slowest take alone.
+   request, or after the full wait from a holder that does not answer or whose stop fails,
+   so the namespace waits for its slowest take alone.
 2. It starts an epoch in each old bucket, which closes that bucket's last epoch as a take
    does, so a batch that did not land gets its `withdrawn` heads even when the bucket is
    gone after the change.
@@ -264,10 +337,31 @@ with two or more active replicas (`batch_logs.check_replicated`), so no acknowle
 lost with a server. A take reads the old holder's last row under sequential consistency on
 SharedMergeTree, or after `SYSTEM SYNC REPLICA … LIGHTWEIGHT` on ReplicatedMergeTree.
 
+Each attempt of the insert, a retry's included, starts only while the holder's last renewal
+landed within half the TTL (`ch.checked_attempts`), the rule a batch starts by: otherwise a
+batch answers `writer_starting`, having sent nothing to its shard, and a closing record
+waits for the next renewal, or, at a release, for the next holder's take. The insert is not
+sent under the lease, which would make each row a synchronous insert with a part of its own.
+
+A holder whose loop stalls between that check and the send for more than half the TTL plus
+the next holder's wait (the TTL plus the send bound) can still land a row after the next
+holder read the log. A closing row ends its epoch. A holder writes one only at its epoch's
+newest batch number. A take writes one at the newest row below its own epoch when that row
+is a batch row, and one at batch 0 of the bucket's newest epoch when that epoch holds no row
+([epochs](#epochs)). So a batch row above the lowest closing row of its epoch was written by
+a holder past its lease. That batch never committed: its shard inserts started after its row
+landed, past the lease, and the start guard refused them. A replay skips it. The exception
+is an epoch a take failed to end ([epochs](#epochs)): it has no closing row, so a row a
+holder lands there past its lease stays unmarked and a replay takes it for a batch, which
+needs two holders stalled past their leases and a take that fails. A later take whose newest
+row below its epoch is such a row writes `withdrawn` heads only for versions that have no
+head, which no read serves, so nothing changes.
+
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
-mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
-content namespace's rows by `(org_id, ns_id)`, and every row of a deleted org's `org_id`
-(`content.drop`), is not built yet: until it is, those rows leave with the TTL too.
+mutation. A document's or a user's rows leave with the TTL. An org's deletion deletes every
+row of its `org_id` (`org_scope.BATCH_LOGS`). The erasure step that deletes one content
+namespace's rows by `(org_id, ns_id)` (`content.drop`) is not built yet: until it is, those
+rows leave with the TTL too.
 
 ## Forwarding
 

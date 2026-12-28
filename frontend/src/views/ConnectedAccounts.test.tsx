@@ -790,10 +790,27 @@ describe("Present to", () => {
     ...more,
   });
   const section = () => screen.findByRole("region", { name: "Present to" });
+  // The person's connections, with the page store's connected or not and, when it is, the
+  // items their own sources of it left covered (a number once they keep copies of it).
+  const withNotion = (connected: boolean, covered: number | null = null): api.ConnectionEntry[] =>
+    entries().map((entry) =>
+      entry.kind === "notion" ? { ...entry, connected, stored: connected, covered, connect_available: true } : entry,
+    );
+  const presented = {
+    source_id: "5d1b7c1e-8f0a-4d63-9a51-0d1f2b3c4d5e",
+    namespace: "support",
+    presenter_state: "presenting" as const,
+    notice_version: 1,
+    consented_at: "2026-12-20T09:00:00.000Z",
+    changed: true,
+  };
 
   beforeEach(() => {
     useStore.setState({ identity: { org: "acme", namespace: "support", agent: "loom-ui" } });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    sessionStorage.clear();
   });
+  afterEach(() => sessionStorage.clear());
 
   it("presents after the notice is confirmed, under the version the list named", async () => {
     vi.mocked(presenterApi.listPresentable)
@@ -819,9 +836,192 @@ describe("Present to", () => {
     });
     expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
       signal: expect.any(AbortSignal),
+      singlePresenterOptIn: false,
     });
     await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
     await screen.findByRole("button", { name: "Stop presenting to team-wiki" });
+  });
+
+  it("sends the opt-in to storing the items only the person can see once they tick it", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(presenterApi.setPresenting).mockResolvedValue(presented);
+    render(<ConnectedAccounts />);
+    await userEvent.click(
+      await screen.findByRole("checkbox", {
+        name: "Store the items of team-wiki that no other presenter lists",
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Present to team-wiki" }));
+    await waitFor(() =>
+      expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
+        signal: expect.any(AbortSignal),
+        singlePresenterOptIn: true,
+      }),
+    );
+    cleanup();
+    // A source that does not offer the opt-in shows none.
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ single_presenter_offered: false })],
+      notice: NOTICE,
+    });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(screen.queryByRole("checkbox", { name: /no other presenter lists/ })).toBeNull();
+  });
+
+  it("tells a person who keeps their own copies of the kind that presenting to a source of their workspace stops that", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true, 0) });
+    render(<ConnectedAccounts />);
+    expect(await section()).toHaveTextContent(
+      "Present to team-wiki to stop keeping your own copy, if it reads the workspace your account is connected to",
+    );
+    cleanup();
+    // Not once they present, nor for a person who keeps no copy of the kind.
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ presenter_state: "presenting" })],
+      notice: NOTICE,
+    });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Stop presenting to team-wiki" });
+    expect(await section()).not.toHaveTextContent("stop keeping your own copy");
+    cleanup();
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(await section()).not.toHaveTextContent("stop keeping your own copy");
+  });
+
+  it("connects then presents in one flow, sending the present the person confirmed on their return", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    vi.mocked(presenterApi.setPresenting).mockResolvedValue(presented);
+    render(<ConnectedAccounts />);
+    await userEvent.click(
+      await screen.findByRole("checkbox", {
+        name: "Store the items of team-wiki that no other presenter lists",
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Connect and present to team-wiki" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Connect Notion and present to team-wiki?",
+      message: NOTICE,
+      confirmLabel: "Connect and present",
+    });
+    await waitFor(() =>
+      expect(goToConnectionConsent).toHaveBeenCalledWith("https://consent.example/authorize?state=consent-proof"),
+    );
+    expect(api.startConnection).toHaveBeenCalledWith("notion", { signal: expect.any(AbortSignal) });
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+    cleanup();
+    // The consent brings the person back with the account connected: the present is sent once.
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    await waitFor(() =>
+      expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
+        signal: expect.any(AbortSignal),
+        singlePresenterOptIn: true,
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
+    cleanup();
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(presenterApi.setPresenting).toHaveBeenCalledTimes(1);
+  });
+
+  it("presents nothing on return under a changed notice, without the account, or for another person", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    const connectThenLeave = async () => {
+      render(<ConnectedAccounts />);
+      await userEvent.click(await screen.findByRole("button", { name: "Connect and present to team-wiki" }));
+      await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+      cleanup();
+    };
+    await connectThenLeave();
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ notice_version: 2 })],
+      notice: NOTICE,
+    });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("The notice for team-wiki changed: read it and present again", "error"),
+    );
+    cleanup();
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    await connectThenLeave();
+    render(<ConnectedAccounts />);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Your account is not connected, so you do not present to team-wiki", "error"),
+    );
+    cleanup();
+    await connectThenLeave();
+    account("someone-else");
+    useStore.setState({ identity: { org: "acme", namespace: "support", agent: "loom-ui" } });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+  });
+
+  it("says so on return when the source the person chose is no longer listed", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect and present to team-wiki" }));
+    await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+    cleanup();
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ id: "0b6c2f6e-1d4a-4f7b-8c3e-2a9d5e7f1b40", name: "design-docs" })],
+      notice: NOTICE,
+    });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("team-wiki is no longer listed here, so you do not present to it", "error"),
+    );
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+  });
+
+  it("keeps the present when the connections do not read on return, and sends it once they do", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    vi.mocked(presenterApi.setPresenting).mockResolvedValue(presented);
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect and present to team-wiki" }));
+    await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+    cleanup();
+    // A failed read is no answer about the account: nothing is said of it, and nothing sent.
+    vi.mocked(api.listConnections)
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    expect(await screen.findByText("Couldn't load connected accounts")).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(toast).not.toHaveBeenCalledWith(
+      "Your account is not connected, so you do not present to team-wiki",
+      "error",
+    );
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
+        signal: expect.any(AbortSignal),
+        singlePresenterOptIn: false,
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
+  });
+
+  it("reads the person's connections once for the page", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(api.listConnections).toHaveBeenCalledTimes(1);
   });
 
   it("stops without presenting again, and sends nothing when the stop is cancelled", async () => {
@@ -841,6 +1041,46 @@ describe("Present to", () => {
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+
+  it("shows a presenter's first listing, then when their last listing started and what was stored or held back", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [
+        wiki({ presenter_state: "presenting", first_listing_state: "in_progress" }),
+        wiki({
+          id: "6e2c8d2f-9a1b-4e74-8b62-1e2f3a4b5c6d",
+          name: "eng-wiki",
+          presenter_state: "presenting",
+          first_listing_state: "complete",
+          readable_from: "2026-12-20T08:00:00Z",
+          readable_count: 120,
+          held_back_count: 3,
+        }),
+        wiki({
+          id: "8a4e0f41-bc3d-4096-8d84-30415c6d7e8f",
+          name: "hr-wiki",
+          presenter_state: "presenting",
+          first_listing_state: "complete",
+          readable_from: "2026-12-21T09:30:00Z",
+          readable_count: 40,
+          held_back_count: 2,
+          single_presenter_offered: false,
+        }),
+        wiki({ id: "7f3d9e30-ab2c-4f85-9c73-2f304b5c6d7e", name: "ops-wiki", presenter_state: "waiting" }),
+      ],
+      notice: NOTICE,
+    });
+    render(<ConnectedAccounts />);
+    const shown = await section();
+    expect(shown).toHaveTextContent("Listing your account for the first time");
+    expect(shown).toHaveTextContent(
+      "Listed Dec 20, 08:00 UTC · 120 stored · 3 held back: no other presenter lists them, and you did not opt in to storing them",
+    );
+    expect(shown).toHaveTextContent(
+      "Listed Dec 21, 09:30 UTC · 40 stored · 2 held back: no other presenter lists them, and this source stores none of those",
+    );
+    expect(shown).not.toHaveTextContent("readable");
+    expect(shown).toHaveTextContent("Presented, waiting to be listed");
   });
 
   it("shows no section when no observed source is listed, or the server ignores presentable", async () => {
