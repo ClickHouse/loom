@@ -105,6 +105,7 @@ import {
   readJsonFile,
   readPrivateFile,
   readSessionState,
+  removeFile,
   tmpStatePath,
   writeJsonFile,
   writePrivateFile,
@@ -267,6 +268,27 @@ function checkoutKey(root) {
   return crypto.createHash("sha256").update(root).digest("hex").slice(0, 16);
 }
 
+// Only rotation needs a claim. A concurrent hook can still append to either
+// generation, and a hook that saw a full file must check again after claiming.
+function rotateTally(file) {
+  const full = () => (fs.lstatSync(file, { throwIfNoEntry: false })?.size ?? 0) >= TALLY_BYTES;
+  if (!full()) return;
+  const claim = file + ".rotating";
+  try {
+    fs.closeSync(fs.openSync(claim, "wx", 0o600));
+  } catch {
+    // Recover on the next call if the rotator died holding its claim.
+    const held = fs.lstatSync(claim, { throwIfNoEntry: false });
+    if (held && Date.now() - held.mtimeMs > 60000) removeFile(claim);
+    return;
+  }
+  try {
+    if (full()) fs.renameSync(file, file + ".previous");
+  } finally {
+    removeFile(claim);
+  }
+}
+
 function noteTally(root, reasons) {
   if (!reasons.length || !envSwitch("LOOM_SHUNT_REPORT", true)) return;
   try {
@@ -274,9 +296,7 @@ function noteTally(root, reasons) {
     const file = path.join(dir, TALLY_FILE);
     const key = checkoutKey(root);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (fs.lstatSync(file, { throwIfNoEntry: false })?.size >= TALLY_BYTES) {
-      fs.renameSync(file, file + ".previous");
-    }
+    rotateTally(file);
     writePrivateFile(file, reasons.map((reason) => key + " " + reason + "\n").join(""), { append: true });
   } catch {
     // A missing count must never change a hook verdict.

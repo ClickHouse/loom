@@ -2249,11 +2249,12 @@ def code_hook_checks(
         out.append(line)
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
-    found = runner or _plugin_code_check(home, env, project, carried)
+    found = (*runner, env) if runner else _plugin_code_check(home, env, project, carried)
     if isinstance(found, str) or unstarted:
         out.append((f"{_CODE_HOOK}:checkout", WARN, found if isinstance(found, str) else unstarted))
         return out
-    return out + _code_check_lines(*found, cwd, env)
+    node, script, check_env = found
+    return out + _code_check_lines(node, script, cwd, check_env)
 
 
 def _hook_client_line(state: HookState, shipped: str, carried: Carried = _NOTHING) -> Check | None:
@@ -2313,8 +2314,8 @@ def _hook_code_check(state: HookState, env: dict[str, str]) -> tuple[str, Path] 
 
 def _plugin_code_check(
     home: Path, env: dict[str, str], project: Path | None, carried: Carried = _NOTHING
-) -> tuple[str, Path] | str:
-    """(the Node 18+ on PATH, the check script) of the enabled Claude Code plugin, else of
+) -> tuple[str, Path, dict[str, str]] | str:
+    """(Node 18+ on PATH, script, environment) of the enabled Claude Code plugin, else of
     the Codex plugin copy `_codex_plugin_copy` picks; else why the checkout is skipped,
     naming the update of a plugin on disk that predates the script."""
     claude = _claude_plugin_record(home, project, env)
@@ -2323,7 +2324,22 @@ def _plugin_code_check(
     for root in roots:
         if (root / _CODE_CHECK).is_file():
             node = _node_on_path(env)
-            return (node, root / _CODE_CHECK) if node else _no_code_check(carried)
+            if not node:
+                return _no_code_check(carried)
+            if claude and root == claude[1]:
+                # The project may set hook limits. Never copy its commands or credentials
+                # into doctor. In a running session the hook already has its environment.
+                settings = _claude_settings_env(home, project, env)
+                keys = (
+                    "LOOM_SHUNT_MAX_LINES",
+                    "LOOM_SHUNT_READ_CAP",
+                    "LOOM_SHUNT_REPORT",
+                    "LOOM_CODE_SHUNT",
+                )
+                limits = {key: settings[key] for key in keys if key in settings}
+                live = env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID")
+                env = {**limits, **env} if live else {**env, **limits}
+            return node, root / _CODE_CHECK, env
     if not roots:
         return _no_code_check(carried)
     fix = (
