@@ -444,3 +444,17 @@ def test_a_mixed_catalog_keeps_declaration_matches_without_reading() -> None:
         assert eager.shortlist(question, expected_commit=_COMMIT) == _PAIR
         assert lazy.shortlist(question, expected_commit=_COMMIT) == _PAIR
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        'not (country or "").isalpha()',
+        'len(city) > (64 if country == "US" else 48)',
+    ],
+)
+def test_validation_with_a_default_can_reach_both_assignments(condition: str) -> None:
+    source = _CASE.replace(
+        "        self._city", f"        if {condition}: raise ValueError()\n        self._city"
+    )
+    assert _select(_pair(_CASE_ASK, _FALLBACK_ASK), source, _FALLBACK) == _PAIR

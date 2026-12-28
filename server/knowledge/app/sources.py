@@ -135,6 +135,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListOutput,
     KnowledgeSourceMiningOptions,
     KnowledgeSourceMissingScope,
+    KnowledgeSourceObserved,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceParseLinksOutput,
@@ -249,6 +250,7 @@ from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds import notion as notion_kind
+from server.knowledge.domain.kinds.base import LISTING_CADENCE
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -358,12 +360,15 @@ _PER_ITEM_FIXED = (
     "documents and add a new source under another name"
 )
 # An observed source: only its presenters' own accounts list it (`domain.is_observed`),
-# never a turn under its credential. A removed observed source keeps its name too.
+# never a turn under its credential. A removed observed source keeps its name too. An
+# update of the options only its listing pass reads, sent alone, is taken
+# (`_observed_options_alone`).
 _OBSERVED_FIXED = (
     "source {name!r} is observed: only its presenters' own accounts list it, never its "
-    "credential, so check, rotate, sync_now and a change of its items, file kinds, kind "
-    "options or config do not serve it; to change what it reads, remove it with its "
-    "documents and add a new source under another name"
+    "credential, so check, rotate, sync_now and a change of its items, file kinds, config "
+    "or kind options other than listing_cadence_s and single_presenter_offer do not serve "
+    "it; to change what it reads, remove it with its documents and add a new source under "
+    "another name"
 )
 # A shared add's `access: observed` on a kind whose release does not prove each person's
 # listing names only what that person may open.
@@ -3027,7 +3032,26 @@ async def handle_knowledge_source_inspect(
         output.archive_imports = await _archive_imports(src, viewer)
         side = await _fill_inspected_coverage(src, output, detail, viewer, details=details)
         await _fill_overlaps(src, output, detail, side, details=details)
+        await _fill_observed(src, output, viewer)
         return output
+
+
+async def _fill_observed(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, viewer: _WorkerViewer
+) -> None:
+    """Inspect's `observed` of an observed source, to an administrator of its namespace:
+    its presenters by state, its cadence and listing requests. A read that fails leaves
+    it out and is logged."""
+    if not domain.is_observed(src) or not await viewer.admin(src):
+        return
+    from server.knowledge.app import observed_cadence  # it reaches this module
+
+    try:
+        found = await observed_cadence.summary(src)
+    except Exception as e:  # noqa: BLE001 — the counts are detail on an inspect
+        log.warning("source inspect: observed presenters did not read: %s", type(e).__name__)
+        return
+    output.observed = KnowledgeSourceObserved(**dataclasses.asdict(found))
 
 
 async def _fill_overlaps(
@@ -3530,6 +3554,9 @@ async def _add_admitted(
         _require_unshare_held(
             options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
         )
+    _require_access_options(kind, input.access, options)
+    if LISTING_CADENCE.key in options:
+        _require_cadence_added(options[LISTING_CADENCE.key])
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -4776,7 +4803,9 @@ async def _require_kind_options_settable(
     a turn counts them) and those its last id pass listed (from its sync state), then any
     option until every process runs the build that reads them, then a github source's
     board rules while its installation does not read the owners' boards. The value goes
-    first, as on an add."""
+    first, as on an add; an option only a source of another access takes
+    (`_require_access_options`), and an observed source's listing cadence it cannot list
+    its presenters at."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
         pages = await store.count_items(src.org, *domain.home(src))
         last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
@@ -4786,6 +4815,9 @@ async def _require_kind_options_settable(
             notion_kind.unshare_min_bound(pages, last.listed, rps),
             max(pages, last.listed),
         )
+    _require_access_options(src.kind, src.access, sent)
+    if LISTING_CADENCE.key in sent:
+        await _require_cadence_settable(src, options[LISTING_CADENCE.key])
     # The items a change writes are gated in `_update_plan`, after it builds them.
     await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
     if src.kind == "github" and sent.get(github.BOARD_RULES.key):
@@ -4793,6 +4825,54 @@ async def _require_kind_options_settable(
         # `boards` are checked by its probe.
         with _store_refusals():
             await source_probes.require_boards_readable(_stored_credential(src))
+
+
+# The access of the kind options only an observed source takes.
+_OBSERVED_ONLY = frozenset({domain.OBSERVED_ACCESS})
+
+
+def _observed_options_alone(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether `input` updates the observed `src` and sends nothing but kind options only
+    an observed source takes (its listing cadence, its single-presenter offer), which its
+    listing pass reads; every other change of an observed source, these options sent with
+    one included, is refused (`_require_served`)."""
+    sent = sent_options(input.kind_options)
+    if not (sent and domain.is_observed(src)) or domain.changed_fields(input) - {"kind_options"}:
+        return False
+    specs = (kinds.option_spec(src.kind, k) for k in sent)
+    return all(o is not None and o.for_access == _OBSERVED_ONLY for o in specs)
+
+
+def _require_access_options(kind: str, access: str | None, options: Mapping[str, Any]) -> None:
+    """The kind options only a source of some access takes (`kinds.access_takes`), such
+    as an observed source's listing cadence and single-presenter offer, on a source of
+    that access alone; BAD_CONFIG naming the first one sent to another. An add that
+    sends no access adds a source of none of those."""
+    specs = (kinds.option_spec(kind, k) for k in options)
+    held = access or ""
+    if found := next((o for o in specs if o and not kinds.access_takes(o, held)), None):
+        takes = " or ".join(sorted(found.for_access or ()))
+        raise BadConfigError(
+            f"kind_options.{found.key}: only a source of access {takes} takes it",
+            reason="kind_options",
+        )
+
+
+def _require_cadence_added(cadence_s: int) -> None:
+    """Refuse an observed source's listing cadence an add sent below a pass's interval or
+    above half the listing bound (`observed_cadence.bounds_check`): a new source has no
+    presenter yet, so no rate binds."""
+    from server.knowledge.app import observed_cadence  # it reaches this module
+
+    observed_cadence.bounds_check(cadence_s)
+
+
+async def _require_cadence_settable(src: KnowledgeSource, cadence_s: int) -> None:
+    """Refuse a listing cadence the observed `src` cannot list its presenters at
+    (`observed_cadence.require_cadence`)."""
+    from server.knowledge.app import observed_cadence  # it reaches this module
+
+    await observed_cadence.require_cadence(src, cadence_s)
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
@@ -4881,7 +4961,8 @@ async def _update(
 
         return await update(src, input)
     await require_source_admin(input.org, input.namespace)
-    _require_served(src)
+    if not _observed_options_alone(src, input):
+        _require_served(src)
     _require_supported_recording_provider(src)
     if src.kind == "slack":
         from server.knowledge.app import slack_sources

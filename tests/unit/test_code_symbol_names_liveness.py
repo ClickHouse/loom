@@ -1,9 +1,9 @@
 """Edge resolution reads the name-keyed side table alone.
 
-`code_symbol_names` mirrors every `code_symbols` insert through the
-materialized view `code_symbol_names_mv`; the view carries
-`kind`, `tombstoned_at` and `version`, so `name_candidates` is one statement
-with the argMax-by-version liveness form. These tests pin:
+`code_symbol_names` mirrors every `code_symbols` insert through the materialized view
+`code_symbol_names_mv`; the view carries `kind`, `tombstoned_at` and `version`, so
+`name_candidates` reads `code_symbol_names` with the argMax-by-version liveness form, one
+statement a part. These tests pin:
 
 - the statement shape (side table only, argMax by version, no FINAL) and
   the app-side fold in place of a DISTINCT;
@@ -20,11 +20,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app.index.ingest_edges import _edge_names
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.py_member_reads import module_types, read_edges
 from server.code.store.index import CodeRepo
+from server.core.ch_params import FIELD_BYTES
 from tests.unit.schema_ddl import column_names, ddl
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,6 +93,41 @@ async def test_name_candidates_reads_one_statement_with_the_liveness_form() -> N
     assert read[1] == {"org": "o", "ns": "n", "names": ["foo", "nothing"]}
     # the two tiers of sA fold to one candidate, as DISTINCT did; sorted
     assert out == {"foo": [("sA", "ns::foo", "function"), ("sB", "Bar::foo", "method")]}
+
+
+@pytest.mark.asyncio
+async def test_names_past_one_form_field_are_read_in_parts_that_each_fit() -> None:
+    """Fails when the name read binds every name in one parameter: ClickHouse refuses a form
+    field past `http_max_field_value_size` ("Field value too long"), so one read of more
+    names than a field carries loses them all. Each part fits `FIELD_BYTES`, each name is
+    bound once, and the parts' rows fold as one read's."""
+    names = [f"name_{i:05d}_" + "x" * 40 for i in range(3000)]
+    found = {names[0]: "s0", names[-1]: "s1"}
+
+    class NameTable(StubCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            assert params is not None
+            self.calls.append((sql, params))
+            return [
+                {
+                    "name": n,
+                    "tier": "treesitter",
+                    "qualified_name": f"m::{n}",
+                    "symbol_id": found[n],
+                    "kind": "function",
+                    "is_live": 1,
+                }
+                for n in params["names"]
+                if n in found
+            ]
+
+    ch = NameTable()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+    out = await repo.name_candidates("o", "n", names + names[:10])
+    assert len(ch.calls) > 1
+    assert all(len(format_bind_value(p["names"]).encode()) <= FIELD_BYTES for _, p in ch.calls)
+    assert [n for _, p in ch.calls for n in p["names"]] == names
+    assert out == {n: [(sid, f"m::{n}", "function")] for n, sid in found.items()}
 
 
 @pytest.mark.asyncio

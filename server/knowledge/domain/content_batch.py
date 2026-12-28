@@ -68,6 +68,9 @@ TERM_DF_TOKEN: Final = "dedup_token"
 # The state of a head that closes a batch that did not land: it never names an
 # acknowledged state of its document.
 WITHDRAWN: Final = "withdrawn"
+# The state of a version its writer took back: its document then has no head until a
+# write heads it again.
+TAKEN_BACK: Final = "taken_back"
 
 
 def head_version(epoch: int, batch: int) -> int:
@@ -98,7 +101,7 @@ class Op(StrEnum):
     METADATA = "metadata"  # a new head row for the same content version
     DELETE = "delete"  # `deleted`, which a restore takes back
     RESTORE = "restore"  # `live` again, with its postings and term counts
-    WITHDRAW = "withdraw"  # a writer's take-back of its own version
+    TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
 
 
@@ -109,7 +112,7 @@ STATE_OF: Final = MappingProxyType(
         Op.METADATA: "",  # keeps the version's state
         Op.DELETE: "deleted",
         Op.RESTORE: "live",
-        Op.WITHDRAW: WITHDRAWN,
+        Op.TAKE_BACK: TAKEN_BACK,
         Op.ERASE: "erased",
     }
 )
@@ -392,12 +395,15 @@ def current(heads: Sequence[StoredHead]) -> StoredHead | None:
     """A document's head: the row its newest batch wrote, of the newer version where a
     batch wrote two (a new version's `live` row beside the old one's `superseded`). A
     `withdrawn` row is skipped: it closes a batch that did not land, under a later head
-    version than the acknowledged head it leaves in place."""
-    return max(
+    version than the acknowledged head it leaves in place. None when there is no row, or
+    when the newest is `taken_back`: a take-back leaves its document with no head, and
+    the version it superseded stays superseded."""
+    head = max(
         (h for h in heads if h.state != WITHDRAWN),
         key=lambda h: (h.head_version, h.content_version),
         default=None,
     )
+    return None if head is None or head.state == TAKEN_BACK else head
 
 
 def live_revision(heads: Sequence[StoredHead]) -> int:
@@ -429,15 +435,22 @@ def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
 def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal | None]:
     """Step 1: each entry's refusal against the heads read under sequential consistency, or
     None to write it. An erasure step's entry is refused only for a version with no head.
-    Of two entries of one document in a batch, both built on its head, the second is
-    refused as moved: the first commits."""
+    Any other op treats a withdrawn or taken-back version as one with none, and a head
+    change acts only on the head it read: a row it wrote for another version would sort
+    above the head and replace it. Of two entries of one document in a batch, both built on
+    its head, the second is refused as moved: the first commits."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
-        # A withdrawn version was never acknowledged: only an erasure step acts on it.
-        versions = {h.content_version for h in own if h.state != WITHDRAWN or e.op is Op.ERASE}
+        # A withdrawn version was never acknowledged, and a taken-back one has no head:
+        # only an erasure step acts on either.
+        versions = {
+            h.content_version
+            for h in own
+            if h.state not in (WITHDRAWN, TAKEN_BACK) or e.op is Op.ERASE
+        }
         if e.op is not Op.WRITE and e.content_version not in versions:
             out.append(Refusal.ABSENT)
             continue
@@ -449,7 +462,10 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
             continue
         head = current(own)
         read = None if head is None else Read(head.content_version, head.head_version)
-        if read != e.over or e.doc_key in taken:
+        elsewhere = e.op is not Op.WRITE and (
+            head is None or head.content_version != e.content_version
+        )
+        if read != e.over or elsewhere or e.doc_key in taken:
             out.append(Refusal.MOVED)
             continue
         if e.expected_revision is not None and e.expected_revision != live_revision(own):
@@ -467,7 +483,7 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
     deletion: they are never refused here."""
-    if entry.op in (Op.ERASE, Op.WITHDRAW, Op.RESTORE):
+    if entry.op in (Op.ERASE, Op.TAKE_BACK, Op.RESTORE):
         return None
     head = current(heads)
     if head is None:

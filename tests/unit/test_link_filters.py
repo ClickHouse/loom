@@ -396,6 +396,33 @@ async def test_attributes_match_as_masked_where_a_field_class_is_hidden_from_the
         await kept(status="Blockers")
 
 
+async def test_attributes_match_as_masked_under_the_item_an_asserting_namespace_stores_at_the_address_named(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pub` and `team` each hold an item at the address `linked_to` names, read in
+    `pub`, and `team`'s holds a value under the class `team` hides. An item of `team`
+    asserts a link toward the address whose attribute is that value: a filter that names
+    the value keeps nothing, and one that names `masked` keeps the link's end, as the
+    link's edge serves the attribute. Fails when the attributes are matched under fewer
+    items than the edge is masked under: without the item an asserting namespace stores
+    at the address named."""
+    world.reach.add("team")
+    world.registries["pub"] = relations.index([TRACKS])
+    for ns in ("pub", "team"):
+        world.doc(ISSUE, ns=ns)
+    world.doc(FIX, ns="team")
+    declared = [Declaration("team", "customer", "customer_id", "facet:tracker/customer")]
+    classed_world(monkeypatch, declared).value(ISSUE, "Acme", ns="team")
+    world.link(FIX, FIX, ISSUE, ns="team", relation="tracks", attributes={"status": "Acme"})
+
+    async def kept(status: str) -> tuple[tuple[str, str], ...] | None:
+        named = {"address": ISSUE, "relations": ["tracks"], "attributes": {"status": status}}
+        return (await search(namespaces=("pub", "team"), linked_to=named)).linked
+
+    assert await kept("Acme") == ()
+    assert await kept(MASKED) == (("team", FIX),)
+
+
 async def test_a_mirrored_end_is_kept_as_the_one_copy_it_resolves_to(world: FilterWorld) -> None:
     copy = f"drive/notes#{SID}"
     world.mirror_sources[("acl-1", SID)] = "pub"

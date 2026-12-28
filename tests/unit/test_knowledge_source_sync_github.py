@@ -1242,6 +1242,20 @@ def test_a_listing_that_fails_names_why(
     assert (state["status"], state["status_reason"]) == ("no_access", reason)
 
 
+def test_a_repository_lookup_whose_body_is_not_json_names_a_bad_answer(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a repository's own lookup, answered 200 with a body that is not JSON,
+    names the answer's status as its reason: the answer could not be read."""
+    hub.repo("acme/open", installed=False)
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item("acme/open")])]
+    hub.queue("/repos/acme/open", httpx.Response(200, text="<html>busy</html>"))
+    _sync()
+    state = _repositories(world)["acme/open"]
+    assert (state["status"], state["status_reason"]) == ("no_access", "bad_answer")
+    assert _health(world, "acme/open") == ("no_access", "bad_answer")
+
+
 def test_a_credential_no_root_opens_is_logged_for_the_operator(
     world: _World, hub: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:

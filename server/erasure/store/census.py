@@ -73,6 +73,7 @@ from server.erasure.store.predicates import (
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
+    LISTING_PRESENTER,
     MINING_NS_EQ,
     MIRROR_NS_EQ,
     MISS_ASKER,
@@ -84,6 +85,7 @@ from server.erasure.store.predicates import (
     PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
     PRESENTER_PERSON,
+    PRESENTER_SET_MEMBER,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -899,6 +901,25 @@ _CENSUS: tuple[Substrate, ...] = (
         PRESENTER_PERSON,
         "knowledge_source_presenters.delete",
         "knowledge_source_presenters.delete",
+        sequential=True,
+    ),
+    # What each presenter's own account listed for an observed source: the person's
+    # login handle, upstream addresses and edit times, under the source's collection.
+    Substrate(
+        "loom.knowledge_presenter_listing",
+        LISTING_PRESENTER,
+        "knowledge_presenter_listing.delete",
+        "knowledge_presenter_listing.delete",
+        sequential=True,
+    ),
+    # The presenter sets an observed mirror's copies name: person subjects, under the
+    # mirror.
+    Substrate(
+        "loom.knowledge_presenter_sets",
+        PRESENTER_SET_MEMBER,
+        "knowledge_presenter_sets.delete",
+        "knowledge_presenter_sets.delete",
+        ns_pred=MIRROR_NS_EQ,
         sequential=True,
     ),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -2301,6 +2322,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_group_members": _GROUP_MEMBERS,
     # A Loom user's presents of their connected account to observed sources.
     "loom.knowledge_source_presenters": _PRINCIPALS,
+    # The items each listing of a presenter's own account held, and the presenter sets.
+    "loom.knowledge_presenter_listing": _PRINCIPALS,
+    "loom.knowledge_presenter_sets": _PRINCIPALS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
@@ -2620,7 +2644,9 @@ def census_tables(scope_type: str) -> list[str]:
 # by code namespace), and so do its mark events (ordered by repository); a message's state
 # rows go with its loom.conversations rows; a link's end rows go with its loom.item_links
 # row and an alias with its loom.address_alias_owners row, the same rows ordered by end
-# and by alias.
+# and by alias. A presenter's listing rows go with their loom.knowledge_source_presenters
+# row, which a stop keeps and which the source's removal and either erasure delete with
+# them, so the lookup never reads every listed item of every observed source of the org.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.conversation_states",
@@ -2634,6 +2660,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.document_mark_events",
         "loom.item_link_ends",
         "loom.address_aliases",
+        "loom.knowledge_presenter_listing",
     }
 )
 

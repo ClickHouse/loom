@@ -2820,6 +2820,43 @@ Causes and remedies:
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
 
+## LoomObservedListingStale
+
+For an hour, more than a fifth of one observed source's presenting people held no complete
+listing within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`
+([observed access](../architecture/document-sources.md#observed-access)). A presenter
+counts as a reader of an observed item only while their own last complete listing is
+within that bound, so those presenters count for none of its items until their next
+complete listing; the copies answer no read in this build.
+The sync pass publishes `loom.knowledge.observed_stale`, by kind, the largest such share
+among the sources whose turns run in that process; the label names the kind alone, never a
+source, an org or a person. A source whose turns stop running publishes no share, so this
+alert does not fire for it: [LoomSourceSyncBehind](#loomsourcesyncbehind) does.
+
+First step: `loom knowledge source inspect`, as an administrator of the source's namespace,
+answers `observed` with its `presenters`, `stale`, `waiting` and `in_progress` counts, its
+`cadence_s` and `smallest_cadence_s`. Each person sees their own listing's progress in
+Settings → Connected accounts.
+
+Causes and remedies:
+
+- The listings fail: a presenter's connected account was disconnected or revoked
+  upstream, or the upstream refuses or rate-limits their requests. Each listing runs on the
+  presenter's own credential's budget; the person reconnects, or presents again through a
+  new connection.
+- The sync interval is above half the bound: the cadence used (`cadence_s`) is at most
+  half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` but never below
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, since a listing runs in a sync pass, so
+  where the interval is above that half a presenter's listings can start more than the
+  bound apart. Lower the interval or raise the bound; `kind_options.listing_cadence_s`
+  changes nothing here.
+- Many first listings at once: presenters wait for their first complete listing
+  (`in_progress`) after a source was added; the share falls as those listings complete.
+- Other mirrored sources take the pass's mirrored phase: the rate check takes the phase to
+  be the observed source's own, so where other mirrored turns fill it, its listings fall
+  behind the cadence. Raise `kind_options.listing_cadence_s`, or
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, whose first quarter is the phase.
+
 ## LoomAccessListStale
 
 For 15 minutes, a mirrored source assigned to a worker subject held copies whose access

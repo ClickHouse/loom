@@ -545,9 +545,13 @@ _UPDATE = re.compile(
     r"|\bUPDATE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+SET\b"
     r"|mutation=f?\"UPDATE\b"
 )
-# Each function that sends one, and why under the Postgres authority it rewrites no state
-# column of a loom.conversations row (tombstoned_at, is_saved, saved_at, user_id) and no
-# loom.conversation_embeddings row.
+# A mutation's text with no table, `UPDATE <column> = …`, which its sender hands over
+# beside the table: by keyword or by position, inline, as a member of a tuple, or as a
+# module-level constant.
+_MUTATION_TEXT = re.compile(r"f?\"UPDATE\s+\w+\s*=")
+# Each function that sends either, and why under the Postgres authority it rewrites no
+# state column of a loom.conversations row (tombstoned_at, is_saved, saved_at, user_id) and
+# no loom.conversation_embeddings row.
 UPDATES = {
     "server/knowledge/store/conversations.py:mark_message_saved": (
         "an embedding row takes a version row; a turn's rows are refused"
@@ -570,6 +574,26 @@ UPDATES = {
     "server/erasure/store/mutations.py:tombstone_scoped": "loom.memory",
     "server/erasure/store/steps_ledgers.py:scrub_kept_lines": "the task and run line tables",
     "server/erasure/store/steps_ledgers.py:blank_kept_answers": "loom.tasks",
+    "server/erasure/store/steps_ledgers.py:scrub_usage_labels_by_user": (
+        "loom.memory_usage_events"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_knowledge_reports_by_user": (
+        "loom.knowledge_reports"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_corrections_by_user": "loom.corrections",
+    "server/erasure/store/steps_ledgers.py:scrub_stewardship_by_user": "loom.stewardship_events",
+    "server/erasure/store/steps_ledgers.py:scrub_decision_reviews_by_user": (
+        "loom.decision_reviews"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_schema_checks_by_user": (
+        "loom.knowledge_schema_checks"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_entity_decisions_by_user": (
+        "loom.entity_decisions"
+    ),
+    "server/erasure/store/steps_ledgers.py:blank_source_requester_by_user": (
+        "the source rule and change tables"
+    ),
     "server/erasure/store/steps_living_documents.py:scrub_document_people": "loom.documents",
     "server/erasure/store/steps_memory.py:supersede_replaced_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:erase_blobs_by_user": "loom.documents",
@@ -578,6 +602,14 @@ UPDATES = {
         "loom.memory_change_requests"
     ),
     "server/erasure/store/steps_memory.py:scrub_principals_by_user": "the memory tables",
+    "server/erasure/store/steps_memory.py:scrub_events_by_user": "the agent event tables",
+    "server/erasure/store/steps_memory.py:scrub_speaker_events": "the agent event tables",
+    "server/erasure/store/steps_principals.py:delete_person_aliases_by_user": (
+        "loom.person_aliases"
+    ),
+    "server/erasure/store/steps_principals.py:remove_from_frozen_groups": "loom.principal_groups",
+    "server/erasure/store/steps_principals.py:forget_frozen_owner": "loom.collections",
+    "server/memory/app/blacklist_guard.py:_write_hits": "loom.blacklist",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
@@ -586,19 +618,33 @@ UPDATES = {
 
 
 def _update_senders() -> set[str]:
+    """Each function whose body holds such an UPDATE or a mutation's text, or names a
+    module-level constant of its file that holds a mutation's text, and each module that
+    holds such an UPDATE outside its functions."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
-        if not _UPDATE.search(text):
+        if not _UPDATE.search(text) and not _MUTATION_TEXT.search(text):
             continue
         name = str(path.relative_to(ROOT))
         lines = text.splitlines(keepends=True)
+        tree = ast.parse(text)
+        constants = [
+            target.id
+            for node in tree.body
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+            and _MUTATION_TEXT.search("".join(lines[node.lineno - 1 : node.end_lineno]))
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        ]
+        named = [rf"\b{constant}\b" for constant in constants]
+        sends = re.compile("|".join([_UPDATE.pattern, _MUTATION_TEXT.pattern, *named]))
         rest = set(range(len(lines)))
-        for node in ast.parse(text).body:
+        for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 body = range(node.lineno - 1, node.end_lineno or node.lineno)
                 rest -= set(body)
-                if _UPDATE.search("".join(lines[i] for i in body)):
+                if sends.search("".join(lines[i] for i in body)):
                     found.add(f"{name}:{node.name}")
         if _UPDATE.search("".join(lines[i] for i in sorted(rest))):
             found.add(f"{name}:<module>")

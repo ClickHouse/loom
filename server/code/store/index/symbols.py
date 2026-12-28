@@ -381,10 +381,12 @@ class SymbolsMixin(CodeRepoBase):
     async def name_candidate_views(
         self, org: str, ns: str, names: list[str]
     ) -> tuple[NameCandidates, NameCandidates]:
-        """Return merged and parser-preferred candidates from one name-keyed read."""
+        """Return merged and parser-preferred candidates from one name-keyed read, sent in
+        parts that each fit one HTTP form field (`chunks`). A name's rows are grouped within
+        its part, so the parts' rows are the one read's."""
         if not names:
             return {}, {}
-        # One statement over `code_symbol_names`. The key (name, tier,
+        # Each part is one statement over `code_symbol_names`. The key (name, tier,
         # qualified_name, symbol_id) mirrors every version the main table ever
         # wrote for it, so the newest version decides: kind by argMax, liveness
         # by `argMax(tombstoned_at IS NULL, version)` (a NULL-skipping argMax
@@ -392,19 +394,21 @@ class SymbolsMixin(CodeRepoBase):
         # dead). No FINAL: the ReplacingMergeTree collapse is an optimization
         # here, never what the answer depends on. The two tiers are folded
         # app-side.
-        rows = await self._ch.query_all(
-            """
-            SELECT name, tier, qualified_name, symbol_id,
-                   argMax(kind, version) AS kind,
-                   argMax(tombstoned_at IS NULL, version) AS is_live
-            FROM loom.code_symbol_names
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND name IN {names:Array(String)}
-            GROUP BY name, tier, qualified_name, symbol_id
-            HAVING is_live = 1
-            """,
-            {"org": org, "ns": ns, "names": names},
-        )
+        rows: list[dict[str, Any]] = []
+        for part in chunks(list(dict.fromkeys(names))):
+            rows += await self._ch.query_all(
+                """
+                SELECT name, tier, qualified_name, symbol_id,
+                       argMax(kind, version) AS kind,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_symbol_names
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND name IN {names:Array(String)}
+                GROUP BY name, tier, qualified_name, symbol_id
+                HAVING is_live = 1
+                """,
+                {"org": org, "ns": ns, "names": part},
+            )
         merged: dict[str, set[tuple[str, str, str]]] = {}
         parser: dict[str, set[tuple[str, str, str]]] = {}
         for r in rows:

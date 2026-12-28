@@ -128,6 +128,11 @@ plain, under its bloom filter index, so a speaker erasure finds its rows in SQL.
 `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
 value, which `value_enc` holds sealed.
 
+A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
+`taken_back` once its writer took it back, which leaves the document with no head,
+`withdrawn` when it closes a batch that did not land, or `erased` ([content
+writers](content-writers.md#epochs)).
+
 Hidden passages are per chunk: `segments`, `postings` and `vectors` carry the chunk's
 `hidden` flag and `hidden_passage`, the passage's id (the first 8 bytes of the SHA-256 of
 the passage, 0 for none), and a head's `hidden_visible` lists the passages a person showed.

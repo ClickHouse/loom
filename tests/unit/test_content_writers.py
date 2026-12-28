@@ -183,6 +183,22 @@ def test_two_writes_over_one_head_commit_once_and_an_erasure_step_is_never_moved
     assert found == [None, Refusal.MOVED, None, Refusal.ABSENT]
 
 
+def test_a_head_change_acts_only_on_the_head_it_read() -> None:
+    # V2 superseded V1 in one head version. A head change of V1 built on V2's head would
+    # write a row above V2's and replace it as the document's head.
+    hv = cb.head_version(1, 2)
+    heads = [_head(100, hv, "superseded"), _head(200, hv)]
+    head = Read(200, hv)
+    for op in (Op.METADATA, Op.DELETE, Op.RESTORE, Op.TAKE_BACK):
+        assert cb.check([Entry(URI, op, over=head, content_version=200)], heads) == [None], op
+        assert cb.check([Entry(URI, op, over=head, content_version=100)], heads) == [
+            Refusal.MOVED
+        ], op
+    # An erasure step acts on any version with a head.
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    assert cb.check([erase], heads) == [None]
+
+
 def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() -> None:
     # V2's batch did not land: the take closed it with a `withdrawn` head above V1's.
     live = _head(100, cb.head_version(1, 1), tags=["source:crm"])
@@ -199,6 +215,41 @@ def test_a_withdrawn_head_is_never_the_documents_head_nor_a_version_to_act_on() 
     delete = Entry(URI, Op.DELETE, over=over, content_version=100)
     assert cb.held(delete, heads, _holds(("source", "crm"))) is Refusal.HELD
     assert cb.current([withdrawn]) is None
+
+
+def test_a_take_back_leaves_its_document_with_no_head() -> None:
+    # V2 superseded V1 in one head version, then its writer took V2 back.
+    superseded = _head(100, cb.head_version(1, 2), "superseded")
+    taken_back = _head(200, cb.head_version(1, 3), cb.TAKEN_BACK)
+    heads = [superseded, taken_back]
+    assert cb.current(heads) is None
+    assert cb.check([_write()], heads) == [None]
+    assert cb.check([_write(over=Read(100, cb.head_version(1, 2)))], heads) == [Refusal.MOVED]
+    # A head change of V1 that read no head is refused too: a RESTORE would head V1 again.
+    for op in (Op.METADATA, Op.DELETE, Op.RESTORE, Op.TAKE_BACK):
+        assert cb.check([Entry(URI, op, content_version=100)], heads) == [Refusal.MOVED], op
+    # Only an erasure step acts on the version taken back.
+    over = Read(200, cb.head_version(1, 2))
+    acts = [
+        Entry(URI, Op.METADATA, over=over, content_version=200, head={"title": "t"}),
+        Entry(URI, Op.DELETE, over=over, content_version=200),
+        Entry(URI, Op.RESTORE, over=over, content_version=200),
+        Entry(URI, Op.TAKE_BACK, over=over, content_version=200),
+    ]
+    assert cb.check(acts, heads) == [Refusal.ABSENT] * len(acts)
+    erase = Entry(URI, Op.ERASE, content_version=200, erasure=True)
+    assert cb.check([erase], heads) == [None]
+    # A write after it heads the document again.
+    written = _head(300, cb.head_version(1, 4))
+    assert cb.current([*heads, written]) == written
+    # The erasure step's `erased` row is then the newest, and so the document's head, which
+    # takes no write: one of other content that read no head is refused as moved, and one
+    # built on the erased row as erased.
+    erased = _head(200, cb.head_version(1, 4), "erased", revision=2, content_sha256="gone")
+    assert cb.current([superseded, erased]) == erased
+    assert cb.check([_write()], [superseded, erased]) == [Refusal.MOVED]
+    over_erased = _write(over=Read(200, cb.head_version(1, 4)))
+    assert cb.check([over_erased], [superseded, erased]) == [Refusal.ERASED]
 
 
 def _holds(*targets: tuple[str, str], namespace: str = "team") -> HeldSet:
@@ -538,6 +589,42 @@ async def test_a_write_supersedes_the_live_version_and_marks_the_recount(fakes: 
     assert sorted(h["state"] for h in heads) == ["live", "superseded"]
     assert all(h["head_version"] == cb.head_version(2, 1) for h in heads)
     assert "pass_marks" in _tables(fakes)
+
+
+async def test_a_take_back_writes_a_taken_back_head_and_marks_the_recount(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [
+        _head(100, cb.head_version(1, 2), "superseded"),
+        _head(200, cb.head_version(1, 2)),
+    ]
+    b = _bucket()
+    take_back = Entry(URI, Op.TAKE_BACK, over=Read(200, cb.head_version(1, 2)), content_version=200)
+    assert await cw.run(b, [take_back]) == [None]
+    assert _tables(fakes) == ["log", "heads", "pass_marks"]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["content_version"], head["state"], head["head_version"]) == (
+        200,
+        cb.TAKEN_BACK,
+        cb.head_version(2, 1),
+    )
+    assert cb.current([fakes.heads[0], cb.stored_head(head)]) is None
+
+
+async def test_a_take_back_of_a_version_since_superseded_is_moved_and_writes_nothing(
+    fakes: _Fakes,
+) -> None:
+    fakes.heads = [
+        _head(200, cb.head_version(1, 3), "superseded"),
+        _head(300, cb.head_version(1, 3)),
+    ]
+    b = _bucket()
+    # Built on V2's head before V3 superseded it, or on V3's head but naming V2.
+    stale = Entry(URI, Op.TAKE_BACK, over=Read(200, cb.head_version(1, 2)), content_version=200)
+    aside = Entry(URI, Op.TAKE_BACK, over=Read(300, cb.head_version(1, 3)), content_version=200)
+    assert await cw.run(b, [stale]) == [Refusal.MOVED]
+    assert await cw.run(b, [aside]) == [Refusal.MOVED]
+    assert _tables(fakes) == [] and b.batch == 0
 
 
 async def test_a_write_queues_its_chunks_under_the_models_of_the_cached_directory_row(
