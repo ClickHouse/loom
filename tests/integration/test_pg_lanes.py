@@ -184,6 +184,40 @@ async def test_a_young_revision_with_nothing_staged_is_held_back_not_sent_as_a_s
     assert drain.verify(ch_client, org, versions) == {
         "missing": {"memory": 0, "memory_embeddings": 0}
     }
+    # The claim held back left no insert out, so nothing is kept for an erasure to wait out.
+    assert await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org) == 0
+
+
+@pytest.mark.parametrize("refused_in", ["first pass", "second pass"])
+async def test_a_claim_sent_again_after_a_refused_send_is_still_waited_out(
+    stores: None, monkeypatch: pytest.MonkeyPatch, refused_in: str
+) -> None:
+    """A batch ClickHouse refuses goes again claim by claim, and an insert of the refused
+    send may still land. So the delivery stays settled once complete: when the claim sent
+    again is held back for its late vectors and a later one completes it, and when an
+    earlier claim was held back and the one sent again completes it."""
+    monkeypatch.setattr(pg_memory, "STAGE_MISS_AFTER_S", MISS_AFTER_S)
+    org = (await _stage(2))[0]["org"]
+    publish, sizes = pg_delivery._publish, []
+
+    async def refused_together(claims: list[Any], **kw: Any) -> int:
+        sizes.append(len(claims))
+        if len(claims) > 1:
+            raise RuntimeError("refused")
+        return await publish(claims, **kw)
+
+    async def one_pass(name: str) -> pg_delivery.LanePass:
+        send = refused_together if name == refused_in else publish
+        monkeypatch.setattr(pg_delivery, "_publish", send)
+        return await pg_delivery.lane_pass()
+
+    assert (await one_pass("first pass")).claimed == 2
+    await asyncio.sleep(MISS_AFTER_S)
+    await pg.execute("UPDATE loom.memory_deliveries SET lease_until = now() WHERE org = $1", org)
+    assert (await one_pass("second pass")).published == 2
+    assert sizes == [2, 1, 1]
+    kept = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND settled"
+    assert await pg.fetchval(kept, org) == 2
 
 
 async def _claim(org: str) -> pg_memory.Claimed:
@@ -225,6 +259,37 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
     unsent = await _delivery(org)
     assert unsent["attempts"] == 1 and unsent["fenced_until"] == after["fenced_until"]
     assert 0 < unsent["due_in"] <= 0.2
+
+
+@pytest.mark.parametrize("ended", ["held_back", "lease_ran_out", "refused"])
+async def test_only_a_claim_held_back_with_no_insert_out_leaves_no_sender_to_wait_for(
+    stores: None, ended: str
+) -> None:
+    """A delivery claimed again is deleted by its completion when each claim before was
+    held back with no insert out, as a new key's whose vectors follow its answer: an
+    erasure would wait the insert bound for a row kept settled. After a claim whose lease
+    ran out or whose send was refused it is kept, whatever later claims held it back."""
+    org = (await _stage(1))[0]["org"]
+    claim = await _claim(org)
+    if ended == "refused":
+        await pg_memory.hold_back(await pg_memory.renew([claim]), started=True)
+    elif ended == "held_back":
+        await pg_memory.hold_back([claim])
+    else:
+        await pg.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' WHERE org = $1",
+            org,
+        )
+    await asyncio.sleep(0.3)
+    await pg_memory.hold_back([await _claim(org)])
+    await asyncio.sleep(0.3)
+    last = await _claim(org)
+    assert last.lease_token == 3
+    await pg_memory.complete(
+        [(last.org, last.namespace, last.seq)], last.targets, tokens=last.lease_token
+    )
+    kept = await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org)
+    assert kept == (0 if ended == "held_back" else 1)
 
 
 async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: None) -> None:

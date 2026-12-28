@@ -1453,23 +1453,29 @@ entity-type model call.
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
 every kind's total. Beside its counts, `kinds` holds for each kind text that is the same
 in every answer: why its rows wait (`reason`), and the op and roles that settle and list
-it (`settle_op`, `settle_role`, `listing_role`). That text is about 500 characters a
-kind, and for every kind together it is over half of the bound on one tool result
+it (`settle_op`, `settle_role`, `listing_role`). That text is about 400 characters a kind,
+and for every kind together it is over half of the bound on one tool result
 (`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000). So an answer that lists rows carries
 that text for the listed kind alone, and every other kind as its counts: `kind`, `total`,
-`truncated`, `capped`, and `groups_total`, `open_conflicts` or `paused_reason` where set.
-Where the op lists no rows, the answer carries the text of every kind. A row can still
+`truncated`, `capped`, and `groups_total`, `open_conflicts`, `open_total` or
+`paused_reason` where set. Where the op lists no rows, the answer carries the text of
+every kind and leaves out each of those four counts that is null: a count is set under one
+or two kinds, and the nulls of every kind together take room that text needs under the
+bound. That text grows with the catalogue of kinds, where the bound does not: an answer
+with no rows that is over the bound carries kinds as their counts until it fits, the kinds
+with nothing waiting (a `total` of 0 that no scan cap cut) from the last, then the others
+from the last, so the text it keeps is first that of the kinds that wait. A row can still
 outgrow the bound: an `upstream_changed` entry carries the upstream change and a ready
-keep call, and a `stale_section` entry its document's open drafts. So the connection
-then drops listed rows from the end until the answer fits, and marks their kind
-`truncated`; every kind's total still says how many wait. A kind whose first row alone
-is over the bound comes back with no rows, the other kinds still as their counts. The
-tool's one input is `kinds`, an array of at most one name. A call that names no kind is
-sent with an empty list and answers every kind's total and text and no rows, which is
-what the host's first call of a "what waits" question reads; the model lists a kind
-with a second call that names it. A call that names two kinds is refused before the
-handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer,
-and in the built-in chat as outside the answer's plan, which ends it with
+keep call, and a `stale_section` entry its document's open drafts. So the connection then
+drops listed rows from the end until the answer fits, and marks their kind `truncated`;
+every kind's total still says how many wait. A kind whose first row alone is over the
+bound comes back with no rows, the other kinds still as their counts. The tool's one input
+is `kinds`, an array of at most one name. A call that names no kind is sent with an empty
+list and answers every kind's total, the text of each kind the bound has room for, and no
+rows, which is what the host's first call of a "what waits" question reads; the model
+lists a kind with a second call that names it. A call that names two kinds is refused
+before the handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's
+consumer, and in the built-in chat as outside the answer's plan, which ends it with
 `tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it,
 except under a narrowed audience, whose gate refuses it.

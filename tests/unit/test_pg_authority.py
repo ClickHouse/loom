@@ -1924,6 +1924,22 @@ def test_a_tombstone_over_a_key_a_write_found_empty_sends_it_back() -> None:
         pg_memory.heads_unchanged({key: _hydrate(deleted)})(key, newer)
 
 
+def test_a_copy_of_a_head_deleted_since_its_read_is_told_from_a_moved_head() -> None:
+    """A batch reads its heads again for a row deleted since, and only for that: a live
+    head that moved is the recheck's, and a tombstone read as one was not deleted since."""
+    read, gone = _version_row(version=7), datetime(2026, 1, 1)
+    deleted = _version_row(version=9, tombstoned_at=gone)
+    key = pg_memory.identity_key(read)
+    copy = pg_memory.Admission(copies={key: _hydrate(read)})
+    with pytest.raises(pg_memory.SourceDeletedError):
+        pg_memory._refuse_deleted_copies(copy, {key: deleted})
+    for head in (read, _version_row(version=9)):
+        pg_memory._refuse_deleted_copies(copy, {key: head})
+    restored = pg_memory.Admission(copies={key: _hydrate(deleted)})
+    pg_memory._refuse_deleted_copies(restored, {key: deleted})
+    pg_memory._refuse_deleted_copies(None, {key: deleted})
+
+
 def test_a_restatement_of_a_pinned_row_is_held_to_its_value_and_pin() -> None:
     """A restatement writes the bytes it read and keeps the pin: another restatement since
     lets it commit, while an update that kept the pin or an unpin sends it back."""
@@ -2305,7 +2321,8 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     async def complete_each(clears):
         completed.extend(clears)
 
-    async def hold_back(owed):
+    async def hold_back(owed, *, started=False):
+        assert not (started and owed)  # none was sent before
         held_back.extend(c.seq for c in owed)
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
@@ -5066,7 +5083,7 @@ def _delivery_pass(monkeypatch: pytest.MonkeyPatch, publish: Any) -> dict[str, l
 
     async def _renew(batch: list[Any]) -> list[Any]:
         # New objects, as the store's `replace` returns.
-        return [SimpleNamespace(**vars(c)) for c in batch]
+        return [replace(c) for c in batch]
 
     async def _publish(batch: list[Any], **_: Any) -> int:
         seen["published"].append([c.seq for c in batch])
@@ -5106,15 +5123,16 @@ def _delivery_pass(monkeypatch: pytest.MonkeyPatch, publish: Any) -> dict[str, l
 
 
 def _pass_claim(seq: int, *, ns: str = "n", attempts: int = 0, taken_over: bool = False) -> Any:
-    return SimpleNamespace(
+    return pg_memory.Claimed(
         org="o",
         namespace=ns,
         seq=seq,
+        targets=pg_memory.MEMORY_ROW,
+        lease_token=1,
         attempts=attempts,
+        row={},
+        audit={},
         taken_over=taken_over,
-        suspect=False,
-        isolate=False,
-        silent_sends=0,
         deadline=time.monotonic() + 30,
     )
 
@@ -5132,7 +5150,7 @@ async def test_a_cancelled_pass_releases_what_it_had_not_started(
         raise asyncio.CancelledError
 
     seen = _delivery_pass(monkeypatch, _hang)
-    suspect = SimpleNamespace(**{**vars(_pass_claim(3, ns="a")), "suspect": True})
+    suspect = replace(_pass_claim(3, ns="a"), suspect=True)
     claims = [_pass_claim(1, ns="a"), _pass_claim(2, ns="b"), suspect]
     with pytest.raises(asyncio.CancelledError):
         await pg_delivery.publish_claims(claims, refused=[], worker=True)
@@ -5256,8 +5274,8 @@ async def test_a_send_with_no_answer_counts_only_by_the_evidence_rule(
     else:  # a landing just before the send started is no evidence
         monkeypatch.setattr(pg_delivery, "_last_landed", time.monotonic())
     seen = _delivery_pass(monkeypatch, _silent)
-    suspect = SimpleNamespace(**{**vars(_pass_claim(1)), "suspect": True})
-    isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True})
+    suspect = replace(_pass_claim(1), suspect=True)
+    isolated = replace(_pass_claim(2), isolate=True)
     assert await pg_delivery.publish_claims([suspect, isolated], refused=[], worker=True) == (
         0,
         1 if evidence else 0,
@@ -5268,10 +5286,7 @@ async def test_a_send_with_no_answer_counts_only_by_the_evidence_rule(
 
 
 def _suspects(*namespaces: str) -> list[Any]:
-    return [
-        SimpleNamespace(**{**vars(_pass_claim(i, ns=ns)), "suspect": True})
-        for i, ns in enumerate(namespaces)
-    ]
+    return [replace(_pass_claim(i, ns=ns), suspect=True) for i, ns in enumerate(namespaces)]
 
 
 @pytest.mark.asyncio
@@ -5315,7 +5330,7 @@ async def test_a_lone_suspect_silent_after_the_fresh_send_landed_is_isolated(
 
     seen = _delivery_pass(monkeypatch, _publish)
     fresh = _pass_claim(0, ns="ns0")
-    suspect = SimpleNamespace(**{**vars(_pass_claim(1, ns="ns1")), "suspect": True})
+    suspect = replace(_pass_claim(1, ns="ns1"), suspect=True)
     assert await pg_delivery.publish_claims([fresh, suspect], refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[0], [1]] and seen["released"] == [1]
     assert seen["isolated"] == seen["silent"] == [1] and seen["counted"] == []
@@ -5347,10 +5362,7 @@ async def test_suspects_that_hang_together_are_isolated_at_their_third_silent_se
         assert seen["silent"] == [0, 1, 2, 3]
         assert seen["isolated"] == ([0, 1, 2, 3] if sends == 3 else [])
         # As Postgres keeps them for the next claim.
-        claims = [
-            SimpleNamespace(**{**vars(c), "silent_sends": sends, "isolate": sends == 3})
-            for c in claims
-        ]
+        claims = [replace(c, silent_sends=sends, isolate=sends == 3) for c in claims]
     seen["counted"].clear()
     landed = await pg_delivery.publish_claims(claims, refused=[], worker=True)
     hung = [0, 2] if hang == "one in each half" else [0, 1, 2, 3]
@@ -5398,8 +5410,8 @@ async def test_an_admission_helping_is_cut_at_its_wait(
     async def _hang(batch: list[Any]) -> None:
         await asyncio.sleep(30)
 
-    past_limit = SimpleNamespace(
-        **vars(_pass_claim(0, attempts=settings.pg_delivery_max_attempts)),
+    past_limit = replace(
+        _pass_claim(0, attempts=settings.pg_delivery_max_attempts),
         targets=pg_memory.SEARCH_DOC,
     )
     claims = {
@@ -5467,7 +5479,7 @@ async def test_an_admission_helping_hands_back_a_send_with_no_answer_uncounted(
 
     _landed(monkeypatch)
     seen = _delivery_pass(monkeypatch, _silent)
-    isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True, "suspect": True})
+    isolated = replace(_pass_claim(2), isolate=True, suspect=True)
     assert await pg_delivery.publish_claims([isolated], refused=[], worker=False) == (0, 0)
     assert seen["released"] == [2] and seen["counted"] == seen["isolated"] == []
 
@@ -5501,8 +5513,8 @@ async def test_a_stub_with_no_outcome_after_a_refused_last_publish_counts_it_unp
         recorded.extend((c.seq, error, park) for c in batch)
         return len(batch)
 
-    claim = SimpleNamespace(
-        **vars(_pass_claim(0, attempts=settings.pg_delivery_max_attempts - 1)),
+    claim = replace(
+        _pass_claim(0, attempts=settings.pg_delivery_max_attempts - 1),
         targets=pg_memory.SEARCH_DOC,
     )
 
@@ -5575,8 +5587,8 @@ async def test_a_lane_pass_that_stops_leaves_the_claims_it_sent_beside_it_held(
     seen = _delivery_pass(monkeypatch, _stop)
     monkeypatch.setattr(pg_delivery, "_beside", _beside)
     monkeypatch.setattr(pg_memory, "hold_back", _hold_back)
-    isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True})
-    suspect = SimpleNamespace(**{**vars(_pass_claim(3)), "suspect": True})
+    isolated = replace(_pass_claim(2), isolate=True)
+    suspect = replace(_pass_claim(3), suspect=True)
     with pytest.raises((asyncio.CancelledError, pg.PostgresUnavailableError)):
         await pg_delivery._publish_pass(
             [_pass_claim(1), isolated, suspect], refused=[], worker=True, beside=True
@@ -6109,7 +6121,7 @@ async def test_a_lane_stops_between_sends_once_its_time_is_up(
         now["t"] = settings.pg_delivery_lease_seconds + 1.0  # the first send took it all
 
     seen = _delivery_pass(monkeypatch, _land)
-    suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
+    suspect = replace(_pass_claim(2, ns="b"), suspect=True)
     claims = [_pass_claim(1, ns="a"), suspect]
     assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[1]] and seen["released"] == [] and seen["held_back"] == [2]
@@ -11366,7 +11378,7 @@ async def test_an_org_suspended_mid_pass_gets_nothing_more_from_it(
         return await renew(batch)
 
     monkeypatch.setattr(pg_memory, "renew", _renew)
-    suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
+    suspect = replace(_pass_claim(2, ns="b"), suspect=True)
     claims = [_pass_claim(1, ns="a"), suspect, _pass_claim(3, ns="b", taken_over=True)]
     assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[1]] and set(renewed) <= {"a"}
@@ -11387,10 +11399,8 @@ async def test_a_stopped_pass_releases_no_claim_of_a_refused_org(
         raise asyncio.CancelledError
 
     seen = _delivery_pass(monkeypatch, _hang)
-    held = SimpleNamespace(
-        org="hold", namespace="h", seq=9, attempts=0, taken_over=False, suspect=False, isolate=False
-    )
-    suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
+    held = replace(_pass_claim(9, ns="h"), org="hold")
+    suspect = replace(_pass_claim(2, ns="b"), suspect=True)
     claims = [_pass_claim(1, ns="a"), suspect, held]
     with pytest.raises(asyncio.CancelledError):
         await pg_delivery.publish_claims(claims, refused=["hold"], worker=True)

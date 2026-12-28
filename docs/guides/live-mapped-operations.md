@@ -17,8 +17,8 @@ read by a source named `status` in the namespace `ops`.
 ## The operator's three files
 
 1. **The live profile**, a JSON file under `/etc/loom-source-worker/live/` on the worker:
-   the organizations it serves, the one origin every operation goes to, the
-   transport (`http`, or `mcp` with `mcp_path`), the service records, [service
+   the organizations it serves, the one origin every operation goes to, the transport
+   (`http`, or `mcp` with `mcp_path`), the service records, [service
    headers](#service-headers) or a [credential block](#a-credential-block), and the
    operations (`live_ops`). It holds no secret. A profile with a `connected` or `obo`
    operation also names `account_profile`, the digest of an approved profile of the

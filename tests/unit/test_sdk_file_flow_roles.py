@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from textwrap import indent
+
 import pytest
 
 from tests.unit.test_sdk_file_handoffs import _check
@@ -840,3 +842,243 @@ def test_inline_owners_can_expose_the_captured_registry(
             "self, callbacks, parcel", "self, parcel, fallback=None"
         ).replace("parcel = run_checks", "\n        ".join(steps))
         _check({**_HOOK, _DEST: dest}, _REPLACE, want, links=_LINK)
+
+
+_PARAMETER = (
+    "Our shipment must reuse the label supplied in Parcel-Info. "
+    "Where is the label parameter extracted from the field bytes, "
+    "and where does parcel initialization feed the result directly into a keyword argument "
+    "for body encoding?"
+)
+_PARAMETERS = {
+    _SRC: """
+def read_label(raw):
+    if not raw or not raw.startswith(b"cargo"):
+        return None
+    for item in raw.split(b";"):
+        if item.startswith(b"label="):
+            return item[6:].strip(b'"')
+    return None
+""",
+    _DEST: """
+from .convert import read_label
+
+class Parcel:
+    def __init__(self, fields, content):
+        self.fields = dict(fields)
+        info = self.fields.get("parcel-info")
+        self.result = encode_parcel(
+            content=content, label=read_label(info.encode() if info else None)
+        )
+""",
+}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _PARAMETER,
+        _PARAMETER.replace(
+            "initialization feed the result directly into a keyword argument",
+            "constructor pass that value as a named argument",
+        ),
+        _PARAMETER.replace("body encoding", "parcel encoder").replace(
+            "label parameter extracted", "label field parsed"
+        ),
+    ],
+)
+def test_an_input_lookup_supplies_a_named_argument(query: str) -> None:
+    _check(_PARAMETERS, query, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (_SRC, 'b"label="', 'b"other="'),
+        (_SRC, "item[6:]", "item[5:]"),
+        (_SRC, 'b";"', '";"'),
+        (_DEST, "parcel-info", "other-info"),
+        (_DEST, "parcel-info", "parcel-info-id"),
+        (_DEST, "self.fields.get", "self.notes.get"),
+        (_DEST, ".encode()", ""),
+        (_DEST, "info.encode()", "content.encode()"),
+        (_DEST, "if info else", "if content else"),
+        (_DEST, "content=content", "data=content"),
+        (_DEST, "content=content", "body=None, content=content"),
+        (_DEST, "content=content", "content=content, body=None"),
+        (_DEST, "content=content", "content=None"),
+        (_DEST, "info = self.fields", "content = None\n        info = self.fields"),
+        (_DEST, "label=read_label", "tag=read_label"),
+        (_DEST, "encode_parcel", "encode_note"),
+        (_DEST, "encode_parcel", "decode_parcel"),
+        (_DEST, "self.result =", "info = 'override'\n        self.result ="),
+        (_DEST, "self.result =", "return\n        self.result ="),
+        (_DEST, "info = self.fields", "self.fields.clear()\n        info = self.fields"),
+    ],
+)
+def test_lookups_need_the_named_source_bytes_and_destination(path: str, old: str, new: str) -> None:
+    assert old in _PARAMETERS[path]
+    files = {**_PARAMETERS, path: _PARAMETERS[path].replace(old, new)}
+    _check(files, _PARAMETER, (), links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("reuse", "never reuse"),
+        ("shipment", "shipment in legacy"),
+        ("shipment", "shipment via staging"),
+        ("shipment", "shipment on work"),
+        ("shipment", "shipment from legacy"),
+        ("the label supplied", "the delimiter supplied"),
+        ("the label supplied", "the address supplied"),
+        ("the label supplied", "the new label supplied"),
+        ("Parcel-Info", "Parcel-ID"),
+        ("field bytes", "order bytes"),
+        ("field bytes", "field bytes from another branch"),
+        ("keyword", "positional"),
+        ("label parameter", "part parameter"),
+        ("body encoding", "body decoding"),
+        ("parcel initialization", "order initialization"),
+        ("body encoding", "receipt encoding"),
+        ("body encoding", "body encoding and storage"),
+    ],
+)
+def test_a_second_operation_or_qualifier_cannot_be_dropped(old: str, new: str) -> None:
+    _check(_PARAMETERS, _PARAMETER.replace(old, new), (), links=_LINK)
+
+
+def test_a_keyword_handoff_requires_the_indexed_call() -> None:
+    _check(_PARAMETERS, _PARAMETER, (), links=())
+
+
+def _guarded_call(
+    guard: str,
+    *,
+    setup: str = "",
+    before: str = "self.fields = dict(fields)",
+    inside: str = "",
+    after: str = "",
+    target: str = "self.result",
+) -> str:
+    prefix, body = _PARAMETERS[_DEST].split("        self.fields = dict(fields)\n")
+    prefix = prefix.replace("fields, content", "fields, content, stream")
+    body = body.replace("self.result =", f"{target} =")
+    return (
+        prefix
+        + indent(f"{before}\n{setup}\nif {guard} is None:\n", "        ")
+        + indent(f"{inside}\n", "            ")
+        + indent(body, "    ")
+        + indent(after, "        ")
+    )
+
+
+@pytest.mark.parametrize("name", ["content", "stream"])
+@pytest.mark.parametrize("encoder", ["encode_parcel", "encode_body"])
+def test_a_lookup_needs_the_body_to_be_available_in_the_calling_branch(
+    name: str, encoder: str
+) -> None:
+    code = _guarded_call(name).replace("encode_parcel", encoder)
+    _check(
+        {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if name == "stream" else (), links=_LINK
+    )
+
+
+@pytest.mark.parametrize("source", ["fields", "notes"])
+def test_a_lookup_needs_the_encoding_of_the_selected_input(source: str) -> None:
+    code = (
+        _PARAMETERS[_DEST]
+        .replace("dict(fields)", "Fields(fields)")
+        .replace("info.encode()", f"info.encode(self.{source}.encoding)")
+    )
+    _check(
+        {**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if source == "fields" else (), links=_LINK
+    )
+
+
+@pytest.mark.parametrize("value", ["body=None", "content=None", "body=None,content=content"])
+def test_a_lookup_cannot_rely_on_a_function_name_over_an_absent_body(value: str) -> None:
+    code = (
+        _PARAMETERS[_DEST].replace("encode_parcel", "encode_body").replace("content=content", value)
+    )
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, (), links=_LINK)
+
+
+def test_a_delimiter_can_name_a_boundary_parameter() -> None:
+    src = {
+        k: v.replace("label", "boundary").replace("item[6:]", "item[9:]")
+        for k, v in _PARAMETERS.items()
+    }
+    query = _PARAMETER.replace("label supplied", "delimiter supplied").replace(
+        "label parameter", "boundary parameter"
+    )
+    _check(src, query, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize("guard", ["alias", "stream"])
+@pytest.mark.parametrize("encoder", ["encode_body", "encode_parcel"])
+def test_a_lookup_cannot_assume_a_local_guard_is_independent(guard: str, encoder: str) -> None:
+    code = _guarded_call(guard, setup=f"{guard} = content").replace("encode_parcel", encoder)
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, (), links=_LINK)
+
+
+def test_a_lookup_can_replace_the_missing_parameter_with_the_result() -> None:
+    code = _guarded_call("stream", target="stream", after="self.result = stream")
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER, links=_LINK)
+
+
+@pytest.mark.parametrize(
+    ("setup", "guard", "valid"),
+    [
+        ("", "headers", False),
+        ("self.stream = stream", "stream", True),
+        ("self.buffer = stream", "stream", True),
+        ("stream = content", "stream", False),
+    ],
+)
+def test_a_lookup_needs_the_collection_input_on_the_active_branch(
+    setup: str, guard: str, valid: bool
+) -> None:
+    code = (
+        _guarded_call(guard, setup=setup)
+        .replace("fields, content", "headers, content")
+        .replace("dict(fields)", "Fields(headers)")
+    )
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, _ORDER if valid else (), links=_LINK)
+
+
+@pytest.mark.parametrize("branch", ["before", "inside", "opposite", "later", "absent"])
+def test_a_lookup_needs_an_initializer_that_runs_on_its_path(branch: str) -> None:
+    init = "self.fields = dict(fields)"
+    before = {"before": init, "opposite": f"if stream is not None:\n    {init}"}
+    code = _guarded_call(
+        "stream",
+        before=before.get(branch, ""),
+        inside=init if branch == "inside" else "",
+        after=init if branch == "later" else "",
+    ).replace("class Parcel:", "class Parcel:\n    fields = {}")
+    wanted = _ORDER if branch in ("inside", "before") else ()
+    _check({**_PARAMETERS, _DEST: code}, _PARAMETER, wanted, links=_LINK)
+
+
+@pytest.mark.parametrize("name", ["content", "payload"])
+@pytest.mark.parametrize("case", ["unchanged", "empty", "guarded", "overwritten"])
+@pytest.mark.parametrize("kind", ["keyword", "positional", "expanded", "other"])
+def test_a_lookup_needs_the_argument_named_by_the_operation(
+    name: str, case: str, kind: str
+) -> None:
+    code = _guarded_call(
+        "content" if case == "guarded" else "stream",
+        setup="content = None" if case == "overwritten" else "",
+    ).replace("encode_parcel", "encode_content")
+    value = "None" if case == "empty" else "content"
+    argument = {
+        "keyword": f"content={value}",
+        "positional": value,
+        "expanded": f"*({value},)",
+        "other": f"data={value}",
+    }
+    code = code.replace("content=content", argument[kind])
+    query = _PARAMETER.replace("body encoding", f"{name} encoding")
+    files = {**_PARAMETERS, _DEST: code.replace("content", name)}
+    _check(files, query, _ORDER if case == "unchanged" and kind == "keyword" else (), links=_LINK)

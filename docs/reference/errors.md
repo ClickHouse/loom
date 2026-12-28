@@ -49,7 +49,7 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
     writers of the procedure beat six times, or whose write
     [gave up before its commit](../architecture/storage-authority.md#admission-under-concurrency)
     (503 `ADMISSION_CONTENDED`), a `memory.touch` of one `memory_key` whose memory was
-    deleted between its read and its write on ClickHouse (503 `ADMISSION_CONTENDED`), and a
+    deleted between its read and its write (503 `ADMISSION_CONTENDED`), and a
     `memory.update` whose row, or under the Postgres memory authority a policy its
     blacklist check ran at, changed between its read and its write (503
     `ADMISSION_CONTENDED`). The rule covers the op endpoints (`POST /v1/<op>` and MCP).
@@ -859,7 +859,7 @@ Raised in `server/code/app/repo_admin.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_REQUEST`
 
-Raised in `server/transport/mcp_refusals.py`.
+Raised in `server/knowledge/app/writer_listener.py`, `server/transport/mcp_refusals.py`.
 
 #### `BAD_SHA`
 

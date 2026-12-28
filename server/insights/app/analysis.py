@@ -69,8 +69,8 @@ log = logging.getLogger(__name__)
 
 
 # The ClickHouse codes a statement's own shape causes, answered as a 422 that
-# quotes ClickHouse: a refused table, column or function, bad SQL, a missing
-# name, a type error, a cap.
+# names the code, never ClickHouse's message: a refused table, column or function,
+# bad SQL, a missing name, a type error, a cap.
 _AUTHENTICATION_FAILED = 516
 _TOO_MANY_SIMULTANEOUS_QUERIES = 202
 _STATEMENT_CODES = frozenset(

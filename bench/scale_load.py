@@ -1240,15 +1240,16 @@ def _sample_every_second(
         stop.wait(1.0)
 
 
-FIRST_TOKEN = 1  # pg_memory.FIRST_TOKEN
-
 # The deliveries of the run's orgs taken from their first sender (a lane, or a writer with
 # follow-ups) by another lane or a waiting admission: sends their first holder did not
 # finish within its lease. Each stays, settled, at least the insert bound (over 60 s) after
-# its lease ends, so a sample a second sees each one.
+# its lease ends, so a sample a second sees each one. One claimed again after a holder that
+# left no insert out is not counted, nor is a first holder that sent a refused insert again
+# (`quiet_token` -1). A later holder that did so is counted, with no takeover: -1 replaces
+# the token of the hand-back before it.
 _TAKEN_OVER = (
     "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    f" WHERE org = ANY($1) AND lease_token > {FIRST_TOKEN}"
+    " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
 )
 
 

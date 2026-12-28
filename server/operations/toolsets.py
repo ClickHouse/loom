@@ -681,7 +681,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
-# rows to fit the tool result bound.
+# rows to fit the tool result bound, where one that lists no rows leaves out each kind's
+# null counts and, over the bound, carries kinds as their counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.

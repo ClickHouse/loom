@@ -61,7 +61,9 @@ class WorklistKind(BaseModel):
     truncated: bool
     # Why a row of this kind waits. On an assistant connection, an answer that lists rows
     # leaves this field, the three after it and each null field out of every kind it lists
-    # no row of.
+    # no row of; an answer that lists no rows leaves each null field out of every kind, and
+    # this field and the three after it out of each kind it carries as its counts to fit
+    # the tool result bound.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str

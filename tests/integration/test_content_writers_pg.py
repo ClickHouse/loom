@@ -7,8 +7,12 @@ holder's take; a lease lost before the head's re-check answers outcome_unknown; 
 whose heads did not land is closed by its holder, or by the next take after its holder died,
 with `withdrawn` heads the document's head never reads, and a take whose predecessor's log
 expired marks the recount; a write forwarded through the listener lands, and a handover on
-request stops the holder until the hand-back; an idle lease is released; and the lease sweep
-keeps writer rows."""
+request stops the holder until the hand-back; an idle lease is released; the lease sweep
+keeps writer rows; a vector the embedder returned lands while its version is live and is
+dropped once it ended; and a change of bucket count takes every lease of the namespace, after
+which each bucket starts above the namespace's epochs, closes the epoch of a holder that
+stopped unheard, and leaves a bucket a smaller count dropped untaken, even by a take that
+read the count before the change."""
 
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, election_fence, leases, pg
+from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
@@ -74,10 +79,12 @@ async def _namespace(shards: Shards, label: str) -> content_directory.Entry:
     return await directory_cases.place(unique_org(label), "docs", shards.pooled[0])
 
 
-def _write(entry: content_directory.Entry, text: str, over: Read | None = None) -> Entry:
+def _write(
+    entry: content_directory.Entry, text: str, over: Read | None = None, *, uri: str = URI
+) -> Entry:
     segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
     return Entry(
-        source_uri=URI,
+        source_uri=uri,
         op=Op.WRITE,
         over=over,
         segments=(segment,),
@@ -88,9 +95,9 @@ def _write(entry: content_directory.Entry, text: str, over: Read | None = None) 
     )
 
 
-async def _heads(entry: content_directory.Entry) -> list[StoredHead]:
+async def _heads(entry: content_directory.Entry, uri: str = URI) -> list[StoredHead]:
     shard = await content_directory.writer_client(entry.shard_of_bucket(0))
-    found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, [KEY])
+    found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, [doc_address(uri)])
     return sorted(found, key=lambda h: h.head_version)
 
 
@@ -141,7 +148,7 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
         r[cb.TERM_DF_TOKEN].startswith(f"term_df:{entry.org_id}:") for r in logged["term_df"]
     )
     shard = await content_directory.writer_client(entry.shard_of_bucket(0))
-    assert await shard_writes.last_epoch(shard, entry.org_id, entry.ns_id, 0) == 1
+    assert await shard_writes.epochs(shard, entry.org_id, entry.ns_id, 0) == (1, 1)
 
     second = _write(entry, "quarterly numbers went down", Read(version, head.head_version))
     assert await cw.write(entry.org, entry.namespace, 0, [second]) == [None]
@@ -411,3 +418,209 @@ async def test_an_idle_lease_is_released_with_its_closing_record(shards: Shards)
         ("closing", cb.head_version(1, 1)),
     ]
     assert cw._writers.buckets == {}
+
+
+def _values(entry: content_directory.Entry) -> tuple[int, ...]:
+    """An int8 vector of the namespace's model's width."""
+    parsed = parse_prefix_label(entry.models[0])
+    assert parsed is not None
+    return (3, -1, 0, 127, -128) + (0,) * (parsed[0] - 5)
+
+
+def _vector(entry: content_directory.Entry, uri: str, version: int) -> cb.Embedded:
+    return cb.Embedded(
+        doc_key=doc_address(uri),
+        content_version=version,
+        chunk=0,
+        model=entry.models[0],
+        values=_values(entry),
+        scale=0.25,
+        input_hmac=b"\x01" * 32,
+        hidden=False,
+        hidden_passage=0,
+    )
+
+
+async def test_a_returned_vector_lands_while_its_head_is_live_and_is_dropped_once_it_ended(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-vectors")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    # Its chunk was queued for a vector, and none was reused.
+    assert await _rows(entry, "embed_queue", version) == 1
+    assert await _rows(entry, "vectors", version) == 0
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    rows = await shard.query_all(
+        "SELECT doc_key, chunk, model, vector, scale, input_hmac, hidden, hidden_passage "
+        "FROM vectors WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "AND content_version = {version:UInt64}",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id, "version": version},
+    )
+    assert [
+        (
+            bytes(r["doc_key"]),
+            r["chunk"],
+            r["model"],
+            list(r["vector"]),
+            r["scale"],
+            bytes(r["input_hmac"]),
+            r["hidden"],
+            r["hidden_passage"],
+        )
+        for r in rows
+    ] == [(KEY, 0, entry.models[0], list(_values(entry)), 0.25, b"\x01" * 32, 0, 0)]
+    # A batch of returned vectors alone: its log carries them, and no head.
+    logged = cb.rows_of((await _logs(entry))[-1].payload)
+    assert [r["content_version"] for r in logged["vectors"]] == [version]
+    assert not logged.get("heads")
+    # A new version supersedes it: a vector of the old one is dropped and writes nothing.
+    over = Read(version, head.head_version)
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "next", over)]) == [None]
+    batches = len(await _logs(entry))
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [False]
+    assert await _rows(entry, "vectors", version) == 1 and len(await _logs(entry)) == batches
+
+
+def _hand_over_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A handover's holder is this process: its listener's handler, called in place."""
+
+    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> int | None:
+        return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+
+
+def _of_bucket(label: str, bucket: int, count: int) -> str:
+    """A document address of writer bucket `bucket` under `count` buckets."""
+    uris = (f"doc://{label}/{i}" for i in range(64))
+    return next(u for u in uris if content_directory.doc_bucket(doc_address(u), count) == bucket)
+
+
+async def _released(entry: content_directory.Entry) -> None:
+    for name in entry.lease_names():
+        row = await leases.writer_row(name)
+        assert row is not None and row.released
+
+
+async def test_a_bucket_change_takes_every_lease_and_each_bucket_starts_above_its_epochs(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hand_over_in_place(monkeypatch)
+    entry = await _namespace(shards, "cw-buckets")
+    org, namespace = entry.org, entry.namespace
+    moved = _of_bucket("cw-buckets", 1, 2)
+    first = _write(entry, "moves to bucket 1", uri=moved)
+    assert await cw.write(org, namespace, 0, [first]) == [None]
+    [old] = await _heads(entry, moved)
+    held = _bucket(entry)
+
+    new = await cw.change_buckets(org, namespace, 2)
+    assert new.writer_buckets == 2
+    assert new.shards == (content_directory.ShardRange(0, 1, entry.shards[0].shard),)
+    assert held.lease.lost and cw._writers.buckets == {} and cw._writers.operations == {}
+    await _released(new)
+    # The holder's handover wrote its closing record.
+    assert (await _logs(entry))[-1].kind == "closing"
+
+    # A sender that read the old count reaches bucket 0, which refuses the document.
+    over = Read(old.content_version, old.head_version)
+    stale = _write(entry, "sent by the old count", over, uri=moved)
+    with pytest.raises(writer_client.NamespaceMoved):
+        await cw.write(org, namespace, 0, [stale])
+    # Bucket 1 takes its released row at once, above every epoch the namespace had.
+    assert await cw.submit(new, [stale]) == [None]
+    bucket = cw._writers.buckets[(org, namespace, 1)]
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    top = await shard_writes.epochs(shard, entry.org_id, entry.ns_id, 0)
+    assert bucket.epoch == top.top and bucket.epoch > cb.epoch_of(old.head_version)
+    superseded, live = sorted(await _heads(entry, moved), key=lambda h: h.content_version)
+    assert (superseded.state, live.state) == ("superseded", "live")
+    assert superseded.head_version == live.head_version == cb.head_version(bucket.epoch, 1)
+    assert live.row["writer_bucket"] == 1 and superseded.row["writer_bucket"] == 0
+
+
+async def test_a_bucket_change_closes_the_epoch_of_a_holder_that_stopped_unheard(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-unheard")
+    _failing_head_insert(monkeypatch)
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.write(entry.org, entry.namespace, 0, [_write(entry, "never committed")])
+    # Its holder stops without a word: the row expires, and no handover is answered.
+    gone = cw._writers.buckets.pop((entry.org, entry.namespace, 0))
+    await pg.execute(
+        "UPDATE loom.leases SET renewed_at = now() - interval '2 hours' WHERE name = $1",
+        gone.name,
+    )
+    # The full wait after a take of an expired row is the unit tests'.
+    monkeypatch.setattr(cw, "take_wait_s", lambda _found: 0.0)
+
+    new = await cw.change_buckets(entry.org, entry.namespace, 2)
+    assert new.writer_buckets == 2
+    logs = await _logs(entry)
+    assert [(log.kind, log.head_version, log.prev_landed) for log in logs] == [
+        ("batch", cb.head_version(1, 1), True),
+        ("closing", cb.head_version(1, 1), False),
+    ]
+    # The version the batch created has no head of its own: it gets a withdrawn one, at
+    # batch 0 of the operation's epoch, and the namespace is marked for its recount.
+    [head] = await _heads(entry)
+    assert (head.state, head.head_version) == ("withdrawn", cb.head_version(2, 0))
+    assert await _marked(entry)
+    await _released(new)
+
+
+async def test_a_bucket_a_smaller_count_dropped_is_never_taken(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hand_over_in_place(monkeypatch)
+    entry = await _namespace(shards, "cw-shrink")
+    upper = _of_bucket("cw-shrink", 1, 2)
+    two = await cw.change_buckets(entry.org, entry.namespace, 2)
+    assert (await cw.change_buckets(entry.org, entry.namespace, 1)).writer_buckets == 1
+    # A sender whose directory cache still reads two buckets sends to bucket 1.
+    stale = _write(entry, "sent by the old count", uri=upper)
+    with pytest.raises(writer_client.NamespaceMoved):
+        await cw.submit(two, [stale])
+    key = (entry.org, entry.namespace, 1)
+    row = await leases.writer_row(cw.lease_name(entry.org_id, entry.ns_id, 1))
+    assert key not in cw._writers.buckets and row is not None and row.released
+    # Two buckets again: bucket 1 takes its released row at once, on the new count.
+    again = await cw.change_buckets(entry.org, entry.namespace, 2)
+    assert await cw.submit(again, [stale]) == [None]
+    assert cw._writers.buckets[key].entry.writer_buckets == 2
+    [head] = await _heads(entry, upper)
+    assert head.state == "live" and head.row["writer_bucket"] == 1
+
+
+async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change from two buckets to one commits and hands bucket 1's row back between a
+    take's directory read and its take of the row: the take reads the count again, lets
+    the row go and refuses, so no holder keeps bucket 1 under the old count."""
+    _hand_over_in_place(monkeypatch)
+    entry = await _namespace(shards, "cw-race")
+    await cw.change_buckets(entry.org, entry.namespace, 2)
+    read = content_directory.read_for_write
+    changed = False
+
+    async def read_then_change(org: str, namespace: str) -> content_directory.Entry:
+        nonlocal changed
+        found = await read(org, namespace)
+        if not changed:
+            changed = True
+            # The take read two buckets: the change to one lands before it takes the row.
+            assert (await cw.change_buckets(org, namespace, 1)).writer_buckets == 1
+        return found
+
+    monkeypatch.setattr(content_directory, "read_for_write", read_then_change)
+    with pytest.raises(writer_client.NamespaceMoved):
+        await cw.take(entry.org, entry.namespace, 1)
+    assert (entry.org, entry.namespace, 1) not in cw._writers.buckets
+    row = await leases.writer_row(cw.lease_name(entry.org_id, entry.ns_id, 1))
+    assert row is not None and row.released

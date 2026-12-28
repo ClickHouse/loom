@@ -25555,6 +25555,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
+      null counts on N, and over the tool result bound carries kinds as their counts** (no
+      migration, no stored form changed; `?toolset=assistant` alone): where the
+      `namespace.worklist` op lists no rows, N's result leaves out each of
+      `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is null. It
+      keeps every kind's `reason`, `settle_op`, `settle_role` and `listing_role` where the
+      answer then fits the tool result bound; where it does not, N carries kinds without
+      those four fields, as an answer that lists rows carries the kinds it lists no row of,
+      until the answer fits: the kinds with nothing waiting from the last, then the others
+      from the last. N-1 sends each null count and every kind's text, which puts the answer
+      to a caller counted in every kind over the bound; N-1's built-in assistant then ends
+      that answer with `result_bound`, where N's reads every kind's total. An answer that
+      lists rows is the same on both builds, and so is the op over HTTP and on every other
+      toolset. The reader is a model, which reads an absent count as it reads a null one,
+      and a kind without its text as it reads one beside listed rows. On
+      `?schema_profile=full` both builds declare a kind with no required field, so a client
+      that checks `structuredContent` against either build's listing accepts either answer.
+      The built-in assistant calls the tools of the replica that runs the answer, in process
+      (rule 654), so one answer reads one build's shape. The op is read-only; an idempotent
+      replay stores the op's full output, which is the same on both builds, and each build
+      shapes the answer it replays as it shapes one it serves. A rollback leaves nothing
+      behind. `tests/unit/test_native_assistant.py` and
+      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1028. **A claim handed back with no insert out leaves no sender to wait for**
+      (Postgres migration `196_memory_deliveries_quiet_token.sql` adds a column with a
+      default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
+      claim that handed a delivery back with none of its inserts out, when no claim
+      before it can have one out, and N's completion deletes a delivery whose claims
+      before its own were all such, unless a refused send of it was sent again. N-1
+      neither reads nor writes the column: a claim it hands back reads on N as one that
+      may still send, so N keeps that delivery settled for the insert bound, and N-1
+      keeps every delivery claimed more than once. A row kept longer only makes an
+      erasure wait longer, so no gate holds the rollout, and a rollback needs no step.
+      `tests/integration/test_pg_lanes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 1027. **A derived shadow's chunks are copied by label set and read as key ranges of the
       copy once every live process runs migration 508** (migration 508, a gate with no
       statement; no setting, no wire field added or removed). N-1 writes a shadow's
