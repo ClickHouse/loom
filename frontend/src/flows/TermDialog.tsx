@@ -643,6 +643,15 @@ export function TermDialog({
     ...(parentChanged ? { parent_type: form.parent_type } : {}),
   });
 
+  /** A save of a copy of a seed relation the org hides that leaves it no relation field of
+   *  its own drops the copy, the only way the relation applies here: the server refuses it
+   *  (`not_inherited`), and the dialog says it with the hide on the row. Null for any other
+   *  failure. */
+  const copyDropped = (e: unknown) =>
+    seed && e instanceof ApiError && e.status === 422 && e.detail.reason === "not_inherited"
+      ? t("ui.structure.org_hidden_copy_dropped", { org: scope.org, name: loaded.name, namespace: where })
+      : null;
+
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
   const refusalOf = (e: unknown, sent: TermChanges, sentKeys: readonly number[]): Refused => {
@@ -666,6 +675,8 @@ export function TermDialog({
     if (d.reason === "code_refs_max") return { refs: refsMax(Number(d.hidden) || 0) };
     const full = entriesMax(e, where);
     if (full) return { line: full };
+    const dropped = copyDropped(e);
+    if (dropped) return { line: dropped };
     if (d.reason === "relation_fields_on_kind" && kind === "entity_type" && sent.aliases)
       return { aliases: t("ui.structure.aliases_older_server") };
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
@@ -730,7 +741,8 @@ export function TermDialog({
         return {};
       }
       const r = refusalOf(e, a.entry, a.refKeys);
-      return r.line === undefined ? r : null;
+      // One on no field fails the line: a dropped copy in the dialog's words, else the server's.
+      return r.line === undefined ? r : copyDropped(e);
     },
     typing,
   );

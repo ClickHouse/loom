@@ -1201,6 +1201,9 @@ export const DOCS_TEXT = {
   "ui.structure.scope_listed_one": "{scope}: 1 term",
   // A copy of a seed relation the org hides: the org's hide stops at the copy.
   "ui.structure.org_hidden_copy": "Org {org} hides {name}; {namespace}'s copy keeps applying here.",
+  // A save, or its line, refused for dropping that copy (`not_inherited`).
+  "ui.structure.org_hidden_copy_dropped":
+    "Org {org} hides {name}, and {namespace}'s copy is the only way it applies here; keep a relation field that differs from the seed's, or hide it in {namespace} from the row menu.",
   // An org-scope write's confirm, opened once its dry run said where the change reaches:
   // the term dialog's Save, each row action, and each one's Undo.
   "ui.structure.reach_title.save": "Save {name} for {n} namespaces?",

@@ -1719,6 +1719,37 @@ describe("TermDialog", () => {
       },
     );
 
+    // Fails if the refusal of a save that drops a copy of a seed relation the org hides, which
+    // the line asks too, is said in the server's words, which name wire ops a dashboard user
+    // cannot act on, or not said before Save.
+    it("says in its own words that the line and a save drop the copy the org's hide leaves applying", async () => {
+      const dropped = refused({ reason: "not_inherited", field: "name" });
+      const words =
+        "Org acme hides blocks, and team's copy is the only way it applies here; keep a relation field " +
+        "that differs from the seed's, or hide it in team from the row menu.";
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse === "blocked_by") throw dropped;
+        return { ...line(), layer_effect: "copies" };
+      });
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(dropped);
+      const { onClose } = open({
+        ...seedFixes,
+        name: "blocks",
+        copy_of: "seed",
+        inverse: "unblocked_by",
+        org_hidden: true,
+        sha256: "c".repeat(64),
+      });
+      const inverse = screen.getByLabelText("Inverse");
+      fireEvent.change(inverse, { target: { value: "blocked_by" } });
+      expect(await screen.findByText(`Couldn't render the preview: ${words}`, {}, PAST_WAIT)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription("");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(words);
+      expect(sent()).toMatchObject({ inverse: "blocked_by" });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
     it("says nothing beside Save of an own term, or while the line has not answered", async () => {
       vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: "copies" });
       open(customer);

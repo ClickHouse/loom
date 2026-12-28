@@ -924,10 +924,10 @@ def _check_copy_kept(
     before: ontology_layers.Term | None,
     row: Mapping[str, Any],
 ) -> None:
-    """A register that leaves the namespace's copy of a seed relation the org hides no
-    relation field of its own, the seed's sent back included, drops the copy while the
-    relation is shown here, so it would apply nowhere (`drops_org_hidden_copy`); refused
-    as the follow is (`not_inherited`)."""
+    """A register, or its try, that leaves the namespace's copy of a seed relation the org
+    hides no relation field of its own, the seed's sent back included, drops the copy while
+    the relation is shown here, so it would apply nowhere (`drops_org_hidden_copy`);
+    refused as the follow is (`not_inherited`)."""
     if before is None or not ontology_layers.drops_org_hidden_copy(before, term_of(row)):
         return
     text = _TEXT["org_hidden_copy"].format(name=input.name, org=input.org, **_scope_text(input))
@@ -1209,12 +1209,12 @@ async def preview_entry(
     """The vocabulary fields of the row a register of `input` would store, how the caller
     sees its refs, the stored entry's live ref rows, and whether a seed relation's row
     would follow the seed or copy it: `status` and `description` None keep the stored
-    ones, and the register's own checks of status, fields, names and refs run, with the
-    same refusals. Nothing is written. The relation fields sent make the relation
-    verb the register would store, whose aliases the name check reads: one left with every
-    field at its default follows the seed and serves the seed's. Their definition checks
-    run at the register alone. A relation verb whose stored fields this build cannot read
-    is refused, as a register that does not send all seven is."""
+    ones, and the register's own checks of status, fields, a seed relation's copy, names
+    and refs run, with the same refusals. Nothing is written. The relation fields sent
+    make the relation verb the register would store, whose aliases the name check reads:
+    one left with every field at its default follows the seed and serves the seed's. Their
+    definition checks run at the register alone. A relation verb whose stored fields this
+    build cannot read is refused, as a register that does not send all seven is."""
     sent = input.relation_fields()
     _refuse_misplaced(input, sent)
     org, ns = input.org, input.namespace
@@ -1242,7 +1242,8 @@ async def preview_entry(
         if isinstance(stored_status, Refused):
             raise _inherited_term(input, stored_status, await _term_over_org_row(input, stored))
         layers = LayersView([])
-        if sent or _name_checked(input, stored):
+        # a seed relation's term tells whether the org's hide leaves a copy of it applying
+        if sent or seed_name(input.kind, input.name) or _name_checked(input, stored):
             layers = await layers_view(org, ns, [(input.kind, input.name)])
         live = await live_rows(org, ns, stored)
     _check_description(input, stored)
@@ -1255,6 +1256,7 @@ async def preview_entry(
         columns = relation_columns(ontology_layers.follows_seed(relation))
         if seed_name(input.kind, input.name):
             after = {"kind": input.kind, "name": input.name, "status": stored_status, **columns}
+            _check_copy_kept(input, layers.terms.get(input.kind, input.name), after)
             effect = ontology_layers.layer_effect(term_of(after))
     _check_names(input, stored, relation, layers)
     refs = await _final_refs(input, stored, live)
