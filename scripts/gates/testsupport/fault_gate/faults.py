@@ -350,19 +350,16 @@ class Runner:
         self, calls: int = 20, entries: int = 50, server: str = "A", spread_s: float = 0.0
     ) -> None:
         """`calls` memory.bulk_set calls of `entries` keys in each of three orgs to `server`,
-        sent over `spread_s` and in flight when the next step runs, over the namespaces in
-        turn: calls to one wait for each other under the Postgres authority."""
+        over the namespaces in turn: calls to one wait for each other under the Postgres
+        authority. The step ends once it sent the last, `spread_s` after the first, so
+        they are in flight when the next step runs, also after a late one."""
         self.bursts += 1
         burst = [(org, n) for n in range(calls) for org in self.wl.orgs[:3]]
-
-        async def send(after_s: float, org: str, n: int) -> None:
-            await asyncio.sleep(after_s)
+        for org, n in burst:
             keys = [f"burst-{self.bursts}-{n}-{i}" for i in range(entries)]
-            await self.wl.bulk_set(org, schedule.NAMESPACES[n % 4], keys, server=server)
-
-        for i, (org, n) in enumerate(burst):
-            after_s = i * spread_s / len(burst)
-            self.background.append(asyncio.create_task(send(after_s, org, n)))
+            call = self.wl.bulk_set(org, schedule.NAMESPACES[n % 4], keys, server=server)
+            self.background.append(asyncio.create_task(call))
+            await asyncio.sleep(spread_s / len(burst))
 
     async def kill_web_worker(self, worker: int) -> None:
         a = self.d.servers["A"]
@@ -633,6 +630,8 @@ class Runner:
             user, namespace = (
                 (value, schedule.NAMESPACES[n]) if scope_type == "user_id" else ("-", value)
             )
+            if self.wl.blocked(schedule.Op("memory.bulk_set", org, namespace, user, "-", "")):
+                break  # its writers stopped at the kill
             keys = [f"contend-{scope_type}-{n}-{i}" for i in range(10)]
             await self.wl.bulk_set(org, namespace, keys, user, server="A")
 

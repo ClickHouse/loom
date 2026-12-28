@@ -314,7 +314,8 @@ async def test_a_burst_is_spread_up_to_the_kill(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Sent together a moment before it, every call would still be reading when the store
-    dies, and the kill would cut no write."""
+    dies, and the kill would cut no write. The step takes the burst's time itself, so the
+    kill does not come sooner when the step before it ended late."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
     clock = ManualClock()
     sent: list[tuple[float, str, str]] = []
@@ -327,12 +328,35 @@ async def test_a_burst_is_spread_up_to_the_kill(
     started = clock.monotonic()
     with idle_time(asyncio.get_running_loop(), clock):
         await runner.bulk_burst(calls=4, entries=10, spread_s=schedule.BURST_S)
+        ended = clock.monotonic() - started
         await asyncio.gather(*runner.background)
     await load.client.close()
+    assert ended == pytest.approx(schedule.BURST_S)
     assert [at for at, _, _ in sent] == [n / 2 for n in range(12)]
     assert {(org, ns) for _, org, ns in sent} == {
         (org, ns) for org in load.orgs[:3] for ns in schedule.NAMESPACES
     }
+
+
+async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    runner = Runner(cast("Any", SimpleNamespace()), load, 7)
+    erasure = Erasure(1, "namespace", "fg-a", "ns-1", 1.0, contended=True)
+    load.ledger.erasures.append(erasure)
+    sent = 0
+
+    async def bulk_set(*_: Any, **__: Any) -> None:
+        nonlocal sent
+        sent += 1
+        if sent == 2:
+            runner.stop_contended()
+
+    monkeypatch.setattr(load, "bulk_set", bulk_set)
+    await runner._contend("namespace", "fg-a", "ns-1")
+    await load.client.close()
+    assert sent == 2 and erasure.t_stop is not None
 
 
 async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
