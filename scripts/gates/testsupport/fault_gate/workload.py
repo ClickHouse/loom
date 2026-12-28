@@ -919,12 +919,15 @@ class Workload:
                 keys = [f"p-{i}" for i in range(start, min(start + 500, per_ns))]
                 await self._taken(lambda: self.bulk_set(org, ns, keys))
 
+        # Calls in flight together go to different namespaces: under the Postgres authority a
+        # call waits for the namespace's earlier writes to be published, so calls to one would
+        # be refused in turn.
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for o in self.orgs
-                for ns in schedule.NAMESPACES
                 for s in range(0, per_ns, 500)
+                for ns in schedule.NAMESPACES
+                for o in self.orgs
             )
         )
         self._check_preload()

@@ -279,6 +279,36 @@ def test_a_contended_erasure_met_the_writes_sent_before_its_writers_stopped(
     assert load.met(e) == 2
 
 
+async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A call to a namespace whose earlier write is not published yet is refused under the
+    Postgres authority."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    open_calls: list[tuple[str, str]] = []
+    most = 0
+
+    async def bulk_set(org: str, ns: str, keys: list[str]) -> Answer:
+        nonlocal most
+        assert (org, ns) not in open_calls
+        open_calls.append((org, ns))
+        most = max(most, len(open_calls))
+        await asyncio.sleep(1.0)
+        open_calls.remove((org, ns))
+        return Answer(200, {})
+
+    async def nothing(*_: Any) -> Answer:
+        return Answer(200, {})
+
+    monkeypatch.setattr(load, "bulk_set", bulk_set)
+    monkeypatch.setattr(load, "write", nothing)
+    monkeypatch.setattr(load, "_seed_quiet", nothing)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await load.preload(24_000, 0, 0, lambda plan: ["uri"] * len(plan))
+    await load.client.close()
+    assert most == workload.PRELOAD_CALLS
+
+
 async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
