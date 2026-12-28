@@ -300,6 +300,9 @@ class _NeedsOffload(Exception):
         self.plan = plan
 
 
+# not a setting: how often one compaction plans again after another write changed its
+# block. Past it the call answers a retryable refusal, so a higher bound only holds the
+# call longer.
 _COMPACT_MAX_ATTEMPTS: Final = 5
 
 # A write's change: the new content and char_limit from the served head (None for a
