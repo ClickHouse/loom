@@ -19,12 +19,13 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service; (4) inserts every row a version needs, in
-parallel, then (5) its heads, guarded by the namespace's placement, the commit point; (6)
-re-checks its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync
-entries. Every insert is sent under the lease (`rmt_carry.under_lease`), and a send left
-unanswered keeps the bucket from running anything else until it can no longer run. A
-batch whose heads did not land is closed by the holder before its next batch or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
+a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
+commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
+inserts its sync entries. Every insert is sent under the lease (`rmt_carry.under_lease`),
+and a send left unanswered keeps the bucket from running anything else until it can no
+longer run. A batch whose heads did not land is closed by the holder before its next batch
+or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -344,6 +345,12 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
                     if b.unclosed is not None:
                         await _close_own(b, await _shard(b))
                     await _write_log(b, batch_logs.CLOSING, b.batch, b.prev_landed, "{}")
+                except WriterStarting:
+                    log.warning(
+                        "content writer %s: closing record not written: lease not held; "
+                        "the next take writes it",
+                        b.name,
+                    )
                 except Exception as e:  # noqa: BLE001 — the next holder writes the record
                     log.warning("content writer %s: closing record failed: %s", b.name, e)
                 # The close's own inserts end before the row goes.
@@ -501,9 +508,11 @@ async def _open_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
     """The bucket's new epoch, inserted before any other row of it, above every epoch of
     every bucket of the namespace on the shard: a change of bucket count gives a bucket
     documents whose heads another bucket wrote, and the new holder's heads sort above
-    them. Then the closing record of the last batch a holder before it left unclosed."""
+    them. Around it, what the holders before it left open is closed (`close_epoch`,
+    `close_batch`)."""
     last = await shard_writes.epochs(shard, b.entry.org_id, b.entry.ns_id, b.bucket)
     epoch = last.top + 1
+    unclosed = await close_epoch(b, shard, last.own, epoch) if last.own else None
     with _sending(b):
         await shard_writes.insert(
             shard,
@@ -511,47 +520,64 @@ async def _open_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
             [{**b.ids(), **b.names(), "writer_bucket": b.bucket, "epoch": epoch}],
         )
     b.epoch, b.batch, b.prev_landed = epoch, 0, True
-    if last.own:
-        await close_epoch(b, shard)
+    if unclosed is not None:
+        await close_batch(b, shard, unclosed, last.own)
 
 
-async def close_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
-    """Close what the holders before `b` left open, by the bucket's newest batch log row
-    below `b`'s epoch:
+async def close_epoch(
+    b: Bucket, shard: ch.ContentShardClient, own: int, epoch: int
+) -> batch_logs.Log | None:
+    """Close the bucket's newest epoch, `own`, before `b` inserts its own, `epoch`, by the
+    bucket's newest batch log row below `epoch`:
 
-    - a closing row: nothing is open;
-    - a batch row: a holder stopped before it closed that batch. A batch that did not land
-      gets its `withdrawn` heads at batch 0 of `b`'s epoch, then its closing record;
-    - none: the rows expired (the table's TTL), so whether the last batch landed is unknown.
+    - a batch row: a holder stopped before it closed that batch, which is returned for
+      `close_batch` once `epoch` is in;
+    - a closing row of `own`: nothing is open;
+    - a closing row of an older epoch, or none: `own` holds no row, and gets a closing row
+      at its batch 0 (`_end_epoch`). With none, the rows expired (the table's TTL), so
+      whether the last batch landed is unknown, and the namespace is first marked for the
+      recount: that batch's `term_df` deltas may have landed without its heads, or its heads
+      without its mark.
 
-    The last two mark the namespace for the recount before anything else: a batch's
-    `term_df` deltas may have landed without its heads, or its heads without its mark."""
+    Before `epoch` is in, so a take that fails reads the same epochs again."""
     cell = ch.get_client()
-    below = cb.head_version(b.epoch, 0)
+    below = cb.head_version(epoch, 0)
     last = await batch_logs.newest_below(cell, b.entry.org_id, b.entry.ns_id, b.bucket, below)
+    if last is not None and last.kind == batch_logs.BATCH:
+        return last
     if last is None:
         with _sending(b):
             await mark_recount(shard, **b.ids(), **b.names())
-        return
-    if last.kind == batch_logs.CLOSING:
-        return
+    if last is None or cb.epoch_of(last.head_version) < own:
+        await _end_epoch(b, own)
+    return None
+
+
+async def close_batch(
+    b: Bucket, shard: ch.ContentShardClient, last: batch_logs.Log, own: int
+) -> None:
+    """Close the batch of `last`, which a holder before `b` left open: mark the namespace
+    for the recount, as `close_epoch` does with no row; give a batch that did not land its
+    `withdrawn` heads at batch 0 of `b`'s epoch; then write its closing record, and when
+    `last` is older than `own`, the bucket's epoch before `b`'s, the closing row of `own`
+    (`_end_epoch`)."""
+    close_at = cb.head_version(b.epoch, 0)
     heads = cb.rows_of(last.payload).get("heads", [])
-    landed, withdrawn = await _outcome(b, shard, heads, last.head_version, below)
+    landed, withdrawn = await _outcome(b, shard, heads, last.head_version, close_at)
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
         if await _insert_heads(b, shard, withdrawn):
             await _placement_refused(b)
-    closing = batch_logs.Log(
-        b.entry.org_id,
-        b.entry.ns_id,
-        b.bucket,
-        last.head_version,
-        batch_logs.CLOSING,
-        landed,
-        cb.payload({"heads": withdrawn}),
-        datetime.now(UTC).replace(tzinfo=None),
-    )
-    await batch_logs.write(cell, closing)
+    text = cb.payload({"heads": withdrawn})
+    await _send_log(b, _log_row(b, last.head_version, batch_logs.CLOSING, landed, text))
+    if cb.epoch_of(last.head_version) < own:
+        await _end_epoch(b, own)
+
+
+async def _end_epoch(b: Bucket, own: int) -> None:
+    """A closing row at batch 0 of epoch `own`, which holds no row: a batch row its holder
+    lands there past its lease sits above it, and a replay skips it."""
+    await _send_log(b, _log_row(b, cb.head_version(own, 0), batch_logs.CLOSING, True, "{}"))
 
 
 async def _outcome(
@@ -626,19 +652,27 @@ def _sending(b: Bucket) -> Iterator[None]:
 
 
 async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: str) -> None:
-    await batch_logs.write(
-        ch.get_client(),
-        batch_logs.Log(
-            b.entry.org_id,
-            b.entry.ns_id,
-            b.bucket,
-            cb.head_version(b.epoch, batch),
-            kind,
-            prev_landed,
-            text,
-            datetime.now(UTC).replace(tzinfo=None),
-        ),
-    )
+    await _send_log(b, _log_row(b, cb.head_version(b.epoch, batch), kind, prev_landed, text))
+
+
+def _log_row(b: Bucket, at: int, kind: str, prev_landed: bool, text: str) -> batch_logs.Log:
+    """`b`'s batch log row at head version `at`."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return batch_logs.Log(b.entry.org_id, b.entry.ns_id, b.bucket, at, kind, prev_landed, text, now)
+
+
+async def _send_log(b: Bucket, row: batch_logs.Log) -> None:
+    """Write `row` on the cell's batch log, each attempt, a retry's included, only while
+    `b`'s lease is held (`_refuse_unless_held`)."""
+    with ch.checked_attempts(lambda: _refuse_unless_held(b)):
+        await batch_logs.write(ch.get_client(), row)
+
+
+def _refuse_unless_held(b: Bucket) -> None:
+    """WriterStarting unless `b`'s last renewal landed within half the TTL. A late renewal
+    keeps the bucket: its next batch runs once one lands."""
+    if not b.lease.held:
+        raise WriterStarting(_ttl() / 6)
 
 
 # -- writing ---------------------------------------------------------------------------------
@@ -760,9 +794,9 @@ async def _batch(
     Raises, having written nothing, when the batch log is not written; OutcomeUnknown when
     the lease was lost by the head insert."""
     await _sends_over(b)
-    if b.stopping or not b.lease.held:
-        # A late renewal keeps the bucket: its next batch runs once one lands.
+    if b.stopping:
         raise WriterStarting(_ttl() / 6)
+    _refuse_unless_held(b)
     b.used_at = time.monotonic()
     order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
     ordered = [entries[i] for i in order]
@@ -1238,6 +1272,9 @@ async def _commit(
     """Steps 3 to 7 of a batch at head version `version` whose rows are `built`: its log,
     acknowledged before any shard insert, then its inserts. Raises, having inserted
     nothing, when the log is not written."""
+    # Refused before any attempt, the batch leaves the bucket's batch number and its last
+    # batch's outcome to its next batch's row.
+    _refuse_unless_held(b)
     prev_landed = b.prev_landed
     # A log whose write failed may still be stored: its number is never used again.
     b.batch, b.prev_landed = cb.batch_of(version), False

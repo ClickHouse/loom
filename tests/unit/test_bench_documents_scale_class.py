@@ -16,6 +16,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,9 @@ from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from bench._gate import Verdict
 from bench.scale_load import LoopResult, bounded_samples
+from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild
+from server.core import capacity_class
+from server.core.backup_groups import GROUPS, RECOVERY_TIME, CapacityClass
 from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
@@ -53,8 +57,8 @@ class _Result:
 
 class _Ch:
     """A ClickHouse client that records every statement. The spend reads `usd` (one
-    value a read, the last repeated); a scratch table exists when `tables` names it; a
-    count answers `count`."""
+    value a read, the last repeated); a scratch table exists when `tables` names it; the
+    query log holds no call; a count answers `count`."""
 
     def __init__(
         self, usd: list[float] | None = None, count: int = 0, tables: set[str] | None = None
@@ -74,6 +78,8 @@ class _Ch:
             return _Result([(self.usd.pop(0) if len(self.usd) > 1 else self.usd[0],)])
         if "FROM system.tables" in sql and "name = {t:String}" in sql:
             return _Result([(int(kw["parameters"]["t"] in self.tables),)])
+        if "GROUP BY log_comment" in sql:
+            return _Result([])
         return _Result([(self.count,)])
 
 
@@ -81,7 +87,7 @@ FLOOR = settings.vector_search_quantized_min_shortlist
 CONCURRENT = settings.vector_scan_concurrent_read_min_rows
 
 
-def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.ClassRun:
+def _run(ch: Any = None, cls: CapacityClass = "10m", cap: float = 10.0) -> dsc.ClassRun:
     ch = ch or _Ch()
     run = dsc.ClassRun(
         "http://bench",
@@ -191,6 +197,217 @@ def test_an_unlisted_corpus_for_admission_exits_3() -> None:
 
 def test_an_unlisted_corpus_without_admission_refuses_the_setup() -> None:
     assert dsc.main(_argv(corpus="not-a-listed-corpus")) == 2
+
+
+def test_an_admission_run_on_another_shape_exits_3_before_any_request(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = _argv("--admission", "--shape", "fifth", "--dim", str(LISTED.dims), corpus=LISTED.name)
+    assert dsc.main(argv) == 3
+    assert "the reference shape, --shape full" in capsys.readouterr().err
+    assert dsc.REFERENCE_SHAPE == "full" and dsc.parser().parse_args(_argv()).shape == "full"
+
+
+def test_a_leg_that_does_not_run_at_the_class_refuses_the_setup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert dsc.main(_argv("--leg", "graph", "--leg", "ivf-vs-scan")) == 2
+    assert "not run at class 10m: ivf-vs-scan" in capsys.readouterr().err
+
+
+# The version the class run's server answers on /v1/health.
+VERSION = "1.4.0"
+DRILL_FILE = "drill.json"
+
+
+def _drill(**fields: Any) -> DrillReport:
+    """A passed restore drill of class 10m by the build `VERSION`, with `fields`."""
+    steps = ("migrate_s", "restore_s", "journal_replay_s", "index_rebuild_s", "warm_up_s")
+    timings = DrillTimings(**dict.fromkeys(steps, 1800.0), census_s=60.0, total_s=9060.0)
+    values: dict[str, Any] = {
+        "capacity_class": "10m",
+        "loom_version": VERSION,
+        "started_at": datetime(2026, 6, 1, 2, tzinfo=UTC),
+        "ended_at": datetime(2026, 6, 1, 4, 41, tzinfo=UTC),
+        "points": dict.fromkeys(GROUPS, datetime(2026, 6, 1, 1, tzinfo=UTC)),
+        "bound_s": RECOVERY_TIME["10m"].total_seconds(),
+        "timings": timings,
+        "reconcile_exit": 0,
+        "recovery_target_met": True,
+        "removals_applied": 0,
+        "census_rows": 0,
+        "index_resets": 41,
+        "index_rebuild": {
+            "documents": IndexRebuild(reset=30, rebuilt=30, failed=0, not_taken=0, seconds=2900.0),
+            "memory": IndexRebuild(reset=11, rebuilt=11, failed=0, not_taken=0, seconds=950.0),
+        },
+        "graphs_restored": True,
+        "centroids_restored": True,
+        "verdict": "passed",
+    }
+    return DrillReport(**(values | fields))
+
+
+DRILL = _drill()
+
+
+def _passing_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[list[str], Path]:
+    """A 10m admission run whose every leg passes, with no server or store, and a passed
+    drill of its class and build in `DRILL_FILE` beside its report: the legs run so far,
+    and the report's path."""
+    ran: list[str] = []
+
+    def passes(leg: str) -> Any:
+        def run(_r: dsc.ClassRun, put: dsc.Put) -> None:
+            ran.append(leg)
+            put("row", dsc.row("pass", "measured"))
+
+        return run
+
+    for leg in dsc.LEGS:
+        monkeypatch.setitem(dsc.RUNNERS, leg, passes(leg))
+    _every_target_met(monkeypatch)
+    monkeypatch.setattr(dsc, "harness_env", lambda _path: {})
+    monkeypatch.setattr(dsc, "ch_client", lambda _env: _Ch())
+    monkeypatch.setattr(dsc, "stage_corpus", lambda *_a: None)
+    monkeypatch.setattr(dsc, "attach_mix", lambda *_a: None)
+    monkeypatch.setattr(dsc.ClassRun, "read_settings", lambda _self: None)
+    monkeypatch.setattr(dsc, "reads_loaded_store", lambda _run: None)
+    monkeypatch.setattr(dsc.dsl, "read_tokens", lambda _path: {"admin": "a", "bot": "b"})
+    monkeypatch.setattr(dsc.ds, "free_server", lambda *_a: {"build": "abc", "version": VERSION})
+    monkeypatch.setattr(dsc.ds, "auth_on", lambda _url: True)
+    monkeypatch.setattr(dsc.ds, "own_document_stores", lambda _ch: None)
+    (tmp_path / DRILL_FILE).write_text(DRILL.model_dump_json())
+    return ran, tmp_path / "class-10m.json"
+
+
+def _admission_argv(out: Path, drill: Path | None) -> list[str]:
+    """A 10m admission run writing `out`, with the drill report `drill` (None: none)."""
+    named = ("--drill-report", str(drill)) if drill else ()
+    return _argv(
+        "--admission", "--dim", str(LISTED.dims), "--out", str(out), *named, corpus=LISTED.name
+    )
+
+
+def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran, out = _passing_run(monkeypatch, tmp_path)
+    # The scan comparison runs at 100m only: a 10m run leaves it out of its verdict.
+    assert dsc.main(_admission_argv(out, tmp_path / DRILL_FILE)) == 0
+    assert ran == list(dsc.class_legs("10m"))
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2:] == [
+        "admit: set capacity_class to 10m through settings.set",
+        f"class run 10m: pass; wrote {out}",
+    ]
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "pass" and report["admission"]["admissible"] is True
+    # The block extends the summary of the rows every run keeps.
+    assert report["admission"]["class_legs_pass"] is True and report["admission"]["not_run"] == []
+    assert report["admission"]["restore_drill"] == dsc.drill_block(DRILL)
+
+
+def test_an_admission_run_whose_rows_pass_and_a_target_is_not_met_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ran, out = _passing_run(monkeypatch, tmp_path)
+    monkeypatch.setitem(dsc.SOURCES, "recall_at_10", lambda _report: 0.9)
+    assert dsc.main(_admission_argv(out, tmp_path / DRILL_FILE)) == 3
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2].startswith("not admissible: targets not met or not measured: recall_at_10;")
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "pass" and report["admission"]["admissible"] is False
+
+
+def test_an_admission_run_that_left_a_setting_moved_prints_no_admit_line_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ran, out = _passing_run(monkeypatch, tmp_path)
+
+    def leaves_it_moved(run: dsc.ClassRun, put: dsc.Put) -> None:
+        run.unrestored["vector_cold_read_ms"] = dsc.row("fail", "left at 40, was 25")
+        put("row", dsc.row("pass", "measured"))
+
+    monkeypatch.setitem(dsc.RUNNERS, "cold", leaves_it_moved)
+    assert dsc.main(_admission_argv(out, tmp_path / DRILL_FILE)) == 3
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2:] == [
+        "not admissible: targets not met or not measured: none; legs not passed: none; "
+        "run verdict: fail; restore drill: passed",
+        f"class run 10m: fail; wrote {out}",
+    ]
+    report = json.loads(out.read_text())
+    assert report["admission"]["admissible"] is False
+    assert report["admission"]["class_legs_pass"] is False
+    assert report["admission"]["unrestored"] == ["vector_cold_read_ms"]
+
+
+def _refused(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    drill: Path | None,
+) -> str:
+    """What an admission run with the drill report `drill` prints as it exits 3 before
+    the corpus is staged or any leg runs: a refused drill spends nothing."""
+    ran, out = _passing_run(monkeypatch, tmp_path)
+    staged: list[object] = []
+    monkeypatch.setattr(dsc, "stage_corpus", lambda *a: staged.append(a))
+    assert dsc.main(_admission_argv(out, drill)) == 3
+    assert ran == [] and staged == [] and not out.exists()
+    err = capsys.readouterr().err
+    assert err.startswith("admission refused: ")
+    return err
+
+
+def test_an_admission_run_with_no_drill_report_exits_3_before_any_leg(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    err = _refused(monkeypatch, tmp_path, capsys, None)
+    assert "needs --drill-report, the report of a passed `loom restore-drill run " in err
+    err = _refused(monkeypatch, tmp_path, capsys, tmp_path / "absent.json")
+    assert "absent.json: cannot read it" in err
+
+
+@pytest.mark.parametrize(
+    ("report", "reason"),
+    [
+        ("{}", "not a restore drill report: capacity_class: Field required"),
+        (_drill(capacity_class="100m"), "a drill of class 100m, not 10m"),
+        (
+            _drill(verdict="failed", reasons=["the reconcile exited 1: its report names why"]),
+            "the drill failed: the reconcile exited 1: its report names why",
+        ),
+        # A drill by an older build, or by a newer one, timed another build's restore.
+        (
+            _drill(loom_version="1.3.9"),
+            f"the drill ran build 1.3.9, and the server under test serves {VERSION}",
+        ),
+        (
+            _drill(loom_version="1.5.0"),
+            f"the drill ran build 1.5.0, and the server under test serves {VERSION}",
+        ),
+    ],
+    ids=["not-a-report", "other-class", "failed", "older-build", "newer-build"],
+)
+def test_an_admission_run_without_a_passed_drill_of_its_class_and_build_exits_3_before_any_leg(
+    report: str | DrillReport,
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drill = tmp_path / "bad-drill.json"
+    drill.write_text(report if isinstance(report, str) else report.model_dump_json())
+    assert reason in _refused(monkeypatch, tmp_path, capsys, drill)
+
+
+def test_a_drill_report_without_admission_refuses_the_setup(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert dsc.main(_argv("--drill-report", str(tmp_path / DRILL_FILE))) == 2
+    assert "--drill-report goes with --admission" in capsys.readouterr().err
 
 
 # --- the header and the spend cap ---------------------------------------------------------
@@ -476,13 +693,26 @@ def test_a_threshold_is_held_to_its_settings_bounds() -> None:
     assert under is None and out["reason"] == "the scan misses its cpu target below 10,000 rows"
 
 
-def _mix_report(*, rate: str = "pass") -> dict[str, Any]:
-    """A load mix's report whose link, facet and live entries were not built."""
+def _mix_report(
+    *, rate: str = "pass", plain: tuple[float, float] = (900.0, 2100.0), verdict: str = "pass"
+) -> dict[str, Any]:
+    """A load mix's report whose link, facet and live entries were not built, and whose
+    plain search answered at the p95 and p99 `plain`, judged `verdict`."""
     left_out = ("links.depth1", "facet.counts", "live.query")
     entries = {
-        name: {"name": name, "verdict": "withheld", "reason": "not built"} for name in left_out
+        name: {"name": name, "verdict": "withheld", "reason": "not built", "calls": 0}
+        for name in left_out
     }
-    entries["search.semantic"] = {"name": "search.semantic", "verdict": "pass", "reason": "ok"}
+    p95, p99 = plain
+    entries["search.plain"] = {
+        "name": "search.plain",
+        "verdict": verdict,
+        "reason": "ok",
+        "calls": 42,
+        "ok": 40,
+        "p95_ms": p95,
+        "p99_ms": p99,
+    }
     return {
         "not_built": {name: "not built" for name in left_out},
         "entries": entries,
@@ -536,6 +766,84 @@ def test_a_mix_the_spend_cap_stopped_stops_the_leg(monkeypatch: pytest.MonkeyPat
 
     with pytest.raises(dsc.SpendCapReached):
         dsc.under_mix(run, 1.0, stream)
+
+
+def test_the_report_keeps_each_mix_entrys_worst_latency_over_the_windows_that_measured_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unanswered = _mix_report(plain=(1200.0, 1800.0))
+    # An entry with no bar whose every call was refused by a 429: judged, and no latency.
+    unanswered["entries"]["catalog"] = {
+        "name": "catalog",
+        "verdict": "pass",
+        "reason": "every bar holds",
+        "calls": 3,
+        "ok": 0,
+        "p95_ms": 0.0,
+        "p99_ms": 0.0,
+    }
+    # Too many errors fail the plain search in the last window, under its bars.
+    failed = _mix_report(plain=(800.0, 1500.0), verdict="fail")
+    reports = iter(
+        [_mix_report(), unanswered, _mix_report(rate="withheld", plain=(9e3, 9e3)), failed]
+    )
+
+    async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
+        return next(reports), await extra()
+
+    monkeypatch.setattr(dsc.dsl, "run_mix", run_mix)
+    run = _run()
+    run.load = object()  # type: ignore[assignment]
+
+    async def stream() -> None:
+        return None
+
+    def targets() -> dict[str, tuple[float | None, bool]]:
+        block = dsc.admission({**run.result, "class": "10m", "shape": "s"}, DRILL, "pass")
+        return {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+
+    for _ in range(3):
+        dsc.under_mix(run, 1.0, stream)
+    # A withheld window and an entry left out count nothing; one that answered no call
+    # counts its window, and no latency.
+    assert run.result["mix"] == {
+        "search.plain": {"p95_ms": 1200.0, "p99_ms": 2100.0, "windows": {"pass": 2}},
+        "catalog": {"windows": {"pass": 1}},
+    }
+    got = targets()
+    assert got["knowledge_p95_ms"] == (1200.0, True)
+    assert got["knowledge_p99_ms"] == (2100.0, True)
+    # The links were not built in any window, and no permissioned search ran.
+    for key in ("link_depth1_ms", "link_3hop_ms", "permission_filtered_p95_ms"):
+        assert got[key] == (None, False)
+    # A window that failed the entry leaves its targets unmeasured, though its latencies
+    # are under them.
+    dsc.under_mix(run, 1.0, stream)
+    assert run.result["mix"]["search.plain"]["windows"] == {"pass": 2, "fail": 1}
+    got = targets()
+    assert got["knowledge_p95_ms"] == (None, False)
+    assert got["knowledge_p99_ms"] == (None, False)
+
+
+@pytest.mark.parametrize(
+    ("windows", "measured"),
+    [
+        ({"pass": 1}, 900.0),
+        # Windows too short to bound the bar, beside one that passed it.
+        ({"pass": 1, "unresolved": 3}, 900.0),
+        # No window bounded it.
+        ({"unresolved": 4}, None),
+        ({"pass": 3, "fail": 1}, None),
+        # A window that sent it calls and answered none.
+        ({"pass": 3, "withheld": 1}, None),
+        ({}, None),
+    ],
+)
+def test_a_mix_target_reads_its_entry_once_a_window_passed_it_and_none_failed_it(
+    windows: dict[str, int], measured: float | None
+) -> None:
+    seen = {"search.plain": {"p95_ms": 900.0, "p99_ms": 2000.0, "windows": windows}}
+    assert dsc.SOURCES["knowledge_p95_ms"]({"mix": seen}) == measured
 
 
 def _ladder(
@@ -722,11 +1030,9 @@ def test_the_date_filters_keep_their_share_of_the_dated_span() -> None:
         assert abs((ds.BASE_TS - at) - share * ds.DATED_SPAN_S) <= 1
 
 
-def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
-    run = _run(cls="10m")
-    rows: dict[str, Any] = {}
-    dsc.ivf_vs_scan(run, rows.__setitem__)
-    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only", applies=False)}
+def test_the_comparison_with_the_scan_runs_at_class_100m_only() -> None:
+    assert dsc.class_legs("10m") == tuple(leg for leg in dsc.LEGS if leg != "ivf-vs-scan")
+    assert dsc.class_legs("100m") == dsc.LEGS
 
 
 @pytest.mark.parametrize(
@@ -1416,10 +1722,22 @@ def _answer(methods: list[str], skipped: list[str] | None = None) -> dict[str, A
     return {"results": HITS, "vector_methods": methods, "vector_index_skipped": skips}
 
 
+def _answered(
+    ranked: list[dsc.Ranked | None],
+    failed: dict[str, int] | None = None,
+    reads: dict[str, Any] | None = None,
+) -> dsc.Searched:
+    """Searches that answered no hit in 10 ms, each ranked as `ranked` says (None: it
+    failed)."""
+    calls: dsc.Sent[Any] = dsc.Sent.unsent(len(ranked), "t")
+    calls.kept = [None if r is None else ({}, r) for r in ranked]
+    calls.latency_ms = [None if r is None else 10.0 for r in ranked]
+    calls.failed = failed or {}
+    return dsc.Searched(calls, reads or {})
+
+
 def test_a_search_the_graph_did_not_rank_is_counted_by_why() -> None:
-    got = dsc.Searched(
-        [{}] * 5,
-        [1.0] * 5,
+    got = _answered(
         [
             dsc.Ranked.of(_answer(["hnsw"])),
             dsc.Ranked.of(_answer(["brute_force"])),
@@ -1428,9 +1746,6 @@ def test_a_search_the_graph_did_not_rank_is_counted_by_why() -> None:
             None,  # failed: counted in `failed`
         ],
         {"503": 1},
-        {},
-        0.0,
-        1.0,
     )
     assert got.off_method() == {"ranked by brute_force": 1, "unverified": 1, "filtered": 1}
     # A filter that keeps too few of the graph's rows reads the scan, as asked.
@@ -1444,6 +1759,21 @@ def test_a_search_the_graph_did_not_rank_is_counted_by_why() -> None:
     assert dsc.off_method_says({"ranked by hnsw": 1}, dsc.IVF) == (
         "the clusters did not rank 1 searches (ranked by hnsw 1)"
     )
+
+
+def test_a_part_of_a_stream_of_searches_is_its_bodies_calls_with_the_streams_failures() -> None:
+    got = _answered(
+        [dsc.Ranked.of(_answer([m])) for m in (dsc.HNSW,) * 2 + (dsc.IVF,) * 2], {"503": 1}
+    )
+    got.calls.latency_ms = [10.0, 20.0, 30.0, 40.0]
+    got.calls.request_ids = ["t-0", "t-1", "t-2", "t-3"]
+    part = got.part(2, 4)
+    assert (part.ranked_by(dsc.IVF), part.ranked_by(dsc.HNSW)) == (2, 0)
+    assert part.hits == [{}, {}] and part.p95_ms == 40.0
+    # The request ids name the part's own statements (`call_cpu_p95`).
+    assert part.calls.request_ids == ["t-2", "t-3"]
+    assert part.failed == {"503": 1} and part.calls.started == got.calls.started
+    assert got.p95_ms == 40.0 and len(got.hits) == 4
 
 
 def _graph_server(
@@ -1673,7 +2003,8 @@ def test_a_write_that_cannot_reach_the_server_is_counted(monkeypatch: pytest.Mon
     run = _run()
     run._queries = PROBES
     wrote = asyncio.run(dsc.conflict_writes(run, "class-memory-2500000", 3))
-    assert wrote["failed"] == {"ConnectError": 1, "503": 1}
+    assert wrote.failed == {"ConnectError": 1, "503": 1}
+    assert [i for i, ms in enumerate(wrote.latency_ms) if ms is not None] == [0]
 
 
 SCOPE = {"org": ds.ORG, "namespace": "ns", "vector_class": "documents", "scope": ""}
@@ -1804,9 +2135,8 @@ def test_a_server_that_does_not_read_the_loaded_store_is_refused(
 def _searched(
     methods: list[str], failed: dict[str, int] | None = None, cpu: float = 1.0
 ) -> dsc.Searched:
-    ranked = [dsc.Ranked.of(_answer(methods)) for _ in range(3)]
-    reads = {"clickhouse_cpu_ms_per_call": cpu}
-    return dsc.Searched([{}] * 3, [10.0] * 3, list(ranked), failed or {}, reads, 0.0, 1.0)
+    ranked = dsc.Ranked.of(_answer(methods))
+    return _answered([ranked] * 3, failed, {"clickhouse_cpu_ms_per_call": cpu})
 
 
 def test_a_rung_with_a_failed_search_is_no_evidence() -> None:
@@ -2407,7 +2737,7 @@ def test_literal_searches_that_all_failed_fail_rather_than_withhold() -> None:
     got: dsc.Sent[str] = dsc.Sent.unsent(3, "class-ab")
     got.sent_at, got.failed = [0.0] * 3, {"422": 3}
     assert dsc.literal_requests_row(_MIX, got) == dsc.row(
-        "fail", "searches failed: {'422': 3}", searches=3, p95_ms=0.0, paths={}, failed={"422": 3}
+        "fail", "searches failed: {'422': 3}", searches=3, p95_ms=None, paths={}, failed={"422": 3}
     )
 
 
@@ -2934,24 +3264,23 @@ def test_a_refused_scan_set_at_the_back_fills_end_is_printed(
 
 
 def _legs(verdict: str) -> dict[str, dict[str, Any]]:
-    """Every leg passing, beside the rows the legs put that do not count: the comparison
-    with the scan at class 10m and the copy back-fill row."""
-    legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.LEGS}
-    comparison: dict[str, Any] = {}
-    dsc.ivf_vs_scan(_run(cls="10m"), comparison.__setitem__)
-    legs["ivf-vs-scan"] = comparison
+    """Every leg of class 10m passing, beside the row the legs put that does not count:
+    the copy back-fill row."""
+    legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.class_legs("10m")}
     legs["backfill"]["copy"] = dsc.copy_backfill_row()
     legs["cold"]["one-replica"] = dsc.row(verdict, "measured")  # type: ignore[arg-type]
     return legs
 
 
-def test_the_class_is_admitted_only_when_every_row_that_counts_passes() -> None:
-    passed = dsc.roll_up(_legs("pass"), admitted=True)
-    assert passed["admits_class"] is True
-    assert passed["rows"]["ivf-vs-scan.comparison"] == "withheld"
-    assert passed["not_counted"] == ["backfill.copy", "ivf-vs-scan.comparison"]
+def test_the_class_legs_pass_only_when_every_row_that_counts_passes() -> None:
+    passed = dsc.roll_up(_legs("pass"), "10m", admitted=True)
+    assert passed["class_legs_pass"] is True
+    assert "ivf-vs-scan.comparison" not in passed["rows"]
+    assert passed["not_counted"] == ["backfill.copy"]
     for verdict in ("fail", "unresolved", "withheld"):
-        assert dsc.roll_up(_legs(verdict), admitted=True)["admits_class"] is False
+        assert dsc.roll_up(_legs(verdict), "10m", admitted=True)["class_legs_pass"] is False
+    # The scan comparison runs at class 100m: a 100m run without it is short of a leg.
+    assert dsc.roll_up(_legs("pass"), "100m", admitted=True)["not_run"] == ["ivf-vs-scan"]
 
 
 def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
@@ -2959,20 +3288,355 @@ def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
     cold: dict[str, Any] = {}
     dsc.cold(_run(), cold.__setitem__)
     legs["cold"] = cold
-    assert dsc.roll_up(legs, admitted=True)["admits_class"] is False
+    assert dsc.roll_up(legs, "10m", admitted=True)["class_legs_pass"] is False
 
 
 def test_a_setting_a_sweep_left_moved_keeps_the_class_out() -> None:
-    got = dsc.roll_up(_legs("pass"), admitted=True, unrestored={"knowledge_bm25_prune_min_chunks"})
-    assert got["admits_class"] is False
+    got = dsc.roll_up(
+        _legs("pass"), "10m", admitted=True, unrestored={"knowledge_bm25_prune_min_chunks"}
+    )
+    assert got["class_legs_pass"] is False
     assert got["unrestored"] == ["knowledge_bm25_prune_min_chunks"]
-    assert dsc.roll_up(_legs("pass"), admitted=True)["unrestored"] == []
+    assert dsc.roll_up(_legs("pass"), "10m", admitted=True)["unrestored"] == []
 
 
 def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -> None:
-    assert dsc.roll_up(_legs("pass"), admitted=False)["admits_class"] is False
+    assert dsc.roll_up(_legs("pass"), "10m", admitted=False)["class_legs_pass"] is False
     legs = _legs("pass")
     del legs["backfill"]
-    got = dsc.roll_up(legs, admitted=True)
-    assert got["admits_class"] is False
+    got = dsc.roll_up(legs, "10m", admitted=True)
+    assert got["class_legs_pass"] is False
     assert got["not_run"] == ["backfill"]
+
+
+# --- the admission block ------------------------------------------------------------------
+
+
+def _passing_legs() -> dict[str, Any]:
+    """A run whose every leg passed, with the figures the admission block reads: the
+    documents graph's cell at the settings the graph leg chose, beside a cell it did not
+    choose, and each filter's p95 on both methods."""
+    legs: dict[str, Any] = {leg: {"row": dsc.row("pass", "")} for leg in dsc.LEGS}
+    chosen = {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0, "cpu_ms_p95": 900.0}
+    other = {"recall_mean": 0.9, "p95_ms": 90.0, "cpu_ms": 200.0, "cpu_ms_p95": 600.0}
+    cells = [{"ef": 64, "rescore": 2, **other}, {"ef": 128, "rescore": 2, **chosen}]
+    legs["graph"] = {
+        "documents": dsc.row("pass", "", cells=cells),
+        **{cls: dsc.row("pass", "", cells=[]) for cls in VECTOR_CLASSES[1:]},
+        "settings": dsc.row("pass", "", ef=128, rescore=2),
+        "loaded_bytes.i8.3000000.1": dsc.row("pass", ""),
+    }
+    filters = [f"{m} {f}" for m in (dsc.HNSW, dsc.IVF) for f in dsc.FILTERS]
+    legs["metadata-filter"]["documents"] = {
+        "verdict": "pass",
+        "reason": "",
+        "chosen": {"filters": {f: {"p95_ms": 400.0 + i} for i, f in enumerate(filters)}},
+    }
+    for i, cls in enumerate(("memory", "code", "conversations", "entities", "tracker", "other")):
+        legs["scoped"][cls] = {
+            "verdict": "pass",
+            "reason": "",
+            "p95_ms": 100.0 + i,
+            "cpu_ms_p95": 200.0,
+        }
+    legs["scoped"]["memory"]["conflict"] = {"cpu_s_per_write": 0.15, "cpu_s_p95_per_write": 0.3}
+    legs["lexical"]["latency"] = dsc.row("pass", "", p95_ms=320.0, cpu_ms_p95=640.0)
+    legs["literal"]["requests"] = dsc.row("pass", "", p95_ms=180.0)
+    legs["backfill"]["writes"] = dsc.row("pass", "", docs_per_hour=100_000)
+    legs["cold"]["warm"] = dsc.row("pass", "", p95_ms={dsc.HNSW: 950.0, dsc.SCAN: 200.0})
+    for name, slowest in (("one-replica", 700.0), ("every-replica", 900.0)):
+        legs["cold"][name] = dsc.row("pass", "", p95_ms={dsc.HNSW: slowest, dsc.SCAN: 300.0})
+    return legs
+
+
+def test_every_published_target_has_a_source() -> None:
+    assert list(dsc.SOURCES) == [s.key for s in capacity_class.SLOS]
+
+
+def test_the_class_sizes_are_the_published_bounds() -> None:
+    assert dsc.CAPACITY_CLASSES == ("10m", "100m")
+    for cls in dsc.CAPACITY_CLASSES:
+        b = capacity_class.BOUNDS[cls]
+        assert dsc.CLASS_SIZES[cls] == dsc.ClassSize(b.vectors, b.largest_collection, b.namespaces)
+
+
+# The load mix's worst latencies over the legs it ran beside (`ClassRun.beside_mix`),
+# some windows too short to bound an entry's bar.
+_WINDOWS = {"pass": 2, "unresolved": 7}
+_MIX_SEEN = {
+    "search.plain": {"p95_ms": 1100.0, "p99_ms": 3200.0, "windows": _WINDOWS},
+    "search.permissioned": {"p95_ms": 1500.0, "p99_ms": 2500.0, "windows": _WINDOWS},
+    "links.depth1": {"p95_ms": 250.0, "p99_ms": 400.0, "windows": _WINDOWS},
+    "links.walk3": {"p95_ms": 800.0, "p99_ms": 1400.0, "windows": _WINDOWS},
+}
+
+
+def test_the_admission_block_reads_each_target_from_its_leg_row_or_the_mix() -> None:
+    result = {"class": "10m", "shape": "reference", "legs": _passing_legs(), "mix": _MIX_SEEN}
+    block = dsc.admission(result, DRILL, "pass")
+    got = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    assert got["recall_at_10"] == (0.97, True)
+    assert got["vector_warm_p95_ms"] == (120.0, True)
+    # The CPU of a call at p95, not the mean of the calls.
+    assert got["vector_warm_cpu_s"] == (pytest.approx(0.9), True)
+    # The slowest filter on either method is the metadata-filtered figure.
+    assert got["metadata_filtered_p95_ms"] == (400.0 + 2 * len(dsc.FILTERS) - 1, True)
+    assert got["memory_cpu_s"] == (pytest.approx(0.2), True)
+    # A write's CPU at p95 over its bound: measured, not met, though the mean is under it.
+    assert got["memory_conflict_cpu_s"] == (0.3, False)
+    # The slowest of entities, tracker and other.
+    assert got["other_vector_p95_ms"] == (105.0, True)
+    assert got["lexical_p95_ms"] == (320.0, True)
+    assert got["lexical_cpu_s"] == (pytest.approx(0.64), True)
+    assert got["literal_p95_ms"] == (180.0, True)
+    # The back-fill leg's rate; a floor, met at the target.
+    assert got["sync_docs_per_hour"] == (100_000, True)
+    # The slowest method over the restarts: the warm baseline is no restart.
+    assert got["vector_cold_p95_ms"] == (900.0, True)
+    # The load mix's plain search, worst over the legs beside it: its p99 is over 3 s.
+    assert got["knowledge_p95_ms"] == (1100.0, True)
+    assert got["knowledge_p99_ms"] == (3200.0, False)
+    assert got["permission_filtered_p95_ms"] == (1500.0, True)
+    assert got["link_depth1_ms"] == (250.0, True)
+    assert got["link_3hop_ms"] == (800.0, True)
+    # Nothing of this harness measures it.
+    assert got["unfiltered_p95_ms"] == (None, False)
+    # The scan comparison runs at 100m only: a 10m block leaves it out.
+    assert block["legs"] == dict.fromkeys((leg for leg in dsc.LEGS if leg != "ivf-vs-scan"), "pass")
+    assert block["admissible"] is False
+    assert {k: block[k] for k in ("class", "shape")} == {"class": "10m", "shape": "reference"}
+
+
+def test_the_cold_target_reads_nothing_unless_every_restart_measured_it() -> None:
+    def cold(legs: dict[str, Any]) -> float | None:
+        return dsc.SOURCES["vector_cold_p95_ms"]({"legs": legs})
+
+    legs = _passing_legs()
+    legs["cold"]["every-replica"] = dsc.row("fail", "the restart hook failed: r1: exit 1")
+    assert cold(legs) is None
+    # A restart with no answered search, and a leg that never ran.
+    legs["cold"]["every-replica"] = dsc.row("withheld", "no answered search to judge", p95_ms={})
+    assert cold(legs) is None
+    del legs["cold"]
+    assert cold(legs) is None
+
+
+def test_a_lexical_or_literal_row_with_no_answered_search_measures_nothing() -> None:
+    got: dsc.Sent[Any] = dsc.Sent.unsent(3, "class-ab")
+    got.sent_at, got.failed = [0.0] * 3, {"503": 3}
+    legs = _passing_legs()
+    legs["lexical"]["latency"] = dsc.lexical_latency_row(_MIX, got, [])
+    legs["literal"]["requests"] = dsc.literal_requests_row(_MIX, got)
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "fail")
+    measured = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    for key in ("lexical_p95_ms", "lexical_cpu_s", "literal_p95_ms"):
+        assert measured[key] == (None, False)
+
+
+def _every_target_met(monkeypatch: pytest.MonkeyPatch) -> None:
+    met = {s.key: (lambda _report, t=s.target: t) for s in capacity_class.SLOS}
+    monkeypatch.setattr(dsc, "SOURCES", met)
+
+
+def test_admission_needs_every_leg_of_the_class_passed_and_every_target_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _every_target_met(monkeypatch)
+    legs = _passing_legs()
+    for cls in dsc.CAPACITY_CLASSES:
+        block = dsc.admission({"class": cls, "shape": "s", "legs": legs}, DRILL, "pass")
+        assert block["admissible"] is True
+    # A row that does not count leaves its leg passed.
+    legs["backfill"]["copy"] = dsc.copy_backfill_row()
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "pass")
+    assert block["legs"]["backfill"] == "pass" and block["admissible"] is True
+    # The row a 100m run's scan comparison withholds keeps that class out; a 10m block
+    # leaves the leg out, as a 10m run does not run it.
+    withheld = {"verdict": "withheld", "reason": "not replayed"}
+    legs["ivf-vs-scan"] = {"without_prefix": withheld}
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "pass")
+    assert "ivf-vs-scan" not in block["legs"] and block["admissible"] is True
+    block = dsc.admission({"class": "100m", "shape": "s", "legs": legs}, DRILL, "pass")
+    assert block["legs"]["ivf-vs-scan"] == "withheld" and block["admissible"] is False
+    # Any other leg withheld keeps either class out.
+    legs["concurrency"]["row"] = {"verdict": "withheld", "reason": dsc.SPEND_CAP}
+    for cls in dsc.CAPACITY_CLASSES:
+        block = dsc.admission({"class": cls, "shape": "s", "legs": legs}, DRILL, "pass")
+        assert block["legs"]["concurrency"] == "withheld" and block["admissible"] is False
+    # A leg the run never reached reads withheld.
+    del legs["concurrency"]
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "pass")
+    assert block["legs"]["concurrency"] == "withheld" and block["admissible"] is False
+
+
+def test_the_admission_block_records_the_drill_and_admits_only_with_it_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _every_target_met(monkeypatch)
+    result = {"class": "10m", "shape": "s", "legs": _passing_legs()}
+    block = dsc.admission(result, DRILL, "pass")
+    assert block["admissible"] is True
+    # The recovery time against its bound, the reconcile's reset count and each vector
+    # class's rebuild.
+    assert block["restore_drill"] == {
+        "verdict": "passed",
+        "ended_at": "2026-06-01T04:41:00+00:00",
+        "loom_version": VERSION,
+        "total_s": 9060.0,
+        "bound_s": 14400.0,
+        "index_resets": 41,
+        "index_rebuild": {
+            "documents": {"reset": 30, "rebuilt": 30, "seconds": 2900.0},
+            "memory": {"reset": 11, "rebuilt": 11, "seconds": 950.0},
+        },
+    }
+    failed = dsc.admission(result, _drill(verdict="failed"), "pass")
+    assert failed["admissible"] is False and failed["restore_drill"]["verdict"] == "failed"
+    assert dsc.admission_line(failed).endswith(
+        "legs not passed: none; run verdict: pass; restore drill: failed"
+    )
+
+
+def test_a_run_that_left_a_setting_moved_admits_nothing_though_every_target_was_met(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _every_target_met(monkeypatch)
+    run = _run()
+    run.unrestored["vector_cold_read_ms"] = dsc.row("fail", "left at 40, was 25")
+    result = {"class": "10m", "shape": "s", "legs": _passing_legs()}
+    block = dsc.admission(result, DRILL, dsc.run_verdict(run, ["pass"]))
+    assert block["legs"] == dict.fromkeys(dsc.class_legs("10m"), "pass")
+    assert block["run_verdict"] == "fail" and block["admissible"] is False
+    assert dsc.admission_line(block) == (
+        "not admissible: targets not met or not measured: none; legs not passed: none; "
+        "run verdict: fail; restore drill: passed"
+    )
+
+
+def test_the_graph_targets_read_nothing_while_the_graph_leg_chose_no_settings() -> None:
+    legs = _passing_legs()
+    legs["graph"]["settings"] = dsc.row("withheld", "not measured on every class's graph: code")
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "pass")
+    got = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    for key in ("recall_at_10", "vector_warm_p95_ms", "vector_warm_cpu_s"):
+        assert got[key] == (None, False)
+    assert block["legs"]["graph"] == "withheld" and block["admissible"] is False
+
+
+def test_a_run_says_what_keeps_it_from_admitting_its_class() -> None:
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": _passing_legs()}, DRILL, "fail")
+    block["legs"] = {**block["legs"], "graph": "fail", "concurrency": "withheld"}
+    line = dsc.admission_line(block)
+    assert line.startswith("not admissible: targets not met or not measured: knowledge_p95_ms, ")
+    assert "memory_conflict_cpu_s" in line
+    assert line.endswith(
+        "; legs not passed: graph (fail), concurrency (withheld); run verdict: fail; "
+        "restore drill: passed"
+    )
+    # Every target met: the legs alone keep the class from being admitted.
+    held = {**block, "targets": [{**t, "met": True} for t in block["targets"]]}
+    assert dsc.admission_line(held) == (
+        "not admissible: targets not met or not measured: none; "
+        "legs not passed: graph (fail), concurrency (withheld); run verdict: fail; "
+        "restore drill: passed"
+    )
+    admitted = {**block, "admissible": True}
+    assert dsc.admission_line(admitted) == "admit: set capacity_class to 10m through settings.set"
+
+
+class _Log:
+    """A query log over every replica: each statement's `(log comment, CPU ms)` in
+    `statements`; the op's reads answer `reads`."""
+
+    def __init__(
+        self, statements: list[tuple[str, float]], reads: tuple[int, ...] = (0,) * 6
+    ) -> None:
+        self.statements, self.reads = statements, reads
+        self.commands: list[str] = []
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    def command(self, sql: str, **_kw: Any) -> None:
+        self.commands.append(sql)
+
+    def query(self, sql: str, parameters: dict[str, Any]) -> _Result:
+        self.sent.append((sql, parameters))
+        if "GROUP BY log_comment" in sql:
+            return _Result(list(self.statements))
+        return _Result([self.reads])
+
+
+def _calls(ids: list[str | None], tag: str = "class-w", started: float = 1.0) -> dsc.Sent[None]:
+    """A stream of calls answered under `ids` (None: the call failed)."""
+    got: dsc.Sent[None] = dsc.Sent.unsent(len(ids), tag)
+    got.request_ids, got.started, got.ended = ids, started, started + 1.0
+    return got
+
+
+def test_the_conflict_bar_judges_a_writes_cpu_at_p95() -> None:
+    writes = _calls([f"class-w-{i}" for i in range(10)])
+    # Each write's statements take 100 ms, and the last write's a second one of 200 ms.
+    log = _Log(
+        [(f"memory.set class-w-{i}", 100.0) for i in range(10)]
+        + [("memory.set class-w-9 conflict", 200.0)],
+        # Ten writes' statements took 1.5 CPU-s together: 0.15 a write.
+        reads=(40, 0, 0, 0, 1_500_000, 0),
+    )
+    got = dsc.conflict_row(_run(log), writes)
+    assert (got["cpu_s_per_write"], got["cpu_s_p95_per_write"]) == (0.15, 0.3)
+    assert got["verdict"] == "unresolved"
+    assert got["reason"].startswith("a write's statements together take 0.300 CPU-s at p95")
+
+
+def test_the_running_page_names_every_target_no_leg_measures() -> None:
+    unmeasured = {k for k, read in dsc.SOURCES.items() if read is dsc._unmeasured}
+    page = (ROOT / "docs" / "benchmarks" / "running.md").read_text()
+    listed = page.split("reads them as unmeasured):", 1)[1].split("So no class run", 1)[0]
+    assert set(re.findall(r"`(\w+)`", listed)) == unmeasured
+    assert len(unmeasured) == 6
+
+
+def test_a_calls_cpu_is_the_sum_of_its_statements_on_every_replica_at_p95() -> None:
+    log = _Log(
+        [
+            ("knowledge.search class-x-0", 400.0),
+            ("knowledge.search class-x-0 a1b2", 412.3456),
+            ("knowledge.search class-x-1", 100.0),
+            # A call that failed: the bench has no answer of it to measure.
+            ("knowledge.search class-x-2", 9_999.0),
+        ]
+    )
+    run = _run(log)
+    run.cluster = "c"
+    got = _calls(["class-x-0", "class-x-1", None], tag="class-x", started=10.0)
+    assert dsc.call_cpu_p95(run, "knowledge.search", got) == 812.35
+    assert log.commands == ["SYSTEM FLUSH LOGS ON CLUSTER 'c' query_log"]
+    ((sql, params),) = log.sent
+    assert "FROM clusterAllReplicas('c', system.query_log)" in sql
+    assert params == {"c": "knowledge.search class-x-", "a": 10_000_000, "s": 10}
+
+
+@pytest.mark.parametrize("read", [dsc.graph_limits, dsc.concurrent_reads])
+def test_a_window_read_bounds_the_query_logs_sort_key(read: Callable[..., Any]) -> None:
+    log = _Log([], reads=("SELECT 1", 3))
+    read(_run(log), 10.5, 20.25)
+    ((sql, params),) = log.sent
+    assert f"{dsc.LOGGED_SINCE} AND {dsc.LOGGED_UNTIL}" in sql
+    # The seconds cover the window: its last second is read whole.
+    assert (params["s"], params["u"], params["a"], params["b"]) == (10, 21, 10_500_000, 20_250_000)
+
+
+def test_a_stream_the_query_log_holds_no_call_of_measures_nothing() -> None:
+    log = _Log([])
+    writes = _calls([f"class-w-{i}" for i in range(10)])
+    assert dsc.call_cpu_p95(_run(log), "memory.set", writes) is None
+    got = dsc.conflict_row(_run(log), writes)
+    assert got["verdict"] == "withheld" and got["cpu_s_p95_per_write"] is None
+    assert got["reason"] == "the query log holds no statement of the writes"
+    # Neither the conflict p95 nor a graph cell's reads as a measurement of 0.
+    legs = _passing_legs()
+    legs["scoped"]["memory"]["conflict"] = got
+    legs["graph"]["documents"]["cells"][1]["cpu_ms_p95"] = None
+    block = dsc.admission({"class": "10m", "shape": "s", "legs": legs}, DRILL, "pass")
+    got_targets = {t["key"]: (t["measured"], t["met"]) for t in block["targets"]}
+    assert got_targets["memory_conflict_cpu_s"] == (None, False)
+    assert got_targets["vector_warm_cpu_s"] == (None, False)

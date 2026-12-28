@@ -1,9 +1,9 @@
 """A content namespace's writer (server/knowledge/app/content_writer.py) without stores: the
 head version, step 1's and step 2's refusals, the batch's order and rows, the lease's
 waits, renewal and re-check, the closing of a batch that did not land, unanswered sends,
-the batch log's insert and service check, the placement guard, forwarding and handover
-through the writer listener, the forwarding codec, the vectors the embedder returns and a
-change of a namespace's bucket count.
+the batch log's insert, the lease check of each of its attempts and its service check, the
+placement guard, forwarding and handover through the writer listener, the forwarding
+codec, the vectors the embedder returns and a change of a namespace's bucket count.
 tests/integration/test_content_writers_pg.py runs the writer on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -345,6 +346,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         return {}
 
     async def write_log(_c: Any, log: batch_logs.Log) -> None:
+        ch._check_attempt()  # as the client runs it before each attempt
         f.calls.append(("log", log))
 
     async def insert(_c: Any, table: str, rows: Any, token: str = "") -> None:
@@ -598,6 +600,120 @@ async def test_a_late_renewal_refuses_the_batch_and_keeps_the_bucket(fakes: _Fak
     assert await cw.run(b, [_write()]) == [None]
 
 
+def _stale(lease: leases.RowLease) -> None:
+    """No renewal of `lease` has landed for half its TTL."""
+    lease._renewed = time.monotonic() - lease.ttl_s
+
+
+async def test_a_lease_gone_stale_by_the_log_write_sends_no_log_and_no_shard_insert(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [None]
+    fakes.calls.clear()
+    read_keys = source_keys.batch_keys
+
+    async def stalled(*a: Any) -> Any:
+        # The holder's loop stalls in step 2, past half the TTL with no renewal.
+        found = await read_keys(*a)
+        _stale(b.lease)
+        return found
+
+    monkeypatch.setattr(source_keys, "batch_keys", stalled)
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write()])
+    assert "keys" in [n for n, _ in fakes.calls] and _tables(fakes) == []
+    assert b.unclosed is None and cw.held_bucket("acme", "team", 0) is b
+    # After a renewal, the next batch takes the number the refused one did not use, and its
+    # row says the batch before it landed.
+    monkeypatch.setattr(source_keys, "batch_keys", read_keys)
+    b.lease.renewal_landed(time.monotonic())
+    assert await cw.run(b, [_write()]) == [None]
+    [log] = _logs(fakes)
+    assert (log.head_version, log.prev_landed) == (cb.head_version(2, 2), True)
+
+
+async def test_a_log_attempt_retried_after_the_lease_went_stale_is_not_sent(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _bucket()
+    sent: list[batch_logs.Log] = []
+
+    async def cut_then_retried(_c: Any, log: batch_logs.Log) -> None:
+        ch._check_attempt()
+        sent.append(log)
+        # The answer is cut, and the lease goes stale before the client's retry.
+        _stale(b.lease)
+        ch._check_attempt()
+        sent.append(log)
+
+    monkeypatch.setattr(batch_logs, "write", cut_then_retried)
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write()])
+    assert len(sent) == 1 and _tables(fakes) == []
+
+
+async def test_a_take_under_a_lost_lease_sends_no_closing_record(fakes: _Fakes) -> None:
+    b = _bucket()
+    b.epoch = 5
+    at = cb.head_version(3, 7)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    b.lease.lost = True
+    with pytest.raises(cw.WriterStarting):
+        await cw.close_batch(b, "shard", last, 3)  # type: ignore[arg-type]
+    assert _logs(fakes) == []
+
+
+def _epochs(monkeypatch: pytest.MonkeyPatch, own: int, top: int) -> None:
+    async def epochs(_c: Any, _o: int, _n: int, _b: int) -> shard_writes.Epochs:
+        return shard_writes.Epochs(own, top)
+
+    monkeypatch.setattr(shard_writes, "epochs", epochs)
+
+
+async def test_a_take_that_cannot_end_the_newest_epoch_inserts_no_epoch_of_its_own(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Epoch 3 holds no row: its closing row comes before the take's epoch, so a take refused
+    # there reads the same epochs again.
+    b = _bucket()
+    _epochs(monkeypatch, own=3, top=9)
+    at = cb.head_version(1, 4)
+    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
+    _stale(b.lease)
+    with pytest.raises(cw.WriterStarting):
+        await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
+    assert _tables(fakes) == []
+    b.lease.renewal_landed(time.monotonic())
+    await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
+    assert _tables(fakes) == ["log", "writer_epochs"] and b.epoch == 10
+    [closing] = _logs(fakes)
+    assert (closing.kind, closing.head_version, closing.prev_landed, closing.payload) == (
+        "closing",
+        cb.head_version(3, 0),
+        True,
+        "{}",
+    )
+
+
+async def test_a_release_under_a_stale_lease_writes_no_closing_record_and_releases_the_row(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    released: list[str] = []
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        released.append(lease.name)
+        return True
+
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    b = _bucket()
+    _stale(b.lease)
+    await cw.release(b)
+    assert _logs(fakes) == [] and released == [b.name]
+    assert f"content writer {b.name}: closing record not written: lease not held" in caplog.text
+
+
 async def test_one_writer_row_renews_by_its_own_nonce(lease_row_table: FakeLeaseRows) -> None:
     lease = leases.RowLease(cw.lease_name(7, NS_ID, 0), ttl_s=30)
     lease_row_table.seed(lease.name, lease.holder)
@@ -814,9 +930,11 @@ async def test_a_failed_recount_mark_answers_the_write_and_the_next_batch_marks_
 
 
 @pytest.mark.parametrize("landed", [True, False])
-async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, landed: bool) -> None:
+async def test_a_take_closes_the_newest_batch_below_its_epoch(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
     b = _bucket()
-    b.epoch = 5
+    _epochs(monkeypatch, own=4, top=4)
     # Epoch 3's holder died with a batch unclosed; epoch 4's died before closing it.
     at = cb.head_version(3, 7)
     new = _head_row(200, "live")
@@ -826,7 +944,7 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, lan
     fakes.held = {(KEY, 100): at if landed else cb.head_version(2, 1)}
     if landed:
         fakes.held[(KEY, 200)] = at
-    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
     assert ("newest_below", cb.head_version(5, 0)) in fakes.calls
     withdrawn = [r for n, v in fakes.calls if n == "heads" for r in v]
     if landed:
@@ -835,30 +953,59 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, lan
         assert [(h["content_version"], h["state"], h["head_version"]) for h in withdrawn] == [
             (200, "withdrawn", cb.head_version(5, 0))
         ]
-    # The mark first, then the withdrawn heads: a batch that landed has none to send.
-    assert _tables(fakes) == ["pass_marks", *([] if landed else ["heads"]), "log"]
-    [closing] = _logs(fakes)
+    # After the take's epoch, the mark, then the withdrawn heads: a batch that landed has
+    # none to send. Then its closing record, and epoch 4's, which holds no row.
+    heads = [] if landed else ["heads"]
+    assert _tables(fakes) == ["writer_epochs", "pass_marks", *heads, "log", "log"]
+    closing, ended = _logs(fakes)
     assert (closing.kind, closing.head_version, closing.prev_landed) == ("closing", at, landed)
     assert cb.rows_of(closing.payload).get("heads", []) == cb.rows_of(
         cb.payload({"heads": withdrawn})
     ).get("heads", [])
+    assert (ended.kind, ended.head_version, ended.prev_landed) == (
+        "closing",
+        cb.head_version(4, 0),
+        True,
+    )
 
 
-async def test_a_take_writes_nothing_after_a_closing_row(fakes: _Fakes) -> None:
+async def test_a_take_after_a_batch_row_of_the_newest_epoch_writes_only_its_closing(
+    fakes: _Fakes,
+) -> None:
+    b = _bucket()
+    b.epoch = 5
+    at = cb.head_version(4, 2)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    fakes.held = {(KEY, 200): at}
+    await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
+    assert [(log.kind, log.head_version) for log in _logs(fakes)] == [("closing", at)]
+
+
+@pytest.mark.parametrize(("own", "ended"), [(1, []), (2, [cb.head_version(2, 0)])])
+async def test_a_take_after_a_closing_row_ends_only_a_newest_epoch_with_no_row(
+    fakes: _Fakes, own: int, ended: list[int]
+) -> None:
     b = _bucket()
     at = cb.head_version(1, 4)
     fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
-    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
-    assert _tables(fakes) == []
+    assert await cw.close_epoch(b, "shard", own, 3) is None  # type: ignore[arg-type]
+    assert ("newest_below", cb.head_version(3, 0)) in fakes.calls
+    assert [(log.kind, log.head_version, log.prev_landed) for log in _logs(fakes)] == [
+        ("closing", v, True) for v in ended
+    ]
+    assert _tables(fakes) == ["log"] * len(ended)
 
 
 async def test_a_take_whose_predecessors_log_expired_marks_the_recount(fakes: _Fakes) -> None:
     # No row below the take's epoch: the last batch's row left with the table's TTL, so
-    # whether it landed, and its term counts with it, is unknown.
+    # whether it landed, and its term counts with it, is unknown. Then epoch 1 is ended.
     b = _bucket()
     fakes.newest = None
-    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
-    assert _tables(fakes) == ["pass_marks"]
+    assert await cw.close_epoch(b, "shard", 1, 2) is None  # type: ignore[arg-type]
+    assert _tables(fakes) == ["pass_marks", "log"]
+    [closing] = _logs(fakes)
+    assert (closing.kind, closing.head_version) == ("closing", cb.head_version(1, 0))
 
 
 async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
@@ -885,9 +1032,9 @@ async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
     b.epoch = 5
     at = cb.head_version(3, 7)
     payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
-    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    last = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
     with pytest.raises(BackendUnavailableError) as e:
-        await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+        await cw.close_batch(b, "shard", last, 4)  # type: ignore[arg-type]
     assert e.value.extra["reason"] == "namespace_moved"
     assert guards == [content_placement.head_guard(DIRECTORY)]
     # Refused after the recount mark: no closing record, and the next take closes it again.
@@ -1174,6 +1321,21 @@ async def test_the_log_insert_is_waited_on_the_cells_table_under_its_token(
     assert table == "loom.content_batch_logs"
     assert used["async_insert"] == 1 and used["wait_for_async_insert"] == 1
     assert used["insert_deduplication_token"] == _log().token()
+
+
+def test_the_batch_log_section_states_which_rows_a_replay_skips() -> None:
+    # content-backup-restore's replay applies this rule to rows a holder past its lease
+    # landed.
+    page = Path(__file__).resolve().parents[2] / "docs/architecture/content-writers.md"
+    section = page.read_text().split("## The batch log\n", 1)[1].split("\n## ", 1)[0]
+    text = " ".join(section.split())
+    assert "A closing row ends its epoch" in text
+    assert "one at batch 0 of the bucket's newest epoch when that epoch holds no row" in text
+    assert (
+        "a batch row above the lowest closing row of its epoch was written by a holder past "
+        "its lease"
+    ) in text
+    assert "A replay skips it." in text
 
 
 @pytest.mark.parametrize(
@@ -1648,7 +1810,7 @@ async def test_a_batch_of_vectors_alone_writes_no_head_and_rechecks_its_lease(
 async def test_a_take_counts_a_last_batch_of_vectors_alone_as_landed(fakes: _Fakes) -> None:
     """Its vectors were of live versions: there is no head to withdraw."""
     b = _bucket(VECTORS)
-    fakes.newest = batch_logs.Log(
+    last = batch_logs.Log(
         7,
         NS_ID,
         0,
@@ -1658,7 +1820,7 @@ async def test_a_take_counts_a_last_batch_of_vectors_alone_as_landed(fakes: _Fak
         cb.payload({"vectors": [{"doc_key": KEY, "content_version": 100}]}),
         datetime.now(UTC),
     )
-    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    await cw.close_batch(b, "shard", last, 1)  # type: ignore[arg-type]
     [closing] = _logs(fakes)
     assert (closing.kind, closing.head_version, closing.prev_landed) == (
         "closing",
@@ -1955,7 +2117,7 @@ async def test_a_new_epoch_starts_above_every_bucket_of_its_namespace_and_closes
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     inserted: list[Any] = []
-    closed: list[int] = []
+    closed: list[tuple[int, int]] = []
     found = [shard_writes.Epochs(own=3, top=9), shard_writes.Epochs(own=0, top=4)]
 
     async def epochs(_c: Any, _o: int, _n: int, _b: int) -> shard_writes.Epochs:
@@ -1965,18 +2127,21 @@ async def test_a_new_epoch_starts_above_every_bucket_of_its_namespace_and_closes
         assert rmt_carry.sent_under_lease()
         inserted.append((table, [r["epoch"] for r in rows]))
 
-    async def close_epoch(b: cw.Bucket, _shard: Any) -> None:
-        closed.append(b.epoch)
+    async def close_epoch(_b: cw.Bucket, _shard: Any, own: int, epoch: int) -> None:
+        # Before the take's epoch is inserted.
+        assert inserted == []
+        closed.append((own, epoch))
 
     monkeypatch.setattr(shard_writes, "epochs", epochs)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(cw, "close_epoch", close_epoch)
     b = _bucket()
     await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
-    assert (b.epoch, b.batch, inserted, closed) == (10, 0, [("writer_epochs", [10])], [10])
+    assert (b.epoch, b.batch, inserted, closed) == (10, 0, [("writer_epochs", [10])], [(3, 10)])
     # A bucket with no epoch of its own has nothing to close.
+    inserted.clear()
     await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
-    assert b.epoch == 5 and closed == [10]
+    assert b.epoch == 5 and closed == [(3, 10)]
 
 
 async def test_a_head_change_names_the_writers_bucket_when_it_moves_the_group(
