@@ -4,12 +4,16 @@ A live profile is one JSON file the operator mounts under `/etc/loom-source-work
 It names the organizations it serves, the one origin every operation is sent to, over
 HTTP or as tool calls of the protocol server at `mcp_path`, and the operations, written
 as a read mapping writes its `live_ops`. It holds no secret: a `service` operation is
-sent with the record `service_records` names for the caller's organization, and a
-`connected` or `obo` operation with the person's own account on `account_profile`, an
-approved profile of the companion's configuration whose endpoint is at the same origin.
+sent with the record `service_records` names for the caller's organization, or with the
+token the worker mints from the client credentials its `credential` block names
+(`client_credentials`), one token for every organization the profile names; a
+`connected` or `obo` operation is sent with the person's own account on
+`account_profile`, an approved profile of the companion's configuration whose endpoint
+is at the same origin.
 
 The profile's digest is the SHA-256 of its canonical JSON without `service_records`, so
 an organization's record can be added without changing the digest the others approved.
+A `credential` block names files and identifiers only, and the digest covers it.
 Each operation is approved apart by the SHA-256 of its object as written
 (`live_op_sha256`), which Loom computes over the same object.
 """
@@ -31,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from . import mapping_budget
 from ._startup import read_file
 from ._syntax import canonical, https_origin, link_origin, loads_once, visible_ascii
+from .client_credentials import ClientCredentials
 from .direct_backend import ApprovedProfile
 from .mapping import V2_DEFAULTS, HttpCall, LiveOp, ToolCall
 from .upstream_http import is_path
@@ -53,6 +58,7 @@ class _LiveProfileFile(BaseModel):
     bearer_audience: Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None = None
     account_profile: _Digest | None = None
     service_records: dict[_Org, UUID] = Field(default_factory=dict, max_length=256)
+    credential: ClientCredentials | None = None
     live_ops: Annotated[tuple[dict[str, Any], ...], Field(min_length=1, max_length=32)]
 
 
@@ -78,6 +84,9 @@ class LiveProfile:
     # operations read with.
     account_profile: str | None
     service_records: Mapping[str, UUID]
+    # The client credentials whose minted token `service` operations send in place of a
+    # record; None for a profile that names service records.
+    credential: ClientCredentials | None
     ops: Mapping[str, LiveOpEntry]
 
 
@@ -127,6 +136,10 @@ def parse_live_profile(
         raise ValueError("a bearer audience is an https URL at the profile's origin")
     if not written.service_records.keys() <= set(organizations):
         raise ValueError("a service record serves one of the profile's organizations")
+    # A `bearer_audience` is the audience of `bearer` service records.
+    records = {"service_records", "bearer_audience"} & written.model_fields_set
+    if written.credential is not None and records:
+        raise ValueError("a profile with a credential block names no service records or audience")
     account = None if written.account_profile is None else approved.get(written.account_profile)
     if written.account_profile is not None and (
         account is None or link_origin(account.config.endpoint) != written.origin
@@ -159,6 +172,7 @@ def parse_live_profile(
         bearer_audience=written.bearer_audience,
         account_profile=written.account_profile,
         service_records=MappingProxyType(dict(written.service_records)),
+        credential=written.credential,
         ops=MappingProxyType(ops),
     )
 

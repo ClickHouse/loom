@@ -93,7 +93,8 @@ OBSERVE_BAND: Final = (0.8, 1.25)
 # not a setting: it keeps the promise that no insert is refused for the part budget
 MAX_PARTS_SHARE: Final = 0.5
 # The seconds a process keeps a table's max_parts_in_total before it reads it again.
-# not a setting: only an ALTER changes it, and a pass this much later reads the change
+# not a setting: an ALTER of the table or a change of the server's MergeTree config
+# changes it, and a pass this much later reads the change
 MAX_PARTS_SECONDS: Final = 300.0
 
 BUDGET_UNREADABLE: Final = (
@@ -130,13 +131,26 @@ PARTS = (
     "SELECT count() AS parts FROM system.parts "
     "WHERE database = currentDatabase() AND table = {table:String} AND active"
 )
-# The max_parts_in_total ClickHouse holds a table to: the table's own, as its `SETTINGS`
-# clause names it (`own`, '' for none), else the server's MergeTree default; 0 is none.
-MAX_PARTS = (
-    "SELECT extract(engine_full, ' max_parts_in_total = ([0-9]+)') AS own, "
+# What decides the max_parts_in_total ClickHouse holds a table to (`limit_of`): the
+# table's engine, its own value as its `SETTINGS` clause names it ('' for none), and the
+# server's defaults for a plain and for a Replicated MergeTree engine, the second built
+# from the `<replicated_merge_tree>` section over `<merge_tree>`.
+_LIMIT_ROWS = (
+    "SELECT name AS table, engine, "
+    "extract(engine_full, ' max_parts_in_total = ([0-9]+)') AS own, "
     "(SELECT toUInt64OrZero(value) FROM system.merge_tree_settings "
-    "WHERE name = 'max_parts_in_total') AS server "
-    "FROM system.tables WHERE database = currentDatabase() AND name = {table:String}"
+    "WHERE name = 'max_parts_in_total') AS plain, "
+    "(SELECT toUInt64OrZero(value) FROM system.replicated_merge_tree_settings "
+    "WHERE name = 'max_parts_in_total') AS replicated "
+    "FROM system.tables WHERE <tables>"
+)
+# One table of Loom's database.
+MAX_PARTS = _LIMIT_ROWS.replace(
+    "<tables>", "database = currentDatabase() AND name = {table:String}"
+)
+# Several tables, for a client bound to another database than Loom's.
+MAX_PARTS_OF = _LIMIT_ROWS.replace(
+    "<tables>", "database = {loom_db:String} AND name IN {tables:Array(String)}"
 )
 # The banded partitions of a coded copy table that hold an active part.
 BANDED_PARTITIONS = (
@@ -155,7 +169,7 @@ ORG_PARTS = (
     "AND table = {table:String} AND active "
     "AND startsWith(partition, substring(org_head, 1, length(org_head) - 3))"
 )
-# The share of vector_index_part_budget at which a graph table is logged as near it.
+# The share of a graph table's own part budget at which it is logged as near it.
 # not a setting: the alert on the parts gauge uses the same share
 PARTS_NEAR_SHARE: Final = 0.8
 # The planning time, in milliseconds, of a one-namespace graph read of a table that holds
@@ -539,10 +553,26 @@ async def parts_used(table: str, *, ch: _CHClient | None = None) -> int:
 _MAX_PARTS: dict[str, tuple[float, int]] = {}
 
 
+def limit_of(engine: str, own: str, plain: int, replicated: int) -> int:
+    """The max_parts_in_total of a table whose `MAX_PARTS` row reads `engine`, `own`,
+    `plain` and `replicated`: its own, else the server's default for its engine; 0 is
+    none."""
+    if own:
+        return int(own)
+    return replicated if engine.startswith("Replicated") else plain
+
+
+def budget_of(limit: int) -> int:
+    """The part budget of a table held to `limit` max_parts_in_total (0 for none):
+    vector_index_part_budget, or `MAX_PARTS_SHARE` of the limit where that is less."""
+    configured = settings.vector_index_part_budget
+    return min(configured, int(MAX_PARTS_SHARE * limit)) if limit else configured
+
+
 async def max_parts(table: str, *, ch: _CHClient | None = None) -> int:
-    """The `max_parts_in_total` ClickHouse holds `table`, named without its database, to
-    (`MAX_PARTS`); 0 for none. Kept for `MAX_PARTS_SECONDS`. Raises when unread, and
-    when ClickHouse names no such table."""
+    """The max_parts_in_total ClickHouse applies to `table` (named without its database),
+    from `MAX_PARTS` (`limit_of`); 0 for none. Kept for `MAX_PARTS_SECONDS`. Raises when
+    unread, and when ClickHouse names no such table."""
     now = time.monotonic()
     kept = _MAX_PARTS.get(table)
     if kept is not None and now - kept[0] < MAX_PARTS_SECONDS:
@@ -550,19 +580,20 @@ async def max_parts(table: str, *, ch: _CHClient | None = None) -> int:
     row = await (ch or _default_client()).query_one(MAX_PARTS, {"table": table})
     if row is None:
         raise BackendUnavailableError(MAX_PARTS_UNREAD, operation="vector_index.part_budget")
-    own = str(row.get("own") or "")
-    limit = int(own) if own else int(row.get("server") or 0)
+    limit = limit_of(
+        str(row.get("engine") or ""),
+        str(row.get("own") or ""),
+        int(row.get("plain") or 0),
+        int(row.get("replicated") or 0),
+    )
     _MAX_PARTS[table] = (now, limit)
     return limit
 
 
 async def part_budget(table: str, *, ch: _CHClient | None = None) -> int:
-    """The active parts `table`, named without its database, may take:
-    vector_index_part_budget, or `MAX_PARTS_SHARE` of the table's `max_parts_in_total`
-    where that is less. Raises when the limit cannot be read."""
-    configured = settings.vector_index_part_budget
-    limit = await max_parts(table, ch=ch)
-    return min(configured, int(MAX_PARTS_SHARE * limit)) if limit else configured
+    """The active parts `table`, named without its database, may take (`budget_of` its
+    `max_parts`). Raises when the limit cannot be read."""
+    return budget_of(await max_parts(table, ch=ch))
 
 
 async def table_parts(spec: IndexSpec, table: str, *, ch: _CHClient | None = None) -> int:
@@ -577,8 +608,9 @@ async def table_budget(spec: IndexSpec, table: str, *, ch: _CHClient | None = No
     return await part_budget(spec.checked_table(table).removeprefix("loom."), ch=ch)
 
 
-# The graph tables the build last counted at or past `PARTS_NEAR_SHARE` of the budget: a
-# table is logged once when it crosses it, and again only after it fell back under.
+# The graph tables the build last counted at or past `PARTS_NEAR_SHARE` of their part
+# budget: a table is logged once when it crosses it, and again only after it fell back
+# under.
 _NEAR: set[str] = set()
 
 
@@ -625,10 +657,10 @@ async def allocate_band(
     database), or (0, the setting it would pass). `held` is the band every scope of
     the table holds now. Every held band and the new one keep room for their 8
     partitions beside the table's active parts, within its part budget (`part_room`).
-    The band is the lowest of 64, 72,
-    80, ... that no scope holds and whose partitions hold no active part, so a band an
-    erased namespace left is reused once its parts are gone. A count that cannot be
-    read raises: the scope is clustered no further this pass."""
+    The band is the lowest of 64, 72, 80, ... that no scope holds and whose partitions
+    hold no active part, so a band an erased namespace left is reused once its parts are
+    gone. A count or a limit that cannot be read raises: the scope is clustered no
+    further this pass."""
     client = ch or _default_client()
     limit = await part_room(copy_table, (len(held) + 1) * ivf.BAND_PARTITIONS, ch=client)
     if limit is not None:

@@ -562,7 +562,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
-    "memory.record.write": {"if_record_version": ""},
+    "memory.record.write": {**_RUN_LABEL_FIELDS, "if_record_version": ""},
     "memory.set": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,

@@ -325,7 +325,7 @@ A budget sentence names the setting and the change's own need, never another org
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
 answers the status of the asked class alone and `dry_run`, what the change would cost:
 the partitions and parts it adds and the parts the index table would then hold of
-`vector_index_part_budget`, the loaded and stored bytes, the build, rebuild and cold-load
+its part budget, the loaded and stored bytes, the build, rebuild and cold-load
 times, the dead-row rebuild cadence (the plane's rule: a graph is built again once a
 share of its rows is dead, for documents also once a dead row is 7 days old, at the
 scope's rate of rows written in the last 7 days), the search time of the nearest

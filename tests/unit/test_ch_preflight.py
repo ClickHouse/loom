@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -290,9 +291,10 @@ def test_the_doctor_warns_of_what_the_next_migration_will_refuse(
     assert detail.count("--print-sql") == 1 and detail.count("will refuse") == 1
 
 
-def test_a_refused_telemetry_table_is_a_warning_not_a_stop() -> None:
-    ch = FakeCH(denied=("SELECT * FROM system.query_log",))
-    assert preflight.check(ch, need="server").unreadable == ("query_log",)
+@pytest.mark.parametrize("table", ["query_log", "replicated_merge_tree_settings"])
+def test_a_refused_telemetry_or_part_budget_table_is_a_warning_not_a_stop(table: str) -> None:
+    ch = FakeCH(denied=(f"SELECT * FROM system.{table}",))
+    assert preflight.check(ch, need="server").unreadable == (table,)
 
 
 def test_every_system_table_loom_reads_is_checked_before_any_ddl() -> None:
@@ -1356,6 +1358,18 @@ def test_the_setup_sql_grants_the_server_settings_the_doctor_reads_under_either_
     sql = ch_setup.admin_sql("loom_app", "loom_reader")
     assert "FROM system.server_settings " in doctor._CH_MEMORY_SQL
     assert sql.count("GRANT SELECT ON system.server_settings TO `loom_app`") == 1
+
+
+def test_the_setup_sql_grants_every_system_table_the_part_budget_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.vectors.index import budget
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    read = set(re.findall(r"system\.(\w+)", budget.MAX_PARTS + budget.MAX_PARTS_OF + budget.PARTS))
+    granted = set(re.findall(r"SELECT ON system\.(\w+)", " ".join(ch_setup.admin_sql("u", None))))
+    assert "replicated_merge_tree_settings" in read and read <= granted
 
 
 class _Recorded(FakeCH):

@@ -345,13 +345,52 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
     return not _mentions_stem(" ".join(subjects), stem)
 
 
+_CONNECTIVES = _COMMON_WORDS | frozenset("and the for per but via are has was its not nor".split())
+_ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
+_OPERATION = re.compile(
+    rf"(?:(?:which|what) {_ROLE_NOUN} |"
+    rf"(?:(?:where )?is (?:there )?)?(?:the|an?) {_ROLE_NOUN} (?:that|which|to) |"
+    r"(?:where|how) (?:does|did) (?:the|an?) (?:service|server|app|client|system|program) )"
+    r"([a-z]{3,}) (.+)",
+    re.I,
+)
+
+
+def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
+    """Compare an explicit verb, excluding the actor and the name of the file."""
+    action = re.sub(
+        r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
+    )
+    match = _OPERATION.fullmatch(action)
+    if (
+        not match
+        or _mentions_stem(action, stem)
+        or re.search(
+            r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", match[2], re.I
+        )
+    ):
+        return ""
+    verb = match[1].lower()
+    if len(verb) > 4 and verb.endswith("ies"):
+        verb = verb[:-3] + "y"
+    elif verb.endswith(("xes", "ches", "shes", "zzes")):
+        verb = verb[:-2]
+    verb = _root(verb)
+    objects = {_root(w) for w in re.findall("[a-z]{3,}", match[2].lower()) if w not in _CONNECTIVES}
+    return verb if objects and names.isdisjoint(objects | {verb}) else ""
+
+
 def _competing_declaration(
-    query: str, stem: str, names: set[str] | frozenset[str], others: Iterable[tuple[str, ...]]
+    query: str,
+    stem: str,
+    names: set[str] | frozenset[str],
+    others: Iterable[tuple[str, ...]],
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
+    parts = sentences(query)
     requests = [
         part.action
-        for part in sentences(query)
+        for part in parts
         if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
     ]
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
@@ -362,10 +401,15 @@ def _competing_declaration(
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
-    return (
-        len(details) >= 2
-        and details.isdisjoint(names)
-        and any(len(details.intersection(name)) >= 2 for name in others)
+    compound = len(details) >= 2 and details.isdisjoint(names)
+    verb = ""
+    if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
+        # A filename from the report can compete with the requested verb
+        # itself. A single shared noun is insufficient.
+        verb = _reported_operation(action, stem, names)
+    return bool(compound or verb) and any(
+        (compound and len(details.intersection(name)) >= 2) or (verb and name == (verb,))
+        for name in others
     )
 
 
@@ -668,6 +712,32 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _preview_conflict(
+    query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
+) -> bool:
+    if len(files) < 2:
+        return False
+    stem = PurePosixPath(path).stem.strip("_").lower()
+    # A prose match can come from the owner alone. Check it as a
+    # filename only if the report actually names that file.
+    if prose:
+        parts = sentences(query)
+        if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
+            return False
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
+        names.update(_parts(declaration[0]))
+    rivals = (
+        _spelling(pair[1], all_words=True)
+        for row in rows
+        if row["path"] in files
+        and row["path"] != path
+        and (pair := _function_names(row, competing=True))
+    )
+    return _competing_declaration(query, stem, names, rivals)
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
@@ -678,21 +748,9 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and len(files) > 1:
-        path = chosen[0]
-        stem = PurePosixPath(path).stem.strip("_").lower()
-        names = _parts(files[path].rsplit(".", 1)[-1])
-        first = next(row for row in rows if row["path"] == path)
-        if first["symbol"].count("::") > 1 and (declaration := _function_names(first)):
-            names.update(_parts(declaration[0]))
-        rivals = (
-            _spelling(pair[1])
-            for row in rows
-            if row["path"] in files and row["path"] != path and (pair := _function_names(row))
-        )
-        if _competing_declaration(query, stem, names, rivals):
-            # Falling through to prose matching could promote either side of the conflict.
-            return None
+    if not anchors and len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0]):
+        # Falling through to prose matching could promote either side of the conflict.
+        return None
     if len(chosen) == 1:
         row = next(r for r in rows if r["path"] == chosen[0])
         if _contract_only(query, row, named=bool(anchors)):
@@ -811,7 +869,7 @@ _TS_FUNCTION = re.compile(
 )
 
 
-def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
+def _function_names(row: Mapping[str, Any], *, competing: bool = False) -> tuple[str, str] | None:
     """Match the owner and function against the source opening."""
     if row.get("kind") not in ("function", "method"):
         return None
@@ -821,8 +879,6 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
     if number != str(row["start_line"]):
         return None  # The preview can omit a long first line.
     if path.endswith(".py"):
-        # Only the test-backed suggestion needs a complete opening. A partial
-        # declaration still competes with other matches in prose questions.
         if scope != path[:-3].replace("/", ".") or any(
             not name.isidentifier() or iskeyword(name) for name in leaf.split("::")
         ):
@@ -835,7 +891,9 @@ def _function_names(row: Mapping[str, Any]) -> tuple[str, str] | None:
                 lines.pop(0).lstrip(),
             ):
                 return None
-        if not lines or not lines[0].rstrip().endswith(":"):
+        # A visible function name can challenge a filename even when
+        # the preview cuts off the parameters or the body is inline.
+        if not lines or (not competing and not lines[0].rstrip().endswith(":")):
             return None
         body = _python_body(lines)
         if body is not None and _python_stub(body, complete=complete):
@@ -1165,7 +1223,10 @@ def _suggest(
         proposed = _specific_module(query, rows, files)
     else:
         proposed = _prose_files(query, rows, files) or _tested_function(query, rows, files)
-    if len(proposed) == 1 and not _supports_question(query, rows, proposed[0]):
+    if len(proposed) == 1 and (
+        not _supports_question(query, rows, proposed[0])
+        or _preview_conflict(query, rows, files, proposed[0], prose=True)
+    ):
         return ()
     if any(r["path"] in proposed and r.get("via") != "both" for r in rows):
         return choices

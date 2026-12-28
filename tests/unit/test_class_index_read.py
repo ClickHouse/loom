@@ -3,7 +3,9 @@ sends (`class_index.index_rows`).
 
 A defect this fails on: a read of a namespace serving `hnsw` that passes the graph's
 candidates to the site with the page's filters dropped, or that keeps a short page while
-the graph had more to give: a search that answers fewer rows than the scan would.
+the graph had more to give: a search that answers fewer rows than the scan would; a read
+whose leg note names another method than the one that ranked it, or counts a read the
+graph served as one it would not serve.
 """
 
 from __future__ import annotations
@@ -22,11 +24,11 @@ from server.settings import settings
 BASE = "categories"
 
 
-def _method(serving: str) -> methods.MethodState:
+def _method(serving: str, configured: str | None = None) -> methods.MethodState:
     return methods.MethodState(
         cls="other",
         scope="",
-        configured=serving,  # type: ignore[arg-type]
+        configured=configured or serving,  # type: ignore[arg-type]
         serving=serving,  # type: ignore[arg-type]
         phase="ready",
         source="override",
@@ -39,6 +41,13 @@ class _State:
 
     def rescored_rows(self) -> int:
         return 100
+
+
+class _Wide(_State):
+    """A graph whose candidates would rescore past the bound."""
+
+    def rescored_rows(self) -> int:
+        return RESCORING_BOUND_ROWS
 
 
 class _Site:
@@ -61,16 +70,27 @@ class _Site:
 
 @pytest.fixture
 def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    """A namespace serving `hnsw` from a ready graph whose candidate reads are recorded:
-    each read answers `found` candidates, each keyed `item_key` when it is set, or raises
-    `fails`."""
-    seen: dict[str, Any] = {"method": "hnsw", "state": _State(), "found": 0, "counts": []}
+    """A namespace serving `hnsw` from a ready graph whose candidate reads and leg notes
+    are recorded: each read answers `found` candidates, each keyed `item_key` when it is
+    set, or raises `fails`; a graph that cannot serve (`state` None) says `why`."""
+    seen: dict[str, Any] = {
+        "method": "hnsw",
+        "configured": None,
+        "state": _State(),
+        "why": "cold",
+        "found": 0,
+        "counts": [],
+        "legs": [],
+    }
 
     async def method_for(*args: Any, **kwargs: Any) -> methods.MethodState:
-        return _method(seen["method"])
+        return _method(seen["method"], seen["configured"])
 
     async def servable(*args: Any, **kwargs: Any) -> Any:
-        return seen["state"]
+        return seen["state"], "" if seen["state"] is not None else seen["why"]
+
+    def note(namespace: str, cls: str, scope: str, *leg: str | None) -> None:
+        seen["legs"].append((namespace, cls, scope, *leg))
 
     async def candidates(*args: Any, count: int, **kwargs: Any) -> list[dict[str, Any]]:
         seen["counts"].append(count)
@@ -86,6 +106,7 @@ def graph(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(class_index, "_servable_graph", servable)
     monkeypatch.setattr(class_index, "candidates", candidates)
     monkeypatch.setattr(class_index, "switched_off", lambda: False)
+    monkeypatch.setattr(class_index.request_work, "note_vector_leg", note)
     monkeypatch.setattr(settings, "vector_index_candidate_ceiling", 1000)
     class_index.reset_caches()
     yield seen
@@ -253,16 +274,44 @@ async def test_a_key_that_does_not_decode_or_a_failed_keyed_read_scans_and_skips
 async def test_a_graph_whose_candidates_would_rescore_past_the_bound_is_not_read(
     graph: dict[str, Any],
 ) -> None:
-    class Wide(_State):
-        def rescored_rows(self) -> int:
-            return RESCORING_BOUND_ROWS
-
-    graph["state"] = Wide()
+    graph["state"] = _Wide()
     graph["found"] = 10_000
     site = _Site(rows=10_000)
     await _nearest(site)
     assert graph["counts"] == []
     assert site.calls == [(None, 10, True)]
+
+
+@pytest.mark.parametrize(
+    ("given", "narrowed", "rows", "noted"),
+    [
+        ({"method": "codes_first"}, {}, 0, ("codes_first", None, None)),
+        ({"method": "exact"}, {"filtered": True}, 0, ("exact", None, "filtered")),
+        ({"method": "scan", "configured": "hnsw"}, {}, 0, ("scan", "building", None)),
+        ({}, {"spans_scopes": True}, 0, ("scan", "filtered", "filtered")),
+        ({"state": None, "why": "cold"}, {}, 0, ("scan", "cold", None)),
+        ({"found": 60}, {}, 60, ("hnsw", None, None)),
+        ({"found": 10_000}, {}, 3, ("scan", "filtered", "filtered")),
+        ({"fails": RuntimeError("graph unreadable")}, {}, 0, ("scan", "failed", None)),
+        ({"state": _Wide(), "found": 10_000}, {}, 0, ("scan", "merging", None)),
+    ],
+)
+async def test_each_read_notes_its_leg_with_why_a_graph_would_not_serve_it(
+    graph: dict[str, Any],
+    given: dict[str, Any],
+    narrowed: dict[str, bool],
+    rows: int,
+    noted: tuple[str, str | None, str | None],
+) -> None:
+    """The method that ranked the read, why it is not the scope's own, and whether the
+    read's filters or the scopes it spans keep it from a graph whatever the method: so do
+    a graph page its terms left short, but not a failed graph read, a cold graph or one
+    whose candidates would rescore past the bound, which the graph would serve. `scan`
+    stands for the class's scan, read when the test runs."""
+    scan = methods.class_scan("other")
+    graph.update({k: scan if v == "scan" else v for k, v in given.items()})
+    await _nearest(_Site(rows=rows), **narrowed)
+    assert graph["legs"] == [("n", "other", "", *(scan if x == "scan" else x for x in noted))]
 
 
 # --- The index rows of a write ---

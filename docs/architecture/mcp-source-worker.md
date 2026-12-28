@@ -359,6 +359,22 @@ names. A `none` operation reads no record and sends no credential. The profile's
 is the SHA-256 of its canonical JSON without `service_records`, so a record for one
 more organization changes no digest Loom approved.
 
+A record holds a token as it was written, so an upstream whose service credential is a
+short-lived token minted from a long-lived secret, such as an OAuth client's or a
+GitHub App's installation token, which lasts an hour, would be read for one token's life
+and then answer `reconnect`. Such a profile names a `credential` block in place of
+`service_records` and `bearer_audience`, never beside them: the block a service profile
+takes ([client credentials](../guides/document-worker-as-a-service.md#client-credentials)),
+which names files and identifiers only and which the digest covers. Its `service`
+operations read no record. The worker keeps one `TokenSource` per profile digest in its
+memory, shared by every call, and sends that source as the operation's token: the token
+is minted before a call's first request and again before it expires, and once more when
+the origin answers `401`, the request then sent once again with the new token. A refused
+client, an unreadable file and a GitHub App grant that holds a permission beyond `read`
+answer `reconnect`. The token is the operator's for every organization the profile
+names, as a service profile's credential is; organizations that read with credentials of
+their own each take a service record.
+
 A request is checked in this order, and each refusal sends nothing upstream: the grant
 (`denied`), the SHA-256 of the body against the grant's (`400`), the profile and the
 organization, the operation and its credential mode (`denied`), the digest Loom approved

@@ -693,6 +693,34 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
         await _write(BOT, op="memory.copy_to")
 
 
+async def test_a_record_takes_its_runs_reads_and_no_item(world: World, bot_read: Any) -> None:
+    """Fails when memory.record.write's label leaves out a namespace its writer's token run
+    read, or takes per-item reads into it: a record is stored in its namespace, where no
+    item's list is checked, so a mirror read refuses it, as it refuses a copy."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, entries=("r1",))
+    got = await _write(BOT, op="memory.record.write")
+    assert (got.entries, got.items, got.stored_apart) == (("r1#0",), (), True)
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("r1", MIRROR))
+    with pytest.raises(DerivedFromMirrorError):
+        await _write(BOT, op="memory.record.write")
+
+
+async def test_a_record_drawn_from_items_is_refused_with_its_own_text(
+    world: World, person_read: Any
+) -> None:
+    """Fails when a record per-item reads attribute is written, or refused in a
+    decision's words."""
+    from server.memory.app import records
+
+    ctx = _ctx(PERSON, "memory.record.write")
+    await labels.refuse_drawn_from_items(ctx, records.RECORD_FROM_ITEMS_TEXT)
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.refuse_drawn_from_items(ctx, records.RECORD_FROM_ITEMS_TEXT)
+    assert e.value.to_detail()["message"] == records.RECORD_FROM_ITEMS_TEXT
+
+
 async def test_a_restore_labels_a_row_it_writes_as_content_as_a_write_of_its_text(
     world: World,
 ) -> None:
