@@ -542,7 +542,9 @@ A `memory.pin` that restates the live value keeps the row's `source_trace`,
 text says nothing about where the text came from. The trace kept may be one only the
 server writes, and the class kept is the stored one, so a row that stores none still
 stores none and reads `imported`. A field the request names is the caller's, decided as
-on any write. A pin of another value and a `memory.set` store what their request says.
+on any write. A request that names a trace and no class stores the class that trace
+gives any write, not the stored one, so no row holds a trace beside the class of
+another. A pin of another value and a `memory.set` store what their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's

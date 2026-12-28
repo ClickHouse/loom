@@ -126,8 +126,8 @@ async def test_a_pin_that_names_a_class_stores_it_and_keeps_the_rest(store: Memo
 @pytest.mark.parametrize(
     ("named", "source"),
     [
-        # A trace the request names is the caller's.
-        ({"source_trace": "conversation:t9"}, ("conversation:t9", "imported", "doc-1")),
+        # A trace the request names is the caller's, and decides the class.
+        ({"source_trace": "conversation:t9"}, ("conversation:t9", "extracted", "doc-1")),
         ({"source_resource_id": "doc-2"}, (RULE, "imported", "doc-2")),
         (
             {"source_trace": "t", "source_class": "derived", "source_resource_id": "doc-2"},
@@ -135,12 +135,34 @@ async def test_a_pin_that_names_a_class_stores_it_and_keeps_the_rest(store: Memo
         ),
     ],
 )
-async def test_a_pin_keeps_each_source_field_it_does_not_name(
+async def test_a_pin_keeps_the_trace_and_the_resource_id_it_does_not_name(
     store: MemoryStore, named: dict[str, str], source: tuple[str, str, str]
 ) -> None:
     await _stored(store, RULE, **COPY)
     await handle_memory_pin(_input(**named))
     assert _source(_head(store)) == source
+
+
+@pytest.mark.parametrize(
+    ("stored", "declared", "named", "decided"),
+    [
+        ("", None, "conversation:t9", "extracted"),
+        (RULE, "imported", "okf:runbooks/deploy.md", "imported"),
+        ("", "external", "handover-notes", "asserted"),
+    ],
+    ids=["asserted-row", "imported-row-import-trace", "external-row-plain-trace"],
+)
+async def test_a_pin_that_names_a_trace_stores_the_class_a_set_with_it_stores(
+    store: MemoryStore, stored: str, declared: str | None, named: str, decided: str
+) -> None:
+    """No version stores a trace beside the class of another one."""
+    before = await _stored(store, stored, source_class=declared, source_resource_id="doc-1")
+    assert before["source_class"] == (declared or "asserted")
+    await handle_memory_pin(_input(source_trace=named))
+    pinned = _source(_head(store))
+    assert pinned == (named, decided, "doc-1")
+    await write_mod.handle_memory_set(_input(source_trace=named))
+    assert _source(_head(store)) == (named, decided, "")
 
 
 async def test_a_pin_may_not_name_a_class_the_server_decides(store: MemoryStore) -> None:

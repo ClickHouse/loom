@@ -1260,11 +1260,13 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     trace (`MemorySetInput._trace`) stands in for the caller's, and the class is the one
     the server decides from the op and the trace, which the body may only downgrade
     (`source_class_for`). A memory.pin that restates the live value
-    (`MemorySetInput._pin_op`) says nothing about where the text came from: for each of
-    the three its request names none of, the row keeps what the version the request is
-    served holds. The trace is kept as a new version of the row carries it
-    (`carried_trace`), one only the server writes included, and the class as it is
-    stored, so a row that stores none keeps none and reads as copied text
+    (`MemorySetInput._pin_op`) says nothing about where the text came from: the row keeps
+    the trace and the resource id its request does not name, and the class when it names
+    neither a class nor a trace, as the version the request is served holds them. A
+    trace the request names decides the class as on any write, so no version stores a
+    trace beside the class of another one. The trace is kept as a new version of the row
+    carries it (`carried_trace`), one only the server writes included, and the class as
+    it is stored, so a row that stores none keeps none and reads as copied text
     (`fenced_class`)."""
     input = w.input
     trace = getattr(input, "_trace", "") or input.source_trace
@@ -1274,7 +1276,7 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
         return trace, decided, input.source_resource_id
     return (
         trace or carried_trace(w.existing.source_trace),
-        decided if (requested or "").strip() else w.existing.source_class,
+        decided if trace or (requested or "").strip() else w.existing.source_class,
         input.source_resource_id or w.existing.source_resource_id,
     )
 
