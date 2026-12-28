@@ -5044,6 +5044,23 @@ def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateI
         raise BadConfigError(_MIRRORED_REPO)
 
 
+async def _update_repo(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> str | None:
+    """The repository an update sets, None when it sends none. A changed one is judged
+    first: the catalogue leg (a mirrored source's sync turn) retags the source's documents,
+    and an agent may not close marks on protected ones that way."""
+    if input.repo is None:
+        return None
+    repo = await _source_repo(input.org, input.repo)
+    if repo != src.repo:
+        await document_rules.judge_scope_change(
+            input.org,
+            act="source_repo",
+            actor=document_rules.review_actor(),
+            namespaces=[input.namespace],
+        )
+    return repo
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
@@ -5115,16 +5132,7 @@ async def _update(
     )
     if sent:
         await _require_kind_options_settable(src, sent, options)
-    repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
-    if repo not in (None, src.repo):
-        # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
-        # an agent may not close marks on protected ones that way.
-        await document_rules.judge_scope_change(
-            input.org,
-            act="source_repo",
-            actor=document_rules.review_actor(),
-            namespaces=[input.namespace],
-        )
+    repo = await _update_repo(src, input)
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
     switches = (
