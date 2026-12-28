@@ -158,10 +158,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    written or as a read serves it (`_restating_pin`), keeps the trace and the resource id
    its request does not name, and the class when it names neither a class nor a trace, as
    the version it is served holds them (`_stored_source`): the trace as a new version of
-   the row carries it (`delete_marks.carried_trace`), and the class as stored. A trace
-   the request names decides the class as on any write. With a resource id it keeps, the
-   pin keeps the version's `grounding` and `evidence` (`_stored_support`), which any
-   other revision resets.
+   the row carries it (`delete_marks.carried_trace`), and the class as stored. Reinforce
+   restates a belief; it is not evidence of a new origin. A trace the request names
+   decides the class as on any write. With a resource id it keeps, the pin keeps the
+   version's `grounding` and `evidence` (`_stored_support`), which any other revision
+   resets.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -4444,10 +4445,10 @@ both tables (`server/memory/app/webhook_boot.py`).
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
-  live value and names neither a class nor a trace keeps the class the row stores. One
-  write path sets an actor that is not the caller's: a worker subject's upload inside a
-  proved turn on an assigned source
-  ([who a copy names](document-sources.md#a-worker-subjects-turn)).
+  live value and names neither a class nor a trace keeps the class the row stores:
+  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
+  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the
