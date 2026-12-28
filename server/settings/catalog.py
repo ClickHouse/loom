@@ -6001,8 +6001,8 @@ class MemoryAskSettings(BaseModel):
     memory_ask_deep_evidence_select: Annotated[Literal["llm", "top"], CaseFolded, LIVE] = "llm"
     # At most this many memories are opened per ask.
     memory_ask_deep_evidence_max_memories: Annotated[int, LIVE] = Field(default=5, ge=1)
-    # Source-text characters deep evidence may open per memory, so a window-linked
-    # memory cannot expand into its whole conversation.
+    # Characters of the source-turn block one memory's turns may take, each counted with its
+    # date, keys, role and fence markers, so no memory expands into its whole conversation.
     memory_ask_deep_evidence_max_chars_per_memory: Annotated[int, LIVE] = Field(default=2500, ge=1)
     # Characters of the source-turn block deep evidence adds to one ask's prompt across
     # all memories; a turn counts with its date, keys, role and fence markers.
@@ -6234,8 +6234,8 @@ class MemoryAskSettings(BaseModel):
     # Characters of one knowledge passage in the answer's context block; longer
     # ones are cut and marked.
     memory_ask_knowledge_passage_max_chars: Annotated[int, LIVE] = Field(default=800, ge=100)
-    # Characters of the whole knowledge block; a passage larger than that is left out,
-    # then the lowest-ranked passages go first.
+    # Characters of the knowledge block's passages, each counted with its head and fence
+    # markers; a passage larger than that is left out, then the lowest-ranked go first.
     memory_ask_knowledge_block_max_chars: Annotated[int, LIVE] = Field(default=6000, ge=100)
     # Conversation turns the recent-turns block carries at most, newest last.
     memory_ask_recent_max_turns: Annotated[int, LIVE] = Field(default=40, ge=1)

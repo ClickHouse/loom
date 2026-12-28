@@ -699,6 +699,46 @@ async def test_a_turn_whose_head_and_markers_do_not_fit_is_not_opened() -> None:
     assert turns == [] and render_raw_evidence(turns) == ""
 
 
+async def test_the_per_memory_bound_counts_each_turn_as_the_block_holds_it() -> None:
+    """The bound on one memory's turns counts them as the block holds them, each with its
+    date, keys, role and markers (69 characters here), so a memory of six turns of ten
+    characters under a bound of 232 opens two turns whole and five characters of a third,
+    and the next memory's turn is still opened. The turns left unopened take none of the
+    total bound, which the block reaches exactly. Fails when the bound counts the turns'
+    words alone, so one memory's short turns fill the block."""
+    said = [f"m1 turn {i}." for i in range(6)]
+    ch = _FakeCH(
+        [
+            *(
+                _row("m1", "extracted_from", True, words, f"2026-01-01 00:00:0{i}")
+                for i, words in enumerate(said)
+            ),
+            _row("m2", "extracted_from", True, "the m2 turn", "2026-01-01 00:00:07"),
+        ]
+    )
+    passed = await deep.deep_evidence_pass(
+        llm=None,
+        question="q",
+        candidates=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
+        search_input=_search(),
+        reason="requested",
+        max_memories=2,
+        max_chars_per_memory=232,
+        max_chars_total=318,
+        held_out=True,
+        ch=ch,
+    )
+    assert [(t.memory_keys, t.content) for t in passed.turns] == [
+        (("m1",), said[0]),
+        (("m1",), said[1]),
+        (("m1",), said[2][:5]),
+        (("m2",), "the m2 turn"),
+    ]
+    printed = passed.block.split("\n\n")
+    assert sum(len(turn) for turn in printed if "[m1]" in turn) == 232
+    assert passed.chars == len(passed.block) == 318
+
+
 def _link_parts(sql: str) -> tuple[str, str, str]:
     """The link statement's text up to `own_key`, from there to `memory_held`, and the rest."""
     named, rest = sql.split(" AS own_key,\n")
@@ -710,7 +750,9 @@ async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit
     turns = await fetch_raw_evidence(
         search_input=search,
         hits=hits,
-        max_chars_per_memory=60,
+        # 60 characters of a turn under the key `home`, whose date, key, role and markers
+        # take 73.
+        max_chars_per_memory=133,
         max_chars_total=5000,
         held_out=True,
         ch=ch,
@@ -846,7 +888,7 @@ async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> No
             _record_hit("city", "id-home", "a", "alice", "-"),
             _row_hit("home", "alice"),
         ],
-        max_chars_per_memory=60,
+        max_chars_per_memory=1000,
         max_chars_total=5000,
         held_out=True,
         ch=ch,

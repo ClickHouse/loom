@@ -39,7 +39,9 @@ def test_the_knowledge_block_cuts_each_passage_and_drops_the_lowest_ranked(
     opened = re.match(r"\[knowledge:doc1#0\] <<memory knowledge:doc1#0 ([0-9a-f]{8})>>\n", cut)
     assert opened is not None, cut
     nonce = opened.group(1)
-    assert cut == _fenced("doc1", "x" * 88 + " …[truncated]", nonce)
+    # A cut passage's text is as long as its bound, the mark of the cut counted.
+    assert cut == _fenced("doc1", "x" * 87 + " …[truncated]", nonce)
+    assert len("x" * 87 + " …[truncated]") == 100
     assert whole == _fenced("doc2", "x" * 50, nonce)
     assert len(text.split("\n", 1)[1]) <= 320
 
@@ -62,6 +64,29 @@ def test_the_block_bound_counts_a_passage_that_repeats_a_closing_marker_whole(
     assert kept == hits[:2]
     assert len(text.split("\n", 1)[1]) <= 700
     assert all(marker * 10 in passage for passage in _passages(text))
+
+
+def test_the_block_bound_is_the_most_characters_its_passages_print(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block's bound counts what the block prints under its heading: each passage with
+    its head and markers (77 characters for `doc1` here) and the break between two
+    passages. A passage that prints exactly the bound is kept and the block is as long as
+    the bound; with one character more it is left out. Two passages that print the bound
+    with the break between them are both kept; with one character more the lower-ranked
+    is dropped. Fails when the bound counts a break after the last passage."""
+    monkeypatch.setattr(settings, "memory_ask_knowledge_passage_max_chars", 400)
+    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 320)
+    alone = _hit(1, 243)
+    text, kept = cb.knowledge_block([alone])
+    assert kept == [alone]
+    assert len(text.split("\n", 1)[1]) == 320
+    assert cb.knowledge_block([_hit(1, 244)]) == ("", [])
+    first, second = _hit(1, 82), _hit(2, 82)
+    text, kept = cb.knowledge_block([first, second])
+    assert kept == [first, second]
+    assert len(text.split("\n", 1)[1]) == 320
+    assert cb.knowledge_block([first, _hit(2, 83)])[1] == [first]
 
 
 def test_a_passage_larger_than_the_block_bound_is_left_out_and_the_next_are_kept(

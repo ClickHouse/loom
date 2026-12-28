@@ -63,8 +63,9 @@ def test_block_fences_each_bounded_passage_under_its_head() -> None:
     assert titled == _passage(
         "knowledge:docs/a.md#3", "Biography\nFrank Zappa died in Los Angeles.", nonce
     )
-    body = "x" * 788 + " …[truncated]"
-    assert cut == _passage("knowledge:docs/b.md#0", body, nonce)
+    # A cut passage's text is as long as its bound, the mark of the cut counted.
+    body = "x" * 787 + " …[truncated]"
+    assert cut == _passage("knowledge:docs/b.md#0", body, nonce) and len(body) == 800
     many, held = knowledge_block([_hit("d.md", i, "y" * 700) for i in range(40)])
     # The block's bound counts each passage with its markers and drops a passage whole,
     # the lowest-ranked first: every passage the block keeps ends at its closing marker.
@@ -102,6 +103,24 @@ def test_block_cuts_a_long_source_address_where_a_label_ends() -> None:
         f"{_HEAD}[{head}] <<memory {head[:200]} {nonce}>>\nA passage.\n<</memory {nonce}>>"
     )
     assert knowledge_block([_hit(f"{shared}/two.md", 4, "A passage.")])[0] == block
+
+
+def test_block_cuts_a_long_title_and_keeps_the_passage_ranked_after_it() -> None:
+    """A passage's title or section is a line its writer chose that names the passage: the
+    block prints its first 200 characters on the first line inside the fence, so a long
+    title takes none of the block's room from the passage ranked after it, and a title
+    of 200 characters prints whole. Fails when a title prints whole whatever its length."""
+    block, kept = knowledge_block(
+        [_hit("a.md", 0, "A passage.", title="T" * 5900), _hit("b.md", 1, "Another.")]
+    )
+    nonce = _nonce(block)
+    assert block.removeprefix(_HEAD).split("\n\n") == [
+        _passage("knowledge:a.md#0", "T" * 200 + "\nA passage.", nonce),
+        _passage("knowledge:b.md#1", "Another.", nonce),
+    ]
+    assert len(kept) == 2
+    whole, _kept = knowledge_block([_hit("a.md", 0, "A passage.", title="T" * 200)])
+    assert whole == _HEAD + _passage("knowledge:a.md#0", "T" * 200 + "\nA passage.", _nonce(whole))
 
 
 def test_block_renders_the_same_bytes_for_the_same_passages() -> None:

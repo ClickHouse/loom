@@ -6446,7 +6446,7 @@
           "default": 2500,
           "minimum": 1,
           "type": "integer",
-          "description": "Source-text characters deep evidence may open per memory, so a window-linked memory cannot expand into its whole conversation."
+          "description": "Characters of the source-turn block one memory's turns may take, each counted with its date, keys, role and fence markers, so no memory expands into its whole conversation."
         },
         "memory_ask_deep_evidence_max_memories": {
           "default": 5,
@@ -6542,7 +6542,7 @@
           "default": 6000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the whole knowledge block; a passage larger than that is left out, then the lowest-ranked passages go first."
+          "description": "Characters of the knowledge block's passages, each counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first."
         },
         "memory_ask_knowledge_passage_max_chars": {
           "default": 800,

@@ -17,10 +17,11 @@ Shape:
    excerpt is fenced as a memory's text is, whatever class its row names.
 2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
    row of their keys: scoped rows first (`extracted_from`, `lexical_support`), window
-   rows only if nothing scoped exists, bounded per memory by the characters of its
-   turns and in total by the characters of the block the synthesizer reads, so a
-   whole-window memory cannot expand into its whole conversation. While the ask holds
-   unattested `external` rows out of its pool, a turn probation holds is not opened.
+   rows only if nothing scoped exists, bounded per memory and in total by the characters
+   of the block the synthesizer reads, each turn counted with its date, keys, role and
+   markers, so a whole-window memory cannot expand into its whole conversation, nor a
+   memory of many short turns fill the block. While the ask holds unattested `external`
+   rows out of its pool, a turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    tagged with a role of a closed set and labelled with each key the prompt shows its
    memory under so citations keep working, its text fenced as a memory's text is
@@ -376,12 +377,14 @@ def _bounded_turns(
     max_chars_total: int,
 ) -> list[EvidenceTurn]:
     """The turns of `rows` the caps admit, in the rows' order. A memory that has a scoped
-    row (`has_scoped`) opens no window row, a memory opens one turn's words once, and
-    a memory opens at most `max_chars_per_memory` characters of its turns.
-    `max_chars_total` bounds the block `render_raw_evidence` builds of the turns: a turn
-    counts as the block holds it (`_turn`), its date, keys, role and markers with its
-    words, and the break before it, so its words are cut to the room that is left and
-    the first turn whose head and markers leave none ends the block."""
+    row (`has_scoped`) opens no window row, and a memory opens one turn's words once.
+    Both caps count a turn as the block `render_raw_evidence` builds holds it (`_turn`):
+    its date, keys, role and markers with its words. `max_chars_per_memory` bounds the
+    turns of one memory: a turn's words are cut to the room its memory has left, and a
+    turn whose head and markers leave none is not opened and takes none of the total,
+    so the next memory's turns still open. `max_chars_total` bounds the block, where
+    the break before a turn counts too: a turn's words are cut to the room that is left
+    and the first turn whose head and markers leave none ends the block."""
     out: list[EvidenceTurn] = []
     # By memory, not by key: two of the memories can share one.
     used_per_memory: dict[str, int] = {}
@@ -399,9 +402,6 @@ def _bounded_turns(
         sig = (memory_id, content[:120])
         if sig in seen:
             continue
-        budget_left = max_chars_per_memory - used_per_memory.get(memory_id, 0)
-        if budget_left <= 0:
-            continue
         turn = EvidenceTurn(
             memory_keys=_shown_keys(r, cited),
             role=str(r.get("role") or ""),
@@ -412,11 +412,15 @@ def _bounded_turns(
         # The head and markers are measured around no words and the words count whole:
         # the fence rewrites a closing marker in them only under the block's own nonce,
         # and then to a shorter one.
-        total += len(_turn(turn, NO_NONCE)) + (len(_TURN_BREAK) if out else 0)
+        head = len(_turn(turn, NO_NONCE))
+        used = used_per_memory.get(memory_id, 0) + head
+        if used >= max_chars_per_memory:
+            continue  # its memory has no room for a word of it; another memory's turn may fit
+        total += head + (len(_TURN_BREAK) if out else 0)
         if total >= max_chars_total:
             break
-        piece = content[: min(budget_left, max_chars_total - total)]
-        used_per_memory[memory_id] = used_per_memory.get(memory_id, 0) + len(piece)
+        piece = content[: min(max_chars_per_memory - used, max_chars_total - total)]
+        used_per_memory[memory_id] = used + len(piece)
         total += len(piece)
         seen.add(sig)
         out.append(replace(turn, content=piece))
@@ -447,8 +451,8 @@ async def fetch_raw_evidence(
     256-row granules keep the read to the rows asked for). The join is done
     here, and rows are ranked per memory with scoped support types first and a real span
     before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
-    gives, so the caps below see the same rows. The per-memory cap, over a memory's turns,
-    and the total cap, over the block the turns render to, are applied in Python
+    gives, so the caps below see the same rows. The per-memory cap and the total cap, which
+    both count a turn as the block the turns render to holds it, are applied in Python
     (`_bounded_turns`) so the statements stay simple and the caps are exact.
     """
 

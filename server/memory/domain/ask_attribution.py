@@ -31,9 +31,8 @@ from server.memory.domain.prompt_fence import fence_label
 # "fired" when the last synthesis call carried the note, "" otherwise.
 LAST_ATTRIBUTION: ContextVar[str] = ContextVar("loom_ask_attribution", default="")
 
-# The characters of a row's speaker name the note prints, twice, right under the question.
-# not a setting: it bounds text a row's writer chose where the model reads its
-# instructions, and two speakers are told apart well inside it, so no deployment tunes it.
+# The characters of a row's speaker name the note prints: text its writer chose, read
+# right under the question.
 _SPEAKER_NAME_CHARS: Final = 40
 
 # A dialogue line inside a chunk excerpt: "[user] Deborah: …" or a line

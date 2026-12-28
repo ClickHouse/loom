@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
@@ -18,6 +18,11 @@ from server.observability.genai import current_stage, llm_stage
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
+
+# A title names its passage and is not its text: the block prints this many characters of it.
+_TITLE_CHARS: Final = 200
+# What `knowledge_block` puts between two passages.
+_PASSAGE_BREAK: Final = "\n\n"
 
 
 def _passage(label: str, body: str, nonce: str) -> str:
@@ -35,12 +40,13 @@ def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
 
     A passage's text, its title or section and its source address are text a document's
     writer chose. The text is fenced under the passage's head as a memory's is in the
-    window, whatever class the passage names, its title or section on the first line
-    inside the fence, and the head prints the address by the fence's label rule
-    (`prompt_fence.fence_label`) and the chunk index, an integer. A passage is cut to
-    its bound before it is fenced, and the block's bound, which counts each passage with
-    its markers, drops a passage whole, so no bound cuts a marker. A passage that alone
-    is larger than the block's bound fits beside no other: it is left out wherever it
+    window, whatever class the passage names, the first `_TITLE_CHARS` characters of its
+    title or section on the first line inside the fence, and the head prints the address
+    by the fence's label rule (`prompt_fence.fence_label`) and the chunk index, an
+    integer. A passage is cut to its bound before it is fenced, and the block's bound,
+    which counts each passage with its head and markers and the break between two
+    passages, drops a passage whole, so no bound cuts a marker. A passage that alone is
+    larger than the block's bound fits beside no other: it is left out wherever it
     ranks, so it cannot empty the block of the passages that fit. The nonce is drawn
     from the passages the block keeps, so the same passages render the same block."""
     passage_max = settings.memory_ask_knowledge_passage_max_chars
@@ -56,10 +62,11 @@ def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
         if not content:
             continue
         if len(content) > passage_max:
-            content = content[: passage_max - 12].rstrip() + " …[truncated]"
+            content = content[: passage_max - 13].rstrip() + " …[truncated]"
         src = str(getattr(h, "source_uri", "") or "document")
         idx = getattr(h, "chunk_idx", 0)
         title = str(getattr(h, "title", "") or getattr(h, "section", "") or "").strip()
+        title = title[:_TITLE_CHARS]
         namespace = str(getattr(h, "namespace", "") or "")
         place = f"{namespace}/" if spans and namespace else ""
         label = f"knowledge:{fence_label(f'{place}{src}')}#{idx}"
@@ -67,20 +74,20 @@ def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
         # The markers are measured around no text and the text counts whole: the fence
         # rewrites a closing marker in it only under the block's own nonce, and then to
         # a shorter one.
-        size = len(_passage(label, "", NO_NONCE)) + len(body) + 2
+        size = len(_passage(label, "", NO_NONCE)) + len(body)
         if size > block_max:
             continue  # it fits beside no other passage, and the ones after it may fit
         passages.append((label, body))
         sizes.append(size)
         kept.append(h)
-    while passages and sum(sizes[: len(passages)]) > block_max:
+    # The block prints a break between two passages and none after the last.
+    while sum(sizes[: len(passages)]) + len(_PASSAGE_BREAK) * (len(passages) - 1) > block_max:
         passages.pop()
     if not passages:
         return "", []
     nonce = new_nonce(*(f"{label}\x00{body}" for label, body in passages))
-    text = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n" + "\n\n".join(
-        _passage(label, body, nonce) for label, body in passages
-    )
+    heading = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n"
+    text = heading + _PASSAGE_BREAK.join(_passage(label, body, nonce) for label, body in passages)
     return text, kept[: len(passages)]
 
 
