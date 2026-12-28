@@ -18,9 +18,11 @@ from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     Sentence,
+    class_role,
     class_roles,
     inline_names,
     sentences,
+    simple_report,
 )
 from loom.file_intervals import names_boundary
 from loom.file_java_conditions import needs_condition
@@ -28,14 +30,17 @@ from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
 from loom.file_reported_owner import request as reported_owner
+from loom.file_scoped_pairs import _MORE_ACTIONS, indexed_method, restricted_location
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
+    _OTHER_OWNER,
     _QUESTION_START,
     _complete,
     _is_package_reference,
     _locations,
     _ordered_anchors,
+    class_request,
     definition_reference,
     join_locations,
     looks_named,
@@ -65,6 +70,193 @@ _DEFINITION_INTENT = re.compile(
     re.I,
 )
 _WHERE_IMPLEMENTED = re.compile(r"\bwhere\s+(?:is|are)\s+.+?\s+implemented\b", re.I)
+
+
+def _class_observation(text: str, name: str) -> bool:
+    # A contrast describes two observations. A noun phrase such as
+    # "the reports page" or a relative clause can request a second class.
+    report = text.replace(", but ", " but ")
+    report = re.sub(r"^(?:Two|Several|Some) ", "The ", report)
+    # In a location phrase, list is a noun. Keep the original words
+    # for the two observation checks below.
+    statement = re.sub(r"\b(in|on) (a|the) list(?= but |$)", r"\1 \2 collection", report)
+    # A method in a report about transferring bytes can name an
+    # HTTP verb. Keep other uses of HEAD as a checkout constraint.
+    statement = re.sub(
+        r"\b(sends?|receives?|returns?) (bytes|data) (?:even )?for HEAD\b",
+        r"\1 \2",
+        statement,
+    )
+    if not simple_report(statement) or re.search(
+        r"\b(?:that|which|whose|who|then|and|or|not|never|so|yet|thus|hence|therefore|"
+        r"while|since|because|essential|your|you|reply|snippets?|response|head)\b",
+        statement,
+        re.I,
+    ):
+        return False
+    contrast = report.split(" but ")
+    context = re.escape(name)
+    if len(contrast) == 2:
+        # The other class must be the subject of the observation
+        # or identify the test that exposed it.
+        if not (
+            re.match(rf"(?:My|Our|The|An?) {context} ", contrast[0])
+            or re.search(rf" in (?:my|our|the) {context} test$", contrast[1])
+        ):
+            return False
+        subject = r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) [a-zA-Z]+(?: [a-zA-Z]+)? "
+        observed = (
+            r"(?:shows?|sends?|sees?|returns?|displays?|prints?|"
+            r"receives?|contains?|produces?|raises?) "
+        )
+        # Limit the observation to a noun phrase and an optional modifier.
+        word = r"(?!(?:on|over|for|in|at|from|under|using|against)\b)[a-z]+"
+        phrase = rf"{word}(?: {word}){{0,2}}"
+        modifier = (
+            rf"(?: (?:on|in) (?:an?|the) (?:{word} )?"
+            r"(?:connection|link|network|path|list|table|line|row|screen|page|display)|"
+            r" (?:over|for) [A-Z]+)?"
+        )
+        observation = subject + observed + phrase + modifier
+        if not re.fullmatch(observation, contrast[0]):
+            return False
+        return bool(
+            re.fullmatch(observation, contrast[1])
+            or re.fullmatch(
+                subject + r"(?:is|are|was|were) [a-z]+(?: in (?:my|our|the) [A-Za-z]+ test)?",
+                contrast[1],
+            )
+        )
+    return len(contrast) == 1 and bool(
+        re.fullmatch(
+            rf"The [a-z]+(?: [a-z]+)? in (?:an?|the) [a-z]+ of {context} [a-z]+ "
+            r"(?:differs?|disagrees?) (?:only )?(?:in|about) [a-z]+",
+            report,
+        )
+    )
+
+
+def _equality_method(catalog: FileCatalog, owner: _Declaration) -> bool:
+    """A type being checked can also be an argument at a different use site."""
+    if owner.path.endswith(".py"):
+        method = "__eq__"
+    elif owner.path.endswith(".java"):
+        method = "equals"
+    else:
+        return False
+    candidate = indexed_method(owner, method, catalog._owners.get(method, ()))
+    if not candidate:
+        return False
+    # A declaration in an anonymous class can share the outer class
+    # name in the listing. A second enclosing scope rules it out.
+    return not any(
+        other is not candidate
+        and other is not owner
+        and other.path == owner.path
+        and other.start <= candidate.start <= candidate.end <= other.end
+        for rows in catalog._owners.values()
+        for other in rows
+    )
+
+
+def _one_class(
+    catalog: FileCatalog, owner: _Declaration, parts: tuple[Sentence, ...], names: tuple[str, ...]
+) -> bool:
+    """The first name can describe an observation about the second class."""
+    if len(parts) != 2 or parts[0].asked or not parts[1].asked:
+        return False
+    lead, question = parts
+    if (
+        "  " in lead.text
+        or "  " in question.text
+        or _ordered_anchors(lead.text) != names[:1]
+        or lead.text.split().count(names[0]) != 1
+        or _ordered_anchors(question.text) != names[1:]
+        or _OTHER_OWNER.search(question.text)
+        or class_request(lead.text)
+        or re.search(r"\b(?:sources?|definitions?|implementations?)\b", question.text, re.I)
+        or re.search(
+            r"\b(?:also|another|too|together|both|each|plus|alongside|as well|"
+            r"in addition|including|besides|with|next to|beside|paired|vs|versus|"
+            r"additionally|previous|instead|excluding|except|neither|nor|references?|"
+            r"callers?|callees?|targets?|outputs?|results?|path (?:of|to)|methods|"
+            r"branch(?:es)?|forks?|checkouts?|revisions?|tags?|versions?|refs?|commits?|"
+            r"main|master|releases?|snapshots?|worktrees?|builds?|repos?|repositor(?:y|ies)|"
+            r"packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?))\b",
+            lead.text + " " + question.text,
+            re.I,
+        )
+        or re.search(
+            r"\b(?:files?|classes|method|modules?|optional|asked|ask|"
+            r"answer|question|task|goal|request|scope|locating|finding|seeking)\b",
+            lead.text,
+            re.I,
+        )
+    ):
+        return False
+    if not _class_observation(lead.text, names[0]):
+        return False
+    text = question.action
+    # Both forms bind the class as the subject of a single request.
+    if role := class_role(text):
+        # A passive subject can name an import or use in another file.
+        if (
+            role.name != names[1]
+            or re.search(r"\b(?:where|how) (?!does )", text, re.I)
+            or re.search(
+                r"\b(?:is|was|are|were|get|gets|got|be|being|been|has|have|had|can|could|will|"
+                r"would|should|may|might)\b",
+                role.action,
+                re.I,
+            )
+        ):
+            return False
+        action = role.action
+    else:
+        match = re.fullmatch(
+            rf"(?i:which file contains (?:the )?){re.escape(names[1])} ([a-z]+(?: [a-z]+)*)",
+            text,
+        )
+        # "The Widget check" could be a type test anywhere. Narrow a
+        # comparison only when the requested type owns the equality method.
+        if not match or not _equality_method(catalog, owner):
+            return False
+        action = match[1]
+    # A transfer of data can specify when the operation runs. Other
+    # time clauses can introduce another instruction for the reader.
+    action = re.sub(
+        r" (?:before|after) (?:sending|receiving|reading|writing|returning) "
+        r"(?:an?|the) (?:request|response|message|data|value|payload)$",
+        "",
+        action,
+    )
+    # An event can have the class as its subject even when the code
+    # acts on it. Accept direct operations on a separate, named object.
+    shape = (
+        (
+            r"(?:read|write|load|store|save|send|return|emit|add|append|remove|"
+            r"drop|strip|collapse|expand|normalize|convert|encode|decode|filter|"
+            r"replace|merge|split|trim|parse|validate|format|copy|cache|update)s? "
+            r"(?:the|an?|these|those|that|this|its) [a-z]+(?: [a-z]+)?"
+        )
+        if role
+        else (
+            r"comparison that (?:can )?(?:treats?|considers?|marks?|counts?) "
+            r"(?:them|these|those) (?:as )?(?:equal|unequal|equivalent)"
+        )
+    )
+    return (
+        re.fullmatch(shape, action) is not None
+        and not restricted_location(action)
+        and not _MORE_ACTIONS.search(action)
+        and not re.search(
+            r"\b(?:and|or|but|then|not|never|no|so|yet|while|me|us|you|your|please|"
+            r"before|after|during|once|until|when|follow|along|compared|against|across|to|for|by|"
+            r"where|which|what|how|why|who|else|class(?:es)?)\b",
+            action,
+            re.I,
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +401,29 @@ class FileCatalog:
             owners.append(next(iter(paths)))
         return tuple(owners) if len(set(owners)) == len(owners) else ()
 
+    def _class_owner(self, name: str) -> _Declaration | None:
+        # A Java constructor shares the class name and has its own row.
+        rows = self._matches(name)
+        owners = [r for r in rows if r.kind == "class"]
+        if len(owners) != 1:
+            return None
+        owner = owners[0]
+        module = owner.path.rpartition(".")[0].replace("/", ".")
+        if owner.qualified != module + "::" + name:
+            return None
+        if not all(
+            r is owner
+            or (
+                owner.path.endswith(".java")
+                and r.kind in ("function", "method")
+                and r.qualified == owner.qualified + "." + name
+                and owner.start < r.start <= r.end <= owner.end
+            )
+            for r in rows
+        ):
+            return None
+        return owner
+
     def _unresolved_definitions(
         self, parts: tuple[Sentence, ...], anchors: tuple[str, ...]
     ) -> bool:
@@ -334,7 +549,18 @@ class FileCatalog:
             choices = named or connected(query, anchors, self._owners, self._links)
             if names_annotation(query, choices) or self._missing_class(query, choices):
                 return ()
-            return _locations(original, choices)
+            paths = _locations(original, choices)
+            # Only narrow a pair the catalog could already suggest. A
+            # method or variable of the same name is not a class owner.
+            if (
+                paths
+                and len(named) == 2
+                and self._class_owner(anchors[0])
+                and (subject := self._class_owner(anchors[1]))
+                and _one_class(self, subject, parts, anchors)
+            ):
+                return _locations(original, paths[1:])
+            return paths
         if query.isidentifier():
             matches = self._matches(query)
             if matches:

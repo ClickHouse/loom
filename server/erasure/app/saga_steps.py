@@ -36,7 +36,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
+from server.core.naming import is_mirror_name, is_reserved_name, shadow_of, shadow_targets
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
@@ -1972,13 +1972,17 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
     """Wait until no batch or training of the copy back-fill of a build of the previous
-    release, which may still serve beside this one, in these namespaces, or in any of the
-    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
-    ended would write its copy row back after the delete, and a training that sampled it
-    would write centroids the erasure did not see. The back-fill records each one's start
-    on the namespace's `copy/documents` row first."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    if wait_s > 0:
+    release, which may still serve beside this one, and no statement of the fill or
+    re-stamp of a derived shadow's copy (`shadow_copy`), in these namespaces, or in any of
+    the org for None, can still write: a batch or statement that read a chunk row before
+    `chunks.supersede` ended would write its copy row back after the delete, and a
+    training that sampled it would write centroids the erasure did not see. The back-fill
+    records each one's start on the namespace's `copy/documents` row first, and a shadow's
+    fill on its target's row of it."""
+    targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
+    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
 

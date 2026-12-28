@@ -7,6 +7,7 @@ directory lookup fails closed."""
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,8 @@ import server.auth.authz as authz
 import server.core.grant_cache as grant_cache
 import server.identity.app.namespace_classification as nc
 import server.identity.app.namespace_kinds as namespace_kinds
+from server.auth import consent, machines, tenancy
+from server.auth.delegation_page import _person
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.code.app.repos import _unreadable_reason
@@ -310,6 +313,42 @@ async def test_a_sign_in_reads_on_its_grant_without_naming_the_namespace(
     restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
     await authz._check_restricted(auth, Role.VIEWER, ORG, NS)
     await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=NS)
+
+
+# The page offers a restricted namespace only on the person's own grant, whatever their
+# office, at the lowest of the bot's role, the grant and `writer`.
+@pytest.mark.parametrize("office", ["writer", "org_admin", "platform_admin"])
+@pytest.mark.parametrize(
+    ("bot", "grant", "offered"),
+    [
+        ("viewer", Role.WRITER, [(NS, "viewer")]),
+        ("writer", Role.VIEWER, [(NS, "viewer")]),
+        ("writer", Role.WRITER, [(NS, "writer")]),
+        ("admin", Role.ADMIN, [(NS, "writer")]),
+        ("viewer", None, []),
+    ],
+)
+@pytest.mark.asyncio
+async def test_the_authorization_page_offers_what_the_persons_grant_reaches(
+    restricted,
+    monkeypatch: pytest.MonkeyPatch,
+    office: str,
+    bot: str,
+    grant: Role | None,
+    offered: list,
+) -> None:
+    async def _live(machine):
+        return [(NS, bot)]
+
+    async def _held(org, auth):
+        return None
+
+    monkeypatch.setattr(machines, "live_roles", _live)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _held)
+    person = _person(("alice@x", ORG, ["home-alice"], [office]), datetime.now(UTC))
+    if grant is not None:
+        restricted["grants"][(ORG, NS, "alice@x")] = grant
+    assert await consent.offered({"org": ORG, "read_only": False}, person) == offered
 
 
 @SIGN_INS

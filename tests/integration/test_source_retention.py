@@ -167,6 +167,7 @@ async def test_a_deleting_change_is_previewed_confirmed_cancelled_and_applied(
         "retention_days": 30,
         "retention_scope": "all",
         "follow_store": False,
+        "backfill_days": None,
     }
     off = _post(url, admin, OP, {**at, "retention_days": 0})
     assert off.status_code == 200 and off.json()["retention_days"] == 0

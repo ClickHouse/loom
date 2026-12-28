@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom.code import CodeClient
+from loom.file_catalog import FileCatalog
 from loom.file_selection import shortlist, tool_files
 
+from tests.unit.test_sdk_file_java_conditions import _catalog as _java_catalog
 from tests.unit.test_sdk_file_preview_owners import (
     _ASK,
     _FILES,
@@ -287,3 +289,290 @@ def test_a_passive_request_still_asks_for_a_location(request_text: str) -> None:
     assert set(shortlist(query, "code-a", preview)) == {_ONE, _TWO}
     local = catalog.with_sources(_DATA, expected_commit=_PIN)
     assert local and not local._check_preview(query, "org", "code-a", preview)
+
+
+_CONTRAST = "My TicketLog shows two entries, but the screen displays one. "
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _CONTRAST + _ACTION,
+        "My TicketLog shows two entries in the list, but the screen displays one on a slow link. "
+        "Where does AccountData load the balance before sending the response?",
+        _CONTRAST + "Which method in AccountData loads the balance?",
+        "My client sends bytes even for HEAD, but the balance is stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?",
+        "My client sends the update over HTTP, but the balance is stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?",
+    ],
+)
+def test_a_two_name_catalog_hit_can_describe_one_requested_class(query: str) -> None:
+    rows, _ = _evidence(_DATA)
+    catalog = _catalog(rows)
+    assert catalog.shortlist(query, expected_commit=_PIN) == (_TWO,)
+    assert catalog.shortlist(query, expected_commit="e" * 40) == ()
+    assert catalog.source_paths_for(query, expected_commit=_PIN) == ()
+    reader = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(reader, expected_commit=_PIN)
+    local = catalog.with_sources(_DATA, expected_commit=_PIN)
+    assert deferred and local
+    for source in (deferred, local):
+        assert source.shortlist(query, expected_commit=_PIN) == (_TWO,)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "My TicketLog shows two entries, but the screen displays one "
+        "so the TicketLog snippet belongs in your reply. ",
+        "My TicketLog shows two entries, but the screen displays one so the log is vital. ",
+        "The TicketLog writer belongs in the response as the entries differ only in price. ",
+        "The TicketLog writer is vital as the entries differ only in price. ",
+        "My TicketLog shows two entries on main, but the screen displays one. ",
+        "My TicketLog shows two entries on HEAD, but the screen displays one. ",
+        "My TicketLog shows one on main, but the screen displays one. ",
+        "My TicketLog shows two entries on the latest commit, but the screen displays one. ",
+        "My TicketLog shows two entries in the billing directory, but the screen displays one. ",
+        "My TicketLog shows two entries for HEAD, but the screen displays one. ",
+        "Two entries in a collection of TicketLog events differ only on main. ",
+        "Two entries in a collection of TicketLog events differ only in package. ",
+        "My request is for the TicketLog file, but the UI is optional. ",
+        "My primary target is TicketLog, but the UI is optional. ",
+        "My task is locating TicketLog, but the UI is out of scope. ",
+        "The UI shows two entries, but the screen displays one so the TicketLog path is essential. ",
+        "My TicketLog shows two entries, but the screen displays one so the first is essential. ",
+        "My TicketLog shows two entries on a release branch, but the screen displays one. ",
+        "The UI shows one entry, but my goal is locating TicketLog. ",
+        "The TicketLog reports are needed. ",
+        "The TicketLog reports are to be provided. ",
+        "The TicketLog reports are required as well. ",
+        "I want the TicketLog reports. ",
+        "The TicketLog reports should be included too. ",
+        "The TicketLog reports must appear. ",
+        "Review the TicketLog reports. ",
+        "The TicketLog shows two entries, but also include its file. ",
+        "My TicketLog shows an error and I need the source. ",
+    ],
+)
+def test_a_request_in_the_report_keeps_its_own_class(lead: str) -> None:
+    rows, _ = _evidence(_DATA)
+    assert _catalog(rows).shortlist(lead + _ACTION, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Can you show me the part of AccountData that loads the balance "
+        "before showing me the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "after you show me the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "followed immediately by the log writer?",
+        "Can you show me the part of AccountData that loads the balance versus the log writer?",
+        "Where does AccountData load the balance across revisions?",
+        "Where does AccountData load the balance for the latest release?",
+        "Where does AccountData load earlier releases?",
+        "Can you show me the part of AccountData that loads the balance "
+        "compared to the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "prior to showing the log writer?",
+        "Where does AccountData load the balance before listing the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "before walking through the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "after explaining the log writer?",
+        "Can you show me the part of AccountData that loads the balance "
+        "before displaying the log writer?",
+        "Can you show me both the part of AccountData that loads the balance "
+        "as well as the log writer?",
+        "Which file contains the AccountData balance check together with the log writer?",
+        "Where does AccountData load the balance as well as the printer?",
+        "Where does AccountData load the balance from the first class?",
+        "Can you show me the part of AccountData that loads the balance "
+        "next to the code for that log?",
+        "Can you show me the part of AccountData that loads the balance "
+        "as  well as the log writer?",
+        "Where does AccountData load the balance in the billing folder?",
+        "Where does AccountData load the balance on the billing branch?",
+        "Can you show me the part of AccountData that loads the balance "
+        "side by side with that logger?",
+        "Can you show me the part of AccountData that loads the balance together with the first "
+        "class?",
+        "Which file contains the AccountData method and the previous class?",
+        "Which file contains the AccountData method and its callers?",
+        "Where does AccountData load the balance and where is it printed?",
+        "Which method in AccountData decides to show both files?",
+        "Which file contains the AccountData comparison or its caller?",
+        "Where does AccountData load the balance from the other class?",
+        "Which file contains the AccountData source and how can I find the first class?",
+    ],
+)
+def test_an_extra_question_or_reference_cannot_narrow_the_pair(question: str) -> None:
+    rows, _ = _evidence(_DATA)
+    assert _catalog(rows).shortlist(_CONTRAST + question, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_both_catalog_entries_must_name_classes(index: int) -> None:
+    rows, _ = _evidence(_DATA)
+    rows[index]["declarations"][0]["kind"] = "function"
+    assert _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+def test_a_class_request_that_needs_a_source_check_keeps_that_check() -> None:
+    rows, _ = _evidence(_DATA)
+    query = (
+        "My client sends the update, but the balance stays stale in my TicketLog test. "
+        "Can you point me to the part of AccountData that loads the balance?"
+    )
+    assert not _catalog(rows).shortlist(query, expected_commit=_PIN)
+
+
+_LOG, _ACCOUNT = "src/TicketLog.java", "src/AccountData.java"
+
+
+def _accounts(member: str, extra: str = "") -> FileCatalog:
+    return _java_catalog(
+        {
+            _LOG: """class TicketLog {
+    TicketLog() {}
+    boolean same(AccountData a, AccountData b) { return a.id == b.id; }
+}""",
+            _ACCOUNT: """class AccountData {
+    int id;
+    AccountData() {}
+    int loadBalance() { return id; }
+"""
+            + member
+            + "\n}\n"
+            + extra,
+        }
+    )
+
+
+@pytest.mark.parametrize("kind", ["constructor", "conflict"])
+def test_a_constructor_can_share_the_only_class_name(kind: str) -> None:
+    extra = "class Other { void AccountData() {} }" if kind == "conflict" else ""
+    catalog = _accounts("", extra)
+    choice = catalog.shortlist(_CONTRAST + _ACTION, expected_commit=catalog.commit)
+    assert choice == ((_ACCOUNT,) if kind == "constructor" else (_LOG, _ACCOUNT))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file contains the AccountData import?",
+        "Which file contains the AccountData call site that loads the balance?",
+        "Where does AccountData get instantiated?",
+        "Where does AccountData instantiation occur?",
+        "Where does AccountData type checking happen?",
+        "Where does AccountData creation take place?",
+        "Where does AccountData first get imported?",
+        "Can you show me where AccountData instances are created?",
+        "Can you show me where AccountData imports occur?",
+        "Which file contains the AccountData check that the log writer performs?",
+        "Which file contains the AccountData check that the log performs?",
+        "Where does AccountData as an import appear?",
+        "Where does AccountData as a parameter appear?",
+        "Where does AccountData fail the type check?",
+        "Where does AccountData trigger the exception?",
+        "Which file contains the AccountData check that returns the receipt?",
+        "Which file contains the AccountData validation that rejects invalid receipts?",
+        "Can you show me where AccountData is imported?",
+        "Can you show me where AccountData was called?",
+    ],
+)
+def test_a_reference_in_the_other_file_is_not_an_operation_by_the_class(question: str) -> None:
+    src = {
+        **_DATA,
+        _ONE: """class TicketLog:
+    def store_receipt(self, receipt):
+        from .west import AccountData
+        if isinstance(receipt, AccountData):
+            return receipt
+        return AccountData().load_balance(receipt)
+""",
+    }
+    rows, _ = _evidence(src)
+    catalog = _catalog(rows)
+    local = catalog.with_sources(src, expected_commit=_PIN)
+    assert local
+    for obj in (catalog, local):
+        assert obj.shortlist(_CONTRAST + question, expected_commit=_PIN) == (_ONE, _TWO)
+
+
+@pytest.mark.parametrize("method", ["__eq__", "load_balance", "other", "outside", "duplicate"])
+def test_a_comparison_needs_the_class_equality_method(method: str) -> None:
+    src = {
+        **_DATA,
+        _TWO: """class AccountData:
+    def __eq__(self, other):
+        return self.id == other.id
+""",
+    }
+    if method == "load_balance":
+        src = dict(_DATA)
+    rows, _ = _evidence(src)
+    owner, member = rows[1]["declarations"]
+    if method == "other":
+        member["qualified_name"] = "src.west::Other::__eq__"
+    elif method == "outside":
+        owner["end_line"] = member["start_line"]
+    elif method == "duplicate":
+        rows[1]["declarations"].append(member.copy())
+    query = (
+        "Two entries in a collection of TicketLog events differ only in price. "
+        "Which file contains the AccountData comparison that treats them as equal?"
+    )
+    catalog = _catalog(rows)
+    local = catalog.with_sources(src, expected_commit=_PIN)
+    assert local
+    read = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(read, expected_commit=_PIN)
+    assert deferred
+    for target in (catalog, local, deferred):
+        assert target.shortlist(query, expected_commit=_PIN) == (
+            (_TWO,) if method == "__eq__" else (_ONE, _TWO)
+        )
+        assert not target.shortlist(query, expected_commit="e" * 40)
+    read.assert_not_called()
+
+
+_COMPARISON = (
+    "Two entries in a collection of TicketLog events differ only in price. "
+    "Which file contains the AccountData comparison that can treat them as equal?"
+)
+_EQUALS = "public boolean equals(Object o) { return o instanceof AccountData a && id == a.id; }"
+
+
+@pytest.mark.parametrize("member", [_EQUALS, "", _EQUALS.replace("equals", "consistent")])
+def test_an_equality_method_can_use_java_member_names(member: str) -> None:
+    catalog = _accounts(member)
+    paths = catalog.shortlist(_COMPARISON, expected_commit=catalog.commit)
+    assert paths == ((_ACCOUNT,) if member == _EQUALS else (_LOG, _ACCOUNT))
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "Object token() {\nreturn new Object() {\n" + _EQUALS + "\n};\n}",
+        "class Token {\n" + _EQUALS + "\n}",
+        "Object token() {\nclass Token {\n" + _EQUALS + "\n}\nreturn new Token();\n}",
+    ],
+)
+def test_an_enclosing_declaration_rules_out_a_direct_equality_method(member: str) -> None:
+    catalog = _accounts(member)
+    assert catalog.shortlist(_COMPARISON, expected_commit=catalog.commit) == (_LOG, _ACCOUNT)
+
+
+@pytest.mark.parametrize("path", ["src/west.py", "src/west.java"])
+def test_a_class_qualified_under_another_module_cannot_narrow_the_pair(path: str) -> None:
+    rows, _ = _evidence(_DATA)
+    rows[1]["path"] = path
+    owner, member = rows[1]["declarations"]
+    owner["qualified_name"] = "src.east::AccountData"
+    separator = "." if path.endswith(".java") else "::"
+    member["qualified_name"] = owner["qualified_name"] + separator + member["name"]
+    assert _catalog(rows).shortlist(_CONTRAST + _ACTION, expected_commit=_PIN) == (_ONE, path)

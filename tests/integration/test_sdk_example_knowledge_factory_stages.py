@@ -661,7 +661,7 @@ async def test_writes_sent_while_the_policy_turns_on_are_held_after_its_answer(
         note = {"note": f"The {TURNING_ON_WORD} at gate {number} counts each visitor once."}
         after = answered.is_set()
         got = await past_rate_limit(
-            lambda: setup.send("curator", "memory.set", memory_key=key, value=note)
+            lambda: setup.send("curator", "memory.set", memory_key=key, value=note, labels=[])
         )
         assert got.status_code == 200, got.text
         sent.append((key, after, str(got.json()["status"])))

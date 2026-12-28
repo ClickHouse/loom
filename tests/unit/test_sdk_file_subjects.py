@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import FileCatalog, from_files
+from loom.file_subjects import _scope
 
 _COMMIT = "a" * 40
 _REQUEST = (
@@ -1175,3 +1176,34 @@ def test_the_same_field_cannot_be_the_wrapped_value_and_the_key(article: str) ->
     question = _BOTH.replace("wrap entries under a ", f"wrap batch number under {article}")
     assert local and not local.shortlist(question, expected_commit=_COMMIT)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "if cond:\n    pass\nelse:",
+        "while cond:\n    pass\nelse:",
+        "for item in items:\n    pass\nelse:",
+        "with resource:",
+        "class Owner:",
+        "def build():",
+        "async def load():",
+        "try:\n    pass\nexcept Error:",
+        "try:\n    pass\nexcept* Error:",
+        "try:\n    pass\nexcept Error:\n    pass\nelse:",
+        "try:\n    pass\nfinally:",
+        "match subject:\n    case 1:",
+    ],
+)
+def test_scope_collects_imports_and_redirects_in_nested_suites(head: str) -> None:
+    body = (
+        "class Nested:\n"
+        "    global Ledger, Courier\n"
+        "    from typing import TYPE_CHECKING as TC, Any as Other\n"
+        "    import TYPE_CHECKING as Guard"
+    )
+    prefix = "        " if head.startswith("match ") else "    "
+    tree = ast.parse(head + "\n" + indent(body, prefix))
+    names = _scope(tree)
+    assert names.guards == {"TYPE_CHECKING", "TC", "Guard"}
+    assert names.redirected == {"Ledger", "Courier"}

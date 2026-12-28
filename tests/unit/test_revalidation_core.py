@@ -2,15 +2,17 @@
 run over a fake page reader and a revalidator held for a test kind. The revalidator
 writes through a local stub with the native write's call shape `(src, turn, doc)`, its
 answers (`written`, `refused:taken_or_excluded`) and the refusals it lets through
-(`ChecksRequiredError`, `ValidationError`), mapped as the sync maps them per item.
+(`ChecksRequiredError`, `ValidationError`), mapped as the sync maps them per item. The
+retirements a pass applies and the aliases of its moves are recorded, not run
+(`tests/unit/test_revalidation_pass.py` covers them).
 
-A defect these fail on: a pass that hands young or unselected copies, more than the
-setting allows, or copies out of the previous rotation's order; a cursor that skips a copy
-the revalidator never reached, or holds on one whose write was refused; a gone or moved
-copy retired; a pass after a failed turn, for a mirror or for a kind with no revalidator;
-a failure that moves the rotation or fails the turn; a budget store outage in the pass
-that reaches the turn's scope; a key a later build adds to the rotation dropped; a page of
-retired addresses read as the end; a read of another source's copies."""
+A defect these fail on: a pass that hands young or unselected copies, or copies out of the
+previous rotation's order; a cursor that skips a copy the revalidator never reached, or
+holds on one whose write was refused; a pass after a failed turn, for a mirror or for a
+kind with no revalidator; a failure that moves the rotation or fails the turn; a budget
+store outage in the pass that reaches the turn's scope; a key a later build adds to the
+rotation dropped; a page of retired addresses read as the end; a read of another
+source's copies."""
 
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -28,7 +30,7 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import upstream_budget
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.upstream_budget import Declared
-from server.knowledge.app import revalidation, source_draw, source_sync
+from server.knowledge.app import item_links_write, revalidation, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     Moved,
     RevalidateResult,
@@ -110,9 +112,9 @@ class _Writes:
 @dataclass
 class _Revalidator:
     """A test kind's revalidator: re-reads each copy (`outcomes` by item id: `changed`,
-    `gone`, a `Moved`, else unchanged), ends rate limited after `stop_after` copies or
-    when a draw is refused or the budget store does not answer, and keeps every list it
-    was handed."""
+    `gone`, a `Moved`, else unchanged), ends `stop_as` after `stop_after` copies, rate
+    limited when a draw is refused or the budget store does not answer, calls `after_read`
+    after each copy it reads, and keeps every list it was handed."""
 
     write: _Writes
     kind: str = KIND
@@ -120,7 +122,9 @@ class _Revalidator:
     reads_source: bool = True
     outcomes: dict[str, Any] = field(default_factory=dict)
     stop_after: int | None = None
+    stop_as: Literal["deadline", "rate_limited"] = "rate_limited"
     draws: bool = False
+    after_read: Callable[[], None] = lambda: None
     raises: Exception | None = None
     handed: list[list[RevalidationCopy]] = field(default_factory=list)
 
@@ -142,7 +146,7 @@ class _Revalidator:
                 out.stopped = "deadline"
                 break
             if i == self.stop_after:
-                out.stopped = "rate_limited"
+                out.stopped = self.stop_as
                 break
             if self.draws:
                 try:
@@ -159,6 +163,7 @@ class _Revalidator:
                 await self._write(src, run.turn, copy, out)
             else:
                 out.checked += 1
+            self.after_read()
         return out
 
     async def _write(
@@ -204,6 +209,7 @@ class _World:
     retired: list[str]
     clock: list[datetime]
     revalidators: dict[str, revalidation.Revalidator] = field(default_factory=dict)
+    moves: list[tuple[str, str]] = field(default_factory=list)  # (old, new) of each alias write
 
     def at(self, when: datetime) -> None:
         self.clock[0] = when
@@ -220,11 +226,33 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(settings, "knowledge_revalidate_age_days", 7)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
 
-    async def retire(src: KnowledgeSource, uri: str) -> bool:
-        w.retired.append(uri)
-        return True
+    async def retire_confirmed(
+        src: KnowledgeSource,
+        uris: Sequence[str],
+        run: source_sync.Pass,
+        turn: source_sync.TurnResult,
+        *,
+        into: source_sync.Retired | None = None,
+        out_of_time: Callable[[], bool] | None = None,
+    ) -> None:
+        got = source_sync.Retired() if into is None else into
+        for uri in uris:
+            if out_of_time is not None and out_of_time():
+                return
+            w.retired.append(uri)
+            got.retired.add(uri)
+            got.done += 1
+            turn.removed += 1
 
-    monkeypatch.setattr(source_sync, "retire", retire)
+    async def current(src: KnowledgeSource) -> KnowledgeSource:
+        return src
+
+    async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
+        w.moves.append((old_uri, new_uri))
+
+    monkeypatch.setattr(item_links_write, "record_move", record_move)
+    monkeypatch.setattr(source_sync, "retire_confirmed", retire_confirmed)
+    monkeypatch.setattr(source_sync, "require_current", current)
     return w
 
 
@@ -275,36 +303,6 @@ def _with_previous(**previous: Any) -> dict[str, str]:
     return {"detail": json.dumps({revalidation.STATE_KEY: asdict(Rotation(**previous))})}
 
 
-async def test_a_pass_hands_at_most_the_setting_oldest_checked_first(world: _World) -> None:
-    # 2,500 copies written long ago. The previous rotation passed the first 1,800 ten days
-    # ago and the last 700 two days ago: those 700 are not due.
-    for i in range(2500):
-        world.pages.add(i, written=NOW - timedelta(days=30))
-    state = _with_previous(
-        previous_rotation_started_at=iso(NOW - timedelta(days=11)),
-        previous_rotation_ended_at=iso(NOW - timedelta(days=2)),
-        previous_marks=[
-            [_uri(1799), iso(NOW - timedelta(days=10))],
-            [_uri(2499), iso(NOW - timedelta(days=2))],
-        ],
-    )
-    rv = _registered(world)
-    _, state = await _phase(state)
-    assert _handed(rv) == [_uri(i) for i in range(1000)]
-    world.at(NOW + timedelta(minutes=15))
-    _, state = await _phase(state)
-    # The rest of the copies due, in the previous rotation's order, then the pass stops
-    # at the first copy checked within the age.
-    assert _handed(rv) == [_uri(i) for i in range(1000, 1800)]
-    entry = _entry(state)
-    assert entry["after"] == _uri(1799) and entry["last"]["checked"] == 800
-    world.at(NOW + timedelta(minutes=30))
-    reads = len(world.pages.reads)
-    await _phase(state)
-    assert len(rv.handed) == 2  # nothing is due
-    assert len(world.pages.reads) == reads + 1  # one page read finds that out
-
-
 async def test_a_copy_written_within_the_age_waits_and_the_rotation_goes_on(
     world: _World,
 ) -> None:
@@ -331,28 +329,6 @@ async def test_only_copies_the_revalidator_selects_are_handed(world: _World) -> 
     copy = rv.handed[-1][0]
     assert copy.file_id == "item-1" and "source_page_count" not in copy.metadata
     assert copy.written_at == NOW - timedelta(days=30)
-
-
-async def test_a_changed_child_record_is_written_through_the_kinds_write_path(
-    world: _World,
-) -> None:
-    for i in range(3):
-        world.pages.add(i, written=NOW - timedelta(days=30))
-    _registered(world, outcomes={"item-1": "changed"})
-    src = _source()
-    turn, state = await _phase(src=src)
-    [(called_src, called_turn, doc)] = world.write.calls
-    assert called_src is src and called_turn is turn
-    assert doc == {"id": "item-1", "uri": _uri(1)}
-    assert _entry(state)["last"] == {
-        "pass": "complete",
-        "checked": 3,
-        "changed": 1,
-        "skipped": 0,
-        "gone": 0,
-        "moved": 0,
-    }
-    assert world.counter.added == {"checked": 3, "changed": 1}
 
 
 async def test_a_refused_write_counts_as_skipped_and_the_cursor_passes_it(
@@ -399,28 +375,6 @@ async def test_a_held_or_invalid_write_counts_as_skipped_and_never_holds_the_rot
     assert held != given_up
     _, state = await _phase(state)
     assert _handed(rv)[0] == _uri(3)
-
-
-async def test_a_gone_or_moved_copy_is_kept_on_a_complete_pass(world: _World) -> None:
-    for i in range(4):
-        world.pages.add(i, written=NOW - timedelta(days=30))
-    moved = Moved("item-2", "https://docs.example.com/p/renamed")
-    _registered(world, outcomes={"item-1": "gone", "item-2": moved})
-    turn, state = await _phase()
-    entry = _entry(state)
-    assert entry["last"] == {
-        "pass": "complete",
-        "checked": 2,
-        "changed": 0,
-        "skipped": 0,
-        "gone": 1,
-        "moved": 1,
-    }
-    assert world.counter.added == {"checked": 2, "gone": 1, "moved": 1}
-    assert world.retired == [] and turn.removed == 0
-    assert {_uri(1), _uri(2)} <= world.pages.copies[(ORG, NS, TAG)].keys()
-    # The cursor passed them: the rotation reached the end.
-    assert entry["previous_marks"][-1][0] == _uri(3)
 
 
 async def test_a_stopped_pass_moves_the_cursor_over_what_the_revalidator_reached(
@@ -564,8 +518,10 @@ async def test_a_failure_leaves_the_rotation_as_stored_and_the_turn_ok(
 ) -> None:
     for i in range(4):
         world.pages.add(i, written=NOW - timedelta(days=30))
-    stored = asdict(Rotation(after=_uri(0), rotation_started_at=iso(NOW - timedelta(days=1))))
-    state = {"detail": json.dumps({revalidation.STATE_KEY: {**stored, "take": 120}})}
+    stored = asdict(
+        Rotation(after=_uri(0), rotation_started_at=iso(NOW - timedelta(days=1)), take=120)
+    )
+    state = {"detail": json.dumps({revalidation.STATE_KEY: stored})}
     _registered(world, raises=RuntimeError("store down") if where == "revalidator" else None)
     if where == "page":
 
@@ -575,7 +531,7 @@ async def test_a_failure_leaves_the_rotation_as_stored_and_the_turn_ok(
         monkeypatch.setattr(revalidation.store, "revalidation_page", down)
     turn, state = await _phase(state)
     entry = _entry(state)
-    assert {k: entry[k] for k in stored} == stored and entry["take"] == 120
+    assert {k: entry[k] for k in stored} == stored
     assert entry["last"]["pass"] == "error"
     assert turn.status == "ok" and world.counter.added == {"error": 1}
 
@@ -588,10 +544,11 @@ async def test_a_key_a_later_build_adds_survives_a_pass(
         world.pages.add(i, written=NOW - timedelta(days=30))
     _registered(world, stop_after=stop_after)
     stored = asdict(Rotation(after=_uri(0), rotation_started_at=iso(NOW - timedelta(days=1))))
-    state = {"detail": json.dumps({revalidation.STATE_KEY: {**stored, "take": 120}})}
+    later = {"weight": [1, 2]}
+    state = {"detail": json.dumps({revalidation.STATE_KEY: {**stored, "later": later}})}
     _, state = await _phase(state)
     entry = _entry(state)
-    assert entry["take"] == 120
+    assert entry["later"] == later
     assert entry["last"]["pass"] == ("partial" if stop_after else "complete")
 
 

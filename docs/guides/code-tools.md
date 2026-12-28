@@ -229,6 +229,15 @@ The catalog checks each name separately and returns paths in question
 order only if each question identifies a distinct file. A condition or
 a follow-up about behavior rules out this shortcut.
 
+When two class names identify two files, one name can describe a
+symptom. For example, “My TicketLog shows two entries, but the screen
+displays one. Where does AccountData load the balance?” asks about
+AccountData. The catalog can suggest its file alone. To inspect both
+files, name both classes in the request. For an equality comparison,
+the catalog looks for an equality method on the class. In Java, an
+anonymous object in a field initializer can share its enclosing class
+name in the index. Check the method in the source.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -462,6 +471,15 @@ The catalog matches the full key, the collection, the byte conversion and
 the parameter returned by the helper. The constructor must pass that
 result directly to the matching keyword. The encoder name and arguments
 identify its role. Check the encoder to verify what it writes.
+
+For a length calculation, describe both the saved position and the sum.
+For example, “I attach a binary stream as an image. Which helper measures
+its total length and restores the position, and where is that length
+added to the rendered labels to size the image entry?” The catalog
+checks a Python helper that saves the position, seeks to the end and
+restores it. A fast path can read the same stream’s size from a file
+descriptor. The caller must add that result to the length of the rendered
+value. Read both files to check the stream behavior at runtime.
 
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a

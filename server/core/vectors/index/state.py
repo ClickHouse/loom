@@ -1383,9 +1383,9 @@ async def write_report_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
-    state, no index, cluster or copy holds one of its rows, so none mixes into its
-    target's."""
+    """A derived shadow is never indexed or clustered, and its copy rows are its own: with
+    no state, no index or cluster holds one of its rows, so none mixes into its target's.
+    Its target holds what is kept of it (`methods.state_address`)."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 

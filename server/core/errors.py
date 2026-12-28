@@ -29,6 +29,9 @@ class LoomServerError(Exception):
 
     code: str = "INTERNAL_ERROR"
     status_code: int = 500
+    # What a `degraded` note says of the error where an answer is served without the part
+    # that raised it; empty for its code and message.
+    noted_as: str = ""
 
     def __init__(self, message: str = "", **extra: Any) -> None:
         super().__init__(message)

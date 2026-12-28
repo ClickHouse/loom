@@ -533,11 +533,11 @@ async def test_the_namespace_scope_deletes_the_state_rows(
 @pytest.fixture
 def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
-    reads of the org's build states; `kb` is the org's one namespace whose method is
-    `ivf`, and both `kb` and `plain` hold copy rows of the user, of model `m`. Every
-    namespace's copy back-fill batches are waited out first (`copy wait`). No state row
-    names a generation, and each namespace holds one, so every generation delete is
-    sent."""
+    reads of the org's build states; `kb` is the org's one namespace whose method is `ivf`,
+    and both `kb` and `plain` hold copy rows of the user, of model `m`. Every namespace's
+    copy back-fill batches are waited out first (`copy wait`), and the fills of the copies
+    of their derived shadows on their targets' rows (`shadow wait`). No state row names a
+    generation, and each namespace holds one, so every generation delete is sent."""
     events: list[tuple[Any, ...]] = []
     states = [
         vi.index_state({"org": "o", "namespace": "kb", "method": vi.IVF}),
@@ -563,8 +563,11 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         return 3
 
     async def copy_fill_wait(wait: Any, org: str, namespaces: Any, **_: Any) -> float:
-        assert wait is saga_steps.memory_steps.COPY_FILL
-        events.append(("copy wait", None if namespaces is None else tuple(namespaces)))
+        kind = {
+            saga_steps.memory_steps.COPY_FILL: "copy wait",
+            saga_steps.memory_steps.SHADOW_COPY_FILL: "shadow wait",
+        }[wait]
+        events.append((kind, None if namespaces is None else tuple(namespaces)))
         return 0.0
 
     async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
@@ -625,6 +628,7 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
     assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["plain", "kb"]) == 6
     assert copy_step == [
         ("copy wait", ("plain", "kb")),
+        ("shadow wait", ()),
         ("wait", ("plain", "kb")),
         *(
             event
@@ -638,6 +642,34 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
             )
         ),
     ]
+
+
+async def test_a_namespace_erasure_waits_out_the_fill_of_each_shadows_copy(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """A derived shadow's copy fill records each statement's start on its target's row, so
+    the wait for a scope that names a shadow reads its target's; the longer wait holds."""
+    waits = {
+        saga_steps.memory_steps.COPY_FILL: 1.5,
+        saga_steps.memory_steps.SHADOW_COPY_FILL: 4.0,
+    }
+    slept: list[float] = []
+
+    async def fill_wait(wait: Any, org: str, namespaces: Any, **_: Any) -> float:
+        copy_step.append((wait.slot, tuple(namespaces)))
+        return waits[wait]
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(saga_steps.memory_steps, "fill_wait_seconds", fill_wait)
+        await saga_steps.wait_out_copy_fill("o", ["kb", "kb~derived", "plain"], sleep)
+    assert copy_step == [
+        (methods.COPY_SLOT, ("kb", "kb~derived", "plain")),
+        (methods.SHADOW_COPY_SLOT, ("kb",)),
+    ]
+    assert slept == [4.0]
 
 
 async def test_a_held_namespace_erasure_recentres_before_it_deletes(
@@ -705,6 +737,7 @@ async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
     assert copy_step == [
         ("wait", None),
         ("copy wait", None),
+        ("shadow wait", None),
         ("erased", UID, ("uid",)),
         ("states", "o"),
         ("documents of", "alice", ()),
@@ -860,9 +893,10 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
-    assert copy_step[:7] == [
+    assert copy_step[:8] == [
         ("wait", None),
         ("copy wait", None),
+        ("shadow wait", None),
         ("erased",),
         ("states", "o"),
         ("centroids", "o", ("plain",)),

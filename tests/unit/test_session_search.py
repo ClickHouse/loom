@@ -9,14 +9,17 @@ from typing import Any
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.api.models_conversations import ConversationSearchSavedMessagesInput
 from server.knowledge.app import bm25 as kb
+from server.knowledge.app import conversations
 from server.knowledge.app import session_search as ss
 from server.knowledge.app.conversation_search import ConversationHit
+from server.knowledge.app.session_reach import session_reach
 from server.knowledge.store import session_lexical as S
 from server.observability import degradations
 from server.settings import settings
 from tests.unit._fake_credentials import OPENAI_KEY
-from tests.unit.session_reach_fakes import every_session, everyone
+from tests.unit.session_reach_fakes import every_session, everyone, read_for_a_group, reader_of
 
 T0 = datetime(2026, 11, 1, tzinfo=UTC)
 
@@ -506,6 +509,41 @@ async def test_saved_messages_read_the_recorded_turns_only(world: World) -> None
     world.evidence = [("ns", "s1", "user", 1, "deploy")]
     page = await ss.search(_q("deploy", sources=("conversation",), saved_only=True))
     assert page.hits == [] and world.ranked_evidence == []
+
+
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_the_saved_search_for_an_audience_reads_only_where_every_session_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """`conversation.search_saved_messages` under the reach `session_reach` reads for the
+    request, by words and by meaning. Read for an audience that narrows it, in a
+    namespace that is not the caller's own and does not record conversations, it answers
+    no hit and neither leg sends a statement. Where the namespace records conversations
+    both legs read every session, with no writer list. Read for the caller alone, both
+    legs read with the caller's writer list in both. Fails when a saved search for an
+    audience reaches the caller's own sessions."""
+    monkeypatch.setattr(ss, "session_reach", session_reach)
+    world.turns = [("ns", "t1", "m1", "user", 1, "deploy notes")]
+    world.semantic = [("t1", "m1", 0.1)]
+    asked = ConversationSearchSavedMessagesInput(
+        org="o", namespace="ns", agent="*", user_id="-", query="deploy"
+    )
+
+    async def read() -> tuple[int, list[tuple[tuple[str, ...], tuple[list[str], list[str]]]]]:
+        """(the hits answered, each leg's writer list and split of the namespace)."""
+        world.ranked.clear()
+        world.vector_queries.clear()
+        out = await conversations.handle_conversation_search_saved_messages(asked)
+        legs = [*world.ranked, *world.vector_queries]
+        return len(out.hits), [(leg.reach.mine, leg.reach.split()) for leg in legs]
+
+    with reader_of(monkeypatch, "o", "ns", recording=recording) as me:
+        alone = await read()
+        with read_for_a_group("o"):
+            for_a_group = await read()
+    whole, own = (["ns"], []), ([], ["ns"])
+    assert alone == (1, [((me,), whole if recording else own)] * 2)
+    assert for_a_group == ((1, [((), whole)] * 2) if recording else (0, []))
 
 
 async def test_empty_note_causes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

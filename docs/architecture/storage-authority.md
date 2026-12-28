@@ -2115,7 +2115,10 @@ with no outcome after its last publish failed counts that failure unparked, and 
 pass sends only the stub); any other is parked: no longer claimed, left out of the published
 watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
 `loom deliveries release` makes them due again ([Postgres
-operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the journal row
+operations](../operations/postgres.md#what-the-boot-checks)). A claim whose stored
+revision does not decode counts an attempt beside the claims it was taken with, which are
+sent, and is parked at the limit whatever it owes; until it is repaired or erased, a
+`memory.search` that reads it from Postgres fails. A claim sends the journal row
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
 upgrade, points at no journal row: migration 137 hands the audit row it still owes to the

@@ -976,43 +976,49 @@ probation holds or that can no longer be classed. A chunk of the window is not c
 again before retrieval: an answer stored from one is served there until a write to a
 namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask
 that shows source passages (`bodies: "source"`) neither serves a stored answer nor stores
-one, whatever the setting. A stored answer is served only to an ask made under the
-setting it was stored under. An `external` turn is held out of synthesis as well, by the
-class its evidence row stores, since no attestation covers an evidence row, wherever an
-ask reads raw conversation turns beside its memories: among the source turns opened
-behind the selected facts for an answer of `depth` `raw`, the turns that state a value a
-count question names, the turns of a batch still waiting for extraction, by the class the
-batch declared, and the dated turns recalled for an ordering question's time window or
-for the second reading of an answer that says the memories do not record the fact. A
-source turn that stores no class Loom knows is held too when the memory it is linked to
-is an `external` row nobody attested at its current text, or when a hit it is shown under
-names `external`: its memory, or a typed record that cites it. Any other turn that stores
-no such class stays and is read as copied text; `loom reextract` stores a class on it
-([provenance](../provenance.md)). A turn that joins the pool as a hit names the class its
-evidence row stores, or the one its waiting batch declared. A held turn takes none of the
-turns, rows, batches or characters a read is limited to: the source turns opened behind
-the selected facts, the turns that state a value a count question names, the newest
-batches still waiting, which the read picks among those that did not declare `external`,
-and the dated turns, where the ask's recall counts its `top_k` among the turns that do
-not store it. `memory.recall` called by a client still returns a turn of every class. The
-answer's `deep_chars`, `pending_evidence` and `when_evidence_turns` count only the turns
-that stay. A kept turn copied from outside Loom is fenced in the synthesis prompt as a
-memory's text is, and the prompt names the role of a source turn or a dated turn as
-`user`, `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
-included; a dated turn that stores no role is named `user`.
+one, whatever the setting, and neither does an ask for an audience that narrows the read
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
+`precedents: true` in the request too: a stored answer names no audience. A stored answer
+is served only to an ask made under the setting it was stored under. An `external` turn
+is held out of synthesis as well, by the class its evidence row stores, since no
+attestation covers an evidence row, wherever an ask reads raw conversation turns beside
+its memories: among the source turns opened behind the selected facts for an answer of
+`depth` `raw`, the turns that state a value a count question names, the turns of a batch
+still waiting for extraction, by the class the batch declared, and the dated turns
+recalled for an ordering question's time window or for the second reading of an answer
+that says the memories do not record the fact. A source turn that stores no class Loom
+knows is held too when the memory it is linked to is an `external` row nobody attested at
+its current text, or when a hit it is shown under names `external`: its memory, or a
+typed record that cites it. Any other turn that stores no such class stays and is read as
+copied text; `loom reextract` stores a class on it ([provenance](../provenance.md)). A
+turn that joins the pool as a hit names the class its evidence row stores, or the one its
+waiting batch declared. A held turn takes none of the turns, rows, batches or characters
+a read is limited to: the source turns opened behind the selected facts, the turns that
+state a value a count question names, the newest batches still waiting, which the read
+picks among those that did not declare `external`, and the dated turns, where the ask's
+recall counts its `top_k` among the turns that do not store it. `memory.recall` called by
+a client still returns a turn of every class. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
+copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
+prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
+and as `turn` for any other role its row stores, `system` included; a dated turn that
+stores no role is named `user`.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
-[session reach](../../architecture/security.md#session-reach). The turns that state a
-value a count question names and the turns of a batch still waiting for extraction are
-read inside the same reach and the request's read scope, the first only from the user the
-ask names, when it names one. Where the caller reads only its own sessions, another
-writer's turn joins no pool and counts as no statement. The source turns behind the
-selected facts are the evidence of memories the caller reads. A caller who reads fewer
-turns gets an answer written from fewer turns, never a refusal; when the namespace
-directory cannot be read, the ask reads none of the turns its reach decides and
-`degraded` names the drop. An ask that read a raw turn on any of these paths stores no
-answer, so its answer is served to no later ask.
+[session reach](../../architecture/security.md#session-reach) and the request's read
+scope. The turns that state a value a count question names and the turns of a batch still
+waiting for extraction are read inside the same reach and scope, the first only from the
+user the ask names, when it names one. Where the caller reads only its own sessions,
+another writer's turn joins no pool and counts as no statement. Under an `audience` that
+narrows the read, an ask reads these turns only from a namespace that records
+conversations, and there only the turns stored for no one user
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)). The
+source turns behind the selected facts are the evidence of memories the caller reads. A
+caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
+when the namespace directory cannot be read, the ask reads none of the turns its reach
+decides and `degraded` names the drop. An ask that read a raw turn on any of these paths
+stores no answer, so its answer is served to no later ask.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
@@ -1064,9 +1070,10 @@ default) or any. `order="relevance"` ranks by Okapi BM25 with the evidence's wor
 statistics and pages by `offset`; `order="recent"` lists newest first and pages by
 `cursor`. A turn several extraction windows kept is one row, and `total_matched` counts it
 once. `agent` `*` or `-` reads every author; any other value narrows to that one. It reads
-inside the caller's [session reach](../conversations-and-sessions.md#searching-past-sessions)
-and the namespace's retention window, like session search, of which it is the evidence
-leg.
+inside the caller's
+[session reach](../conversations-and-sessions.md#searching-past-sessions), the request's
+read scope and the namespace's retention window, like session search, of which it is the
+evidence leg.
 
 The op is not on MCP: `loom_op` refuses it and names `conversation.search` and
 `loom_search`, whose conversation section finds the same turns with refs to read around

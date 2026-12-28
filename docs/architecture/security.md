@@ -1614,6 +1614,15 @@ session reach (`server/knowledge/app/session_reach.py`):
   caller reads every session.
 - Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
   with no writer.
+- A read for an [audience](sharing.md#reading-for-an-audience) that narrows it has no writer
+  list and no own namespace: inside the session reach it reads turns only in a namespace whose
+  Record conversations switch is on, where every reader of the namespace reads every session,
+  and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
+  sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
+  `conversation.search_saved_messages` and the reads `memory.ask` makes inside the session reach
+  (its dated turns, the turns that state a counted value, a waiting batch's turns) serve such a
+  read no turn, the caller's own included. That is the rule and no failed read: the read is not
+  refused, and no answer's `degraded` names the turns left out.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
@@ -1635,18 +1644,19 @@ session reach (`server/knowledge/app/session_reach.py`):
   fails links nothing instead of refusing the read.
 - `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
   turns of an ordering question's window and of the not-recorded second reading are
-  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
-  batch still waiting for extraction, are read inside the caller's session reach and the
-  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
-  first are also those of the user the ask names, when it names one, and a waiting batch's
-  writer is the owner stored when it was queued, else its enqueuer, as the replay stamps its
-  turns, under either storage authority; a batch queued before the retention window's start is
-  not read. The deep pass opens the source turns of the memories in the ask's pool, the evidence
-  of memories the caller reads. A namespace directory that cannot be read gives the ask none of
-  the turns its reach decides, and the answer's `degraded` names the drop, instead of refusing
-  the ask. An ask that read a raw turn on any of these paths stores no answer for reuse: a
-  stored answer is keyed by the question and the request's shape, not by whose turns its caller
-  reads, so it would be served to a caller who reads fewer.
+  `memory.recall`'s, so they lie in the caller's session reach and the request's read scope. The
+  turns that state a value a count question names, and the turns of a batch still waiting for
+  extraction, are read inside the same reach and scope (`memory.app.ask_literal_evidence`,
+  `memory.app.pending_evidence`). The first are also those of the user the ask names, when it
+  names one, and a waiting batch's writer is the owner stored when it was queued, else its
+  enqueuer, as the replay stamps its turns, under either storage authority; a batch queued
+  before the retention window's start is not read. The deep pass opens the source turns of the
+  memories in the ask's pool, the evidence of memories the caller reads. A namespace directory
+  that cannot be read gives the ask none of the turns its reach decides, and the answer's
+  `degraded` names the drop, instead of refusing the ask. An ask that read a raw turn on any of
+  these paths stores no answer for reuse: a stored answer is keyed by the question and the
+  request's shape, not by whose turns its caller reads, so it would be served to a caller who
+  reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -2079,8 +2089,10 @@ A person's own sign-in reaches each restricted namespace of its org they hold a 
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
 `cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
 the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
-`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
-and as writable there; its own role and the live direct grant then decide as for any token.
+`ns_write`, impersonation, creator or parents. The page where a person authorizes a bot
+reads as the same sign-in, though it mints no token ([delegation](delegation.md)). The gate
+counts a sign-in as naming the namespace, and as writable there; its own role and the live
+direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
@@ -4382,6 +4394,10 @@ request's org, and its `internal` reads `members` with an audience or without on
 `personal`, `item_access` and `unknown` are never refined, and a client posts them to no
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
+
+Under an audience that narrows, a read inside the [session reach](#session-reach) takes
+session turns only from a namespace where every reader of the namespace reads every
+session, so it serves no turn that only the session's writers may read.
 
 ## What per-item protection covers
 
