@@ -138,7 +138,7 @@ A `+` written as is also works, since the server reads a space in the toolset as
 The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` and
 `loom_op` once each. Do not add a second MCP entry for the read tools: it lists a second
 `loom_search` and `loom_op` and reads nothing this one cannot. The default entry stays
-`?toolset=coding`.
+`?toolset=coding&schema_profile=plugin`.
 
 - **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
   mode lists the code tools and the four tools of `context`, memory mode every tool but

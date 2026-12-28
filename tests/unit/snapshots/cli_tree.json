@@ -87502,6 +87502,9 @@
         "token",
         "name",
         "toolset",
+        "schema_profile",
+        "shunt_max_lines",
+        "shunt_read_cap",
         "dry_run",
         "force",
         "record_sessions"
@@ -87643,7 +87646,52 @@
        "nargs": null,
        "type": "server.cli.install:_toolset_arg",
        "required": false,
-       "help": "MCP toolset the client lists, as `?toolset=` on the URL; when omitted, `coding` for claude-code, codex, copilot, cursor, gemini, opencode, else the server default (LOOM_MCP_TOOLSET).",
+       "help": "MCP toolset the client lists, as `?toolset=` on the URL; when omitted, `coding` for claude-code, codex, copilot, cursor, devin, gemini, opencode, vscode, windsurf, else the server default (LOOM_MCP_TOOLSET).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--schema-profile"
+       ],
+       "dest": "schema_profile",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.install:_schema_profile_arg",
+       "required": false,
+       "help": "MCP schema profile, as `?schema_profile=` on the URL. When omitted, compact for claude-code, codex, copilot, cursor, devin, gemini, opencode, vscode, windsurf and for a coding toolset; standard or full keeps the longer schemas. The Claude Code and Codex plugins keep schema_profile=plugin on their own endpoint.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--shunt-max-lines"
+       ],
+       "dest": "shunt_max_lines",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.install:_add_install_flags.<locals>.<lambda>",
+       "required": false,
+       "help": "Write shunt_max_lines to ~/.loom/config.json: a whole-file read of at most this many lines runs locally. LOOM_SHUNT_MAX_LINES overrides the file. Default 800.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--shunt-read-cap"
+       ],
+       "dest": "shunt_read_cap",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "server.cli.install:_add_install_flags.<locals>.<lambda>",
+       "required": false,
+       "help": "Write shunt_read_cap to ~/.loom/config.json: a ranged read longer than this many lines is answered from the index. 0 leaves ranged reads local. LOOM_SHUNT_READ_CAP overrides the file.",
        "metavar": null
       },
       {

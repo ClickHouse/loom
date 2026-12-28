@@ -317,6 +317,10 @@ record of the reads and searches it checked (paths, line ranges and search patte
 prompt or file content) stays until the server has stored it, at most seven days
 (`LOOM_SHUNT_REPORT=off` keeps none).
 
+The [code hook diagnostics](../../guides/code-hook-in-other-clients.md#check-it)
+use a bounded log of checkout identifiers and decision reasons in `~/.loom/state/`
+unless `LOOM_SHUNT_REPORT=off`.
+
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a
 count or a version. It holds no prompt or memory content
@@ -1654,7 +1658,7 @@ A `+` written as is also works, since the server reads a space in the toolset as
 The entry lists the coding tools and `loom_search`, `loom_fetch`, `loom_query` and
 `loom_op` once each. Do not add a second MCP entry for the read tools: it lists a second
 `loom_search` and `loom_op` and reads nothing this one cannot. The default endpoint stays
-`?toolset=coding`, and the plugin's evals and listing ceiling are measured on it.
+`?toolset=coding&schema_profile=plugin`. The plugin's evals and listing ceiling use that endpoint.
 
 - **Every mode keeps the read tools.** `mode` leaves the `context` tools listed: code
   mode lists the code tools and the four tools of `context`, memory mode every tool but
