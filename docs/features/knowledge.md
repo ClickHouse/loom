@@ -5088,6 +5088,11 @@ from the org and the namespace, named `Uploaded files in <namespace>`, the name 
 **Decision mining spend** shows. Turning the switch off stops the worker before the
 uploads' next document and deletes nothing.
 
+The switch takes effect only on a deployment that runs the `decision_mining` worker, which
+runs with the sync worker (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true`, off by default). A
+deployment with no source still needs that setting on for its uploads to be mined; with it
+off, the switch is stored and served, and nothing is mined.
+
 An admin sets the switch on a namespace with `namespace.register` and on a collection with
 `collection.settings_set`; `namespace.get` and `collection.list` read it back, and the
 settings dialog's Governance tab edits it as **Mine uploads** ([dashboard](dashboard.md)).

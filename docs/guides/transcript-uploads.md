@@ -40,8 +40,10 @@ A collection or namespace whose **Mine uploads** is on (Governance in its settin
 `mine_uploads` on `collection.settings_set` and `namespace.register`) mines each uploaded
 transcript for decisions with no other step, within the deployment's daily mining budget
 ([mining uploads](../features/knowledge.md#mining-uploads)). Each decision cites the turns
-it quotes, with the speaker and the offset into the recording. With the switch off,
-`loom decisions extract --apply` mines one document on request
+it quotes, with the speaker and the offset into the recording. The switch takes effect
+where the deployment runs the decision mining worker, which runs with the sync worker
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true`, off by default), also on a deployment with no
+source. With the switch off, `loom decisions extract --apply` mines one document on request
 ([extract decisions from a document](../features/tasks-and-decisions.md#extract-decisions-from-a-document)).
 
 ## Audio and video

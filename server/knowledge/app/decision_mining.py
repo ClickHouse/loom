@@ -20,10 +20,10 @@ mines the sources its last scan left ready.
 Uploads. A namespace whose `mine_uploads` is on mines its uploads, the documents no
 source wrote, as one more source of the org (`mining.uploads_source`): the scan matches
 a document of that namespace with no `source:` tag to it, unless a writer of its own
-documents wrote it (`sources.SOURCE_ACTORS`), its backfill pages the namespace's live
-uploads, and it mines with the deployment's quiet period and daily budget under its own
-lease, its spend and ledger rows booked to its id. Turning the switch off stops it before
-its next document, as a source's does.
+documents wrote it (`sources.SOURCE_ACTORS`) or a machine did (`mining.machine_authored`),
+its backfill pages the namespace's live uploads, and it mines with the deployment's quiet
+period and daily budget under its own lease, its spend and ledger rows booked to its id.
+Turning the switch off stops it before its next document, as a source's does.
 
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
@@ -314,7 +314,7 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
     refused = await org_registry.work_refused()
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     # The orgs whose discovery state stays: those with a source that mines, and those
-    # whose sources this pass does not read.
+    # whose sources or uploads this pass does not read.
     kept: set[str] = set()
     mining_of: dict[str, list[Mining]] = {}
     for s in await source_store.all_active_sources():
@@ -322,11 +322,12 @@ async def run_pass(*, deadline_s: float) -> MiningPassResult:
             kept.add(s.org)
         elif mining.eligible(s):
             by_org[s.org].append(s)
-    uploads = {
-        org: namespaces
-        for org, namespaces in (await upload_mining.homes()).items()
-        if org_registry.takes_work(org, refused)
-    }
+    uploads: dict[str, list[str]] = {}
+    for org, namespaces in (await upload_mining.homes()).items():
+        if org_registry.takes_work(org, refused):
+            uploads[org] = namespaces
+        else:
+            kept.add(org)
     orgs = sorted(set(by_org) | set(uploads))
     start = next(_turns) % len(orgs) if orgs else 0
     work: list[tuple[str, list[Mining]]] = []
@@ -575,9 +576,11 @@ class _Homes:
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
         """The mining source a live document of `namespace` is the sync's copy of, or the
-        namespace's uploads for an upload (`mining.is_upload`); None for any other document."""
+        namespace's uploads for an upload (`mining.is_upload`); None for any other document.
+        A machine-authored upload is left out here, never mined, rather than given a row
+        that takes a place in its batch (`BATCH`) at each choice."""
         if mining.is_upload(head["tags"], head["actor"]):
-            return self.uploads.get(namespace)
+            return None if mining.machine_authored(head) else self.uploads.get(namespace)
         if head["actor"] != SYNC_WORKER_ACTOR:
             return None
         return next(

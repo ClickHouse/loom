@@ -25,6 +25,7 @@ from server.core.hashing import sha256_document_text
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.sources import (
     LIVE_CARDS_ACTOR,
     MIRRORED_ACCESS,
@@ -262,6 +263,9 @@ class _World:
         self.shift = timedelta(0)
         # org -> the namespaces whose uploads are mined (`mine_uploads`).
         self.uploads: dict[str, list[str]] = {}
+        # The orgs a pass's picks leave out (`org_registry.work_refused`); None while this
+        # process may pick nothing.
+        self.refused: list[str] | None = []
 
     def write(
         self,
@@ -375,8 +379,8 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == mining.DECISION_MINING_MIGRATION
         return w.fleet
 
-    async def refused() -> list[str]:
-        return []
+    async def refused() -> list[str] | None:
+        return w.refused
 
     async def removals_ready() -> bool:
         return w.removals_ready
@@ -1786,6 +1790,45 @@ def test_an_org_whose_only_mining_is_its_uploads_is_backfilled_again_once_on_aga
     world.run()
     assert world.pages == [("uploads", "")]
     assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+@pytest.mark.parametrize("refused", [[ORG], None], ids=["org_refused", "nothing_picked"])
+def test_an_org_whose_only_mining_is_its_uploads_keeps_its_state_while_refused(
+    world: _World, refused: list[str] | None
+) -> None:
+    """Fails when a pass that may not act on an org whose only mining is its uploads (the
+    org suspended or deleting, or this process picking nothing) clears its discovery state,
+    so the uploads are backfilled again from their first address once it takes work."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    known = world.cursor[f"discovery/{ORG}"]
+    world.refused = refused
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == known
+    world.refused = []
+    world.upload("b.vtt")
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+def test_a_machine_authored_upload_takes_no_row(world: _World) -> None:
+    """Fails when an agent's, a bot's or a summary's write with no `source:` tag, found by
+    the backfill or by the scan, becomes a row of the uploads, which would take a person's
+    upload's place in the batch a pass chooses."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("agent.md", author_kind="agent")
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("bot.md", author_kind="bot")
+    world.upload("summary.md", ingested_format=SUMMARY_FORMAT)
+    result = world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
+    assert (result.discovered, result.skipped) == (0, 0)
 
 
 def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> None:

@@ -31,6 +31,7 @@ from server.knowledge.app import decision_mining
 from server.knowledge.domain import mining
 from server.knowledge.store import decision_mining as mining_store
 from server.memory.domain.lineage import quotes_from_json
+from tests.fixtures.mining_sources import mine
 from tests.integration import _lineage as lineage
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
@@ -61,19 +62,12 @@ def fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _pass(org: str) -> decision_mining.MiningPassResult:
-    """One pass of the worker over `org`, as `run_pass` makes one: the collections whose
-    uploads are mined, their discovery and their ripe rows; then the ledger rows of its
-    calls are written."""
+    """One pass of the worker over `org` (`mine`), over the collections whose uploads are
+    mined as `run_pass` reads them; then the ledger rows of its calls are written."""
     from server.identity.app import upload_mining
     from server.observability import events
 
-    result = decision_mining.MiningPassResult()
-    homes = (await upload_mining.homes()).get(org, [])
-    sources = await decision_mining.mining_sources(org, [], homes)
-    if sources:
-        ready = await decision_mining.discover(org, sources, result)
-        clock = decision_mining.PassClock.starting(600.0)
-        await decision_mining.mine_batch(org, ready, clock, result)
+    result = await mine(org, uploads=(await upload_mining.homes()).get(org, ()))
     await events.get_emitter().flush_now()
     return result
 
