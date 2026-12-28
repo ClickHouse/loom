@@ -1045,23 +1045,29 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
 RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
-# The apostrophe of a word's contraction or possessive ("can't", "namespace's"): part of
-# the word, and no quote mark.
-_WORD_APOSTROPHE = r"(?<=[A-Za-z])'(?=(?:s|t|d|m|re|ve|ll)\b)"
+# What stands around the apostrophe of a word's contraction or possessive ("can't",
+# "namespace's", "I'm"), read from behind the mark: such a mark is part of the word, and
+# no quote mark. Two letters stand before it, or the word "I", so the mark after a string
+# prefix (b'…') is not one.
+_IN_A_WORD = r"(?:(?<=[A-Za-z]{2}')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
 # A quoted span: two marks of one kind, read left to right. A single mark opens a span
 # only where no word character stands before it, so neither a word's apostrophe nor the
 # mark that ends "holders'" opens one.
 _QUOTED_RE = re.compile(r"(?<!\w)'[^']*'|\"[^\"]*\"")
-# A mark that is not a word's apostrophe.
-_MARK = rf"(?!{_WORD_APOSTROPHE})['\"]"
-_MARK_RE = re.compile(_MARK)
-# A mark a backslash escapes, as `repr` writes a value that holds both kinds of mark:
-# the pairing ends a span at it, inside the value.
-_ESCAPED_QUOTE_RE = re.compile(r"\\['\"]")
-# From the first mark to the last, and on to the end of the line where no word character
-# stands before that last mark: it may open a span the line does not close, as the first
-# line of a quoted value of several lines does.
-_UNPAIRED_RE = re.compile(rf"{_MARK}(?:.*['\"])?(?:(?<!\w['\"]).*)?")
+# A line the spans account for, read in one pass: text without marks, words' apostrophes
+# and spans no word character follows. A span that stands directly before a word
+# character ('it's …', "say "no" now") may end inside a value, and a mark outside the
+# spans may open a value the line does not close.
+_PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\w))*+")
+# A mark an odd number of backslashes escapes, as `repr` writes a value that holds both
+# kinds of mark: the pairing ends a span at it, inside the value. A value that ends in a
+# backslash is written with two, which escape no mark. The pattern starts at a backslash,
+# which the search of a long line looks for before anything else.
+_ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*['\"]")
+# A line whose only mark stands after a word character and before none ("holders'",
+# `5"`): it quotes nothing.
+_LONE_MARK_RE = re.compile(r"[^'\"]*\w['\"](?!\w)[^'\"]*")
+_FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
 # UnboundLocalError("cannot access local variable 'x' …"),
@@ -1076,12 +1082,15 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 def _without_quoted(line: str, *, identifiers: bool) -> str:
     """`line` with each quoted span (`_QUOTED_RE`) replaced by `'…'`, a span shaped like an
-    identifier kept when `identifiers`. Where a mark stands outside the spans, or a mark
-    is escaped, a span may have ended inside a value: there one `'…'` replaces everything
-    `_UNPAIRED_RE` matches, kept by no rule, and a single mark left over with a word
-    character before it ("holders'") stays as it is."""
-    if _MARK_RE.search(_QUOTED_RE.sub(" ", line)) or _ESCAPED_QUOTE_RE.search(line):
-        return _UNPAIRED_RE.sub(lambda m: m[0] if len(m[0]) == 1 else "'…'", line, count=1)
+    identifier kept when `identifiers`. Where the spans do not account for the line
+    (`_PAIRED_RE`) or a mark is escaped, a span may have ended inside a value and the
+    line may hold a value it does not close: there one `'…'` stands for everything from
+    the line's first `'` or `"`, a word's apostrophe included, to its end, kept by no
+    rule."""
+    if ("'" not in line and '"' not in line) or _LONE_MARK_RE.fullmatch(line):
+        return line
+    if not _PAIRED_RE.fullmatch(line) or _ESCAPED_QUOTE_RE.search(line):
+        return _FROM_FIRST_MARK_RE.sub("'…'", line, count=1)
     if identifiers:
         return _QUOTED_RE.sub(lambda m: m[0] if _IDENT_RE.match(m[0][1:-1] or "-") else "'…'", line)
     return _QUOTED_RE.sub("'…'", line)
