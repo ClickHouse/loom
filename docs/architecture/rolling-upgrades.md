@@ -25792,15 +25792,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's `live.query` answers such a call `skipped` with reason `audience`, naming no
       source and reading no registration; an ad hoc call keeps its `generated` and
       `statement_digest`, and a composite's live part there is skipped as well. Its
-      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
-      evidence the audience withheld; the broker's classify step reads a leg there the
-      same way. N-1 answers the same call or part `not_found`, a call with its close
-      matches, as for an operation that does not exist. While both builds serve, the same
-      request reads either way by the replica that answers; neither runs the call or
-      serves a row of a namespace the audience does not read, and both answer a namespace
-      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
-      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      coverage leg is `skipped` with `audience`, and the reply's leg of a composite call
+      with such a part reads `partial`, or `skipped` when no part answered, with
+      `audience`; the SDK's `asker_note` reads either as live evidence the audience
+      withheld, and the broker's classify step reads a leg there the same way. An N-1
+      build that skips no such call answers the same call or part `not_found`, a call with
+      its close matches, as for an operation that does not exist. An N-1 build that
+      already skips a call sent alone answers an ad hoc call's skip without `generated`
+      and `statement_digest`, and a composite's live part `not_found`, so the composite
+      call's leg reads `partial` or `unavailable` with no reason. While both builds serve,
+      the same request reads either way by the replica that answers; neither runs the call
+      or serves a row of a namespace the audience does not read, and both answer a
+      namespace the caller cannot read `not_found`. Nothing is stored, so a rollback needs
+      no step. `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py`
+      and `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
 
 1037. **A bot's own read for an audience reads its working namespace through its label**
@@ -25928,6 +25933,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_premise_check.py`, `tests/unit/test_ask_attribution.py` and
       `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
       not check this rule.
+
+1041. **An observed source's listing pass** (`512_observed_listing.sql`, which creates
+      `loom.knowledge_presenter_listing` and `loom.knowledge_presenter_sets` and adds
+      `readable_count`, `held_back_count` and `listing_requests` to
+      `loom.knowledge_source_presenters`;
+      `observed.LISTING_MIGRATION`). An observed source exists only once every live
+      process runs migration 509 (rule 1033). N-1's erasure saga and its census know
+      neither new table, so an erasure it ran would leave their rows that name its subject
+      and record the saga `completed`. So only a build of migration 512 runs the listing
+      pass, writes listing and set rows and stores copies, and only once every live
+      process runs migration 512, as one read of the heartbeats kept 30 seconds says
+      (`instances.fleet_at_cached` of `observed.LISTING_MIGRATION`); an unread fleet lists
+      nothing. Until then an observed source's turn lists nothing and ends incomplete with
+      a note, and its presenters' first listings wait, so no row of either table names a
+      person while N-1 serves. A copy's access list names its presenter set
+      (`{"presenters": "<set id>", "unread": false}`), a key N-1's parser does not know:
+      N-1 reads the list as unread and admits nobody to the copy, the closed side, and
+      N-1's sync pass skips an observed source. N's access check admits nobody by a
+      presenter set either, so the copies of an observed source answer no read on any
+      build. N-1 ignores both new tables and the three counts, which default to 0. A
+      present N-1 answers writes its row without the counts, which read 0 until the next
+      pass counts them, and starts it `presenting` without the rate check, so the next
+      pass lists that person as any other presenter. The `listing_cadence_s` and
+      `single_presenter_offer` kind options are taken only by N; N-1 keeps a stored key
+      it does not know as stored, and its update refuses the key as unknown. The pass
+      writes a presenter row only where its version is still the one it read, so a
+      present or stop made on N-1 while a pass runs keeps its row. A rollback to N-1
+      leaves both tables, which N-1 ignores: the listing rows expire with their 14-day
+      TTL, and the set rows stay under the mirror. An erasure N-1 completes after the
+      rollback leaves the rows of either table that name its subject, since its saga has
+      no step for them, and nothing N-1 runs deletes a set row: once N serves again, file
+      each such erasure again, which deletes them. Removing each observed source while N
+      still serves deletes its listing rows, but not the sets, which are the mirror's.
+      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
+      `tests/unit/test_observed_listing.py` that a turn lists nothing until every live
+      process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
+      anything else reads unread; the mixed-version gate does not check this rule.
 
 ## What checks them
 

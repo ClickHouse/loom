@@ -12743,6 +12743,12 @@ fn default_knowledge_source_kind_options_board_rules() -> Option<Vec<String>> {
 fn default_knowledge_source_kind_options_unshare_bound_s() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_listing_cadence_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_single_presenter_offer() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_kind_options_archived() -> Option<KnowledgeSourceKindOptionsArchived> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -13729,6 +13735,9 @@ fn default_knowledge_source_inspect_output_overlaps() -> Option<Vec<KnowledgeSou
 }
 fn default_knowledge_source_inspect_output_duplicate_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_observed() -> Option<KnowledgeSourceObserved> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_permission_evidence() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -14958,6 +14967,25 @@ fn default_knowledge_source_entry_tier_check() -> Option<TierCheckView> {
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_presentable_first_listing_state(
+) -> KnowledgeSourcePresentableFirstListingState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_presentable_readable_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_presentable_readable_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_presentable_held_back_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_presentable_single_presenter_opt_in() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_presentable_single_presenter_offered() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_knowledge_source_list_output_presentable() -> Option<Vec<KnowledgeSourcePresentable>> {
     serde_json::from_str("null").expect("schema default")

@@ -3503,6 +3503,9 @@ type KnowledgeSourceMiningView = wire.KnowledgeSourceMiningView
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
 
+// KnowledgeSourceObserved is a model used by Loom operations.
+type KnowledgeSourceObserved = wire.KnowledgeSourceObserved
+
 // KnowledgeSourceOverlap is a model used by Loom operations.
 type KnowledgeSourceOverlap = wire.KnowledgeSourceOverlap
 

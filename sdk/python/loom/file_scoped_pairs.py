@@ -74,6 +74,14 @@ class _Location(NamedTuple):
     operands: Split | None
 
 
+def supports_class_operands(catalog: FileCatalog) -> bool:
+    return (
+        len(catalog._modules) >= 2
+        and all(m.path.endswith(".py") for m in catalog._modules)
+        and sum(m.size_bytes or 0 for m in catalog._modules) <= 1024 * 1024
+    )
+
+
 def indexed_class(catalog: FileCatalog, name: str) -> _Declaration | None:
     rows = catalog._owners.get(name, ())
     if len(rows) != 1:

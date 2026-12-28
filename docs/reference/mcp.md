@@ -1147,7 +1147,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
-| `citation_prior`      | hidden | Reorder the knowledge hits served by how many distinct callers cited each document, 0 to 1.       |
+| `citation_prior`      | hidden | A weight from 0 to 1 that reorders the knowledge hits served by their documents' distinct citers. |
 
 #### `loom_fetch` on `context`
 
@@ -1353,7 +1353,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 734,564 | 734.6 | 183,641 |
+| `all`, `full` | 89 | 734,501 | 734.5 | 183,625 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,581 | 173.6 | 43,395 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,346 | 97.3 | 24,336 |

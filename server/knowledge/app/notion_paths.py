@@ -2,7 +2,8 @@
 person acknowledges before its copies are read collection-wide: a stored source's from its
 sync state (`exposure`), and a source being added's from a preview of the search
 (`preview`). And the listing of one person's own account, which observed access reads
-items through (`list_for`, `lookup`, `private_to_one`, `fetch`).
+items through (`list_for`, `lookup`, `private_to_one`, `fetch`), bound for one observed
+source as its listing adapter (`PageStoreListing`, `listing`).
 
 Every request goes through `server.clients.notion` under the caller's upstream draw scope,
 so a listing's draws count against the credential the caller opened the scope for. Nothing
@@ -12,19 +13,21 @@ here writes: a fetched page is composed as the sync composes its copy and handed
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Final, Literal
 
 from server.clients import notion
-from server.clients._checked_access import Credential
+from server.clients._checked_access import CheckedAccess, Credential
 from server.core.datetimes import parse_iso_aware, utc_now
+from server.core.upstream_budget import Declared
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
-from server.knowledge.domain import source_links
-from server.knowledge.domain.kinds import Exposure, ExposureRoot, ListedItem, NativeDocument
+from server.knowledge.domain import observed, source_links
+from server.knowledge.domain.kinds import Exposure, ExposureRoot, ListedItem
 from server.knowledge.domain.kinds import notion as kind
-from server.knowledge.domain.sources import KnowledgeSource, home, json_object
+from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
 from server.knowledge.store import sources as store
 
 # Search pages one preview reads at most, a hundred objects each: about seven seconds at
@@ -33,6 +36,8 @@ EXPOSURE_PREVIEW_PAGES: Final = 20  # not a setting: a bound on one dry run's re
 # Roots one exposure titles by a read at most, a request each, the largest first: about
 # seven seconds at the store's pace.
 EXPOSURE_TITLE_READS: Final = 20  # not a setting: a bound on one exposure's requests
+# The items the search answers a request: its largest page.
+SEARCH_PAGE_SIZE: Final = 100  # not a setting: the store's own bound
 
 _Read = Callable[[Credential, str], Awaitable[dict[str, Any]]]
 # The read that answers a root of each kind with its title.
@@ -135,7 +140,7 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
     return tree.titled(titles)
 
 
-def _page_id(address: str) -> str | None:
+def page_id_of(address: str) -> str | None:
     """The page `address` names, in the dashed form the client takes: a page's link with
     or without its title, or a page opened beside its database; None for any other
     address (another host's, a database view's, no link)."""
@@ -145,13 +150,17 @@ def _page_id(address: str) -> str | None:
     return str(link.item["id"])
 
 
-async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
+async def list_for(
+    presenter_conn: Credential, *, keep: Callable[[Mapping[str, Any]], bool] | None = None
+) -> AsyncIterator[ListedItem]:
     """Every page a person's own account opens, as the search lists them to it, a hundred
-    a request: each page's address as the sync writes it, and its last edit. A page the
-    search answers without its link is read for it. A data source is never listed: its
-    rows are pages, and only pages are stored. A page in the trash or archived, or at an
-    address `lookup` cannot read, is left out. A failed request raises, and so does a
-    result page the store says left results out (`notion.VendorError`).
+    a request: each page's address as the sync writes it, and its last edit; with `keep`,
+    only the pages it keeps, judged on the page as the search answers it (a source's
+    scope and exclusions). A page the search answers without its link is read for it. A
+    data source is never listed: its rows are pages, and only pages are stored. A page in
+    the trash or archived, or at an address `lookup` cannot read, is left out. A failed
+    request raises, and so does a result page the store says left results out
+    (`notion.VendorError`).
 
     The search lists the latest edit first, so a page edited while the listing reads moves
     ahead of where it stands: once the search ends, it is read again from its head back to
@@ -169,11 +178,11 @@ async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
             page = (
                 listed if listed.get("url") else await _read(presenter_conn, notion.page, page_id)
             )
-            if page is None or kind.is_gone(page):
+            if page is None or kind.is_gone(page) or (keep is not None and not keep(page)):
                 continue
             item = pages.page_item(page)
             address = sync.source_uri_of(item)
-            if _page_id(address) is not None:
+            if page_id_of(address) is not None:
                 yielded.add(page_id)
                 yield ListedItem(address, parse_iso_aware(item["modifiedTime"]))
 
@@ -228,7 +237,7 @@ async def lookup(presenter_conn: Credential, address: str) -> bool:
     it, neither in the trash nor archived. A page it answers not found or refused is one
     they cannot open, gone or not (`_read`): it says nothing of the item itself. An
     address of no page answers False with no request."""
-    page_id = _page_id(address)
+    page_id = page_id_of(address)
     return page_id is not None and await _open_page(presenter_conn, page_id) is not None
 
 
@@ -238,37 +247,136 @@ def private_to_one(item: ListedItem) -> bool | None:
     return None
 
 
-async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
+async def fetch(presenter_conn: Credential, address: str) -> observed.Fetched:
     """The page at `address`, read through a person's own account and composed as the
-    sync composes its copy (`kinds.notion.page_document`), unwritten. ValueError for an
-    address of no page, before any request. A page `lookup` answers False for raises
-    `notion.NotFound`, and one the sync writes no copy of (`source_sync_notion.unwritten`)
-    `notion.TooLarge` past the size bound, else `NoText`; the client's other errors raise
-    as they are."""
-    page_id = _page_id(address)
+    sync composes its copy (`kinds.notion.page_document`), unwritten, with the blocks it
+    left out by type, as the sync counts them for its copy. Nothing it shows of other
+    pages is read (`source_sync_notion.read_blocks` without `other_pages`): the copy is
+    stored for every presenter of the page, and another page may be one only this person
+    opens. Every synced copy on it is left out unread, as one whose original cannot be
+    read, and every page and database mention in its blocks and properties reads with no
+    title (`kinds.notion.leave_out_mentions`), each counted as a `mention` left out.
+    ValueError for an address of no page, before any request. A page `lookup` answers
+    False for raises `notion.NotFound`, and one the sync writes no copy of
+    (`source_sync_notion.unwritten`) `notion.TooLarge` past the size bound, else
+    `NoText`; the client's other errors raise as they are."""
+    page_id = page_id_of(address)
     if page_id is None:
         raise ValueError("not a page address")
     page = await _open_page(presenter_conn, page_id)
     if page is None:
         raise notion.NotFound(f"page {page_id}: not open", status=404)
+    mentions = kind.leave_out_mentions(page.get("properties"))  # its title and leading lines
     item = pages.page_item(page)
-    read = await pages.read_blocks(presenter_conn, page_id)
+    read = await pages.read_blocks(presenter_conn, page_id, other_pages=False)
     uri = sync.source_uri_of(item)
     doc = kind.page_document(item, read.blocks, read.markdown, read.spans, uri=uri)
     if reason := pages.unwritten(doc):
         error = notion.TooLarge if reason == "too_large" else NoText
         raise error(f"page {page_id}: {reason}")
-    return doc
+    left_out = dict(read.skipped)
+    if mentions:
+        left_out[pages.MENTION_SKIPPED] = left_out.get(pages.MENTION_SKIPPED, 0) + mentions
+    return observed.Fetched(doc, left_out)
+
+
+@dataclass(frozen=True, slots=True)
+class PageStoreListing:
+    """The listing functions above bound for one observed source
+    (`observed.ListingAdapter`): its scope and exclusions applied to each page as the
+    search answers it (`keep`), the store's errors read as the listing pass takes them
+    (`failure_of`), a copy read too soon after its revision read again (`refetch`), and
+    the store's published rate."""
+
+    complete_enumeration: bool
+    keep: Callable[[Mapping[str, Any]], bool]
+    page_size: int = SEARCH_PAGE_SIZE
+    documented: Declared = notion.DOCUMENTED
+
+    def list_for(self, presenter_conn: CheckedAccess) -> AsyncIterator[ListedItem]:
+        return list_for(presenter_conn, keep=self.keep)
+
+    async def lookup(self, presenter_conn: CheckedAccess, address: str) -> bool:
+        return await lookup(presenter_conn, address)
+
+    def private_to_one(self, item: ListedItem) -> bool | None:
+        return private_to_one(item)
+
+    async def fetch(self, presenter_conn: CheckedAccess, address: str) -> observed.Fetched:
+        return await fetch(presenter_conn, address)
+
+    @staticmethod
+    def failure_of(error: Exception) -> observed.FetchFailure | None:
+        """How a failed `fetch` reads: a page with no text or past the size bound, or one
+        the store refused, is given up on its revision; a rate limit or a refused
+        credential sends no later request through the account in the pass, and the page
+        waits, as it does on any other failure of the store. None for an error that is
+        not the store's."""
+        if isinstance(error, NoText):
+            return observed.FetchFailure("no_text", final=True)
+        if isinstance(error, notion.TooLarge):
+            return observed.FetchFailure("too_large", final=True)
+        if not isinstance(error, notion.VendorError):
+            return None
+        reason, message = sync.vendor_reason(error), sync.client_error(error)
+        if notion.ends_turn(error):
+            return observed.FetchFailure(reason, account_done=True, error=message)
+        return observed.FetchFailure(reason, final=error.refused, error=message)
+
+    @staticmethod
+    def refetch(prior: Mapping[str, str], revision: str) -> bool:
+        """Whether a stored copy at `revision` is read again all the same: it was read
+        within `source_sync_notion.SETTLE_S` of that revision, whose stamp is coarser
+        than the store's edits, so a later edit may share it (`settled`), as the sync
+        judges a page it lists."""
+        return not pages.settled(revision, prior.get("read_at", ""))
+
+    def item_id(self, address: str) -> str | None:
+        return page_id_of(address)
+
+
+def listing(src: KnowledgeSource, *, complete_enumeration: bool) -> PageStoreListing:
+    """The observed `src`'s listing adapter: its pages as its items scope them
+    (`_scope`)."""
+    return PageStoreListing(complete_enumeration=complete_enumeration, keep=_scope(src.items))
+
+
+def _scope(items: Sequence[Mapping[str, Any]]) -> Callable[[Mapping[str, Any]], bool]:
+    """Whether a page the search answers is in a source of `items`: never one its
+    exclusions keep out (`kinds.notion.excluded`); every other one for a source that reads
+    the workspace; else a page it names, or one whose parent is a page, database or data
+    source it names, since the search reports no deeper ancestry."""
+    listed = [dict(i) for i in items]
+    ex = kind.Exclusions.of(listed)
+    workspace = kind.reads_workspace(listed)
+    named = frozenset(i for item_type in ("page", "database") for i in item_ids(listed, item_type))
+
+    def keep(page: Mapping[str, Any]) -> bool:
+        if kind.excluded(page, ex):
+            return False
+        if workspace:
+            return True
+        held = {str(page.get("id") or "")}
+        parent = page.get("parent")
+        if isinstance(parent, Mapping):
+            held |= {str(parent.get(k) or "") for k in ("page_id", "database_id", "data_source_id")}
+        return bool(held & named)
+
+    return keep
 
 
 __all__ = [
     "EXPOSURE_PREVIEW_PAGES",
     "EXPOSURE_TITLE_READS",
+    "SEARCH_PAGE_SIZE",
     "NoText",
+    "PageStoreListing",
     "exposure",
     "fetch",
     "list_for",
+    "listing",
     "lookup",
+    "page_id_of",
     "preview",
     "private_to_one",
 ]

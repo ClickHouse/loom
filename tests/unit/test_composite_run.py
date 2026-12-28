@@ -3,9 +3,9 @@ parts run in their waves, each through its op's input model and handler, bound t
 parameters and to what earlier parts answered, every step of it under the call's deadline
 and at most `PARTS_AT_ONCE` parts of a request at a time; each part answers its own status
 and reason while the others return; a part out of the caller's reach equals a part in a
-namespace that does not exist, but a live part the request's audience alone cut is
-skipped for it, and a part in a restricted one leaves the audit row a direct call leaves;
-the entry fits the call's share of the reply budget, or is refused when it cannot; only a
+namespace that does not exist, and a part in a restricted one leaves the audit row a
+direct call leaves; a live part the request's audience alone cut is skipped for it; the
+entry fits the call's share of the reply budget, or is refused when it cannot; only a
 part whose result the entry keeps records its read receipts; live parts run through
 `live.query`'s own handler, storing no handle; and through `live.query` a composite the
 caller cannot run answers as a missing operation."""

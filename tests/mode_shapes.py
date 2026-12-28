@@ -639,6 +639,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_group_members",
+                "knowledge_presenter_listing",
+                "knowledge_presenter_sets",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "knowledge_source_presenters",
@@ -674,6 +676,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_ledgers.delete_presenters_by_user",
                 "knowledge_source_presenters",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_listing_by_user",
+                "knowledge_presenter_listing",
+            ),
+            *_seq(
+                "erasure.store.steps_ledgers.delete_presenter_sets_by_user",
+                "knowledge_presenter_sets",
             ),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
