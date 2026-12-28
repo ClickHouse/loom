@@ -270,13 +270,15 @@ def _file_row(sha: str = SHA, namespace: str = "n") -> dict[str, Any]:
 
 
 async def test_for_file_row_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.naming import shadow_of
     from server.memory.app import for_file
 
     _q8(monkeypatch, _said(DANA))
-    rows = [_file_row(), _file_row(namespace="other")]
+    rows = [_file_row(), _file_row(namespace=shadow_of("n")), _file_row(namespace="other")]
     await uc_mark.mark_rows(REQ, rows, uc_mark.launch_contradicted(REQ))
     assert rows[0]["contradicted_by_user"] == "2026-11-18"
-    assert "contradicted_by_user" not in rows[1], "a row of another namespace carries no mark"
+    assert rows[1]["contradicted_by_user"] == "2026-11-18", "a row of the namespace's shadow"
+    assert "contradicted_by_user" not in rows[2], "a row of another namespace carries no mark"
     hit = for_file._MemoryForFileHit.model_construct(memory_key="package_manager")
     row = for_file._with_ids(hit, rows[0])
     assert row["contradicted_by_user"] == "2026-11-18"

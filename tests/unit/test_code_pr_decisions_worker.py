@@ -22,6 +22,7 @@ import pytest
 from server.clients.github import GitHubError
 from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index import repos
 from server.code.domain.pr_decisions import RETRY_BASE_S, RETRY_MAX_S, PrDecisionsState
 from server.code.domain.pr_lexemes import strip_for_read_back
@@ -78,7 +79,7 @@ class Queue:
             namespace=TRUNK,
             pr_number=n,
             body_sha256=sha256_text(body),
-            repo_id="abc1234567",
+            repo_id=kw.pop("repo_id", repo_id_of_entry(_entry())),
             title="Retry with backoff",
             body=body,
             block_claims=("Retry with backoff.",),
@@ -109,7 +110,14 @@ class Queue:
         out: dict[int, list[Head]] = {}
         for r in self.rows.values():
             if r.pr_number in prs:
-                head = Head(r.body_sha256, r.requeue, r.queued_at, r.attempts)
+                head = Head(
+                    r.body_sha256,
+                    r.requeue,
+                    r.queued_at,
+                    r.attempts,
+                    r.repo_id,
+                    r.state == "skipped" and r.reason == "replaced",
+                )
                 out.setdefault(r.pr_number, []).append(head)
         return out
 
@@ -614,9 +622,16 @@ async def test_marked_read_only_after_writes_finish(
     assert world.order == ["extract 1", "finish", "mark"]
 
 
-async def test_held_org_stops_the_trunk(world: World) -> None:
+async def test_held_org_stops_the_trunk(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a held org's PR is marked, or the hold stops the other trunks."""
     world.entries = [_entry(), _entry("code-site")]
+
+    async def due(ch: Any, org: str, ns: str, **kwargs: Any) -> list[ReadRow]:
+        # Each trunk owns its copy of the rows the queue double shares.
+        rows = await world.queue.due(ch, org, ns, **kwargs)
+        return [replace(row, namespace=ns, repo_id=repo_id_of_entry(_entry(ns))) for row in rows]
+
+    monkeypatch.setattr(store, "due", due)
     world.answer = lambda n: (
         _report(held=customer.ModelCallsDisabled("off"), error="held")
         if n == 1
@@ -823,7 +838,11 @@ def _forked(world: World, monkeypatch: pytest.MonkeyPatch, answers: dict[str, An
     monkeypatch.setattr(suppression, "suppressor", keep_out)
     remote = "https://github.com/fork/shop.git"
     world.entries = [replace(world.entries[0], git_remote=remote, git_branch="main")]
-    world.queue.add(7, strip_for_read_back("Retry with backoff", WORDS * 6))
+    world.queue.add(
+        7,
+        strip_for_read_back("Retry with backoff", WORDS * 6),
+        repo_id=repo_id_of_entry(world.entries[0]),
+    )
     return asked
 
 
@@ -882,6 +901,18 @@ async def test_a_failed_read_of_the_remote_leaves_the_text_queued(
     assert (asked, world.read, result.prs_skipped_replaced) == (list(answers), [], 0)
     row = world.queue.row(7)
     assert (row.state, row.attempts, bool(row.body)) == ("queued", 1, True)
+
+
+@pytest.mark.parametrize("remote", ["acme/shop", "other/shop"])
+async def test_a_queued_description_stays_with_its_repository(
+    world: World, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    asked = _forked(world, monkeypatch, {"/pulls/7": _FORK_PR, "/pulls/7/files": []})
+    world.entries = [replace(world.entries[0], git_remote=f"https://github.com/{remote}.git")]
+    result = await worker.run_pass()
+    assert result.prs_skipped_replaced == 1
+    assert world.read == asked == []
+    assert world.queue.row(7).state == "skipped"
 
 
 async def test_a_repository_named_as_its_remote_is_not_asked_for_again(

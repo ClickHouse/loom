@@ -70,6 +70,8 @@ class Head(NamedTuple):
     requeue: int
     queued_at: datetime  # naive UTC
     attempts: int  # the worker's reads of it, failed ones included
+    repo_id: str
+    replaced: bool
 
 
 def tried(bodies: Iterable[Head]) -> bool:
@@ -85,7 +87,9 @@ async def heads(ch: Any, org: str, ns: str, prs: Sequence[int]) -> dict[int, lis
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT pr_number, body_sha256, requeue, queued_at, attempts FROM {TABLE} FINAL
+        SELECT pr_number, body_sha256, requeue, queued_at, attempts, repo_id,
+               state = 'skipped' AND reason = 'replaced' AS replaced
+        FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND pr_number IN {{prs:Array(UInt32)}}
         """,
@@ -100,6 +104,8 @@ async def heads(ch: Any, org: str, ns: str, prs: Sequence[int]) -> dict[int, lis
                 int(r["requeue"]),
                 to_naive_utc(r["queued_at"]),
                 int(r["attempts"]),
+                str(r["repo_id"]),
+                bool(r["replaced"]),
             )
         )
     return out

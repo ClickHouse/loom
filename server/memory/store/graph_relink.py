@@ -2,7 +2,20 @@
 stored without their row's sort key, the key links of a namespace that no row link
 covers, the rows that link a fact at a value they no longer hold, and the rows retired
 behind another. Every statement is scoped to one org and namespace, but the list of the
-namespaces that hold links, and none of them deletes or updates."""
+namespaces that hold links, and none of them deletes or updates.
+
+A page is the next rows of one table in its own order, cut with `LIMIT` alone, so
+ClickHouse reads that key range in order and each part stops once it has read the page's
+size. A `LIMIT BY` between the order and the limit keeps every part reading to the end
+of the namespace, which makes a sweep's reads grow with the square of its size. The rows
+a page repeats are a key's stored copies, which a merge collapses only inside one
+partition (a key link written again in a later month keeps a copy in each month), or a
+row's several links. They are read next to each other and dropped as read (`_distinct`),
+so a page can hold fewer keys than the rows it read, and whether more follow is decided
+by the rows read. A page of row ids (`link_page`) reads as many row links as a key leg's
+slice and keeps at most a page of ids. A later statement takes the page's keys bound as
+parameters, each cut to what one form field carries (`ch_params`), and does not read
+them again."""
 
 from __future__ import annotations
 
@@ -11,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from server.core import ch_params
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.graph_relink import Candidate
@@ -52,33 +66,43 @@ class Retired(NamedTuple):
     pairs: list[tuple[str, str]]
 
 
+_LINK_TABLES = (TRIPLES.keyed, PAIRS.keyed, TRIPLES.rowed, PAIRS.rowed)
+
+
 async def namespaces_from(
     ch: Any, *, org: str, namespace: str, limit: int
 ) -> list[tuple[str, str]]:
     """The first `limit` (org, namespace) pairs holding a key link or a row link, in
     order, from (`org`, `namespace`) on. An erasure removes key links by key name and
-    can leave a namespace with row links alone."""
+    can leave a namespace with row links alone. Each table is read from the bound, which
+    the primary key takes only spelled as `org > x OR (...)`, not as a tuple. The read
+    keeps `LIMIT 1 BY`, since a namespace holds many links and a plain `LIMIT` would
+    name one, so every listing reads each table from the bound to its end."""
+    tables = "\n            UNION DISTINCT\n            ".join(
+        f"""(SELECT org, namespace FROM {table}
+            WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})
+            ORDER BY org, namespace
+            LIMIT 1 BY org, namespace
+            LIMIT {{limit:UInt32}})"""
+        for table in _LINK_TABLES
+    )
     rows = await ch.query_all(
-        """
+        f"""
         SELECT org, namespace FROM (
-            SELECT DISTINCT org, namespace FROM loom.entity_triple_memories
-            WHERE (org, namespace) >= ({org:String}, {ns:String})
-            UNION DISTINCT
-            SELECT DISTINCT org, namespace FROM loom.entity_edge_memories
-            WHERE (org, namespace) >= ({org:String}, {ns:String})
-            UNION DISTINCT
-            SELECT DISTINCT org, namespace FROM loom.entity_triple_rows
-            WHERE (org, namespace) >= ({org:String}, {ns:String})
-            UNION DISTINCT
-            SELECT DISTINCT org, namespace FROM loom.entity_edge_rows
-            WHERE (org, namespace) >= ({org:String}, {ns:String})
+            {tables}
         )
         ORDER BY org, namespace
-        LIMIT {limit:UInt32}
+        LIMIT {{limit:UInt32}}
         """,
         params={"org": org, "ns": namespace, "limit": limit},
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+def _distinct[T](rows: list[T]) -> list[T]:
+    """`rows`, read in their table's order, without the second and later copies of one
+    key, which that order reads next to each other."""
+    return [row for i, row in enumerate(rows) if not i or row != rows[i - 1]]
 
 
 def past_sql(columns: Sequence[str]) -> str:
@@ -108,13 +132,11 @@ _FACET_ONLY_SQL = """
 """
 
 
-def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
-    """One page of key links and, of them, the first `more` (key link, row of that key)
-    pairs in the order (fact, memory key, row) for which no link of the row names the
-    fact at any value. One row per pair, and one row with an empty `id` when there is
-    none: the page's size and last key link come with both."""
+def _unlinked_sql(tables: LinkTables, keys: str, heads_where: str) -> str:
+    """Of the key links the SELECT `keys` reads (fact, memory key), the first `more` (key
+    link, row of that key) pairs in the order (fact, memory key, row) for which no link of
+    the row names the fact at any value."""
     fact = ", ".join(tables.fact)
-    key = f"{fact}, memory_key"
     facts = ", ".join(f"k.{col}" for col in tables.fact)
     heads = heads_sql(_HEAD, "memory_key IN (SELECT memory_key FROM keys)", heads_where)
     facet = ""
@@ -122,41 +144,27 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
         among = f"SELECT {fact} FROM keys"
         facet = f"AND ({facts}) NOT IN ({_FACET_ONLY_SQL.format(among=among)})"
     return f"""
-        WITH keys AS (
-            SELECT DISTINCT {key}
-            FROM {tables.keyed}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} {keys_where}
-            ORDER BY {key}
-            LIMIT {{limit:UInt32}}
+        WITH keys AS ({keys}
         ),
         heads AS ({heads}
         )
-        SELECT w.size AS size, w.last AS last, c.id AS id, c.agent AS agent,
-               c.user_id AS user_id, c.session_id AS session_id,
-               c.sha AS sha, c.memory_key AS memory_key,
-               {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
-        FROM (SELECT 1 AS one, count() AS size, max(({key})) AS last FROM keys) AS w
-        LEFT JOIN (
-            SELECT 1 AS one, h.memory_id AS row_id, toString(h.memory_id) AS id,
-                   toString(h.agent) AS agent, h.user_id AS user_id,
-                   h.session_id AS session_id, toString(h.content_sha256) AS sha,
-                   k.memory_key AS memory_key,
-                   {", ".join(f"k.{col} AS {col}" for col in tables.fact)}
-            FROM keys AS k
-            INNER JOIN heads AS h ON h.memory_key = k.memory_key
-            -- The row links of the page's facts, read by fact. The test comes before
-            -- the limit, so a page with nothing to link is one statement however many
-            -- rows share its keys.
-            WHERE (h.memory_id, {facts}) NOT IN (
-                SELECT memory_id, {fact} FROM {tables.rowed}
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND ({fact}) IN (SELECT {fact} FROM keys)
-            ) {facet}
-            ORDER BY {facts}, k.memory_key, h.memory_id
-            LIMIT {{more:UInt32}}
-        ) AS c ON c.one = w.one
-        ORDER BY {", ".join(f"c.{col}" for col in tables.fact)}, c.memory_key, c.row_id
-        SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
+        SELECT toString(h.memory_id) AS id, toString(h.agent) AS agent,
+               h.user_id AS user_id, h.session_id AS session_id,
+               toString(h.content_sha256) AS sha, k.memory_key AS memory_key,
+               {", ".join(f"k.{col} AS {col}" for col in tables.fact)}
+        FROM keys AS k
+        INNER JOIN heads AS h ON h.memory_key = k.memory_key
+        -- The row links of the page's facts, read by fact. The test comes before the
+        -- limit, so a page with nothing to link is one statement however many rows
+        -- share its keys.
+        WHERE (h.memory_id, {facts}) NOT IN (
+            SELECT memory_id, {fact} FROM {tables.rowed}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND ({fact}) IN (SELECT {fact} FROM keys)
+        ) {facet}
+        ORDER BY {facts}, k.memory_key, h.memory_id
+        LIMIT {{more:UInt32}}
+        SETTINGS select_sequential_consistency = 1
         """
 
 
@@ -184,38 +192,52 @@ async def unlinked_page(
     `limit` such (key link, row) pairs, cut between two key links
     (`plan.whole_key_links`). `after` is where the page before stopped: a key link and
     the last row read of it, empty for a key link read whole; empty for the first
-    page. With `since`, only the key links seen from then on."""
+    page. With `since`, only the key links seen from then on. Two reads: the key links,
+    then the rows of their keys that lack a link, with the key links bound."""
     columns = (*tables.fact, "memory_key")
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit, "more": limit + 1}
-    keys_where = heads_where = seen = ""
+    key = ", ".join(columns)
+    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    where = heads_where = ""
     placed = len(after) == len(columns) + 1
     inside = placed and bool(after[-1])
     if placed:
         params.update({f"after_{i}": value for i, value in enumerate(after[:-1])})
-        keys_where = f"AND ({past_sql(columns)})"
+        where = f"AND ({past_sql(columns)})"
     if inside:
         # The rest of one key link's rows.
         same = " AND ".join(f"{col} = {{after_{i}:String}}" for i, col in enumerate(columns))
-        keys_where, heads_where = f"AND {same}", "memory_id > {after_row:UUID}"
-        params["after_row"] = after[-1]
+        where, heads_where = f"AND {same}", "memory_id > {after_row:UUID}"
     if since is not None:
         # Any stored copy seen since: the merge keeps the newest.
-        seen = "AND seen_at >= {since:DateTime}"
+        where += " AND seen_at >= {since:DateTime}"
         params["since"] = since
-    sql = _unlinked_sql(tables, f"{keys_where} {seen}", heads_where)
-    rows = await ch.query_all(sql, params=params)
-    size = int(rows[0]["size"]) if rows else 0
-    if not size:
+    links = await ch.query_all(
+        f"""
+        SELECT {key}
+        FROM {tables.keyed}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
+        ORDER BY {key}
+        LIMIT {{limit:UInt32}}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params=params,
+    )
+    if not links:
         # A key link read part of and no longer stored: on to the next.
         return Page(inside, (*after[:-1], "") if inside else (), [])
-    read = [_candidate(tables, r) for r in rows if r["id"]]
-    kept, cut = plan.whole_key_links(read, limit)
+    page = _distinct([tuple(str(link[col]) for col in columns) for link in links])
+    judged: dict[str, Any] = {"org": org, "ns": namespace, "more": limit + 1}
+    if inside:
+        judged["after_row"] = after[-1]
+    keys = ch_params.bound_rows(judged, "keys", columns, ["String"] * len(columns), page)
+    rows = await ch.query_all(_unlinked_sql(tables, keys, heads_where), params=judged)
+    kept, cut = plan.whole_key_links([_candidate(tables, r) for r in rows], limit)
     candidates = list(kept)
     if cut is not None:
         return Page(True, cut, candidates)
     if inside:
         return Page(True, (*after[:-1], ""), candidates)
-    return Page(size == limit, (*(str(v) for v in rows[0]["last"]), ""), candidates)
+    return Page(len(links) == limit, (*page[-1], ""), candidates)
 
 
 async def unlinked_of_rows(
@@ -254,7 +276,7 @@ async def unlinked_of_rows(
     return [_candidate(tables, r) for r in found]
 
 
-async def rows_linking_another_value(
+async def link_page(
     ch: Any,
     tables: LinkTables,
     *,
@@ -262,72 +284,137 @@ async def rows_linking_another_value(
     namespace: str,
     after: str,
     limit: int,
-    since: datetime | None,
-) -> Page:
-    """The next `limit` rows of the namespace that link a fact, after the row `after`
-    (an id; the first ones when it is empty), in the row-link table's order, and of
-    them the rows that may hold graph facts with each fact they link only at a value
-    they do not hold now, facet edges aside. With `since`, only the rows whose head
-    was written from then on."""
-    fact = ", ".join(tables.fact)
-    facts = ", ".join(f"l.{col}" for col in tables.fact)
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
-    where = written = facet = ""
+    links: int,
+) -> tuple[list[str], bool]:
+    """The ids of at most `limit` rows the next `links` row links of the namespace name,
+    after the row `after` (an id; the first ones when it is empty), in the row-link
+    table's order, and whether more follow. A row's links are read next to each other,
+    so the page names each row once; the next page starts after its last row."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "links": links}
+    past = ""
     if after:
-        where = "AND memory_id > {after:UUID}"
+        past = "AND memory_id > {after:UUID}"
         params["after"] = after
-    if since is not None:
-        written = "AND updated_at >= {since:DateTime}"
-        params["since"] = since
-    if tables is TRIPLES:
-        among = f"""SELECT {fact} FROM {tables.rowed}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM page)"""
-        facet = f"AND ({facts}) NOT IN ({_FACET_ONLY_SQL.format(among=among)})"
-    found = f"memory_id IN (SELECT memory_id FROM page) {written}"
-    heads = heads_sql(_HEAD, found, f"{found} AND {GRAPH_HOLDER_SQL}")
     rows = await ch.query_all(
         f"""
-        WITH page AS (
-            SELECT DISTINCT memory_id
-            FROM {tables.rowed}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
-            ORDER BY memory_id
-            LIMIT {{limit:UInt32}}
-        ),
-        heads AS ({heads}
-        )
-        SELECT w.size AS size, toString(w.last) AS last, c.id AS id, c.agent AS agent,
-               c.user_id AS user_id, c.session_id AS session_id,
-               c.memory_key AS memory_key, c.sha AS sha,
-               {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
-        FROM (SELECT 1 AS one, count() AS size, max(memory_id) AS last FROM page) AS w
-        LEFT JOIN (
-            -- One aggregate takes the key and the hash from one row: an id can be
-            -- live under two sort keys, and a mix of them names no row.
-            SELECT 1 AS one, toString(l.memory_id) AS id,
-                   any((toString(h.agent), h.user_id, h.session_id, h.memory_key,
-                        toString(h.content_sha256))) AS head,
-                   head.1 AS agent, head.2 AS user_id, head.3 AS session_id,
-                   head.4 AS memory_key, head.5 AS sha,
-                   {", ".join(f"l.{col} AS {col}" for col in tables.fact)}
-            FROM {tables.rowed} AS l
-            INNER JOIN heads AS h ON h.memory_id = l.memory_id
-            WHERE l.org = {{org:String}} AND l.namespace = {{ns:String}}
-              AND l.memory_id IN (SELECT memory_id FROM page) {facet}
-            GROUP BY l.memory_id, {facts}
-            HAVING countIf(l.content_sha256 = h.content_sha256) = 0
-        ) AS c ON c.one = w.one
-        SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
+        SELECT toString(memory_id) AS id
+        FROM {tables.rowed}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
+        ORDER BY memory_id
+        LIMIT {{links:UInt32}}
+        SETTINGS select_sequential_consistency = 1
         """,
         params=params,
     )
-    size = int(rows[0]["size"]) if rows else 0
-    if not size:
-        return Page(False, (), [])
-    return Page(
-        size == limit, (str(rows[0]["last"]),), [_candidate(tables, r) for r in rows if r["id"]]
+    ids = _distinct([str(r["id"]) for r in rows])
+    return ids[:limit], len(rows) == links or len(ids) > limit
+
+
+# The columns of `loom.memory`'s sort key after (org, namespace), and their type as a bound
+# tuple.
+_KEY_COLUMNS = ROW_KEY.split(", ")
+_KEY_TYPE = "Tuple(String, String, String, String)"
+
+
+async def written_keys(
+    ch: Any, *, org: str, namespace: str, after: Sequence[str], limit: int, since: datetime
+) -> tuple[list[tuple[str, ...]], bool]:
+    """The sort keys of the next `limit` versions of the namespace written from `since`
+    on, after the key `after` names (its agent, user, session and memory key; the first
+    ones when it is empty), in the memory table's order, and whether more follow. The
+    minmax index on `updated_at` passes over the granules that hold no such version."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit, "since": since}
+    where = ""
+    if len(after) == len(_KEY_COLUMNS):
+        where = f"AND ({past_sql(_KEY_COLUMNS)})"
+        params.update({f"after_{i}": value for i, value in enumerate(after)})
+    rows = await ch.query_all(
+        f"""
+        SELECT {ROW_KEY}
+        FROM loom.memory
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
+          AND updated_at >= {{since:DateTime}}
+        ORDER BY {ROW_KEY}
+        LIMIT {{limit:UInt32}}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params=params,
     )
+    keys = _distinct([tuple(str(r[col]) for col in _KEY_COLUMNS) for r in rows])
+    return keys, len(rows) == limit
+
+
+async def rows_linking_another_value(
+    ch: Any, tables: LinkTables, *, org: str, namespace: str, rows: Sequence[str]
+) -> list[Candidate]:
+    """Of the rows `rows` (ids), those that may hold graph facts, with each fact they
+    link only at a value they do not hold now, facet edges aside."""
+    ids = "{rows:Array(UUID)}"
+    params: dict[str, Any] = {"org": org, "ns": namespace, "rows": list(rows)}
+    of_ids = f"memory_id IN {ids}"
+    return await _linking_another_value(ch, tables, params, found=of_ids, kept=of_ids, ids=ids)
+
+
+async def written_rows_linking_another_value(
+    ch: Any,
+    tables: LinkTables,
+    *,
+    org: str,
+    namespace: str,
+    keys: Sequence[Sequence[str]],
+    since: datetime,
+) -> list[Candidate]:
+    """As `rows_linking_another_value`, of the rows of the sort keys `keys` whose head
+    was written from `since` on."""
+    written = "updated_at >= {since:DateTime}"
+    keyed, bound = ch_params.one_of(
+        f"({ROW_KEY})", [tuple(key) for key in keys], "keys", of=_KEY_TYPE
+    )
+    found = f"{keyed} AND {written}"
+    ids = "(SELECT memory_id FROM heads)"
+    params: dict[str, Any] = {"org": org, "ns": namespace, "since": since, **bound}
+    # A condition on the sort key holds for every head the second step reads, so it is
+    # not tested again.
+    return await _linking_another_value(ch, tables, params, found=found, kept=written, ids=ids)
+
+
+async def _linking_another_value(
+    ch: Any, tables: LinkTables, params: dict[str, Any], *, found: str, kept: str, ids: str
+) -> list[Candidate]:
+    """Each fact a row links only at a value it does not hold now, facet edges aside: the
+    rows are the heads `heads_sql` finds by `found` and keeps by `kept`, and their links
+    those of the ids in the set `ids`."""
+    fact = ", ".join(tables.fact)
+    facts = ", ".join(f"l.{col}" for col in tables.fact)
+    heads = heads_sql(_HEAD, found, f"{kept} AND {GRAPH_HOLDER_SQL}")
+    facet = ""
+    if tables is TRIPLES:
+        among = f"""SELECT {fact} FROM {tables.rowed}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND memory_id IN {ids}"""
+        facet = f"AND ({facts}) NOT IN ({_FACET_ONLY_SQL.format(among=among)})"
+    found_rows = await ch.query_all(
+        f"""
+        WITH heads AS ({heads}
+        )
+        -- One aggregate takes the key and the hash from one row: an id can be live
+        -- under two sort keys, and a mix of them names no row.
+        SELECT toString(l.memory_id) AS id,
+               any((toString(h.agent), h.user_id, h.session_id, h.memory_key,
+                    toString(h.content_sha256))) AS head,
+               head.1 AS agent, head.2 AS user_id, head.3 AS session_id,
+               head.4 AS memory_key, head.5 AS sha,
+               {", ".join(f"l.{col} AS {col}" for col in tables.fact)}
+        FROM {tables.rowed} AS l
+        INNER JOIN heads AS h ON h.memory_id = l.memory_id
+        WHERE l.org = {{org:String}} AND l.namespace = {{ns:String}}
+          AND l.memory_id IN {ids} {facet}
+        GROUP BY l.memory_id, {facts}
+        HAVING countIf(l.content_sha256 = h.content_sha256) = 0
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params=params,
+    )
+    return [_candidate(tables, r) for r in found_rows]
 
 
 async def retired_page(
@@ -339,17 +426,17 @@ async def retired_page(
     limit: int,
     since: datetime | None,
 ) -> Retired:
-    """The next `limit` rows of the namespace retired behind another row and not
-    deleted, after the row `after` names (its agent, user, session and memory key; the
-    first ones when it is empty), in the memory table's order. With `since`, only the
-    rows retired from then on, and a row retired as of a later date until that date.
-    Two reads: the next `limit` sort keys with a stored version that reads so, without
-    FINAL, then the heads of those keys under FINAL, which keeps those that still do."""
-    columns = ("agent", "user_id", "session_id", "memory_key")
+    """The rows of the next `limit` versions of the namespace retired behind another row
+    and not deleted, after the row `after` names (its agent, user, session and memory
+    key; the first ones when it is empty), in the memory table's order. With `since`,
+    only the rows retired from then on, and a row retired as of a later date until that
+    date. Two reads: the sort keys of the next `limit` stored versions that read so,
+    without FINAL, then the heads of those keys under FINAL, which keeps those that
+    still do."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
-    if len(after) == len(columns):
-        where = f"AND ({past_sql(columns)})"
+    if len(after) == len(_KEY_COLUMNS):
+        where = f"AND ({past_sql(_KEY_COLUMNS)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
         # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`,
@@ -362,9 +449,9 @@ async def retired_page(
         params["since"] = since
     retired = f"""status = 'superseded' AND tombstoned_at IS NULL AND superseded_by != ''
           {written}"""
-    keys = await ch.query_all(
+    read = await ch.query_all(
         f"""
-        SELECT DISTINCT {ROW_KEY}
+        SELECT {ROW_KEY}
         FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
           AND {retired}
@@ -374,23 +461,24 @@ async def retired_page(
         """,
         params=params,
     )
-    if not keys:
+    if not read:
         return Retired(False, (), [])
-    page = [tuple(str(k[col]) for col in columns) for k in keys]
+    page = _distinct([tuple(str(k[col]) for col in _KEY_COLUMNS) for k in read])
+    keyed, bound = ch_params.one_of(f"({ROW_KEY})", page, "keys", of=_KEY_TYPE)
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS id, superseded_by
         FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ({ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
+          AND {keyed}
         WHERE {retired}
         ORDER BY {ROW_KEY}
         SETTINGS select_sequential_consistency = 1
         """,
-        params={**params, "keys": page},
+        params={**params, **bound},
     )
     pairs = [(str(r["id"]), str(r["superseded_by"])) for r in rows]
-    return Retired(len(keys) == limit, page[-1], pairs)
+    return Retired(len(read) == limit, page[-1], pairs)
 
 
 async def triple_links_of(

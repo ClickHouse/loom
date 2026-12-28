@@ -129,6 +129,18 @@ async def _read_inactive(org: str) -> InactiveOwners:
     return found
 
 
+async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
+    """The deactivated and removed people of `org`'s directory, each lower-cased email with
+    when its directory row last changed (`Inactive.since`), and whether the directory held
+    more than one read takes; read and kept as `inactive_keys` reads them. Raises when the
+    directory cannot be read."""
+    departed = await _departed_users(revocation.scim_org(org))
+    people: dict[str, datetime] = {}
+    for email, since in departed.users:
+        people.setdefault(email.lower(), since)
+    return people, departed.capped
+
+
 async def _departed_users(scope: str) -> _Departed:
     found = _departed.get(scope)
     if found is not None:

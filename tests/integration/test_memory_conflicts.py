@@ -27,7 +27,7 @@ nothing.
 Each conflict-triggering write first waits until the prior write's embedding
 is searchable (`_wait_for_embedding`), because conflict detection reads the
 asynchronously inserted memory_embeddings rows, and asks for its verdict
-(`wait_for_verdict`), which a new key's write otherwise reaches after its answer.
+(`wait_for_verdict`), which a write answered `pending` reaches after its answer.
 """
 
 from __future__ import annotations

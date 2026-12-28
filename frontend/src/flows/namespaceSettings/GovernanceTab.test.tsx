@@ -4,9 +4,10 @@
  *  completing a namespace's registration, who is not its admin; the labelling of people's
  *  writes, an off-or-on choice each subject saves through its own call, read-only when the
  *  server could not read it; the decision categories, edited in place, reset to the
- *  defaults, and locked with why to anyone but an admin; and a collection's per-item
- *  limits, a choice among the deployment's default and three limits that only a
- *  collection's settings show. */
+ *  defaults, and locked with why to anyone but an admin; the mining of uploads, an
+ *  off-or-on choice with what it mines and the budget it spends, locked with why to anyone
+ *  but an admin; and a collection's per-item limits, a choice among the deployment's
+ *  default and three limits that only a collection's settings show. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { CollectionEntry, NamespaceInfo } from "../../api";
@@ -41,6 +42,7 @@ const INFO: NamespaceInfo = {
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   recall_per_item: "",
   bulk_per_item: "",
@@ -515,7 +517,9 @@ describe("the Governance tab's labelling of people's writes", () => {
     );
     await settle();
     expect(labelled()).toBeDisabled();
-    expect(screen.getByText("Only an admin of the namespace changes this.")).toBeInTheDocument();
+    expect(labelled()).toHaveAccessibleDescription(
+      /^Only an admin of the namespace changes this\. On: a person's write/,
+    );
   });
 
   // Fails when a setting the server could not read shows as off or on, or gets a control
@@ -537,6 +541,65 @@ describe("the Governance tab's labelling of people's writes", () => {
     expect(labelled()).toBeDisabled();
     expect(screen.getByText(NOT_SERVED)).toBeInTheDocument();
     expect(posted()).toEqual([]);
+  });
+});
+
+const MINE_UPLOADS = "Mine uploads";
+const mineUploads = () => screen.getByLabelText(MINE_UPLOADS);
+const MINED_LINE = "Uploaded meeting transcripts and documents are mined for decisions.";
+const BUDGET_LINE =
+  "Mined within the deployment's daily mining budget per source; the spend shows on Health under Uploaded files.";
+
+describe("the Governance tab's mining of uploads", () => {
+  // Fails when the row is no choice of Off and On, loses what it mines or the budget it
+  // spends, or a collection's choice is saved through anything but collection.settings_set
+  // as a boolean.
+  it("offers Off and On with what it mines and its budget, and saves a collection's choice", async () => {
+    await tab(COLLECTION, { ...INFO, namespace: "col-plans" });
+    expect(mineUploads()).toHaveTextContent("Off");
+    expect(mineUploads()).toHaveAccessibleDescription(`${MINED_LINE} ${BUDGET_LINE}`);
+    await userEvent.click(mineUploads());
+    await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText("On"));
+    await userEvent.click(saveChanges());
+    await settle();
+    expect(posted()).toEqual([
+      ["/v1/collection.settings_set", { org: "dev", namespace: "col-plans", mine_uploads: true }],
+    ]);
+  });
+
+  // Fails when a namespace's stored switch reads as off, or its change goes anywhere but
+  // namespace.register.
+  it("reads a namespace's stored switch and saves it through namespace.register", async () => {
+    await tab(NAMESPACE, { ...INFO, mine_uploads: true });
+    expect(mineUploads()).toHaveTextContent("On");
+    await userEvent.click(mineUploads());
+    await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText("Off"));
+    await userEvent.click(saveChanges());
+    await settle();
+    const [[path, body]] = posted() as [readonly [string, Record<string, unknown>]];
+    expect(path).toBe("/v1/namespace.register");
+    expect(body["mine_uploads"]).toBe(false);
+  });
+
+  // Fails when a caller who does not administer the subject gets a control that sends the
+  // switch, or is not told why, or loses what the switch does.
+  it("is locked, with why, for a caller who does not administer the subject", async () => {
+    stored = INFO;
+    render(
+      <GovernanceTab
+        subject={NAMESPACE}
+        info={INFO}
+        admin={false}
+        locked={false}
+        reread={async () => INFO}
+        hold={(run) => run()}
+      />,
+    );
+    await settle();
+    expect(mineUploads()).toBeDisabled();
+    expect(mineUploads()).toHaveAccessibleDescription(
+      `Only an admin of the namespace changes this. ${MINED_LINE} ${BUDGET_LINE}`,
+    );
   });
 });
 

@@ -652,13 +652,14 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
     assert Settings.model_fields["memory_ask_world_knowledge"].default == "forbid"
     assert await _shape(_input(), base) == await _shape(_input(), at_default)
     assert await _shape(_input(), base) != await _shape(_input(), allow)
-    # At every default the digest is the request's, its label scope's and the mark of the
-    # probation hold alone, with no settings key: a release that adds a setting keeps the
-    # stored precedents.
+    # At every default the digest is the request's, its label scope's, the mark of the
+    # probation hold and the mark that its ask read no raw turn alone, with no settings
+    # key: a release that adds a setting keeps the stored precedents.
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     request = _input().model_dump(exclude=excluded, exclude_defaults=True)
     request["label_scope"] = {"beside": []}
     request["held_turns"] = True
+    request["read_no_turn"] = True
     canonical = json.dumps(request, sort_keys=True, default=str, separators=(",", ":"))
     assert await _shape(_input(), base) == hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -666,10 +667,10 @@ async def test_ask_shape_hashes_only_the_settings_off_their_default() -> None:
 async def test_ask_shape_marks_the_probation_hold() -> None:
     """While probation holds rows out the shape carries a mark, so the key of an answer
     stored by a build that held no raw turn out, which hashed none, matches no ask made
-    under the hold; with the hold off the shape is the one that build hashed. The hold
-    hashed is the one the ask read (`held_out`), whatever the live setting reads when the
-    shape is hashed. Fails when an answer such a build wrote from an `external` turn is
-    served under the hold, or when the shape reads the setting again."""
+    under the hold; with the hold off the shape carries the setting's value and no such
+    mark. The hold hashed is the one the ask read (`held_out`), whatever the live setting
+    reads when the shape is hashed. Fails when an answer such a build wrote from an
+    `external` turn is served under the hold, or when the shape reads the setting again."""
     from server.memory.app.ask.handler import ask_shape_sha256
     from server.settings import Settings
     from tests.unit.test_memory_ask import _input
@@ -683,6 +684,7 @@ async def test_ask_shape_marks_the_probation_hold() -> None:
     excluded = {"query", "org", "namespace", "run_id", "precedents", "user_id", "session_id"}
     unmarked = _input().model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
+    unmarked["read_no_turn"] = True
     marked = digest({**unmarked, "held_turns": True})
     off = digest({**unmarked, "settings": {"memory_ask_exclude_unverified_external": False}})
     assert marked != digest(unmarked) != off
@@ -766,7 +768,7 @@ def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> 
     assert shape == (
         '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
         '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
-        '"user:bot:fam#kept"],[],[],""]]}'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
     )
 
 
@@ -1093,30 +1095,48 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
 
 
 @pytest.mark.asyncio
-async def test_an_ask_that_shows_source_passages_keeps_no_precedent_under_the_hold(
-    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+@pytest.mark.parametrize("marked", [False, True], ids=["unmoved", "write_mark"])
+async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch, hold: bool, marked: bool
 ) -> None:
-    """While probation is on, an ask that shows source passages (`bodies: "source"`)
-    neither serves nor stores an answer: probation holds a passage by its evidence row,
-    which no stored window names, so a stored answer may have been written from a passage
-    this ask may not read. The first ask stores one, as a build one version older does;
-    the second is synthesized again and leaves that row as it is. With probation off,
-    whose precedents are keyed apart, such an ask stores one and the fast path serves it.
-    Fails when such an ask is served a stored answer under the hold, before retrieval or
+    """An ask that shows source passages (`bodies: "source"`) neither serves a stored
+    answer nor stores one, with the probation hold on or off: a passage is the text of an
+    evidence row, which no stored window names. The first ask runs with the passage check
+    answering false, so a row is stored under the ask's key; the second is synthesized
+    again and leaves that row as it is, with the namespace unmoved (the read before
+    retrieval would decide) and with its write mark at the first retrieval (the retrieving
+    check would). Fails when such an ask is served a stored answer, before retrieval or
     after it, or stores one."""
     from server.memory.app.ask import pipeline
 
-    with monkeypatch.context() as older:
-        older.setattr(pipeline, "_shows_held_passages", lambda _input, _held: False)
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(pipeline, "_shows_source_passages", lambda _input: False)
         await _ask(bodies="source")
     assert len(fast_env.inserts) == 1
+    if marked:
+        fast_env.marks["ns"] = fast_env.inserts[0]["retrieved_at"].replace(tzinfo=UTC)
     second = await _ask(bodies="source")
+    assert second.source == "synthesized"
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
-    assert second.source == "synthesized" and len(fast_env.inserts) == 1
-    settings_override(memory_ask_exclude_unverified_external=False)
-    await _ask(bodies="source")
-    out = await _ask(bodies="source")
-    assert fast_env.searches == 3 and out.route_reason.startswith("precedent:unmoved")
+    assert len(fast_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store_nothing(
+    fast_env, settings_override, hold: bool
+) -> None:
+    """Two identical asks that show source passages (`bodies: "source"`) each retrieve and
+    each make their LLM call, and neither stores a precedent, with the probation hold on
+    or off. Fails when the second is served a stored answer or either ask stores one."""
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    first = await _ask(bodies="source")
+    second = await _ask(bodies="source")
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
 
 
 def _record_hit(key: str = "ticket/7") -> Any:
@@ -1505,6 +1525,7 @@ async def test_ask_shape_hashes_the_agent_whose_rules_the_token_is_served() -> N
         shape["settings"] = shaped
     shape["label_scope"] = {"beside": []}
     shape["held_turns"] = True
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     without_pin = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert unpinned == precedent_key(body.query, without_pin)

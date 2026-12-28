@@ -2120,9 +2120,9 @@ _UNNOTED_CALLERS = {
         "reads the grants of everyone and the public principal for a removal rule's facts; it "
         "judges no caller"
     ),
-    ("server/auth/namespace_labels.py", "_admission"): (
-        "decides which shadow rows a read shows, not a namespace the call acts on, and keeps "
-        "none of its checks (`handler_checks_unnoted`); it admits nobody"
+    ("server/auth/namespace_labels.py", "_gate_check"): (
+        "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
+        "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "

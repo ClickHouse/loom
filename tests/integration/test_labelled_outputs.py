@@ -55,7 +55,6 @@ from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture
     World,
     X,
     _read,
-    labelled_reads,
     served,
     world,
 )
@@ -309,7 +308,15 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     await _remember(w, "lo-read", "plan")
     doc = {"namespace": NS, "source_uri": "notes/plan.md", "content": f"# Plan\n\n{TEXT}\n"}
     await w.ok(w.x, "knowledge.upsert", {**doc, "derived_from_run": "lo-read"})
-    label = {"namespaces": ["r1"], "person_only": False, "lapsed": []}
+    # No dashboard session and no item in the label: a read offers neither Publish nor Share.
+    label = {
+        "namespaces": ["r1"],
+        "person_only": False,
+        "lapsed": [],
+        "can_disclose": False,
+        "disclosure_target": None,
+        "can_share": False,
+    }
     memory = {"namespace": NS, "agent": "a", "memory_key": "plan"}
     document = {"namespace": NS, "source_uri": "notes/plan.md"}
 

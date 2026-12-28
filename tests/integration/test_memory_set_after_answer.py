@@ -1,6 +1,7 @@
-"""memory.set of a new key under ClickHouse alone answers once its row is stored, with
-`conflict_verdict` "pending", and the verdict lands on the row after the answer; with
-`wait_for_verdict` it answers the verdict (`server/memory/app/set_after_answer.py`)."""
+"""memory.set of a new key, or under ClickHouse alone of a key's next value, answers once
+its row is stored, under Postgres once it is committed, with `conflict_verdict` "pending",
+and the verdict lands on the row after the answer; with `wait_for_verdict` it answers the
+verdict (`server/memory/app/set_after_answer.py`)."""
 
 from __future__ import annotations
 
@@ -30,12 +31,7 @@ from tests.integration._resources import unique_org  # noqa: E402
 ORG = unique_org("set-after-answer")
 FIRST = "Always use 2-space indentation"
 CLOSE = "Always use 2-space indentation throughout the project"
-
-
-@pytest.fixture(autouse=True)
-def _clickhouse_alone() -> None:
-    if pg.enabled():
-        pytest.skip("under the Postgres authority every memory.set answers its verdict")
+NEXT = "Always use 4-space indentation"
 
 
 @asynccontextmanager
@@ -76,6 +72,56 @@ async def test_a_new_key_answers_pending_and_reads_back_at_once(
     read = [stored[f] for f in ("value", "memory_type", "status", "agent", "user_id", "session_id")]
     assert read == [FIRST, "semantic", "active", "t", "-", "-"]
     assert "team" in stored["tags"]
+
+
+@pytest.mark.skipif(pg.enabled(), reason="under Postgres a key's next value waits for its verdict")
+@pytest.mark.asyncio
+async def test_no_search_serves_the_value_a_keys_next_value_replaced(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """From the answer on no search serves the value the write replaced, and once the step
+    stores the new value's document a search serves it."""
+    async with _agent(control_plane_url, mint_test_token) as a:
+
+        async def served() -> list[str]:
+            hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
+            return [h.content_excerpt for h in hits if h.memory_key == "style"]
+
+        await a.memory.set("style", FIRST, memory_type="semantic")
+        await _searchable(a, "style")
+        written = await a.memory.set("style", NEXT, memory_type="semantic")
+        at_once = await served()
+
+        async def new_value_found() -> bool:
+            return any("4-space" in excerpt for excerpt in await served())
+
+        await eventually(new_value_found, max_wait=30.0, description="the new value searchable")
+        after = await served()
+        stored = await a.memory.get("style")
+    assert written["conflict_verdict"] == "pending"
+    assert not any("2-space" in excerpt for excerpt in at_once + after)
+    assert (stored["value"], stored["version"]) == (NEXT, written["version"])
+
+
+@pytest.mark.skipif(
+    not pg.enabled(), reason="under ClickHouse alone a key's next value answers first"
+)
+@pytest.mark.asyncio
+async def test_under_postgres_a_keys_next_value_answers_its_verdict(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A revision under the Postgres authority waits for its verdict, and a search serves
+    the new value, and not the one it replaced, when it answers."""
+    async with _agent(control_plane_url, mint_test_token) as a:
+        await a.memory.set("style", FIRST, memory_type="semantic")
+        await _searchable(a, "style")
+        written = await a.memory.set("style", NEXT, memory_type="semantic")
+        hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
+        stored = await a.memory.get("style")
+    served = [h.content_excerpt for h in hits if h.memory_key == "style"]
+    assert written["conflict_verdict"] == "clear"
+    assert len(served) == 1 and NEXT in served[0]
+    assert (stored["value"], stored["version"]) == (NEXT, written["version"])
 
 
 # What names one write and not the other: its row, its namespace and when it landed.
@@ -346,7 +392,14 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
         ("verify", FIRST),
         # The JSON column drops the null member, so an attestation stores another hash.
         ("verify", {"limit": 5, "owner": None}),
-        ("withdraw", FIRST),
+        pytest.param(
+            "withdraw",
+            FIRST,
+            # A withdrawal waits for the send, which holds the key's head over its insert.
+            marks=pytest.mark.skipif(
+                pg.enabled(), reason="under Postgres a withdrawal waits for the send's head lock"
+            ),
+        ),
     ],
     ids=["verify", "verify_served_in_another_form", "withdraw"],
 )

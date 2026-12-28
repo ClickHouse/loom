@@ -47,6 +47,7 @@ def table(monkeypatch) -> _Table:
     t = _Table()
     monkeypatch.setattr(ch, "get_client", lambda: t)
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset())
     monkeypatch.setattr(revocation, "_revoked_before", {})
     monkeypatch.setattr(revocation, "_cut_off", {})
     return t
@@ -131,6 +132,44 @@ def test_scims_revocation_counts_as_the_subjects_own(table, own, scim) -> None:
             dead = revoked and (expected is None or iat < expected)
             assert revocation.is_revoked("lee", issued_at=iat) is dead, (refreshed, iat)
             assert asyncio.run(revocation.subjects_revoked(["lee"], issued_at=iat, org="")) is dead
+
+
+@pytest.mark.parametrize("asked", ["Σ-team", "σ-team"])
+def test_scims_revocation_of_a_capital_sigma_holds_under_any_case(table, asked) -> None:
+    """SCIM's revocation of `Σ-team` holds for either spelling, before and after a refresh
+    (`_fold` says why the capital sigma matters); SCIM's release (its row narrowed to a
+    cutoff) lets the subject go."""
+    asyncio.run(revocation.scim_revoke("Σ-team", reason="r", revoked_by="scim"))
+    for refreshed in (False, True):
+        if refreshed:
+            revocation._recent.clear()
+            asyncio.run(revocation.refresh())
+        assert revocation.revoked_outright_any_case(asked, ""), refreshed
+    released = datetime.now(UTC) + timedelta(seconds=1)
+    asyncio.run(
+        revocation.scim_revoke("Σ-team", issued_before=released, reason="r", revoked_by="scim")
+    )
+    assert not revocation.revoked_outright_any_case(asked, "")
+    revocation._recent.clear()
+    asyncio.run(revocation.refresh())
+    assert not revocation.revoked_outright_any_case(asked, "")
+
+
+@pytest.mark.parametrize(
+    ("key", "folded"),
+    [
+        ("Bob", "bob"),
+        ("TEAMΣ", "teamς"),  # a subject's own final sigma, as `str.lower()` lowers it
+        (revocation.SCIM_PREFIX + "Σ-team", revocation.SCIM_PREFIX + "σ-team"),
+        (revocation.SCIM_PREFIX + "'Σ", revocation.SCIM_PREFIX + "'σ"),
+        (revocation.org_scim_key("acme", "Σ-team"), revocation.org_scim_key("acme", "σ-team")),
+        (revocation.in_org_key("Acme", "Σ-team"), revocation.in_org_key("Acme", "σ-team")),
+    ],
+)
+def test_a_key_folds_its_subject_as_the_subject_alone_folds(key: str, folded: str) -> None:
+    """The fold `revoked_outright_any_case` matches a key by: the subject lowered apart from
+    its prefix, a revocation in one org keeping its org as spelt."""
+    assert revocation._fold(key) == folded
 
 
 def test_a_subject_that_looks_like_a_cutoff_is_its_own(table) -> None:

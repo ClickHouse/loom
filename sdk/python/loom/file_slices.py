@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import sentences
@@ -15,13 +15,13 @@ if TYPE_CHECKING:
 _REMOVE = re.compile(
     r"\b(?:(?:strip|drop|remove|trim)s? (?:the |an? )?([a-z]+)"
     r"|([a-z]+) (?:(?P<aux>is|gets|get) )?(?:stripped|dropped|removed|trimmed))"
-    r"(?: from (?:the |an? )?(?P<source>[a-z]+))?$"
+    r"(?: from (?:the |an? )?(?:(?P<carrier>[a-z]+) )?(?P<source>[a-z]+))?$"
 )
 _MATCH = re.compile(
     r"(?:matching|testing|checking|comparing|it (?:matches|checks|compares)) (?:the |an? )?([a-z]+)"
     r"|(?:the |an? )?([a-z]+) (?:is|gets) (?:matched|tested|checked)"
 )
-_FIND = r"(?:find|show|locate|identify)"
+_FIND = r"(?:find|show(?: me| us)?|locate|identify|point out)"
 _OMISSION = r"(?:omits|lacks|has no|(?:does not|doesn't) (?:include|contain|have))"
 _REFERENCE = r"(?:pattern|template|reference|regexp?|expression)"
 _TARGET = rf"(?:my|our|the|an?) ([a-z]+) ({_REFERENCE})"
@@ -40,6 +40,7 @@ class _Removal(NamedTuple):
     value: str
     part: str
     subject: str
+    carrier: str | None
     cuts_input_first: bool
 
 
@@ -67,7 +68,9 @@ def _operands(action: str) -> _Removal | None:
         return None
     if not value or part in (value, "prefix", "it"):
         return None
-    relation = _Removal(value, part, subject, order == "before" and cut["source"] in (None, value))
+    relation = _Removal(
+        value, part, subject, cut["carrier"], order == "before" and cut["source"] in (None, value)
+    )
     if location:
         expected = "get" if location[2] == "does" else None
         if not cut[2] or location[1] != value or cut["aux"] != expected:
@@ -123,8 +126,9 @@ def conflicting_slice(query: str) -> str | None:
     return cut.value + "." + cut.part
 
 
-def _context(report: str, value: str, part: str, subject: str) -> str | None:
+def _context(report: str, cut: _Removal) -> str | None:
     """A missing part belongs to the reference. The incoming value must carry it."""
+    value, part, subject, carrier, _ = cut
     question = re.match(r"(?:how|why) (?:does|can) ", report)
     observed = " out of " in report
     if observed:
@@ -152,6 +156,7 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             or (observed and (present[2] != part or missing[3] != part))
             or (missing[3] != part and not (missing[3] == "one" and present[2] == part))
             or present[1] not in (value, "input", "request", "string", "text", "value")
+            or (carrier and carrier != present[1])
             or present[1] in (missing[2], part)
             or (present[2] and present[2] != part)
             or "it" in subject.split()
@@ -159,8 +164,8 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
             return None
         # Keep both explicit roles, even when a pronoun refers to one of them.
         return " ".join((value, missing[2], part, present[1], "match"))
-    # A comparison named only by its matcher needs an explicit match in the report.
-    if subject.startswith("where in "):
+    # A qualified input or an implicit comparison needs an explicit match in the report.
+    if carrier or subject.startswith("where in "):
         return None
     # A missing operand may occur only in the contrast, where matching a
     # single contextual word such as "pattern" cannot establish its identity.
@@ -183,7 +188,7 @@ def _context(report: str, value: str, part: str, subject: str) -> str | None:
     return report
 
 
-def slice_request(query: str) -> tuple[str, str, str] | None:
+def slice_request(query: str) -> tuple[str, str, str, str | None] | None:
     """The part removed and the value tested must both be explicit."""
     parts = sentences(query)
     if not 1 <= len(parts) <= 2:
@@ -194,12 +199,12 @@ def slice_request(query: str) -> tuple[str, str, str] | None:
         return None
     if not (cut := _operands(parts[-1].action.lower())) or not cut.cuts_input_first:
         return None
-    value, part, subject, _ = cut
-    report = _context(parts[0].lower if len(parts) == 2 else "", value, part, subject)
+    report = _context(parts[0].lower if len(parts) == 2 else "", cut)
     if report is None:
         return None
     # The action is already checked. Keep its named subject as source evidence.
-    return value, part, " ".join((report, subject.partition("the ")[2])).strip()
+    context = " ".join((report, cut.subject.partition("the ")[2])).strip()
+    return cut.value, cut.part, context, cut.carrier
 
 
 _HEADER = re.compile(r"func \((\w+) \*?(\w+)\) (\w+)\(([^()]*)\) bool \{")
@@ -214,7 +219,9 @@ _SLICE = re.compile(
 )
 
 
-def _cut(body: str, params: str, structure: list[str]) -> re.Match[str] | None:
+def _cut(
+    body: str, params: str, structure: list[str]
+) -> tuple[re.Match[str], tuple[str, ...]] | None:
     """Start at method entry or its first dispatch branch, never inside a later block."""
     branch = _BRANCH.match(body)
     offset = branch.end() if branch else 0
@@ -234,14 +241,14 @@ def _cut(body: str, params: str, structure: list[str]) -> re.Match[str] | None:
         return None
     arguments = params.split(", ")
     if not extract:
-        return cut if value + " string" in arguments else None
-    if (
-        extract[1] != value
-        or not extract[2].endswith(value.capitalize())
-        or not any(re.fullmatch(rf"{extract[3]} \*?(?:\w+\.)?\w+", arg) for arg in arguments)
-    ):
+        return (cut, ()) if value + " string" in arguments else None
+    if extract[1] != value or not extract[2].endswith(value.capitalize()):
         return None
-    return cut
+    # Only the argument passed to the extractor can identify the carrier.
+    for arg in arguments:
+        if param := re.fullmatch(rf"{extract[3]} \*?(?:\w+\.)?(\w+)", arg):
+            return cut, (extract[3].lower(), param[1].lower())
+    return None
 
 
 def _span(lines: list[str], row: _Declaration) -> str:
@@ -260,9 +267,12 @@ def _span(lines: list[str], row: _Declaration) -> str:
 class SliceSite(NamedTuple):
     path: str
     exclusive: bool
+    carriers: frozenset[bytes]
 
 
-def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, SliceSite]]:
+def _sites(
+    text: str, rows: list[_Declaration], digest: Callable[[str], bytes]
+) -> Iterator[tuple[str, str, SliceSite]]:
     # Raw literals and block comments can contain convincing code at line starts.
     if "`" in text or "/*" in text:
         return
@@ -301,7 +311,8 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, Slic
             or re.search(rf"\b(?:{receiver}|strings)\b(?!\.)", params + "\n" + body)
         ):
             continue
-        if match := _cut(body, params, structure):
+        if found := _cut(body, params, structure):
+            match, carriers = found
             subject, guard, index, value, pattern = match.groups()
             suffix = re.fullmatch(rf"(?:[a-zA-Z]*{value.capitalize()}|{value})([A-Z][a-z]+)", guard)
             if (
@@ -315,11 +326,15 @@ def _sites(text: str, rows: list[_Declaration]) -> Iterator[tuple[str, str, Slic
                 # method with no competing functions can rule out another order.
                 remaining = body[match.end() :]
                 exclusive = single and remaining in ("", "\nreturn false\n}", "\nreturn true\n}")
-                yield value, suffix[1].lower(), SliceSite(r.path, exclusive)
+                yield (
+                    value,
+                    suffix[1].lower(),
+                    SliceSite(r.path, exclusive, frozenset(map(digest, carriers))),
+                )
 
 
 def slice_sites(
-    catalog: FileCatalog, sources: Mapping[str, str]
+    catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
 ) -> Iterator[tuple[str, str, SliceSite]]:
     if not all(path.endswith(".go") for path in sources):
         return
@@ -329,4 +344,4 @@ def slice_sites(
             grouped[row.path].append(row)
     for path, text in sources.items():
         if "MatchString(" in text and "Index(" in text:
-            yield from _sites(text, grouped[path])
+            yield from _sites(text, grouped[path], digest)

@@ -537,8 +537,7 @@ async def _call_tool(
         # refusal.
         return _ok(req_id, await forbidden_result(op, e, auth, arguments.get("org"), None))
     except LoomServerError as e:
-        # Ledgered where raised (`_address_away`, or the defaults read): the caller's own
-        # error is a tool error, a read that failed the error a gate's 503 gets.
+        # Ledgered where raised (`_address_away`, or the defaults read).
         return gate_answer(req_id, op.name, e)
 
     source = await _address_private(req_id, op, arguments, auth, request_id) or (
@@ -1143,11 +1142,8 @@ async def _resolve_tool(
                 auth, client_name, op_name, toolset, schema_profile
             )
         except LoomServerError as e:
-            # A read the primer makes failed (the caller's defaults past the grant cache's
-            # stale window, a 503): ledgered in the token's org under the name the primer's
-            # own row has and the request id its statements carry, then answered as the
-            # error a gate's 503 gets, which names the tool, so a batch keeps its other
-            # answers. A 4xx is the caller's to fix, and a tool error.
+            # A read the primer makes failed: its row has the name the primer's own row has
+            # and the request id its statements carry, and its answer names the tool.
             emit_token_refusal(
                 op_name, auth, error_code=e.code, request_id=request_id_var.get() or ""
             )
@@ -1215,12 +1211,8 @@ async def _another_cells_org(
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
     except LoomServerError as e:
-        # The cell could not tell (a 503): counted against the server, and answered as the
-        # error a gate's 503 gets, so a batch keeps its other answers. A 4xx (another
-        # cell's org, one the registry refuses, a new org's name past its limit) is the
-        # caller's to fix, and a tool error. The identity is not bound yet: the row names
-        # the org, which the ledger blanks with the rest of the tuple
-        # (`events.for_this_cell`).
+        # The identity is not bound yet: the row names the org, which the ledger blanks
+        # with the rest of the tuple (`events.for_this_cell`).
         failed = e.status_code >= 500
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
         return gate_answer(req_id, op.name, e)
@@ -1534,11 +1526,7 @@ async def _named_input(
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except LoomServerError as e:
-        # UNKNOWN_BRANCH, or any other 4xx the read check raises, is the caller's to fix
-        # and a tool error. A read the check could not make past its cache (a 503) is
-        # counted against the server, then answered as the error a gate's 503 gets, so a
-        # batch keeps its other answers.
+    except LoomServerError as e:  # UNKNOWN_BRANCH, or an error the read check raised
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return gate_answer(req_id, op.name, e)
     if named is not arguments:
@@ -1787,9 +1775,6 @@ async def _authorize_call(
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # A read the gate could not make past its cache (a 503): counted against the
-        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A 4xx no arm above names is the caller's to fix, and a tool error.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return gate_answer(req_id, op.name, e)
     if (wildcard := gates.wildcard_refusal(op, target)) is not None:

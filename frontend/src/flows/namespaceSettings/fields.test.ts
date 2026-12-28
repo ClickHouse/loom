@@ -4,9 +4,9 @@
  *  a dry run's counts are read from any preview the answer holds; an opt-out list read back
  *  holds an entry of the list before only as often as that list did. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { onSettingsSaved } from "../../lib/answerSet";
 import { ApiError } from "../../lib/errors";
 import { NotAppliedError } from "../../lib/notApplied";
+import { onSettingsSaved } from "../../lib/settingsSaved";
 import {
   countWords,
   holdsEvery,
@@ -230,6 +230,20 @@ describe("text rows", () => {
       decision_categories: ["billing", "data platform"],
     });
     expect(sentValue(words, "")).toEqual({ decision_categories: [] });
+  });
+
+  // Fails when the mining of uploads is not an off-or-on row only an admin changes, as the
+  // server holds it, counts as a governance change, or is sent as anything but a boolean.
+  it("send the mining of uploads as a boolean, a row only an admin changes", () => {
+    const mined = SETTING_FIELDS.find((f) => f.name === "mine_uploads")!;
+    const held = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const info = { ...held, created_at: "", updated_at: "" };
+    expect(mined).toMatchObject({ tab: "governance", governance: false, control: "on_off", adminOnly: true });
+    expect(mined.label).toBe("Mine uploads");
+    expect(storedText(mined, { ...info, mine_uploads: false })).toBe("off");
+    expect(storedText(mined, { ...info, mine_uploads: true })).toBe("on");
+    expect(sentValue(mined, "on")).toEqual({ mine_uploads: true });
+    expect(sentValue(mined, "off")).toEqual({ mine_uploads: false });
   });
 
   // Fails when a limit shows on a namespace's settings, whose save would name it ignored,

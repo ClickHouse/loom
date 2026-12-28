@@ -9,8 +9,9 @@
  * and delegations to every reader's view, and the roles to an org admin's (a platform
  * admin's list every role the bot is registered with), with no mark of what it leaves out,
  * so the column of use reads "Use within your view" for every reader. Only a platform admin
- * sets a quota or disables a bot, and counts, for each source that maps one of its identity
- * labels, the principals it maps to and how many of the source's copies each admits.
+ * sets a quota, disables a bot, sets whether it keeps contexts apart, and counts, for each
+ * source that maps one of its identity labels, the principals it maps to and how many of the
+ * source's copies each admits.
  */
 import { Fragment, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -40,6 +41,7 @@ import { ExternalLink } from "../../components/ui/ExternalLink";
 import { ListState } from "../../components/ui/ListState";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { docsUrl } from "../../lib/docsLinks";
+import { KeepsContextsApart } from "./BotContexts";
 import { BotDelegations } from "./BotDelegations";
 import { BotGroupConsents } from "./BotGroupConsents";
 import { BotQuotaCell } from "./BotQuota";
@@ -341,6 +343,14 @@ function BotDetail({
       <dd>
         <ReadsAs bot={bot} page={page} platform={platform} />
       </dd>
+      {platform && bot.active && (
+        <>
+          <dt className="text-text-muted">Contexts</dt>
+          <dd>
+            <KeepsContextsApart bot={bot} onChanged={onChanged} />
+          </dd>
+        </>
+      )}
       <dt className="text-text-muted">Delegations</dt>
       <dd>
         <BotDelegations org={bot.org} bot={bot.name} />

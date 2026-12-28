@@ -13,6 +13,10 @@ export interface ConnectionEntry {
   account_email: string | null;
   scopes: string[];
   connect_url: string;
+  /** The items the caller's connected sources of this provider left to a shared source of
+   *  the same workspace at their last complete passes; null or absent before any counted,
+   *  when the counts could not be read, and from an older server. */
+  covered?: number | null;
 }
 
 export function listConnections(org: string, opts: RequestOpts = {}): Promise<{ connections: ConnectionEntry[] }> {

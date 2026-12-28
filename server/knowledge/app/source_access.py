@@ -251,7 +251,9 @@ class ReadPlan:
     # The (mirror, source id) of each bound source whose writer classes its lists, a
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
-    # The recheck age of each bound source that sets one, by (mirror, source id) (`confirm`).
+    # The recheck age of each bound or left-out source that sets one, by (mirror, source id):
+    # `confirm` asks a served copy's source live, and a count's `past_age` admits no copy
+    # past it.
     recheck_ages: dict[tuple[str, str], RecheckAge] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
@@ -262,6 +264,9 @@ class ReadPlan:
     _checking: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _auth: AuthInfo | None = field(default=None, repr=False)
     _scope_frozen: bool = field(default=False, repr=False)
+    # Prepared for a read at once (`prepare`'s `read_at_once`): the first refresh would read
+    # again what `prepare` just read, so it reads nothing.
+    _just_prepared: bool = field(default=False, repr=False)
     _connected_pins: dict[tuple[str, str], KnowledgeSource] = field(
         default_factory=dict, repr=False
     )
@@ -446,19 +451,39 @@ class ReadPlan:
                 return []
         return await self.confirm(admitted) if live else admitted
 
-    async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+    def follow(self, earlier: Sequence[ReadPlan]) -> None:
+        """Continue `earlier`, the plans of reads of the same request whose result this
+        plan's read is filtered by (a search's link filters). Where one of them failed or
+        could not be read, a plan that reads mirrors is failed as after a failed candidate
+        read, with no marker of its own: it serves and counts no mirrored copy, and a
+        count of what the request's per-item scope leaves out names no number where the
+        scope leaves a source out. A plan that reads no mirror keeps the failed state it
+        was prepared with. The plan's asks wait what the earlier ones left of
+        `knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs. A
+        second call under the same plans changes nothing."""
+        if self.marked and any(plan.failed or plan.unread for plan in earlier):
+            self.failed = True
+            if self.left_out_sources:
+                # A plan failed before its first pass counts nothing.
+                per_item_scope.note_uncounted()
+        self._asked_s = max(self._asked_s, sum(plan._asked_s for plan in earlier))
+
+    async def admits(
+        self, sets: Sequence[AccessSet], *, shown: bool = True
+    ) -> frozenset[AccessSet]:
         """The access sets whose list admits the plan's reader now: a set of a source the
         plan binds with a current listing, its list's owner as their canonical subject and
         its groups read fresh for the reader, judged as `current_evidence` judges a copy,
-        and that search and listing would show the reader (`discoverable`), so no count
-        moves with a copy they leave out. Every copy a set stands for carries its one list
-        from its one source, so admission to the set, and its class, is each copy's. A
-        failed read fails the whole plan and admits nothing, as one of `check` does."""
+        and, when `shown` (search and listing, not a fetch by address), that they would
+        show the reader (`discoverable`), so no count moves with a copy they leave out. Every
+        copy a set stands for carries its one list from its one source, so admission to
+        the set, and its class, is each copy's. A failed read fails the whole plan and
+        admits nothing, as one of `check` does."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()
             try:
-                # Decision statements: a wrong read admits a count to a reader.
+                # Decision statements: a wrong read admits a row or a count to a reader.
                 with (
                     query_tag("knowledge.mirror.check"),
                     sequential_reads(),
@@ -466,12 +491,14 @@ class ReadPlan:
                     decision_reads(),
                 ):
                     await self._refresh_scope()
-                    return await self._admitted_sets(sets)
+                    return await self._admitted_sets(sets, shown=shown)
             except Exception:  # noqa: BLE001 — a failed evidence read must disclose no partial answer
                 self.failed = True
                 return frozenset()
 
-    async def _admitted_sets(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+    async def _admitted_sets(
+        self, sets: Sequence[AccessSet], *, shown: bool = True
+    ) -> frozenset[AccessSet]:
         reader = self.reader
         bound = [s for s in dict.fromkeys(sets) if (s[0], s[1]) in self.sources]
         lists = {s: from_json(s[2]) for s in bound}
@@ -488,7 +515,9 @@ class ReadPlan:
                 tuple(groups.get((ns, sid), {}).items()),
                 reader.emails if reader else frozenset(),
             )
-            if self.current_evidence(evidence) and self._discoverable(evidence, at=now()):
+            if self.current_evidence(evidence) and (
+                not shown or self._discoverable(evidence, at=now())
+            ):
                 out.add((ns, sid, raw))
         return frozenset(out)
 
@@ -558,7 +587,11 @@ class ReadPlan:
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:
-        a source leaves the scope it was first read in, and never joins it."""
+        a source leaves the scope it was first read in, and never joins it. The first
+        refresh of a plan prepared for a read at once reads nothing."""
+        if self._just_prepared:
+            self._just_prepared = False
+            return
         initial = self.discovery_sources
         sources = await store.active_sources(
             self.org,
@@ -606,9 +639,7 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
-        self.recheck_ages = {
-            key: age for key, age in snapshot.recheck_ages.items() if key in self.sources
-        }
+        self.recheck_ages = {key: age for key, age in snapshot.recheck_ages.items() if key in held}
         self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
@@ -1059,7 +1090,7 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
     )
 
 
-def opts_in(row: dict[str, Any]) -> bool:
+def opts_in(row: Mapping[str, Any]) -> bool:
     """Whether an `active_sources` row sets `discover_org_wide`: search and listing show
     its admitted copies whatever their class."""
     return bool(row.get("discover_org_wide"))
@@ -1077,7 +1108,7 @@ def recheck_age(row: dict[str, Any]) -> RecheckAge | None:
     return RecheckAge(seconds, kind, owner)
 
 
-def classifies(row: dict[str, Any]) -> bool:
+def classifies(row: Mapping[str, Any]) -> bool:
     """Whether an `active_sources` row's writer classes its lists, a source worker's: an
     `anyone` entry it stored with no class was shared by link."""
     return row.get("credential_mode") == "worker"
@@ -1158,6 +1189,7 @@ async def prepare(
     keeps_stale: bool = False,
     counts_left_out: bool = False,
     clamps: bool = True,
+    read_at_once: bool = False,
 ) -> ReadPlan:
     """Read public registrations first, then bind one marked, fail-closed mirror plan.
     `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`),
@@ -1165,6 +1197,8 @@ async def prepare(
     search, a pack's knowledge), which the plan's reads then mark (`ReadPlan.counting`).
     `clamps` false for the check of a row's items, which applies the collection limits
     itself (`item_check.check`), since a row the reader wrote is read past them.
+    `read_at_once` for a caller that reads under the plan as soon as it is prepared
+    (`item_check.check`): its first read takes the evidence read here, with no refresh.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
@@ -1219,6 +1253,7 @@ async def prepare(
                 elif clamps and scope.clamp:
                     await _clamp(plan)
                 _bind(plan)
+                plan._just_prepared = read_at_once
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
             # Nothing was to be served, so the plan binds no source and no mirror goes

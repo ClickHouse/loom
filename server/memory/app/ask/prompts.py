@@ -12,6 +12,7 @@ from server.memory.app.ask.question_shapes import (
     is_amount_superlative_question,
     is_span_total_question,
 )
+from server.memory.domain.prompt_fence import printed_key
 
 _SYNTH_SYSTEM = (
     "You answer a question using ONLY the stored memories provided below. "
@@ -263,14 +264,15 @@ def amount_candidates(
 def _amount_candidates_note(question: str, memories: list[Any]) -> str:
     """The amount-candidates note (every amount the pool states beside a named
     entity, largest first), or '' when the question is not an amount superlative or
-    the pool yields fewer than two candidates."""
+    the pool yields fewer than two candidates. A candidate's key prints by the fence's
+    label rule (`prompt_fence.printed_key`), as the window prints its row's."""
     if not is_amount_superlative_question(question):
         return ""
     cands = amount_candidates(memories, money=bool(_MONEY_Q_RE.search(question or "")))
     if len(cands) < 2:
         return ""
     items = "; ".join(
-        f"{ent} — {amt:g}{' (' + when + ')' if when else ''} [{key}]"
+        f"{ent} — {amt:g}{' (' + when + ')' if when else ''} [{printed_key(key)}]"
         for ent, amt, key, when in cands
     )
     return (

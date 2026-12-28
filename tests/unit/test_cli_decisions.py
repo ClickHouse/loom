@@ -147,7 +147,7 @@ def test_a_short_edit_after_read_back_read_the_pr_is_read(
 
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
-    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1)]
+    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1, "abc1234567", False)]
     stub.report = ExtractReport("pr:github.com/acme/shop#7", True)
     assert cli._cmd_extract_pr(_args()) == 0
     assert "too short" not in capsys.readouterr().out

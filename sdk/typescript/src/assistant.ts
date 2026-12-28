@@ -145,7 +145,7 @@ export interface CitationDecision {
   /** Milliseconds into the recording where the quote starts; null for none. */
   offsetMs: number | null;
   /** The recording file `offsetMs` counts from, 1-based, when there are several; 0 for one
-   *  file or none, for file 1 of a search hit, and for a history source. */
+   *  file or none, and for file 1 of a search hit or a history source. */
   recordingFile: number;
   /** Who made the decision, as its row names them. */
   decisionMaker: string;
@@ -187,7 +187,8 @@ export interface HistoryVersion {
   namespace: string;
   /** The memory version cited, as a decimal string. */
   version: string;
-  /** When the version's quote was said, ISO UTC; '' when unknown. */
+  /** When the version's quote was said, else when the version was, else when the decision
+   *  was made, ISO UTC; '' when unknown. */
   saidAt: string;
   /** `current` or `superseded`, as its read gave it; '' when it did not. */
   state: VersionState;

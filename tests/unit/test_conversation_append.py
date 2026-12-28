@@ -16,6 +16,11 @@ from server.embedding._provider import EmbedderInputTooLarge
 from server.embedding.outage import PROBE_TEXT
 from server.memory.app import after_write
 from tests.unit._fake_credentials import OPENAI_KEY
+from tests.unit.conversation_fakes import home_of
+
+
+async def _no_label(_ctx):
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +67,11 @@ def _patch_append(monkeypatch, *, append, embed):
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
+    # No item attributes the turn, whoever the token is.
+    monkeypatch.setattr(h.labels, "turn_label", _no_label)
     monkeypatch.setattr(conversation_repo, "append", record)
     monkeypatch.setattr(conversation_repo, "insert_embedding", fake_insert_embedding)
     monkeypatch.setattr(conversation_repo, "tombstone_embedding_if_message_gone", recheck)
@@ -272,6 +282,12 @@ class _MemoryStore:
             return False
         return bool(self._turn(agent, thread_id, msg_id))
 
+    async def message_home(self, org, ns, agent, thread_id, msg_id, **k):
+        from server.knowledge.store.conversations import TurnHome
+
+        rows = self._turn(agent, thread_id, msg_id)
+        return TurnHome(rows[0].namespace) if rows else None
+
     async def append(self, row, **k):
         self.messages.append(row)
 
@@ -312,6 +328,7 @@ class _MemoryStore:
             foreign=0,
             key_current=vectors,
             version_ts=rows[-1]["ts"] if rows else None,
+            key_version_ts=rows[-1]["ts"] if rows else None,
             key_any_vector=len(any_model),
         )
 
@@ -346,6 +363,7 @@ def store(monkeypatch):
     for name in (
         "namespace_logging_enabled",
         "message_exists",
+        "message_home",
         "append",
         "message_state",
         "embedding_state",

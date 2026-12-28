@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom_source_worker import service_backend
 from loom_source_worker._mcp_transport import resolve_public_address
+from loom_source_worker._syntax import put_link
 from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
@@ -1186,7 +1187,7 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     # The document's date is the mapped `date` column, not the row's write time.
     assert puts["row-3"]["modified_at"] == "2026-01-06T00:00:00+00:00"
     # A link the put stores is uploaded as the row has it.
-    assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
+    assert put_link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
 _CONTACT = {"email": "Pat@Example.com", "phone": "+1 555 0100"}

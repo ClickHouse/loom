@@ -1214,6 +1214,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.vector_search_report": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.vector_search_set": (
         "sdk_method",
         "sdk_example",
@@ -1394,6 +1398,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.delete_unreadable": ("sdk_method",),
     "memory.delete_version": (
         "sdk_method",
         "sdk_example",
@@ -1527,6 +1532,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.publish_decline": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.publish_request": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.recall": ("sdk_method",),
     "memory.record.conflicts": (
         "sdk_method",
@@ -1546,6 +1559,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.redact": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.reindex": (

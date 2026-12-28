@@ -10,9 +10,11 @@ from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
+from server.memory.app import capture_landing
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import fix_record, session_change
 from server.observability import degradations
@@ -25,23 +27,33 @@ _MAX_STEPS = 400  # not a setting: a read bound; a record needs only the latest 
 
 
 async def session_steps(state: WorkflowState) -> list[dict[str, Any]]:
-    """The stored values of the latest tool observations of the capture's session, in
-    the order of its tool calls, each with the second the client saw the call (`at`)."""
+    """The stored values of the latest tool observations of the capture's session, in the
+    order of its tool calls, each with the second the client saw the call (`at`). The
+    session's captures still in the capture inbox land first; one left by an error that may
+    pass raises, so no record is written without it (`capture_landing.land_session`)."""
     session_id = str(state.session_id)
-    rows = await memory_repo.list_by_namespace(
-        memory_repo.Identity(
-            org=state.org,
-            namespace=state.namespace,
-            agent=state.agent,
-            user_id=state.user_id,
-            session_id=session_id,
-        ),
-        scope=request_scope(),
-        memory_type="episodic",
-        key_prefix=f"obs:{session_id}:",
-        limit=_MAX_STEPS,
-        exclude_high_sensitivity=True,
+    await capture_landing.land_session(
+        org=state.org,
+        namespace=state.namespace,
+        agent=state.agent,
+        user_id=state.user_id,
+        session_id=session_id,
     )
+    with sequential_reads():  # the last steps may have just landed through another replica
+        rows = await memory_repo.list_by_namespace(
+            memory_repo.Identity(
+                org=state.org,
+                namespace=state.namespace,
+                agent=state.agent,
+                user_id=state.user_id,
+                session_id=session_id,
+            ),
+            scope=request_scope(),
+            memory_type="episodic",
+            key_prefix=f"obs:{session_id}:",
+            limit=_MAX_STEPS,
+            exclude_high_sensitivity=True,
+        )
     # `valid_at` is when the client saw the tool call (`observed_at`), which is the order
     # of the calls: a client sends each step from a process of its own, so two steps can
     # arrive in the other order. A step the client did not date is placed by

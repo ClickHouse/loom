@@ -24,7 +24,7 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity
+from server.transport._common import http_exception_note, ledger_identity, log_server_refusal
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -424,20 +424,19 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
     """What an MCP reply to `call` adds to an answer from the request before it sends it,
     for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
     and `_success_response` add it: the `include_per_item` entry of a read the request
-    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
-    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
-    by then, each continuation as the connection's listing names it (`render_nexts`) and
-    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
-    from the answer: the room such a handler leaves holds it. The unknown keys are worked
-    out once, on the first answer measured."""
+    counted by then, for an op whose answer carries it (`gates._with_per_item_entry`), the
+    audience echoed (`gates.echoed`), the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's
+    listing names it (`render_nexts`) and the notes on the request (`_with_request_notes`).
+    Not the mentor's hint, which follows from the answer: the room such a handler leaves
+    holds it. The unknown keys are worked out once, on the first answer measured."""
     from server.transport import gates
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
-        out = gates._with_per_item_entry(answer) if applies else answer
+        out = gates._with_per_item_entry(answer)
         out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
         noted = _with_request_notes(render_nexts(out, places, call.listing), call)
         return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
@@ -614,9 +613,10 @@ def _handler_failed(
     (`person_field_instead`), unless it names its own. A 401 or a 5xx the server named (a
     LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an HTTPException whose
     detail has a code) stays a JSON-RPC error that carries HTTP's body and is recorded
-    under its code. An unexpected exception is
-    logged with its traceback and returns guidance tied to the request id."""
-    from server.core.errors import classified, handler_failure_detail
+    under its code; a 5xx LoomServerError also writes its `op.refused` line, as over HTTP
+    (`log_server_refusal`). An unexpected exception is logged with its traceback and returns
+    guidance tied to the request id."""
+    from server.core.errors import LoomServerError, classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
@@ -639,7 +639,9 @@ def _handler_failed(
             refused = render_nexts(refused, _REFUSAL_NEXT, listing)
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
-    elif failure is not None:  # the raiser logged its cause; no traceback for a named failure
+    elif isinstance(e, LoomServerError) and e.status_code >= 500:
+        log_server_refusal(log, op.name, rl_ns, request_id, e, elapsed_ms)
+    elif failure is not None:  # a 401, or a handler's HTTPException that names a code
         log.warning("mcp.failed %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
         # The exception can include SQL or credentials. Keep it in the server log.

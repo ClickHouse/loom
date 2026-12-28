@@ -5,7 +5,8 @@ import { dockAssistant, installApi, NAMESPACE, namespaceInfo, posted } from "./f
 // Ask AI's Reads chip and the Answers tab of a namespace's and a collection's settings,
 // against fake routes: `namespace.get` serves the subject's default answer set, `list_mine`
 // the namespaces the person reads, the chat route records what each ask sends, and a
-// settings save stores the set the next `namespace.get` serves.
+// settings save stores the set the next `namespace.get` serves. A manager who does not
+// administer the namespace is served only the members they read, so the set is locked.
 
 const COLLECTION = "col-handbook";
 
@@ -155,3 +156,38 @@ for (const subject of ["namespace", "collection"] as const) {
     await expect(set.getByRole("checkbox", { name: "docs-public" })).toBeChecked();
   });
 }
+
+test("a manager who does not administer the namespace sees the set served to them, locked", async ({ page }) => {
+  // The owner a first write named completes the namespace's registration with no grant:
+  // `namespace.get` serves them only the members they read and no opt-out list.
+  await installApi(page, { knowledgeRows: 2, viewer: true, mine: MINE.slice(1) });
+  await page.route("**/v1/namespace.list_mine", (route) =>
+    route.fulfill({
+      json: {
+        rows: MINE.slice(1),
+        completes_registration: [
+          { namespace: NAMESPACE, kind: "memory", visibility: "private", title: "", description: "" },
+        ],
+      },
+    }),
+  );
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({
+      json: namespaceInfo(NAMESPACE, {
+        assistant_default_namespaces: ["docs-public"],
+        attribution_opt_out: null,
+        completes_registration: true,
+      }),
+    }),
+  );
+  await page.goto("/spaces");
+  await page.locator(`[data-focus-key="space:${NAMESPACE}"]`).getByRole("button", { name: "Settings" }).click();
+  const dialog = page.getByRole("dialog", { name: /^Settings · / });
+  await dialog.getByRole("tab", { name: "Answers" }).click();
+  const set = dialog.getByRole("group", { name: "Default answer set" });
+  await expect(set).toContainText("Only an admin of the namespace changes this set.");
+  await expect(set.getByRole("checkbox", { name: "docs-public" })).toBeChecked();
+  await expect(set.getByRole("checkbox", { name: "docs-public" })).toBeDisabled();
+  await expect(set.getByRole("checkbox", { name: "Release notes" })).toBeDisabled();
+  expect(await violations(page)).toEqual([]);
+});

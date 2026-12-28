@@ -91,6 +91,7 @@ from server.knowledge.domain.source_controls import (
     decode_controls,
     defaults,
     digest_sorted,
+    disclosure_of,
     kind_not_ready,
     live_buckets,
     merge,
@@ -554,6 +555,8 @@ class GovernanceView:
     # source, whose entry keeps its own (a Slack source's, from its channels' read).
     backfill_days: int | None = None
     unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
+    disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
+    mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -579,6 +582,7 @@ class GovernanceView:
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
             "exclude_authors": self.exclude_authors,
             "bot_threads": self.bot_threads,
+            "disclosure": self.disclosure,
         }
 
 
@@ -751,6 +755,8 @@ def _view(
         ),
         backfill_days=controls.backfill_days,
         unfurl_json=controls.unfurl_json,
+        disclosure="off" if controls_unreadable else controls.disclosure,
+        mining_json=controls.mining_json,
     )
 
 
@@ -761,6 +767,19 @@ def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
         "keep_channels": list(rule.keep_channels),
         "keep_authors": list(rule.keep_authors),
     }
+
+
+async def disclosures(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource]
+) -> dict[str, str]:
+    """The disclosure option each mirrored source stores (`disclosure_of`). A mirrored
+    source is the one `knowledge.source.update` sets the option on, and it takes no
+    governance view. One statement, whatever the count, and none with no mirrored source."""
+    mirrored = [s for s in sources if s.access == domain.MIRRORED_ACCESS]
+    if not mirrored:
+        return {}
+    rows = await store.read_controls(org, namespace, [s.name for s in mirrored])
+    return {s.name: disclosure_of(rows.get(s.name), s.source_id) for s in mirrored}
 
 
 async def is_admin(org: str, namespace: str) -> bool:

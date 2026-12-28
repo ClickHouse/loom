@@ -36,6 +36,7 @@ from server.code.app.index.repo_registry import refresh_db_repos
 from server.code.app.pr_decision_queue import queued_row
 from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.event_coverage import display_repo
 from server.code.domain.index.repos import configured_repos
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
@@ -417,12 +418,16 @@ async def _as_stated(
     skipped `replaced`, where that PR states another text or is none the sync would queue
     (`remotes_pr`, and merged from `since` on, when read-back was turned on). A read of
     the remote that fails raises, so the row stays queued."""
-    if cfg.remote_repo == cfg.repo:
-        return row
-    pr = await remotes_pr(cfg, row.pr_number, KeepOut(cfg, WORKER_ACTOR))
-    stated = queued_row(cfg, row.repo_id, pr) if pr else None
-    if stated and stated.body_sha256 == row.body_sha256 and since and stated.merged_at >= since:
-        return stated
+    # A remote change invalidates the old repository's files, run links and tags.
+    # Its replacement is queued by the new repository's sync.
+    repo_id = repo_id_of_entry(cfg)
+    if repo_id == row.repo_id:
+        if cfg.remote_repo == cfg.repo:
+            return row
+        pr = await remotes_pr(cfg, row.pr_number, KeepOut(cfg, WORKER_ACTOR))
+        stated = queued_row(cfg, repo_id, pr) if pr else None
+        if stated and stated.body_sha256 == row.body_sha256 and since and stated.merged_at >= since:
+            return stated
     await pr_decision_reads.mark(get_client(), row, state="skipped", reason="replaced", **BLANK)
     result.prs_skipped_replaced += 1
     return None

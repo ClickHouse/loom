@@ -49,7 +49,6 @@ from server.knowledge.domain.kinds.base import (
 )
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS,
-    EVENTS_MAX,
     NO_HISTORY,
     IgnoreLists,
     IssueComment,
@@ -144,6 +143,12 @@ class LinearAddress:
 def address(organization: str, kind: AddressKind, node_id: str) -> str:
     """`linear://<organization>/<kind>/<id>`."""
     return f"{ADDRESS_PREFIX}{organization}/{kind}/{node_id}"
+
+
+def team_origin(organization: str, team_id: str) -> str:
+    """`linear://<organization>/team/<id>`: the origin of the list a team's issue copies
+    carry (`AccessList.origin`). No copy is stored there."""
+    return f"{ADDRESS_PREFIX}{organization}/team/{team_id}"
 
 
 def parse_address(uri: str) -> LinearAddress | None:
@@ -456,7 +461,7 @@ def issue_document(
     revision: str,
     max_bytes: int,
     history: IssueHistory = NO_HISTORY,
-    events_max: int = EVENTS_MAX,
+    events_max: int | None = None,
 ) -> NativeDocument | None:
     """The issue's document, titled `<identifier> <title>`, its comments and the changes of
     its `history` its turns, every participant keyed `uid:linear:<user id>`; None only

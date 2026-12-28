@@ -622,6 +622,20 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_row_and_a_target_row_of_one_key_serve_one_lesson(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lessons key a row of a namespace's derived shadow, which the listing
+    answers under the shadow's name, apart from the namespace's own row of the same key:
+    both would be served, where a reader sees one namespace and one key."""
+    from server.core.naming import shadow_of
+
+    rows = [_hit("note/shared"), _hit("note/shared", shadow_of("mem-home"))]
+    found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"])
+    assert [r["memory_key"] for r in found] == ["note/shared"]
+
+
+@pytest.mark.asyncio
 async def test_the_token_cap_holds_on_serialized_rows_without_cutting_notes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

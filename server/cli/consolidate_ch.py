@@ -75,6 +75,15 @@ IDENTITY_LAST: tuple[str, ...] = (
     "namespaces",
     "org_directory",
 )
+# The `org_directory` row a start gives each org its configuration names
+# (`local_orgs.configure`): version 1, origin `config`, with no owner claim. It shows no use
+# of the org, so the checks that an org is new here leave it out (`held_orgs`, `held_rows`),
+# as the fence does on the source (`is_start_row`). Once an absorb's claim names the org and
+# its checks passed, the pass deletes it (`drop_started`): until the absorb lands, the org
+# has no row here, so the writes that read one refuse it, as before a start wrote it. Every
+# other row of the org here is then the absorb's copy. The start's audit row is the
+# deployment's (org '-'), which no absorb reads.
+STARTED = "origin = 'config' AND version = 1"
 # The row of an absorb's record that lists, as JSON in `source_parts`, the orgs whose checks
 # its passes passed: those it copies rows of here, and whose copies a pass deletes once the
 # source let them go. Table '' names no table.
@@ -229,16 +238,28 @@ FRESH_READS: Mapping[str, Any] = {
 }
 
 
+def is_start_row(row: Mapping[str, Any]) -> bool:
+    """Whether a directory row, read whole, is the one a start writes (`STARTED`)."""
+    return (row["origin"], row["version"]) == ("config", 1)
+
+
+def _but_started(table: str) -> Filter:
+    """A table's rows but the directory row a start writes (`STARTED`)."""
+    return (f"NOT ({STARTED})", {}) if table == "org_directory" else NO_FILTER
+
+
 def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
-    """The orgs this side holds any account, namespace or memory of: an absorb lands only
-    orgs a deployment does not hold."""
+    """The orgs this side holds any account, namespace or memory of, or a directory row
+    other than the one a start writes (`STARTED`): an absorb lands only orgs a deployment
+    does not hold."""
     out: dict[str, int] = {}
     for table in ("namespaces", "memory", "org_directory"):
+        where, params = _where(orgs, None, _but_started(table))
         try:
             rows = client.query(
                 f"SELECT org, count() FROM {move_ch.quoted(database)}.{table} "
-                "WHERE org IN {orgs:Array(String)} GROUP BY org",
-                parameters={"orgs": list(orgs)},
+                f"WHERE {where} GROUP BY org",
+                parameters=params,
                 settings=dict(FRESH_READS),
             ).result_rows
         except Exception as e:  # a missing table holds nothing; anything else is raised
@@ -250,15 +271,19 @@ def held_orgs(client: Any, database: str, orgs: Sequence[str]) -> dict[str, int]
     return out
 
 
-def held_rows(client: Any, database: str, orgs: Sequence[str]) -> dict[str, dict[str, int]]:
-    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows.
-    Until the Postgres copy commits, a pass deletes the orgs' rows in each unit it copies,
-    and every row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those
-    are the absorb's own copies only when none were here as each org's check passed, once
-    its claim named the org."""
-    where, params = _where(orgs, None)
+def held_rows(
+    client: Any, database: str, orgs: Sequence[str], *, but_started: bool = False
+) -> dict[str, dict[str, int]]:
+    """This side's tables an absorb copies that hold rows of `orgs`: table -> org -> rows;
+    with `but_started`, not counting the directory row a start writes (`STARTED`). Until the
+    Postgres copy commits, a pass deletes the orgs' rows in each unit it copies, and every
+    row of an org that left the source (`_Unit._drop_ours`, `drop_orgs`): those are the
+    absorb's own copies only when none but a start's directory row were here as each org's
+    check passed, once its claim named the org, and that row is deleted then
+    (`drop_started`)."""
     out = {}
     for name in sorted(org_tables(client, database)):
+        where, params = _where(orgs, None, _but_started(name) if but_started else NO_FILTER)
         rows = client.query(
             f"SELECT org, count() FROM {move_ch.quoted(database)}.{move_ch.quoted(name)} "
             f"WHERE {where} GROUP BY org ORDER BY org",
@@ -699,9 +724,10 @@ class _Unit:
         return rows, kept
 
     def _drop_ours(self, pid: str | None) -> None:
-        """Delete the orgs' rows an earlier pass attached to this unit: each org held no
-        row here when it joined the absorb's record, and no other absorb takes it while that
-        record names it, so every such row is the absorb's own copy."""
+        """Delete the orgs' rows an earlier pass attached to this unit: each org held no row
+        here when it joined the absorb's record, once the pass deleted the directory row a
+        start gave it (`drop_started`), and no other absorb takes it while that record names
+        it, so every such row is the absorb's own copy."""
         n, _ = org_tally(self.dst, self.a.target.database, self.table, self.a.orgs, pid)
         if n:
             _delete_orgs(self.dst, self.a.target.database, self.table.name, self.a.orgs, pid)
@@ -916,9 +942,17 @@ def wrote_since(
     return any(parts[k].mark > was.get(k, -1) for k in span if k in parts)
 
 
-def _delete_orgs(dst: Any, database: str, table: str, orgs: Sequence[str], pid: str | None) -> None:
-    """Delete the orgs' rows of one table here, of one partition with `pid`."""
-    where, params = _where(orgs, None)
+def _delete_orgs(
+    dst: Any,
+    database: str,
+    table: str,
+    orgs: Sequence[str],
+    pid: str | None,
+    extra: Filter = NO_FILTER,
+) -> None:
+    """Delete the orgs' rows of one table here, of one partition with `pid`, those `extra`
+    names with it."""
+    where, params = _where(orgs, None, extra)
     scope = "" if pid is None else " IN PARTITION ID {p:String}"
     dst.command(
         f"ALTER TABLE {move_ch.quoted(database)}.{move_ch.quoted(table)} DELETE{scope} "
@@ -946,12 +980,35 @@ def copied_objects(dst: Any, database: str, orgs: Sequence[str], root: str) -> l
     return sorted(out)
 
 
+def drop_started(dst: Any, database: str, orgs: Sequence[str]) -> list[str]:
+    """Delete the directory rows a start wrote here of `orgs` (`STARTED`), once an absorb's
+    claim names them and their checks passed; the orgs it deleted one of, in name order.
+    The org has no row here until the absorb lands it, or lets it go and the pass or abandon
+    that did so ends, which gives a configured org its row back
+    (`instance_absorb.give_rows_back`). Read first, so a pass with none to delete runs no
+    mutation."""
+    where, params = _where(orgs, None, (STARTED, {}))
+    held = [
+        str(org)
+        for (org,) in dst.query(
+            f"SELECT DISTINCT org FROM {move_ch.quoted(database)}.org_directory "
+            f"WHERE {where} ORDER BY org",
+            parameters=params,
+            settings=dict(FRESH_READS),
+        ).result_rows
+    ]
+    if held:
+        _delete_orgs(dst, database, "org_directory", held, None, (STARTED, {}))
+    return held
+
+
 def drop_orgs(dst: Any, database: str, orgs: Sequence[str]) -> dict[str, int]:
     """Delete every row of `orgs` from this deployment's tables an absorb copies: what an
     absorb's earlier passes copied of orgs the source no longer holds, or, for an abandon,
-    of every org its record names. None of it landed here, and no one but the absorb wrote
-    it: each org was new here when it joined the absorb's record, and nothing of theirs is
-    served before the last pass lands them. Table -> rows."""
+    of every org its record names. None of it landed here, and the absorb alone wrote it:
+    each org was new here when it joined the absorb's record, but for a start's directory
+    row, deleted then (`drop_started`), and nothing of theirs is served before the last pass
+    lands them. Table -> rows."""
     out = {}
     for name, table in org_tables(dst, database).items():
         n, _ = org_tally(dst, database, table, orgs, None)

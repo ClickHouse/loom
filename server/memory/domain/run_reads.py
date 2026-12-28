@@ -36,8 +36,9 @@ PARENT_CHAIN_MAX: Final = 16
 READS_MAX: Final = 20_000
 # The values `subjects` leaves out: no principal.
 _NO_SUBJECT: Final = frozenset({"", "-"})
-# The grant cache watermark kind a user or session erasure of runs' reads moves, so each
-# process records again a read it remembers recording (`server.memory.app.run_reads`).
+# The grant cache watermark kind a user, session or person erasure of runs' reads moves,
+# so each process records again a read it remembers recording
+# (`server.memory.app.run_reads`).
 ERASED_KIND: Final = "run_reads"
 
 

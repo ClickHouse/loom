@@ -497,6 +497,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             before=cut, refused=["held"], after=after, limit=1000, ch=ch
         )
     await erasure_ledger.stamp_storage_clear([_ID], cut, before=cut, ch=ch)
+    await erasure_ledger.leave_to_reconcile([(ORG, _ID)], ch=ch)
     await erasure_mutations.find_pending_mutation("loom.memory", "tag", ch=ch)
 
 
@@ -535,10 +536,6 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_knowledge(ORG, "user_id", "u", limit=100, ch=ch)
     await erasure_exports.export_audit_namespaces(ORG, ["n"], limit=100, ch=ch)
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
-    # A person's later user id, less the rows naming an earlier one.
-    await erasure_exports.export_audit_by_subject_substring(
-        ORG, "alice.r", limit=100, earlier=["alice"], ch=ch
-    )
 
 
 # A sort-key value of each cursor parameter type the refusal capture binds.

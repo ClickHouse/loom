@@ -56,6 +56,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store import vector_index as repo
+from server.settings import settings
 from tests.integration import _copy_vectors, _in_process, _vector_index
 from tests.integration._resources import unique_org
 
@@ -186,6 +187,13 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
+@pytest.fixture(autouse=True)
+def _first_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every build here places its index in `loom.chunk_vectors`, the table these tests
+    read: the choice among the graph tables is `tests/unit/test_vector_index_placement.py`'s."""
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 1)
+
+
 class _Namespace:
     def __init__(self, label: str, *, org: str = "", ns: str = "docs") -> None:
         self.org, self.ns = org or unique_org(label), ns
@@ -220,6 +228,7 @@ class _Namespace:
             ready_graphs=graphs,
             limit=await budget.limit_bytes(),
             replicas=await warm.replicas(),
+            tables=await index_state.graph_slots(DOCUMENT_INDEX),
         )
         return await engine.advance(await self.state(), env)
 
@@ -250,7 +259,7 @@ class _Namespace:
             after="",
             upto="doc://~",
             rows=100_000,
-            staged=True,
+            table=DOCUMENT_INDEX.staging_table,
         )
 
     async def index_is_the_live_chunks(self) -> int:
@@ -514,7 +523,9 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
         embedding_models=[MODEL],
         when=datetime.now(UTC),
     )
-    counts = await repo.counts(ns.org, ns.ns, model=MODEL, after="", upto=None)
+    counts = await repo.counts(
+        ns.org, ns.ns, model=MODEL, after="", upto=None, table=DOCUMENT_INDEX.index_table
+    )
     assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
     # The candidates of a retired copy are retired copies, all of them: a recall check
     # of this index would find none of its nearest keys.
@@ -935,6 +946,8 @@ async def test_a_move_below_the_floor_keeps_the_graph_serving_and_audits_its_rec
     monkeypatch.setattr(vi, "RECALL_FLOOR_METHOD", 1.01)
 
     await ns.switch(vi.IVF)
+    assert await ns.serving() == (vi.HNSW, "queued", "moving")
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.check_move() == vi.FAILED
 
     state = await ns.state()
@@ -958,16 +971,25 @@ async def test_a_move_below_the_floor_keeps_the_graph_serving_and_audits_its_rec
 
 
 async def test_a_set_from_a_scan_to_hnsw_scans_until_its_graph_is_ready() -> None:
+    """A page reads in full through the scan at each step until the graph is ready, the
+    scan named `building` once the method is `hnsw`, then through the graph."""
     ns = _Namespace("idx-scan-to-graph")
     await ns.add_documents("a", 100)
     scan = methods.class_scan("documents")
     await ns.set_method(scan)
     assert await ns.serving() == (scan, "ready", None)
+    method, skipped = await ns.searched()
+    assert method not in (vi.HNSW, vi.IVF) and skipped is None
 
     await ns.switch(vi.HNSW)
     assert await ns.serving() == (scan, "queued", "not_built")
+    method, skipped = await ns.searched()
+    assert method not in (vi.HNSW, vi.IVF) and skipped == vi.SKIP_BUILDING
     await ns.turn()
     assert (await ns.serving())[0] == scan
+    method, skipped = await ns.searched()
+    assert method not in (vi.HNSW, vi.IVF) and skipped == vi.SKIP_BUILDING
     await ns.until_ready()
     assert await ns.serving() == (vi.HNSW, "ready", None)
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.index_is_the_live_chunks() == 100 * CHUNKS_PER_DOC
