@@ -270,6 +270,15 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+A fresh listing can omit all requested links if the graph read times out.
+For a complete Python listing of at most 1 MiB, the source catalog can
+still check a call between two modules in the same package. It checks the
+indexed declarations, the import and how the caller uses the result.
+For example, a caller can check a sequence before recording a type error
+or pass a converted value to a form encoder. The check uses the checkout
+you supplied and adds no links to the catalog. An explicit empty list,
+partial link data or a directory filter disables this check.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.

@@ -1,0 +1,153 @@
+"""Omitted links permit a source proof for a result, never a general graph edge."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import Mock, patch
+
+import pytest
+from loom.file_catalog import FileCatalog, from_files
+
+from tests.unit import (
+    test_sdk_file_checked_arguments as checks,
+)
+from tests.unit import (
+    test_sdk_file_encoded_fields as forms,
+)
+from tests.unit import (
+    test_sdk_file_generators as generators,
+)
+from tests.unit import (
+    test_sdk_file_handoffs as calls,
+)
+from tests.unit import (
+    test_sdk_file_optional_components as components,
+)
+from tests.unit import (
+    test_sdk_file_result_uses as results,
+)
+from tests.unit import (
+    test_sdk_file_version_aliases as versions,
+)
+from tests.unit.test_sdk_file_handoffs import _REV
+
+
+def _package(files: dict[str, str]) -> dict[str, str]:
+    root = next(iter(files)).rpartition("/")[0]
+    return {**files, root + "/__init__.py": ""}
+
+
+def _catalog(files: dict[str, str], mode: str = "omitted") -> FileCatalog:
+    def listing(
+        org: str, namespace: str, payload: dict[str, Any], *, include_links: bool
+    ) -> FileCatalog | None:
+        rows = payload["files"]
+        if mode != "empty":
+            for row in rows:
+                del row["links"]
+        if mode == "partial":
+            rows[0]["links"] = []
+        if mode == "invalid":
+            rows[0]["links"] = "unavailable"
+        if mode == "stale":
+            rows[0]["declarations"][0]["start_line"] += 1
+        return from_files(
+            org,
+            namespace,
+            payload,
+            include_links=include_links and mode != "disabled",
+            path_prefix="parcel/" if mode == "prefix" else "",
+        )
+
+    with patch.object(calls, "from_files", side_effect=listing):
+        return calls._catalog(files, links=())
+
+
+@pytest.mark.parametrize(
+    "files, query, expected",
+    [
+        (checks._INPUT, checks._BATCH, checks._PAIR),
+        (checks._SETTINGS, checks._NAMED, checks._PAIR),
+        (forms._FORM, forms._REPEAT, forms._PAIR),
+        (components._FILES, components._QUERY, components._EXPECT),
+        (results._FILES, results._QUERY, results._PAIR),
+        (generators._FILES, generators._QUERY, (generators._HELPER,)),
+        (versions._FILES, versions._QUERY, (versions._DESKTOP, versions._INDEX)),
+    ],
+)
+def test_an_import_and_checked_use_can_locate_the_files_when_links_are_omitted(
+    files: dict[str, str], query: str, expected: tuple[str, ...]
+) -> None:
+    sources = _package(files)
+    catalog = _catalog(sources)
+    assert catalog._links_omitted and not catalog._links
+    assert not catalog.shortlist(query, expected_commit=_REV)
+    read = Mock(return_value=sources)
+    eager = catalog.with_sources(sources, expected_commit=_REV)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert eager and lazy
+    assert not lazy.shortlist(query, expected_commit="e" * 40)
+    read.assert_not_called()
+    for target in (eager, lazy, lazy):
+        assert target.shortlist(query, expected_commit=_REV) == expected
+    read.assert_called_once_with(_REV, tuple(sources))
+    assert eager.catalog is catalog and not catalog._links
+    assert not eager._handoffs.handoffs
+
+
+@pytest.mark.parametrize("mode", ["empty", "partial", "invalid", "disabled", "prefix"])
+def test_explicit_or_incomplete_links_never_trigger_reconstruction(mode: str) -> None:
+    files = _package(forms._FORM)
+    catalog = _catalog(files, mode)
+    assert not catalog._links_omitted
+    eager = catalog.with_sources(files, expected_commit=_REV)
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert eager and lazy
+    for target in (eager, lazy):
+        assert not target.shortlist(forms._REPEAT, expected_commit=_REV)
+    read.assert_not_called()
+
+
+def _declines(files: dict[str, str], query: str, mode: str = "omitted") -> None:
+    catalog = _catalog(files, mode)
+    eager = catalog.with_sources(files, expected_commit=_REV)
+    lazy = catalog.defer_sources(Mock(return_value=files), expected_commit=_REV)
+    assert eager and lazy
+    for target in (eager, lazy):
+        assert not target.shortlist(query, expected_commit=_REV)
+
+
+def test_link_checks_require_accurate_spans_and_an_unambiguous_import() -> None:
+    files = _package(forms._FORM)
+    _declines(files, forms._REPEAT, "stale")
+    _declines(forms._FORM, forms._REPEAT)
+    _declines({**files, "parcel/duplicate.py": files[forms._VALUES]}, forms._REPEAT)
+    _declines({**files, "parcel/second.py": files[forms._WRITER]}, forms._REPEAT)
+    _declines({**files, "parcel/values/__init__.py": ""}, forms._REPEAT)
+    for old, new in (
+        ("from .values", "from .others"),
+        ("from .values", "from remote.values"),
+        ("import as_text", "import as_text as convert"),
+        ("fields = []", "as_text = replacement\n    fields = []"),
+        ("as_text(entry)", "str(entry)"),
+    ):
+        assert old in files[forms._WRITER]
+        _declines({**files, forms._WRITER: files[forms._WRITER].replace(old, new)}, forms._REPEAT)
+
+
+def test_importing_a_package_attribute_does_not_identify_the_module() -> None:
+    files = _package(checks._SETTINGS)
+    for root in ("rules = other", "from somewhere import *", "def __getattr__(name): return other"):
+        _declines({**files, "src/parcels/__init__.py": root + "\n"}, checks._NAMED)
+    _declines({**files, "parcels.py": ""}, checks._NAMED)
+
+
+def test_an_import_and_matching_words_are_not_a_result_check() -> None:
+    path = calls._FILES[0]
+    text = "from .packing import validate_zone\n" + calls._SOURCE[path].replace(
+        "    from .packing import validate_zone\n", ""
+    )
+    files = _package({**calls._SOURCE, path: text})
+    calls._check(files, calls._CREATION, calls._FILES)
+    _declines(files, calls._CREATION)

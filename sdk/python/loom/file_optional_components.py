@@ -41,10 +41,12 @@ _ENCODE = re.compile(
 )
 
 
-def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
+def _link(
+    catalog: FileCatalog, local_calls: tuple[Link, ...] = ()
+) -> tuple[Link, _Declaration] | None:
     candidates = [
         link
-        for link in catalog._links
+        for link in catalog._links or local_calls
         if link.kind == "calls"
         and link.caller.name == "__init__"
         and link.caller.qualified.count("::") == 2
@@ -92,11 +94,15 @@ def paths(
         field = "query" if report[1] == "question mark" else "fragment"
         if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
             return ()
-        if not (pairing := _link(catalog)):
-            return ()
-        link, _ = pairing
-        if sites is not None and (link, field) not in sites:
-            return ()
+        if sites is None:
+            if not (pairing := _link(catalog)):
+                return ()
+            link, _ = pairing
+        else:
+            matches = {candidate for candidate, key in sites if key == field}
+            if len(matches) != 1:
+                return ()
+            link = matches.pop()
         result = (link.target.path, link.caller.path)
         return _locations(query, result[::-1] if reverse else result)
     return None
@@ -704,9 +710,12 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    local_calls: tuple[Link, ...] = (),
 ) -> frozenset[tuple[Link, str]]:
-    if not sources or not (pairing := _link(catalog)):
+    if not sources or not (pairing := _link(catalog, local_calls)):
         return frozenset()
     link, owner = pairing
     a, b = link.caller, link.target

@@ -136,10 +136,10 @@ class _Candidate(NamedTuple):
     check: str
 
 
-def _candidates(catalog: FileCatalog) -> list[_Candidate]:
+def _candidates(catalog: FileCatalog, local_calls: tuple[Link, ...] = ()) -> list[_Candidate]:
     paths = {m.path for m in catalog._modules}
     candidates = []
-    for link in catalog._links:
+    for link in catalog._links or local_calls:
         caller, target = link.caller, link.target
         if link.kind != "calls" or target.kind != "function":
             continue
@@ -437,10 +437,17 @@ def _callbacks(
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    local_calls: tuple[Link, ...] = (),
 ) -> tuple[Site, ...]:
     """Reuse the catalog's parse trees and retain only the facts needed at lookup."""
-    if not sources or not catalog._links or not (candidates := _candidates(catalog)):
+    if (
+        not sources
+        or not (catalog._links or local_calls)
+        or not (candidates := _candidates(catalog, local_calls))
+    ):
         return ()
     paths = {row.path for item in candidates for row in (item.owner, item.link.target)}
     try:

@@ -29,6 +29,7 @@ from loom import (
     file_field_writes,
     file_generators,
     file_java_conditions,
+    file_local_calls,
     file_optional_components,
     file_paired_columns,
     file_paired_inputs,
@@ -810,7 +811,9 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
-        if any(forward.candidate(link) for link in catalog._links):
+        if file_local_calls.possible(catalog) or any(
+            forward.candidate(link) for link in catalog._links
+        ):
             return True
     if file_cached_filters.request(query, _terms):
         return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
@@ -860,9 +863,9 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
-        return bool(checked)
+        return bool(checked) or file_local_calls.possible(catalog)
     if (component := file_optional_components.paths(catalog, query)) is not None:
-        return bool(component)
+        return bool(component) or file_local_calls.possible(catalog)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
@@ -1201,6 +1204,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
+    local_calls = file_local_calls.candidates(catalog, python_files, trees)
     hooks = hook_sites(catalog, python_files, trees)
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
@@ -1230,20 +1234,24 @@ def source_catalog(
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
-        _generators=file_generators.sites(catalog, python_files, trees, _terms),
+        _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
-        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees),
-        _optional_components=file_optional_components.sites(catalog, python_files, trees),
+        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees, local_calls),
+        _optional_components=file_optional_components.sites(
+            catalog, python_files, trees, local_calls
+        ),
         _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
-        _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
+        _handoffs=handoffs(
+            catalog, python_files, trees, lambda s: _cached_terms(s, memo), local_calls
+        ),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),

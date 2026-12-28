@@ -517,15 +517,19 @@ def _context(cls: str, fn: ast.FunctionDef, helper: str, download: bool, terms: 
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    terms: _Terms,
+    local_calls: tuple[Link, ...] = (),
 ) -> tuple[Site, ...]:
-    if not sources or not catalog._links:
+    if not sources or not (catalog._links or local_calls):
         return ()
     paths = set(sources)
     generators = {p for p, src in sources.items() if "yield" in src}
     links = [
         link
-        for link in catalog._links
+        for link in catalog._links or local_calls
         if _eligible(link)
         and link.target.path in generators
         and catalog._owners.get(link.target.name) == (link.target,)
