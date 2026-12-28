@@ -5135,6 +5135,38 @@ def _pass_claim(seq: int, *, ns: str = "n", attempts: int = 0, taken_over: bool 
 
 
 @pytest.mark.asyncio
+async def test_a_pass_counts_the_claims_that_do_not_decode_and_sends_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """None is sent, and one at its last attempt is parked, not published as a stub."""
+    from server.memory.app import pg_delivery
+    from server.settings import settings
+
+    async def _land(batch: list[Any]) -> None:
+        return None
+
+    async def _record(batch: list[Any], error: BaseException, *, park: bool = False) -> int:
+        counted.append(([c.seq for c in batch], error, park))
+        return len(batch)
+
+    counted: list[Any] = []
+    seen = _delivery_pass(monkeypatch, _land)
+    monkeypatch.setattr(pg_memory, "record_failure", _record)
+    lost, bad = RuntimeError("no key"), ValueError("no JSON")
+    last = settings.pg_delivery_max_attempts - 1
+    claims = [
+        SimpleNamespace(**{**vars(_pass_claim(seq, attempts=attempts)), "undecoded": error})
+        for seq, attempts, error in ((1, 0, lost), (2, 0, bad), (3, 1, lost), (4, last, lost))
+    ]
+    assert await pg_delivery.publish_claims([*claims, _pass_claim(5)], refused=[], worker=True) == (
+        1,
+        4,
+    )
+    assert seen["published"] == [[5]] and seen["stubbed"] == []
+    assert counted == [([4], lost, True), ([1, 3], lost, False), ([2], bad, False)]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_pass_releases_what_it_had_not_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

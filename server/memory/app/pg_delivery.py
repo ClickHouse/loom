@@ -1054,13 +1054,19 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
 
 async def _count_undecoded(claims: list[Claimed], run: _Pass) -> None:
     """Count an attempt on each claim whose stored revision does not decode, and park it at
-    the last, whatever it owes: no send can be built from it, a stub included."""
+    the last, whatever it owes: no send can be built from it, a stub included. One
+    statement counts the claims of one error, since a lost key fails many at once and the
+    rest of the pass waits for this."""
+    alike: dict[str, list[Claimed]] = {}
     for c in run.takes(claims):
         assert c.undecoded is not None
         if c.attempts + 1 < settings.pg_delivery_max_attempts:
-            run.failed += await pg_memory.record_failure([c], c.undecoded)
+            alike.setdefault(error_summary(c.undecoded), []).append(c)
         else:
             await _park(c, c.undecoded, run)
+    for group in alike.values():
+        assert group[0].undecoded is not None
+        run.failed += await pg_memory.record_failure(group, group[0].undecoded)
 
 
 async def _park(c: Claimed, error: Exception, run: _Pass) -> None:

@@ -2175,8 +2175,8 @@ class Claimed:
     staged: Staged | None = None
     # Seconds since its revision's commit, at the claim.
     age_s: float = 0.0
-    # Why its stored revision does not decode: `row` and `audit` are empty and nothing of it
-    # can be sent.
+    # Why its stored revision, audit row or staged vectors do not decode: nothing of it is
+    # sent.
     undecoded: Exception | None = None
 
 
