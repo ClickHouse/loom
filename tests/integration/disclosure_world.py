@@ -5,8 +5,9 @@ in to the dashboard (`xd`, a token the dashboard's sign-in minted). x reads the 
 and `Q`, whose lists name x, and writes into `eng`, which l and r read too: `P`'s list
 names l, neither list names r. `disclose` sends a disclosure's preview (`dry_run`) and
 then its confirm with the preview's hash and items; `grant` and `dashboard` give a person
-another grant and a dashboard token. The cases read the stored rows from ClickHouse, so
-they skip under the Postgres authority, as `served` does.
+another grant and a dashboard token. The deployment journals its governance changes in
+ClickHouse, so a confirm's widening is journaled. The cases read the stored rows from
+ClickHouse, so they skip under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -15,10 +16,11 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from server.core import grant_cache
+from server.core import governance_journal, grant_cache
 from server.core.datetimes import naive_utc_now
 from tests.integration._resources import grant_rows
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
@@ -145,7 +147,9 @@ class Disclosing:
 
 
 @pytest_asyncio.fixture
-async def disclosing(writes: Writes) -> Disclosing:  # noqa: F811
+async def disclosing(writes: Writes, monkeypatch: pytest.MonkeyPatch) -> Disclosing:  # noqa: F811
+    # A deployment with no journal store journals nothing (`governance_journal.record`).
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
     w = writes.w
     now = naive_utc_now()
     granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
