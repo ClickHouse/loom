@@ -33,7 +33,7 @@ from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.domain.index import git_history
 from server.core import org_registry, pg
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -196,17 +196,17 @@ async def _pass_entry(
             await sync_git(cfg, repo, result)
         elif answered := await _sync_repo(cfg, repo, result, keep):
             walkable.append(cfg)
-        if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-            await _sync_items(cfg, repo, result, keep)
-            await _fill_pr_heads(cfg, repo, result)
+        verify = cfg.pr_source == "github" and (
+            cfg.remote_repo != cfg.repo or await closing.has_remote_history(cfg, repo)
+        )
+        if cfg.pr_source == "github":
+            opened = await _sync_items(cfg, repo, result, keep)
+            await _fill_pr_heads(cfg, repo, result, opened if verify else None)
         # After the ledger and the PR heads are current; the trunk entry's alone.
         await run_links.resolve_pending(cfg, repo, result)
         # Last, so a catch-up that fails holds back none of the entry's other steps. A
         # forge's 404 for one PR says the PR is gone only once the same token read the
         # repository: after a sync the forge refused, no description is read again.
-        verify = cfg.pr_source == "github" and (
-            cfg.remote_repo != cfg.repo or await closing.has_remote_history(cfg, repo)
-        )
         refetch = await _refetch(cfg, verify_remote=verify) if git or answered else None
         await closing.catch_up(cfg, repo, refetch, verify_remote=verify, stop=budget.exhausted)
 
@@ -896,13 +896,15 @@ async def _sync_reviews(
     return written
 
 
-async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut) -> None:
+async def _sync_items(
+    cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut
+) -> dict[int, datetime]:
     """Issues + PRs in any state updated since the cursor → loom.code_gh_items, an item
     whose author `keep` holds without its title. Cursor = max GitHub updated_at seen; a
     GitHub error leaves it unmoved. Skipped without a token (the 60 req/h anonymous
-    budget belongs to the PR list)."""
+    budget belongs to the PR list). Return the PR opening times this pass confirmed."""
     if not settings.code_gh_items_enabled or not cfg.github_token:
-        return
+        return {}
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
     from server.code.store.index import build_row
 
@@ -917,13 +919,13 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         items = await github_items_since(cfg.remote_repo, cfg.github_token, since, max_pages=5)
     except RateLimited as e:
         result.note = f"rate limited (items): {e}"
-        return
+        return {}
     except GitHubError as e:
         logger.warning("code_gh_items: %s github error (cursor kept): %s", cfg.label, e)
         result.errors.append(f"{cfg.label} items: {e}")
-        return
+        return {}
     if not items:
-        return
+        return {}
     # The upsert replaces the whole row, so the head / base /
     # files a previous pass filled ride along instead of being blanked; a
     # pushed head is refilled by _fill_pr_heads when the mirror's tip moves.
@@ -948,6 +950,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         )
         for it in items
     ]
+    await closing.note_remote(cfg, repo)
     await keep.blank("code_gh_items", rows)
     pass_context.check_stop()
     await repo.insert_rows("code_gh_items", rows)
@@ -955,6 +958,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     nxt = items_cursor(items)
     if nxt is not None:
         await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), nxt.isoformat())
+    return {it.number: it.opened_at for it in items if it.is_pr}
 
 
 # ---- an open PR's head, base and files -----------------------------------------
@@ -980,7 +984,13 @@ async def _carried_heads(
     if not opened:
         return {}
     heads: dict[int, dict[str, Any]] = await repo.pr_heads_by_number(org, ns, list(opened))
-    return {n: h for n, h in heads.items() if h["opened_at"] == opened[n]}
+    return {n: h for n, h in heads.items() if _same_pr(h, opened[n])}
+
+
+def _same_pr(row: dict[str, Any], opened: datetime | None) -> bool:
+    """PR numbers are local to a repository. Compare the opening times in UTC."""
+    stored = row.get("opened_at")
+    return bool(stored and opened and to_naive_utc_second(stored) == to_naive_utc_second(opened))
 
 
 def _row_from_item(org: str, ns: str, it: dict[str, Any], **head: Any) -> dict[str, Any]:
@@ -1011,6 +1021,7 @@ async def _fill_from_mirror(
     rows: list[dict[str, Any]],
     local: dict[int, str],
     branch_tip: str,
+    verified: dict[int, datetime] | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """(rewritten rows, rows the mirror cannot serve, how many of those its reads
     failed). A row is rewritten only when the mirror's tip differs from its
@@ -1025,7 +1036,10 @@ async def _fill_from_mirror(
     for it in rows:
         n = int(it["number"])
         tip = local.get(n, "")
-        if not tip:
+        # A mirror knows the number and commit but not which stored PR owns them.
+        if not tip or (
+            verified is not None and tip != it.get("head_sha") and not _same_pr(it, verified.get(n))
+        ):
             missing.append(it)
             continue
         if str(it.get("head_sha") or "") == tip and it.get("files"):
@@ -1062,7 +1076,7 @@ async def _fill_from_github(
     out: list[dict[str, Any]] = []
     for it in [r for r in rows if not str(r.get("head_sha") or "")][: max(0, limit)]:
         try:
-            head, base = await pr_head_and_base(
+            head, base, opened = await pr_head_and_base(
                 cfg.remote_repo, cfg.github_token, int(it["number"])
             )
         except RateLimited:
@@ -1073,7 +1087,7 @@ async def _fill_from_github(
         except GitHubError as e:
             logger.debug("code_gh_items: PR head #%s: %s", it["number"], e)
             continue
-        if head:
+        if head and _same_pr(it, opened):
             out.append(
                 _row_from_item(cfg.org, cfg.namespace, it, head_sha=head, base_sha=base, files=[])
             )
@@ -1081,7 +1095,9 @@ async def _fill_from_github(
     return out
 
 
-async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
+async def _fill_pr_heads(
+    cfg: Any, repo: Any, result: CodePrHistoryResult, verified: dict[int, datetime] | None = None
+) -> None:
     """head_sha / base_sha / files on open-PR rows: from the mirror's
     `refs/pull/N/head` first — no GitHub call — then one `GET /pulls/N` per
     row the mirror lacks, bounded and paced. An entry with no mirror on this
@@ -1114,7 +1130,9 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
             result.errors.append(f"{cfg.label} pr heads: {caller_text(e)}")
             local = {}
     filled, missing, unread = (
-        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip) if local else ([], rows, 0)
+        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip, verified)
+        if local
+        else ([], rows, 0)
     )
     if unread:
         result.errors.append(f"{cfg.label} pr heads: {unread} not read from the mirror")

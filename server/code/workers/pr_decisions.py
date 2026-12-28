@@ -38,7 +38,7 @@ from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.event_coverage import display_repo
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import configured_repos, token_refusal
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
@@ -132,6 +132,7 @@ async def _run(result: PassResult) -> None:
         c
         for c in configured_repos()
         if c.pr_source in READ_BACK_FORGES
+        and not token_refusal(c)
         and c.namespace == trunk_namespace_of(c.org, c.namespace)
         and org_registry.takes_work(c.org, refused)
     ]

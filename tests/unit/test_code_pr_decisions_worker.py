@@ -934,3 +934,14 @@ async def test_a_repository_named_as_its_remote_is_not_asked_for_again(
     world.queue.add(7)
     result = await worker.run_pass()
     assert (world.read, result.errors) == ([7], [])
+
+
+async def test_a_sealed_token_leaves_a_fork_waiting_without_an_attempt(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _forked(world, monkeypatch, {})
+    world.entries = [replace(world.entries[0], github_token="", github_token_unopened=True)]
+    result = await worker.run_pass()
+    assert asked == world.read == result.errors == []
+    row = world.queue.row(7)
+    assert (row.state, row.attempts, bool(row.body)) == ("queued", 0, True)
