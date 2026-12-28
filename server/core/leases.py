@@ -846,7 +846,9 @@ async def delete_rows(conn: Any, prefix: str) -> None:
 # takes forwarded writes and handover requests; every other lease leaves it null.
 WRITER_STATE = (
     "SELECT holder, nonce, pod_address, "
-    "renewed_at + make_interval(secs => ttl_s) < now() AS stale "
+    "renewed_at + make_interval(secs => ttl_s) < now() AS stale, "
+    "extract(epoch FROM renewed_at + make_interval(secs => ttl_s) - now())::float8 "
+    "AS expires_in_s "
     "FROM loom.leases WHERE name = $1"
 )
 # The take of the expired or released row read (by its nonce), or the insert of a missing
@@ -898,6 +900,8 @@ class WriterRow:
     nonce: uuid.UUID
     pod_address: str | None
     stale: bool
+    # Seconds until it expires, on the Postgres clock: negative once it has.
+    expires_in_s: float = 0.0
 
     @property
     def released(self) -> bool:
@@ -913,7 +917,13 @@ async def writer_row(name: str) -> WriterRow | None:
     if row is None:
         return None
     address = row["pod_address"] or None
-    return WriterRow(str(row["holder"]), row["nonce"], address, bool(row["stale"]))
+    return WriterRow(
+        str(row["holder"]),
+        row["nonce"],
+        address,
+        bool(row["stale"]),
+        float(row["expires_in_s"]),
+    )
 
 
 async def take_writer_row(lease: RowLease, found: WriterRow | None, pod_address: str) -> bool:

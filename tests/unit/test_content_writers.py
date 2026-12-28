@@ -2155,6 +2155,201 @@ async def test_a_take_keeps_the_directory_row_it_read_while_holding_the_lease(
     assert b.entry is newer and cw._writers.buckets[b.key] is b
 
 
+RELEASED = leases.WriterRow("", uuid.uuid4(), None, True)
+# Expired under a holder that stopped unheard.
+UNHEARD = leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+
+
+@pytest.mark.parametrize("found", [None, RELEASED, UNHEARD], ids=["missing", "released", "unheard"])
+async def test_a_take_whose_answer_was_lost_releases_a_row_nothing_ran_under(
+    monkeypatch: pytest.MonkeyPatch, found: leases.WriterRow | None
+) -> None:
+    """The take's statement committed and its answer was lost, as a connection reset in a
+    Postgres failover leaves it. A row that was missing or released, under which nothing
+    ran, is released by the lease's nonce, so its next take waits for nothing; one taken
+    from a holder that stopped unheard is left to expire, keeping that wait. `take` and
+    `take_for_operation` raise the take's error either way."""
+    _rows(monkeypatch, found)
+    taken: dict[str, uuid.UUID] = {}
+    released: list[uuid.UUID] = []
+
+    async def take_row(lease: leases.RowLease, _found: Any, _address: str) -> bool:
+        taken[lease.name] = lease.nonce
+        raise ConnectionResetError
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        released.append(lease.nonce)
+        return taken.get(lease.name) == lease.nonce
+
+    monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    name = cw.lease_name(7, NS_ID, 0)
+    for take in (cw.take, cw.take_for_operation):
+        taken.clear()
+        released.clear()
+        with pytest.raises(ConnectionResetError):
+            await take("acme", "team", 0)
+        assert released == ([] if found is UNHEARD else [taken[name]])
+    assert cw._writers.buckets == {} and cw._writers.operations == {}
+
+
+async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _rows(monkeypatch, None)
+
+    async def take_row(*_a: Any) -> bool:
+        raise ConnectionResetError("reset")
+
+    async def release_row(_lease: leases.RowLease) -> bool:
+        raise TimeoutError
+
+    monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    with pytest.raises(ConnectionResetError, match="reset"):
+        await cw.take("acme", "team", 0)
+    line = f"content writer {cw.lease_name(7, NS_ID, 0)}: release after a failed take failed"
+    assert f"{line}: TimeoutError" in caplog.text
+
+
+async def test_a_handover_asked_while_the_take_runs_waits_for_its_bucket(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A take commits the row, then reads the directory again before it registers the
+    bucket. A handover request that arrives between the two waits for the take, then hands
+    over the bucket it made, and the write that started the take answers writer_starting,
+    having written nothing. A take that fails meanwhile, or still runs after half the TTL,
+    answers None."""
+    _rows(monkeypatch, None)
+    name = cw.lease_name(7, NS_ID, 0)
+    reads = 0
+    holding = asyncio.Event()
+    second: asyncio.Future[Directory] = asyncio.get_running_loop().create_future()
+    moved: list[str] = []
+    released: list[str] = []
+    writes: list[asyncio.Task[list[Refusal | None]]] = []
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        nonlocal reads
+        reads += 1
+        if reads % 2:
+            return DIRECTORY
+        # Each take's second read, while it holds the row, waits for the test.
+        holding.set()
+        return await second
+
+    async def hand_over_row(lease: leases.RowLease, to: str, _n: uuid.UUID, _a: str) -> int:
+        moved.append(to)
+        lease.lost = True
+        return 41
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        released.append(lease.name)
+        return True
+
+    async def asked_while_taking() -> asyncio.Task[int | None]:
+        nonlocal second
+        second = asyncio.get_running_loop().create_future()
+        holding.clear()
+        write = asyncio.create_task(cw.write("acme", "team", 0, [_write()]))
+        await asyncio.wait_for(holding.wait(), 1)
+        asked = asyncio.create_task(cw.hand_over(name, "op:1:x", uuid.uuid4(), "10.0.0.3:7001"))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not asked.done() and not write.done()
+        writes.append(write)
+        return asked
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+
+    asked = await asked_while_taking()
+    second.set_result(DIRECTORY)
+    assert await asked == 41 and moved == ["op:1:x"]
+    # The take's wait was the full one: the write answered at once, and the bucket it
+    # would have started is gone.
+    with pytest.raises(cw.WriterStarting):
+        await writes[-1]
+    assert _tables(fakes) == [] and cw._writers.buckets == {}
+    assert cw._writers.taking_names == {}
+
+    asked = await asked_while_taking()
+    second.set_exception(ConnectionResetError())
+    assert await asked is None
+    with pytest.raises(ConnectionResetError):
+        await writes[-1]
+    assert released == [name]
+
+    monkeypatch.setattr(cw, "_ttl", lambda: 0.02)
+    asked = await asked_while_taking()
+    assert await asyncio.wait_for(asked, 1) is None and not writes[-1].done()
+    second.set_exception(ConnectionResetError())
+    with pytest.raises(ConnectionResetError):
+        await writes[-1]
+    assert moved == ["op:1:x"] and cw._writers.taking_names == {}
+
+
+async def test_a_bucket_let_go_before_it_started_is_never_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that waited for a take can find the bucket handed over by then, by a
+    handover request that waited for the same take, or its lease lost: it answers
+    writer_starting and starts no epoch under a lease that is no longer its."""
+    started: list[str] = []
+
+    async def start(b: cw.Bucket) -> None:
+        started.append(b.name)
+
+    monkeypatch.setattr(cw, "_start", start)
+    b = _bucket()
+    b.started = False
+    b.stopping = True
+    with pytest.raises(cw.WriterStarting):
+        await cw.ready(b, 5)
+    b.stopping, b.lease.lost = False, True
+    with pytest.raises(cw.WriterStarting):
+        await cw.ready(b, 5)
+    assert started == []
+    b.lease.lost = False
+    await cw.ready(b, 5)
+    assert started == [b.name]
+
+
+async def test_a_live_row_of_this_process_with_no_bucket_is_never_forwarded_to(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A placement refusal lets the bucket go and leaves its row live, under this process's
+    holder, until it expires unrenewed. A write meanwhile answers writer_starting until the
+    row expires, and is never forwarded to this process's own address, which refuses it."""
+    b = _bucket()
+
+    async def guarded(_c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            raise RuntimeError("refused")
+
+    monkeypatch.setattr(shard_writes, "insert", guarded)
+    monkeypatch.setattr(
+        cw, "is_throw_if_refusal", lambda e, m: m == content_placement.GUARD_MESSAGE
+    )
+    own = leases.WriterRow(cw._writers.holder, b.lease.nonce, cw._writers.pod_address, False, 12.5)
+    sent = _rows(monkeypatch, own)
+    with pytest.raises(writer_client.NamespaceMoved):
+        await cw.submit(DIRECTORY, [_write()])
+    assert b.key not in cw._writers.buckets
+    forwarded: list[httpx.Request] = []
+
+    def not_holder(request: httpx.Request) -> httpx.Response:
+        forwarded.append(request)
+        return httpx.Response(409, json={"detail": {"code": writer_client.NOT_HOLDER}})
+
+    _through(monkeypatch, handler=not_holder)
+    with pytest.raises(cw.WriterStarting) as e:
+        await cw.submit(DIRECTORY, [_write()])
+    assert forwarded == [] and e.value.extra["retry_after_s"] == 13
+    assert sent == ["state"] and cw._writers.buckets == {}
+
+
 async def test_submit_times_a_synchronous_write_and_routes_vectors_by_bucket(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

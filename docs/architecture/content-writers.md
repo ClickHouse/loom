@@ -49,7 +49,11 @@ released when it places the namespace: an empty holder, no address, an expiry al
 past.
 
 - **Take.** A take reads the row (`WRITER_STATE`) and replaces it only while it is expired
-  or released (`WRITER_TAKEOVER`), or inserts a missing one (`WRITER_INSERT`). Before its
+  or released (`WRITER_TAKEOVER`), or inserts a missing one (`WRITER_INSERT`). A take
+  statement that fails may have committed, as when its answer is lost in a Postgres
+  failover: when the row it read was missing or released, nothing ran under it, and the take
+  releases it by the lease's nonce; a row it took from a holder that stopped unheard is left
+  to expire, which keeps the next take's wait. The take then raises the error. Before its
   first insert it waits the lease's TTL plus the send bound (`rmt_carry.send_bound_s`:
   the transit allowance, the write limit and a margin), past any insert a holder that
   stopped unheard could still have running. A released row under
@@ -59,7 +63,10 @@ past.
   (`reason: "writer_starting"`) with the wait as `retry_after_s`, having written nothing.
   A take reads the namespace's directory row from Postgres (`read_for_write`), so a
   `dropping` namespace refuses with `ERASURE_RUNNING`. A process runs one take of a bucket
-  at a time, which every write of the bucket waits for; writes of other buckets do not.
+  at a time, which every write of the bucket waits for; writes of other buckets do not. A
+  live row under the process's own holder, of a bucket it no longer runs, as a placement
+  refusal leaves it unrenewed, answers `writer_starting` until the row expires: the write is
+  never forwarded to the process's own address, which would refuse it.
 - **Renewal.** One statement a tick renews every writer lease a process holds
   (`WRITER_RENEW`, over arrays of names and nonces), a tick being a sixth of
   `content_writer_lease_ttl_seconds`. A lease missing from its answer was taken over and is
@@ -78,10 +85,13 @@ past.
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
   successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`), and the
-  operation needs no wait. A holder that does not answer within the TTL, or whose stop
-  fails and answers an error, is waited out, and the operation takes the lease with the
-  full wait. While an operation holds the lease, a write forwarded to it answers
-  `writer_starting`. Its hand-back releases the row.
+  operation needs no wait. A request that arrives while the holder's take of the row runs,
+  after the take committed the row and before it registered the bucket, waits for the take,
+  at most half the TTL, then hands over the bucket the take made; a write that waited for
+  the same take answers `writer_starting` and never starts it. A holder that does not answer
+  within the TTL, or whose stop fails and answers an error, is waited out, and the operation
+  takes the lease with the full wait. While an operation holds the lease, a write forwarded
+  to it answers `writer_starting`. Its hand-back releases the row.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.

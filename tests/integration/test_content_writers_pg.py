@@ -12,17 +12,18 @@ log expired marks the recount; a take ends a newest epoch that holds no row with
 row; a write forwarded through the listener lands, and a handover on request stops the
 holder until the hand-back; an idle lease is released; the lease sweep keeps writer rows; a
 vector the embedder returned lands while its version is live and is dropped once it ended;
-and a change of bucket count takes every lease of the namespace, after which each bucket
-starts above the namespace's epochs, closes the epoch of a holder that stopped unheard, and
-leaves a bucket a smaller count dropped untaken, even by a take that read the count before
-the change. A returned vector lands with its code row, in its nearest list of the slice's
-newest complete generation, and with bitmap rows that count it, which the batch log carries
-and its code row not, and which a replay codes again; a narrowing, a widening and a restore
-code the version's stored vectors again under its group's index, and a `hidden_visible` head
-codes nothing; a batch whose heads did not land leaves its landed versions their code rows,
-and its close codes a narrowing again under the kept head's group; the bitmap rebuild after
-a group's deletion leaves no row holding its index, for more holders than one form field
-carries too; and the read of a version's vectors selects only the part holding it."""
+and a change of bucket count takes every lease of the namespace, by a handover that waits
+for a take still running, after which each bucket starts above the namespace's epochs,
+closes the epoch of a holder that stopped unheard, and leaves a bucket a smaller count
+dropped untaken, even by a take that read the count before the change. A returned vector
+lands with its code row, in its nearest list of the slice's newest complete generation, and
+with bitmap rows that count it, which the batch log carries and its code row not, and which
+a replay codes again; a narrowing, a widening and a restore code the version's stored
+vectors again under its group's index, and a `hidden_visible` head codes nothing; a batch
+whose heads did not land leaves its landed versions their code rows, and its close codes a
+narrowing again under the kept head's group; the bitmap rebuild after a group's deletion
+leaves no row holding its index, for more holders than one form field carries too; and the
+read of a version's vectors selects only the part holding it."""
 
 from __future__ import annotations
 
@@ -249,9 +250,11 @@ async def test_a_release_closes_the_epoch_and_the_next_take_starts_the_next_at_o
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
     held = await leases.writer_row(name)
     assert held is not None and not held.stale and held.holder == _bucket(entry).lease.holder
+    assert 0 < held.expires_in_s <= settings.content_writer_lease_ttl_seconds
     await cw.release(_bucket(entry))
     released = await leases.writer_row(name)
     assert released is not None and released.released and released.pod_address is None
+    assert released.expires_in_s < 0
     [head] = await _heads(entry)
     over = Read(head.content_version, head.head_version)
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "next", over)]) == [None]
@@ -658,6 +661,50 @@ async def test_a_bucket_change_takes_every_lease_and_each_bucket_starts_above_it
     assert (superseded.state, live.state) == ("superseded", "live")
     assert superseded.head_version == live.head_version == cb.head_version(bucket.epoch, 1)
     assert live.row["writer_bucket"] == 1 and superseded.row["writer_bucket"] == 0
+
+
+async def test_a_bucket_change_asked_while_a_take_runs_gets_its_lease_by_handover(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change of bucket count asks for bucket 0's lease after a write's take committed the
+    row and before it registered the bucket. The handover waits for the take and hands the
+    bucket over, so the change does not wait for the row to expire, and the write answers
+    writer_starting, having written no head."""
+    entry = await _namespace(shards, "cw-take-race")
+    asked = asyncio.Event()
+
+    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> int | None:
+        asked.set()
+        return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    read = content_directory.read_for_write
+    reads = 0
+    change: asyncio.Task[content_directory.Entry] | None = None
+
+    async def read_then_change(org: str, namespace: str) -> content_directory.Entry:
+        nonlocal reads, change
+        reads += 1
+        found = await read(org, namespace)
+        if reads == 2:
+            # The take's second read, while it holds the row: the change asks for it now.
+            change = asyncio.create_task(cw.change_buckets(org, namespace, 2))
+            await asyncio.wait_for(asked.wait(), 10)
+        return found
+
+    monkeypatch.setattr(content_directory, "read_for_write", read_then_change)
+    write = cw.write(entry.org, entry.namespace, 0, [_write(entry, "raced")])
+    [written] = await asyncio.gather(write, return_exceptions=True)
+    assert change is not None
+    # Without the handover the change waits twice the TTL and the send bound.
+    new = await asyncio.wait_for(change, 10)
+    assert new.writer_buckets == 2 and isinstance(written, cw.WriterStarting)
+    assert await _heads(entry) == [] and cw._writers.buckets == {}
+    assert cw._writers.operations == {} and cw._writers.taking_names == {}
+    await _released(new)
+    assert await cw.submit(new, [_write(entry, "after the change")]) == [None]
+    [head] = await _heads(entry)
+    assert head.state == "live"
 
 
 async def test_a_bucket_change_closes_the_epoch_of_a_holder_that_stopped_unheard(
