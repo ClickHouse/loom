@@ -104,11 +104,16 @@ class GateError(RuntimeError):
     oracle's violations."""
 
 
+def _uncopied(pointer: int, newest: int, passed: int) -> bool:
+    """Whether a replica whose log pointer is `pointer` has not copied the log's entry
+    `newest`. A log numbers its entries from 0, so 0 is an empty log, or one entry once
+    another replica's pointer (`passed`) moved past 0."""
+    return (newest > 0 or passed > 0) and pointer <= newest
+
+
 def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     """The tables `replica` has not caught up on, from each replica's `_LOGS` rows: not
-    serving, entries left to fetch or mutate, or log entries not yet copied. A log numbers
-    its entries from 0, so log_max_index 0 is an empty log, or one entry once another
-    replica's pointer passed 0."""
+    serving, entries left to fetch or mutate, or log entries not yet copied."""
     passed: dict[str, int] = defaultdict(int)
     for other, rows in logs.items():
         if other != replica:
@@ -117,7 +122,7 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     return sum(
         1
         for table, busy, pointer, newest in logs[replica]
-        if busy or ((newest > 0 or passed[table] > 0) and pointer <= newest)
+        if busy or _uncopied(pointer, newest, passed[table])
     )
 
 
@@ -134,7 +139,7 @@ class CatchUp:
         self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
     ) -> list[str]:
         """The tables still short of their mark, each with what it waits for. `passed` is the
-        other replica's log pointers, which tell an empty log from one entry (`behind`) and
+        other replica's log pointers, which tell an empty log from one entry (`_uncopied`) and
         name the tables a replica that is starting does not list yet."""
         # An entry the log held at the first statement was logged by the clock, and is in the
         # queue by the last one unless it is done or the pointer is still short of it.
@@ -153,8 +158,7 @@ class CatchUp:
                 continue
             mark, by = self._marks.setdefault(table, (newest, now))
             old = [e for e in queued[table] if e[0] <= by]
-            uncopied = (mark > 0 or passed.get(table, 0) > 0) and pointer <= mark
-            if old or uncopied:
+            if old or _uncopied(pointer, mark, passed.get(table, 0)):
                 kinds = Counter(kind for _, kind, _ in old)
                 said = next((e for _, _, e in old if e), "")
                 out.append(
