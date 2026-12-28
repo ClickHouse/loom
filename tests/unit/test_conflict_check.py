@@ -1149,6 +1149,26 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The meeting is on Tuesday at 8 a.m.",
             "The meeting is at 8AM on TUESDAY instead of MONDAY.",
         ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8 to 3/12.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline is 3/12 instead of 3/8.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 2027-03-12.",
+            "The delay is 2ms. The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The deadline is 2027-03-12.",
+            "The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12/2027.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/12/2027.",
+        ),
         ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
     ],
 )

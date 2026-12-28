@@ -662,6 +662,8 @@ def _unqualified_value(m: re.Match[str]) -> bool:
     old = m["old"]
     if re.fullmatch(_CALENDAR_DAY, old, re.I):
         return True
+    if _DATE_NAME.search(m.string, 0, m.start()) and _DAY_FIELD.fullmatch(old):
+        return True
     if _MEASURED_VALUE.fullmatch(old):
         # A bare number can share the later unit (“12 to 40 seconds”).
         # A compact unit such as “12%” or “12 min” still has to match.
@@ -711,6 +713,8 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
         if tail["movement"] and _current_place(claim):
             return previous if _unqualified_name(previous) else ""
         return previous if _same_measure_or_state(claim, previous) else ""
+    if tail["alternative"] and _DEADLINE.search(claim) and _DAY_FIELD.fullmatch(previous):
+        return previous
     if tail["alternative"] and _SCHEDULE.search(claim):
         # “Instead of” may refer to either field, regardless of their order.
         return previous if _SCHEDULE_FIELD.fullmatch(previous) else ""
@@ -1281,7 +1285,12 @@ def _current_readings(text: str, peer: str) -> str:
     for i, sentence in enumerate(sentences):
         if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
             continue
-        current, prior = _stated_values(sentence, counterparts[i] if i < len(counterparts) else "")
+        counterpart = counterparts[i] if i < len(counterparts) else ""
+        # A later change can trigger this pass on only one side. Keep
+        # the shared opening statement intact on both sides.
+        if sentence == counterpart:
+            continue
+        current, prior = _stated_values(sentence, counterpart)
         if prior:
             # Removing “, up from 9.” also consumes the full stop.
             sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current
@@ -2242,6 +2251,10 @@ def first_statement(text: str) -> str:
     return _SENTENCE_GAP.split(text, maxsplit=1)[0]
 
 
+_DAY_FIELD = re.compile(_SCHEDULE_DAY, re.I)
+_DATE_SUBJECT = _DATE_LABEL.pattern + r"\s+"
+_DATE_NAME = re.compile(_DATE_SUBJECT + r"$", re.I)
+_DEADLINE = re.compile(rf"{_DATE_SUBJECT}is\s+(?:now\s+)?(?:on\s+)?{_SCHEDULE_DAY}$", re.I)
 _SCHEDULE_FIELD = re.compile(rf"(?:{_TIME_OF_DAY}|{_SCHEDULE_DAY})", re.I)
 _SCHEDULE = re.compile(
     rf"\b(?:is|are)\s+(?:now\s+)?(?:(?:on\s+)?(?P<day>{_SCHEDULE_DAY})\s+at\s+(?P<time>{_TIME_OF_DAY})"

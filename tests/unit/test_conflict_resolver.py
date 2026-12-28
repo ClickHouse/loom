@@ -2659,6 +2659,26 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The meeting is at 8AM on TUESDAY instead of MONDAY.",
         ),
         (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8 to 3/12.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline is 3/12 instead of 3/8.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 2027-03-12.",
+            "The delay is 2ms. The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The deadline is 2027-03-12.",
+            "The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12/2027.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/12/2027.",
+        ),
+        (
             "The meeting is on Tuesday at 10:00.",
             "The meeting is on Tuesday at 10:00 instead of 09:00.",
         ),
@@ -3921,6 +3941,26 @@ async def test_a_restated_deadline_can_clear_an_old_link(row_env: NS, reverse: b
     assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
+@pytest.mark.parametrize("current", ["3/12", "3/18"])
+async def test_a_shared_change_stays_intact_when_the_deadline_quotes_an_old_date(
+    row_env: NS, reverse: bool, verdict: str, current: str
+) -> None:
+    intro = "The limit changed from 20 to 40."
+    a = f"{intro} The deadline is 3/12."
+    b = f"{intro} The deadline changed from 3/8 to {current}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if current == "3/12":
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+    else:
+        assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
 def test_a_fraction_is_not_the_date_of_a_separate_event() -> None:
     from server.memory.domain.conflicts import intra_batch_supersessions
 
@@ -3996,6 +4036,18 @@ def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
         (
             "The delay is 2ms. The shutdown date is 3/12.",
             "The delay is 2ms. The shutdown date changed from 3/8 to 3/18.",
+        ),
+        (
+            "The limit changed from 20 to 40. The shutdown date is 3/12.",
+            "The limit changed from 20 to 40. The shutdown date changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 2027-03-11.",
+            "The delay is 2ms. The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12/2027.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/18/2027.",
         ),
         *[
             (f"{claim}{gap}on Tuesday we stop.", f"{claim}{gap}on Friday we stop.")
@@ -5064,6 +5116,10 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The meeting is on Tuesday at 8 a.m.",
             "The meeting is at 8 A.M. on Friday instead of TUESDAY.",
+        ),
+        (
+            "The deadline is 2027-03-11.",
+            "The deadline is 2027-03-12 instead of 2027-03-11.",
         ),
     ],
 )
