@@ -307,6 +307,8 @@ _CH_FENCED = (
     "knowledge_ingest_cancels",
     "knowledge_ingestions",
     "knowledge_mirrors",
+    "knowledge_presenter_listing",
+    "knowledge_presenter_sets",
     "knowledge_reports",
     "knowledge_schema_checks",
     "knowledge_source_archive_imports",
