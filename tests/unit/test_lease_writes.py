@@ -1139,6 +1139,10 @@ def _sign_in_refused() -> BaseException:
     )
 
 
+def _read_only() -> BaseException:
+    return server_error("Table is in readonly mode. (TABLE_IS_READ_ONLY)", 242)
+
+
 def _timed_out() -> BaseException:
     return server_error("Timeout exceeded: elapsed 30.5 seconds. (TIMEOUT_EXCEEDED)", 159)
 
@@ -1276,6 +1280,13 @@ async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land
         pytest.param([_Resent(None)], True, 1, id="written at the driver's resend"),
         pytest.param([_Resent(None)], False, 0, id="a claim that takes the resend's answer"),
         pytest.param([_no_answer(), None], True, 1, id="written at the client's resend"),
+        pytest.param(
+            [_Resent(_read_only()), None], True, 1, id="written after the driver's resend failed"
+        ),
+        pytest.param(
+            [_Resent(_read_only()), None], False, 0, id="a claim that takes the resend's error"
+        ),
+        pytest.param([_read_only(), None], True, 0, id="written after a refused send"),
     ],
 )
 async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_landed(
@@ -1288,6 +1299,20 @@ async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_la
     client = _client(monkeypatch, _Answers(*answers))
     rmt_carry = writes.rmt_carry
     with rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("keep_resent", "unanswered"), [(True, 1), (False, 0)])
+async def test_an_uncovered_driver_release_leaves_a_claim_that_keeps_resends_each_send(
+    monkeypatch, no_cached_column_types, keep_resent, unanswered
+) -> None:
+    """Fails when a release whose resend could go unseen reads as one send to a claim that
+    must know, or holds the writes of a claim that did not ask."""
+    monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+    client = _client(monkeypatch, _Answers(None))
+    with writes.rmt_carry.claim_writes(time.monotonic() + 60, keep_resent=keep_resent) as pending:
         await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
     assert len(pending) == unanswered
 
