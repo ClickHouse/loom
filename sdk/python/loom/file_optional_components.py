@@ -57,10 +57,14 @@ def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
     if len(candidates) != 1:
         return None
     link = candidates[0]
-    caller = link.caller
+    caller, target = link.caller, link.target
+    files = {m.path for m in catalog._modules}
     owner = indexed_class(catalog, caller.qualified.split("::")[1])
     if (
         not owner
+        or target.qualified != target.path[:-3].replace("/", ".") + "::" + target.name
+        or not _module_path(target.path, files)
+        or not _module_path(caller.path, files)
         or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
         or not any(
             name != caller.name and indexed_method(owner, name, rows)
@@ -247,15 +251,34 @@ def _slot(tree: ast.Module, constructor: str, call: ast.Call, field: str) -> str
         or base in _scope(tree).redirected
     ):
         return ""
-    fields = [_name(step.target) for step in cls.body if isinstance(step, ast.AnnAssign)]
-    if not all(fields) or len(fields) != len(set(fields)) or len(call.args) > len(fields):
+    fields = []
+    required = set()
+    for step in cls.body:
+        match step:
+            case ast.AnnAssign(ast.Name(name), _, default, 1) if (
+                name not in fields and not name.startswith("_")
+            ):
+                fields.append(name)
+                if default is None:
+                    required.add(name)
+            case (
+                ast.FunctionDef()
+                | ast.AsyncFunctionDef()
+                | ast.Pass()
+                | ast.Expr(ast.Constant(str()))
+            ):
+                continue
+            case _:
+                # Conditional declarations can shift every later positional argument.
+                return ""
+    if len(call.args) > len(fields):
         return ""
     slots = dict(zip(fields, call.args, strict=False))
     for keyword in call.keywords:
         if keyword.arg not in fields or not keyword.arg or keyword.arg in slots:
             return ""
         slots[keyword.arg] = keyword.value
-    return _name(slots[field]) if field in slots else ""
+    return _name(slots[field]) if field in slots and required.issubset(slots) else ""
 
 
 def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
@@ -300,12 +323,8 @@ def sites(
         return frozenset()
     link, owner = pairing
     a, b = link.caller, link.target
-    files = set(sources)
     paths = (a.path, b.path)
-    if (
-        not all(_module_path(path, files) for path in paths)
-        or sum(len(sources[p]) for p in paths) > 512 * 1024
-    ):
+    if not all(path in sources for path in paths):
         return frozenset()
     try:
         for path in paths:

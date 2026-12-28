@@ -219,20 +219,50 @@ def test_a_replaced_method_cannot_supply_either_step(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "change", [{"kind": "fixture"}, {"qualified_name": "lib.other::Destination::__init__"}]
+    "file,change",
+    [
+        (0, {"kind": "fixture"}),
+        (0, {"qualified_name": "lib.other::Destination::__init__"}),
+        (1, {"qualified_name": "lib.other::parse_address"}),
+    ],
 )
-def test_a_constructor_must_match_the_index_before_reading(change: dict[str, str]) -> None:
+def test_both_ends_of_the_call_must_match_before_reading(file: int, change: dict[str, str]) -> None:
     def changed(
         org: str, namespace: str, payload: dict[str, Any], *, include_links: bool
     ) -> FileCatalog | None:
-        payload["files"][0]["declarations"][1].update(change)
+        payload["files"][file]["declarations"][1].update(change)
         return from_files(org, namespace, payload, include_links=include_links)
 
     with patch.object(handoffs, "from_files", side_effect=changed):
         catalog = _catalog(_FILES, _LINKS)
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_REV)
     reader = Mock(side_effect=AssertionError)
     deferred = catalog.defer_sources(reader, expected_commit=_REV)
     assert deferred and not deferred.shortlist(_QUERY, expected_commit=_REV)
     reader.assert_not_called()
     local = catalog.with_sources(_FILES, expected_commit=_REV)
     assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_conditional_field_can_change_the_position_of_the_component() -> None:
+    source = _VALUES.replace("import NamedTuple", "import NamedTuple, TYPE_CHECKING").replace(
+        "    fragment: str | None",
+        """    if TYPE_CHECKING:
+        query: ParsedQuery | None
+    else:
+        query: str | None
+    fragment: str | None = None""",
+    )
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_a_parenthesized_annotation_declares_no_field() -> None:
+    source = _VALUES.replace(
+        "fragment: str | None", "(fragment): str | None\n    query: str | None"
+    )
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_a_required_slot_cannot_be_left_unfilled() -> None:
+    source = _VALUES.replace('Fields("/", end)', "Fields(fragment=end)")
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
