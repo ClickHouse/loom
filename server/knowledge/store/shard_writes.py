@@ -1,14 +1,17 @@
-"""The statements a content writer sends to its namespace's shard
-(docs/architecture/content-writers.md): the heads its batch checks, the bucket's epochs,
-the inserts of a batch's rows and the reads its closing record makes. The recount's
-`term_df` corrections go through `insert` too, so every `term_df` insert takes its settings.
+"""The statements sent to a namespace's shard: its content writer's
+(docs/architecture/content-writers.md), the heads its batch checks, the bucket's epochs,
+the inserts of a batch's rows and the reads its closing record makes, and the recount's
+`term_df` corrections, which go through `insert` too, so every `term_df` insert takes its
+settings.
 
 Each statement goes through the shard's client (`ch.ContentShardClient`), which sends it
 with the decision settings and under sequential consistency, so a read sees every row an
-acknowledged batch inserted. The inserts are sent by the writer inside its lease
-(`rmt_carry.under_lease`); no insert names `ins_time`, which the server sets. Binary columns
-are read as hex or base64, which every client hands back alike, each under a name of its
-own: an alias that took the column's name would stand for it in the WHERE clause too.
+acknowledged batch inserted. The writer sends its inserts inside its lease
+(`rmt_carry.under_lease`); the recount sends its `term_df` corrections through `insert`
+under its own attempt check (`ch.checked_attempts`). No insert names `ins_time`, which the
+server sets. Binary columns are read as hex or base64, which every client hands back
+alike, each under a name of its own: an alias that took the column's name would stand for
+it in the WHERE clause too.
 """
 
 from __future__ import annotations
@@ -163,8 +166,9 @@ async def insert(
     """One table's rows of a batch, under `token` when given: a retry within the table's
     deduplication window adds nothing. A table in `VIEW_SOURCES` is sent with
     `mirrored_insert_settings`: a retried block the table drops still reaches the view, and
-    the view's target drops it within its own window, whatever the server's profile or
-    `compatibility` level says."""
+    the view's target drops it when the retry lands in the same hour, whatever the server's
+    profile or `compatibility` level says; a retry in a later hour adds that hour's row
+    (docs/architecture/content-shards.md#term-statistics)."""
     if not rows:
         return
     settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}

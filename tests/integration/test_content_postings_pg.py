@@ -33,15 +33,18 @@ from server.settings import settings
 from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
 from tests.integration._content_shards import (
-    LEVEL_WITH_THE_VIEW_SETTING_OFF,
     Shards,
-    inserts_at_level,
     own_shards,
     refresh_term_stats,
     term_changes,
     term_changes_unmerged,
 )
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    ch_client_from_env,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -109,7 +112,7 @@ async def test_a_retried_delta_adds_nothing(
         await store.insert_term_counts(c, added, token)
         assert await documents.term_df(c, ns) == want
         with monkeypatch.context() as m:
-            inserts_at_level(c, m, LEVEL_WITH_THE_VIEW_SETTING_OFF)
+            add_insert_settings(c, m, {"compatibility": LEVEL_WITH_THE_VIEW_SETTING_OFF})
             await store.insert_term_counts(c, added, token)
         assert await documents.term_df(c, ns) == want
         terms = {r.term for r in added}

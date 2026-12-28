@@ -1160,7 +1160,7 @@ async def test_a_term_df_insert_pins_the_view_deduplication() -> None:
     """A retried `term_df` block the table drops still reaches `term_changes_mv`, and
     `term_changes` drops it only with the view setting at 1, which a server's profile or a
     `compatibility` level before 26.2 sets to 0: both `term_df` writers send it. Another
-    shard table is sent its token alone, as before."""
+    shard table is sent its token alone, or no settings without one."""
     c = FakeShard()
     rows = [postings.TermCount(1, 2, 7, 0, 1, 1)]
     await shard_writes.insert(c, "term_df", [r._asdict() for r in rows], "tok")
@@ -1176,17 +1176,21 @@ async def test_a_term_df_insert_pins_the_view_deduplication() -> None:
     assert [sent for _, _, sent in c.inserts] == [{"insert_deduplication_token": "tok"}, None]
 
 
-# An insert into a shard's `term_df`: the statement, or a typed insert naming the table, with
-# the call it is made through.
+# An insert into a shard's `term_df`: the statement in any case, the table named alone or
+# after its database, or a typed insert naming the table as a literal, with the call it is
+# made through.
 _TERM_DF_INSERT = re.compile(
-    r"INSERT\s+INTO\s+term_df\b|[\w.]*\binsert\(\s*(?:\w+,\s*)?[\"']term_df[\"']"
+    r"INSERT\s+INTO\s+(?:[\w{}.]+\.)?term_df\b"
+    r"|[\w.]*\binsert\(\s*(?:\w+,\s*)?(?:table\s*=\s*)?[\"']term_df[\"']",
+    re.IGNORECASE,
 )
 
 
 def test_every_term_df_insert_goes_through_shard_writes() -> None:
-    """Fails on a `term_df` insert that does not go through `shard_writes.insert`, which
-    pins the view's deduplication, and on a site this test does not know: a new one is
-    added here once it does."""
+    """Fails on a `term_df` insert, a statement or a call naming the table as a literal,
+    that does not go through `shard_writes.insert`, which pins the view's deduplication, and
+    on a site this test does not know: a new one is added here once it does. A table name
+    held in a constant is not found."""
     root = Path(__file__).resolve().parents[2]
     sites = {
         path.relative_to(root).as_posix(): found

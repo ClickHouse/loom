@@ -72,19 +72,22 @@ from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import batch_logs, shard_segments, shard_writes
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
-from server.knowledge.store.content_postings import clear_mark, marks, stats_sql
-from server.knowledge.store.content_term_stats import TABLE as TERM_STATS
+from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
 from tests.integration._content_shards import (
-    LEVEL_WITH_THE_VIEW_SETTING_OFF,
     Shards,
-    inserts_at_level,
     own_shards,
     refresh_term_stats,
+    shard_term_counts,
     term_changes,
     term_changes_unmerged,
+    term_stats,
 )
-from tests.integration._resources import unique_org
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -201,35 +204,6 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert len(await _logs(entry)) == 2 and b.batch == 2
 
 
-async def _term_counts(
-    c: ch.ContentShardClient, entry: content_directory.Entry
-) -> dict[int, tuple[int, int, list[Any]]]:
-    """The namespace's `term_df` sums (`stats_sql`), by term."""
-    rows = await c.query_all(
-        stats_sql("org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"),
-        {"org_id": entry.org_id, "ns_id": entry.ns_id},
-    )
-    return {
-        int(r["term"]): (int(r["chunks"]), int(r["postings"]), [tuple(x) for x in r["crossings"]])
-        for r in rows
-    }
-
-
-async def _term_stats(
-    entry: content_directory.Entry, shard: int
-) -> dict[int, tuple[int, int, list[Any]]]:
-    """The cell's term statistics of the namespace's slice on `shard`, by term."""
-    rows = await ch.get_client().query_all(
-        f"SELECT term, chunks, postings, crossings FROM {TERM_STATS} FINAL "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND shard = {shard:UInt64}",
-        {"org_id": entry.org_id, "ns_id": entry.ns_id, "shard": shard},
-    )
-    return {
-        int(r["term"]): (int(r["chunks"]), int(r["postings"]), [tuple(x) for x in r["crossings"]])
-        for r in rows
-    }
-
-
 async def test_a_batch_sent_again_under_its_logged_tokens_counts_its_terms_once(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -248,21 +222,23 @@ async def test_a_batch_sent_again_under_its_logged_tokens_counts_its_terms_once(
         for row in cb.rows_of(log.payload)["term_df"]:
             deltas.setdefault(row.pop(cb.TERM_DF_TOKEN), []).append(row)
         terms = {int(r["term"]) for rows in deltas.values() for r in rows}
-        first = await _term_counts(shard, entry)
+        first = await shard_term_counts(shard, entry.org_id, entry.ns_id)
         assert set(first) == terms and CORPUS_TERM in terms
-        for level in ("", LEVEL_WITH_THE_VIEW_SETTING_OFF):
+        for level in (None, LEVEL_WITH_THE_VIEW_SETTING_OFF):
+            profile = f"compatibility {level}" if level else "the default profile"
             with monkeypatch.context() as m:
                 if level:
-                    inserts_at_level(shard, m, level)
+                    add_insert_settings(shard, m, {"compatibility": level})
                 with cw._sending(_bucket(entry)):
                     for token, rows in deltas.items():
                         await shard_writes.insert(shard, "term_df", rows, token)
-            assert await _term_counts(shard, entry) == first, level
+            assert await shard_term_counts(shard, entry.org_id, entry.ns_id) == first, profile
             assert await term_changes(shard, entry.org_id, entry.ns_id) == {
                 (t, 1) for t in terms
-            }, level
+            }, profile
     await refresh_term_stats([shard_id])
-    assert await _term_stats(entry, shard_id) == await _term_counts(shard, entry) == first
+    assert await term_stats(entry.org_id, entry.ns_id, shard_id) == first
+    assert await shard_term_counts(shard, entry.org_id, entry.ns_id) == first
 
 
 async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> None:

@@ -36,8 +36,8 @@ async def insert_term_counts(
     c: ch.ContentShardClient, rows: Sequence[TermCount], token: str
 ) -> None:
     """One `term_df` delta under its deduplication token (`content_postings.dedup_token`): a
-    retry within the table's deduplication window adds nothing, to `term_df` or to the
-    `term_changes` its view fills (`shard_writes.insert`)."""
+    retry within the table's deduplication window adds nothing to `term_df`, nor to the
+    `term_changes` its view fills when it lands in the same hour (`shard_writes.insert`)."""
     await shard_writes.insert(c, "term_df", [r._asdict() for r in rows], token)
 
 
