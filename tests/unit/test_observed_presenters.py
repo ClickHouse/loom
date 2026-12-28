@@ -8,9 +8,10 @@ A defect these fail on: a bot, a minted token or an MCP call presenting for some
 present under an old notice, from a person who lost the collection or whose token does
 not reach it, or with no account of the kind; a present past the cap; a failed grant read
 taken as no access, or as access; a present through a new account keeping the old
-account's listing; a stop refused for an old tab or a lost collection, or written after
-the source's removal; a present or stop that reads the source outside the lease or from a
-lagging replica; a list that shows a source on a collection the caller does not read or
+account's listing; a present filed under no collection or judged by no history rule, a
+refused one filed under the collection, or a stop judged by one; a stop refused for an old
+tab or a lost collection, or written after the source's removal; a present or stop that
+reads the source outside the lease or from a lagging replica; a list that shows a source on a collection the caller does not read or
 another person's state, or drops a sent `unresolved` without naming it; and a present the
 op does not route to the person.
 """
@@ -28,6 +29,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz, reach, sharing
+from server.core import request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
@@ -137,9 +139,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def _readable(org: str, namespaces: Any, **_: Any) -> list[str]:
         return sorted(set(namespaces) & w.readable)
 
-    async def _in_scope(org: str, namespace: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+    async def _in_scope(
+        org: str, namespace: str, role: Role = Role.VIEWER, *, files_row: bool = False, **_: Any
+    ) -> bool:
         w.scope_checks.append((namespace, role))
-        return namespace in w.readable
+        held = namespace in w.readable
+        if held and files_row:
+            request_work.note_row_namespace(org, namespace)
+        return held
 
     async def _handle(org: str, subject: str) -> str:
         return subject
@@ -246,6 +253,32 @@ def test_a_token_that_does_not_reach_the_collection_gets_the_missing_row_answer(
     assert (refused["status"], refused["code"]) == (404, "SOURCE_NOT_FOUND")
     assert world.scope_checks == [("support", Role.VIEWER)]
     assert world.role_reads == 0 and world.written == []
+
+
+def test_a_present_is_filed_under_the_collection_whose_rules_judge_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a present is filed under no collection or asks no history rule before it
+    writes, when a present refused as missing stays filed under the collection, or when a
+    stop asks a rule: a person can always stop."""
+    asked: list[tuple[str, tuple[str, str] | None, int]] = []
+
+    async def _gate_row(op: str) -> None:
+        asked.append((op, request_work.row_namespace(), len(world.written)))
+
+    monkeypatch.setattr(app, "gate_row", _gate_row)
+
+    async def _filed_under(present: bool) -> tuple[str, str] | None:
+        request_work.begin()
+        with contextlib.suppress(LoomServerError):
+            await _set(present)
+        return request_work.row_namespace()
+
+    assert asyncio.run(_filed_under(True)) == (ORG, "support")
+    assert asyncio.run(_filed_under(False)) is None
+    world.role = None
+    assert asyncio.run(_filed_under(True)) is None
+    assert asked == [("knowledge.source.presenter_set", (ORG, "support"), 0)]
 
 
 def test_a_failed_grant_read_refuses_retryably(world: World) -> None:

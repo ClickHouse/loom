@@ -142,7 +142,7 @@ _registered: dict[str, Prerequisite] = {}
 # (monotonic time it expires, whether readiness was green), from the last evaluation.
 _kept: tuple[float, bool] = (0.0, False)
 # The evaluation in flight, which every caller that needs a new answer awaits.
-_evaluating: asyncio.Task[None] | None = None
+_evaluating: asyncio.Task[Readiness] | None = None
 
 
 def register(name: str, means: str, check: Check) -> None:
@@ -188,17 +188,13 @@ async def refresh() -> Readiness:
     return readiness
 
 
-async def _evaluate() -> None:
-    await refresh()
-
-
-def _evaluation() -> asyncio.Task[None]:
+def _evaluation() -> asyncio.Task[Readiness]:
     """The evaluation in flight on this loop, started when none is. It runs in a context
     of its own: its reads are no request's, and a caller's cancel leaves it running."""
     global _evaluating
     loop = asyncio.get_running_loop()
     if _evaluating is None or _evaluating.done() or _evaluating.get_loop() is not loop:
-        _evaluating = loop.create_task(_evaluate(), context=contextvars.Context())
+        _evaluating = loop.create_task(refresh(), context=contextvars.Context())
     return _evaluating
 
 

@@ -4924,14 +4924,18 @@ notice. A present is admitted only where the session reaches the source's collec
 viewer (`authz.row_in_scope`), as any op addressed by an org-wide id is, and where the
 person's own grants give them viewer there (`sharing.person_role`): the listing pass
 reads those grants again for each presenter, so a present it would stop is refused at
-once. Either refusal answers as for a source that does not exist. The notice says that
+once. Either refusal answers as for a source that does not exist. Once both admit it, the
+call is filed under the source's collection, whose history rules judge the present before
+anything is written (`policy_gate.gate_row`), as for any other call by a row's id. The
+notice says that
 Loom lists and fetches with their account on the source's schedule, so the upstream's
 logs show those reads under their name, and who reads what it stores. A present echoes
 the notice's version (`observed.NOTICE_VERSION`), and an old version is refused
 `preview_changed`, so a person consents to the text they were shown. The act stays a
 person's: MCP never offers the op, and a bot, a service token, a minted token or a call
-acting for someone else is refused. A stop reads no notice and no grant, so it always
-lands while the source exists; a stopped presenter admits nothing at once, before any
+acting for someone else is refused. A stop reads no notice and no grant and asks no
+history rule, so it always lands while the source exists; a stopped presenter admits
+nothing at once, before any
 pass runs. A present and a stop write under the namespace's sources lease and read the
 source again there with sequential consistency, so neither writes a row after a removal
 deleted the source's rows.

@@ -7,10 +7,11 @@ A present is taken only from a person's own primary sign-in session
 version; the session's reach on the source's collection at viewer (`authz.row_in_scope`),
 as any op addressed by an org-wide id needs, and the person's own role there
 (`sharing.person_role`, at least viewer, the read the listing pass repeats); and their
-active connected account of the source's kind, whose connection the row records. A stop
-takes no notice and reads no role, so a person with an old tab, or one who lost the
-collection, can always stop. A source the caller may not present to answers as one that
-does not exist."""
+active connected account of the source's kind, whose connection the row records. The
+reach check files the call under that collection, whose history rules then judge the
+present (`policy_gate.gate_row`). A stop takes no notice, reads no role and asks no rule,
+so a person with an old tab, or one who lost the collection, can always stop. A source
+the caller may not present to answers as one that does not exist."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import Any, Final, cast
 from server.auth import authz, reach, sharing
 from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
+from server.core import request_work
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
@@ -32,6 +34,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.read_envelope import Applied
+from server.identity.app.policy_gate import gate_row
 from server.knowledge.api.models_presenters import (
     KnowledgeSourcePresentable,
     KnowledgeSourcePresenterSetInput,
@@ -67,7 +70,8 @@ _NOTICE_REQUIRED: Final = (
 def _missing() -> NotFoundError:
     """The answer for a source that does not exist, is not observed, or that the caller
     may not present to (or, for a stop, holds no row of theirs): alike, so it confirms no
-    id."""
+    id, and the call's ledger row names no collection a check noted."""
+    request_work.drop_row_namespace()
     return NotFoundError(_NOT_FOUND, code="SOURCE_NOT_FOUND")
 
 
@@ -86,12 +90,9 @@ async def _observed_source(org: str, source_id: str) -> KnowledgeSource:
     raise _missing()
 
 
-async def _reads_collection(org: str, person: str, namespace: str) -> bool:
-    """Whether the caller's session reaches `namespace` at viewer (`authz.row_in_scope`)
-    and `person`'s own grants give them at least viewer there, the read the listing pass
-    repeats; 503 when the grants could not be read."""
-    if not await authz.row_in_scope(org, namespace, Role.VIEWER):
-        return False
+async def _person_reads(org: str, person: str, namespace: str) -> bool:
+    """Whether `person`'s own grants give them at least viewer on `namespace`, the read
+    the listing pass repeats; 503 when the grants could not be read."""
     try:
         role = await sharing.person_role(org, person, namespace)
     except Exception as e:  # an unread role records nothing: 503
@@ -146,8 +147,11 @@ async def handle_knowledge_source_presenter_set(
     if org != input.org:
         raise _missing()
     src = await _observed_source(org, source_id)
-    if not await _reads_collection(org, person, src.namespace):
+    if not await authz.row_in_scope(org, src.namespace, Role.VIEWER, files_row=True):
         raise _missing()
+    if not await _person_reads(org, person, src.namespace):
+        raise _missing()
+    await gate_row("knowledge.source.presenter_set")
     connection = await _connection(org, person, src.kind)
     async with sources_lease(org, src.namespace):
         # Under the lease no other source write lands, and no other join counts. A

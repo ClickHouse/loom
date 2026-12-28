@@ -4127,8 +4127,9 @@ sign_in_session_required`. With `present: true` it needs:
 `single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
 open is stored, read by them alone; by default it is not. A present answers the row's
 `presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
-the call reads no notice and no grant, so a person with an old tab, or who lost the
-collection, can always stop; it answers 404 only when the caller never presented, or
+the call reads no notice and no grant, and no history policy judges it, so a person
+with an old tab, or who lost the collection, can always stop; it answers 404 only when
+the caller never presented, or
 once the source is removed. A stop takes effect at once: a stopped presenter reads none
 of the source's copies through their presence, and no listing uses their account. The
 audit log records each call with the source, whether it presented or stopped, and a

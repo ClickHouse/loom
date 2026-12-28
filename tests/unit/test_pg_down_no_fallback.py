@@ -466,6 +466,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.composite.approve",
             "knowledge.draft_decide",
             "knowledge.links.confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
