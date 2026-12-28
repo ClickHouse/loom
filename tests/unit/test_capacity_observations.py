@@ -638,23 +638,42 @@ def test_doctor_check_fails_past_80_percent_and_exits_1(
     assert (code, checks["capacity_class"]["grade"]) == (1, "FAIL")
 
 
-def test_doctor_check_leaves_an_unread_class_a_warning(
-    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("declared", "check", "exit_code", "grade"),
+    [("10m", True, 1, "FAIL"), ("10m", False, 0, "WARN"), ("", True, 0, "WARN")],
+)
+def test_doctor_check_fails_a_declared_class_whose_size_went_unread(
+    observed: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    declared: str,
+    check: bool,
+    exit_code: int,
+    grade: str,
 ) -> None:
+    """The gate never passes a class it could not judge; with none declared there is
+    nothing to gate, and the unread size is a warning."""
     from server.insights.store import ops as ops_store
 
     async def unread(**_kw: Any) -> Any:
         raise RuntimeError("system.parts away")
 
     monkeypatch.setattr(ops_store, "capacity_class_reading", unread)
-    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    observed.overrides = [_override("capacity_class", declared, _NOW)] if declared else []
+    code, checks = _doctor(observed, monkeypatch, capsys, check=check)
     line = checks["capacity_class"]
-    assert (code, line["grade"]) == (0, "WARN")
+    assert (code, line["grade"]) == (exit_code, grade)
     assert line["detail"] == "unavailable: the deployment's size could not be read"
 
 
+@pytest.mark.parametrize(("check", "exit_code", "grade"), [(True, 1, "FAIL"), (False, 0, "WARN")])
 def test_doctor_leaves_unread_overrides_their_own_lines_and_judges_no_class(
-    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    observed: _CH,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    check: bool,
+    exit_code: int,
+    grade: str,
 ) -> None:
     from server.core import runtime_overrides
 
@@ -662,15 +681,32 @@ def test_doctor_leaves_unread_overrides_their_own_lines_and_judges_no_class(
         raise RuntimeError("overrides away")
 
     monkeypatch.setattr(runtime_overrides, "stored", unread)
-    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    code, checks = _doctor(observed, monkeypatch, capsys, check=check)
     unavailable = "unavailable: the stored overrides could not be read"
-    assert code == 0
+    # The overrides may declare a class: with `--check` the gate fails closed.
+    assert code == exit_code
     for name in ("capacity_class", "vector_method_threshold_settings"):
-        assert (checks[name]["grade"], checks[name]["detail"]) == ("WARN", unavailable)
+        assert (checks[name]["grade"], checks[name]["detail"]) == (grade, unavailable)
     # The class is not judged from the CLI's environment, and the other lines still print.
     assert not [sql for sql, _ in observed.calls if "AS class_vectors" in sql]
     assert {"capacity_placement", "capacity_write_requests"} <= set(checks)
     assert "capacity" not in checks
+
+
+@pytest.mark.parametrize(("check", "grade"), [(True, "FAIL"), (False, "WARN")])
+def test_doctor_check_fails_when_the_stores_could_not_be_verified(
+    monkeypatch: pytest.MonkeyPatch, check: bool, grade: str
+) -> None:
+    from server.cli import doctor_capacity
+
+    async def unverified(*_a: Any) -> Any:
+        raise ValueError("configured stores do not match the cell")
+
+    monkeypatch.setattr(doctor_capacity, "_observe", unverified)
+    monkeypatch.setattr(doctor_capacity, "vector_method_checks", lambda _org: [])
+    assert doctor_capacity.capacity_checks(None, None, check=check) == [
+        ("capacity", grade, "unavailable: stores or deployment could not be verified")
+    ]
 
 
 def test_doctor_passes_with_no_class_admitted_and_names_the_run_of_the_class_it_fits(

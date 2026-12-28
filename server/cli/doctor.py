@@ -1093,8 +1093,9 @@ _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, n
 
 def setting_in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
-    failed read says so on that line rather than leaving the environment's value."""
+    (a `runtime_overrides.Snapshot`, from `load()` or `stored()`) first, read on the
+    reading line's own connection, so a failed read says so on that line rather than
+    leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides

@@ -39,6 +39,9 @@ UNREAD_OVERRIDES = "unavailable: the stored overrides could not be read"
 class Deployment:
     """The deployment-wide readings `_observe` takes before the scope's."""
 
+    # The capacity class in force ('' for none); None when the stored overrides that
+    # declare it could not be read.
+    declared: str | None
     # The deployment against its capacity class, or why it could not be judged.
     judged: capacity_class.Judgement | str
     # Each vector class's stored method thresholds with their source (`threshold_settings`);
@@ -116,14 +119,14 @@ async def _deployment(ch: CHClient) -> Deployment:
     try:
         stored, versions = await runtime_overrides.stored(ch=ch)
     except Exception:  # noqa: BLE001 — unread overrides are their own lines, not the scope's
-        return Deployment(UNREAD_OVERRIDES, None)
+        return Deployment(None, UNREAD_OVERRIDES, None)
+    declared: str = setting_in_force(stored, CAPACITY_CLASS_SETTING)
     judged: capacity_class.Judgement | str
     try:
-        seen = await ops_store.capacity_class_reading(ch=ch)
-        judged = capacity_class.judge(setting_in_force(stored, CAPACITY_CLASS_SETTING), seen)
+        judged = capacity_class.judge(declared, await ops_store.capacity_class_reading(ch=ch))
     except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
         judged = "unavailable: the deployment's size could not be read"
-    return Deployment(judged, threshold_settings(stored, versions))
+    return Deployment(declared, judged, threshold_settings(stored, versions))
 
 
 async def _observe(
@@ -174,12 +177,15 @@ def capacity_checks(
     return out + vector_method_checks(org) if check else out
 
 
-def class_line(j: capacity_class.Judgement | str, *, check: bool = False) -> tuple[str, str, str]:
+def class_line(d: Deployment, *, check: bool = False) -> tuple[str, str, str]:
     """The deployment against its capacity class: WARN past 80% of the class's bound, FAIL
-    with `check`. A class that could not be judged, `j` saying why, is a WARN, as any
-    unread capacity reading is; no class admitted is the default state, and passes."""
+    with `check`; no class admitted is the default state, and passes. A class that could
+    not be judged, `d.judged` saying why, is a WARN, and with `check` a FAIL while a class
+    is declared or the overrides that declare one went unread (`declared` None): the gate
+    fails closed on what it could not read, as `vector_method_checks` does."""
+    j = d.judged
     if isinstance(j, str):
-        return "capacity_class", WARN, j
+        return "capacity_class", FAIL if check and d.declared != "" else WARN, j
     text = capacity_class.detail(j)
     if not capacity_class.warns(j):
         return "capacity_class", PASS, text
@@ -268,19 +274,21 @@ def vector_method_checks(org: str | None) -> list[tuple[str, str, str]]:
 
 def _capacity(org: str | None, namespace: str | None, *, check: bool) -> list[tuple[str, str, str]]:
     """The capacity observations of the deployment, its capacity class and stored method
-    thresholds, and the one scope selected."""
+    thresholds, and the one scope selected. With `check`, a deployment reading that could
+    not be taken fails (`class_line`): the stores, or the stored overrides."""
+    unread = FAIL if check else WARN
     try:
         deployment, answer = asyncio.run(_observe(org, namespace))
     except Exception:  # noqa: BLE001 — unread or mismatched stores are not capacity evidence
-        return [("capacity", WARN, "unavailable: stores or deployment could not be verified")]
+        return [("capacity", unread, "unavailable: stores or deployment could not be verified")]
     out = [_placement()]
     if deployment is not None:
-        out.append(class_line(deployment.judged, check=check))
+        out.append(class_line(deployment, check=check))
         thresholds = deployment.thresholds
         out.append(
             ("vector_method_threshold_settings", PASS, thresholds)
             if thresholds is not None
-            else ("vector_method_threshold_settings", WARN, UNREAD_OVERRIDES)
+            else ("vector_method_threshold_settings", unread, UNREAD_OVERRIDES)
         )
     for name, value in answer.items():
         grade = WARN if isinstance(value, dict) and value.get("status") == "unknown" else PASS

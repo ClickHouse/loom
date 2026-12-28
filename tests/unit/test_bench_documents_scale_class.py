@@ -3615,6 +3615,16 @@ def test_a_calls_cpu_is_the_sum_of_its_statements_on_every_replica_at_p95() -> N
     assert params == {"c": "knowledge.search class-x-", "a": 10_000_000, "s": 10}
 
 
+@pytest.mark.parametrize("read", [dsc.graph_limits, dsc.concurrent_reads])
+def test_a_window_read_bounds_the_query_logs_sort_key(read: Callable[..., Any]) -> None:
+    log = _Log([], reads=("SELECT 1", 3))
+    read(_run(log), 10.5, 20.25)
+    ((sql, params),) = log.sent
+    assert f"{dsc.LOGGED_SINCE} AND {dsc.LOGGED_UNTIL}" in sql
+    # The seconds cover the window: its last second is read whole.
+    assert (params["s"], params["u"], params["a"], params["b"]) == (10, 21, 10_500_000, 20_250_000)
+
+
 def test_a_stream_the_query_log_holds_no_call_of_measures_nothing() -> None:
     log = _Log([])
     writes = _calls([f"class-w-{i}" for i in range(10)])

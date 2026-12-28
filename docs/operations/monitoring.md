@@ -241,7 +241,10 @@ thresholds with where each came from: the source the settings listing names (`de
 `env`, `env_file`, `settings_file`, ...), or `set <date>` for an override, which the
 class run's `--apply-settings` writes. Both read the runtime overrides in force, not the
 command's environment. With `--check` the `capacity_class` line fails past 80% of the
-class's bound, and the command exits 1; a size that could not be read stays a `WARN`.
+class's bound, and the command exits 1. A reading that could not be taken is a `WARN`,
+and with `--check` a `FAIL`, as the `vector_method_thresholds` check's are: the stores,
+the stored overrides, or the size of a deployment with a class declared. With no class
+declared there is nothing to gate, and an unread size stays a `WARN`.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is

@@ -3004,9 +3004,16 @@ def graph_limits(run: ClassRun, since: float, until: float) -> list[tuple[str, i
     rows = run.ch.query(
         "SELECT query, result_rows FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {op:String}) AND position(query, 'chunk_vectors') > 0 "
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
-        parameters={"op": ds.SEARCH, "a": int(since * 1e6), "b": int(until * 1e6)},
+        parameters={
+            "op": ds.SEARCH,
+            "s": int(since),
+            "u": math.ceil(until),
+            "a": int(since * 1e6),
+            "b": int(until * 1e6),
+        },
     ).result_rows
     return [(str(sql), int(returned)) for sql, returned in rows]
 
@@ -3145,15 +3152,17 @@ def concurrent_reads(
         "AND position(query, 'cosineDistance') > 0"
     )
     rows = run.ch.query(
-        "SELECT Settings[{s:String}] AS v, count() FROM system.query_log "
-        f"WHERE type = 'QueryFinish' AND {which} "
+        "SELECT Settings[{setting:String}] AS v, count() FROM system.query_log "
+        f"WHERE type = 'QueryFinish' AND {which} AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY v",
         parameters={
-            "s": CONCURRENT_STATEMENT,
+            "setting": CONCURRENT_STATEMENT,
             "op": ds.SEARCH,
             "copy": CLASS_TABLES["documents"][0].copy,
             "c": comment,
+            "s": int(since),
+            "u": math.ceil(until),
             "a": int(since * 1e6),
             "b": int(until * 1e6),
         },
