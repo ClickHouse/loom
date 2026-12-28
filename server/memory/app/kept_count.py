@@ -37,16 +37,20 @@ The count links the dashboard's Memories page on its Kept status, which lists on
 namespace's kept rows (`memory.list` `kept_only`, through `kept_list_sets`), in the
 namespace that holds the most counted rows, and says how many namespaces hold them. The
 list serves its rows, so it cuts the person's sets by the request's own scope, whose reads
-note what they serve, and refuses where it would be short as the count does.
+note what they serve, and refuses where it would be short as the count does. Its reads check
+the items of the person's sets alone (`checking_only`), so the other sets of the shadow
+neither bound nor fail it.
 """
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import replace
 from typing import Final
 from urllib.parse import urlencode
 
 from server.auth import authz, namespace_labels, reach
-from server.core import label_scope, naming
+from server.core import label_scope, naming, per_item_scope
 from server.knowledge.app.drafts import dashboard_origin
 from server.memory.api.models_context import KeptCount
 from server.memory.app import labels
@@ -59,7 +63,6 @@ _SHORT = "The rows kept in the person's own scope could not all be read."
 _PAST = "A namespace holds more label sets of the person's kept rows than one read checks."
 _PAST_SHADOWS = "The namespaces of the person's kept rows hold more label sets than one read loads."
 _PAST_ITEMS = "The label sets of the person's kept rows carry more items than one read checks."
-_LIST_PAST_ITEMS = "The namespace's label sets carry more items than one read checks."
 
 
 async def kept_count(org: str) -> KeptCount:
@@ -104,34 +107,55 @@ async def kept_count(org: str) -> KeptCount:
     )
 
 
-async def kept_list_sets(org: str, namespace: str) -> tuple[tuple[str, int], ...]:
-    """The (shadow, label set id) pairs whose rows `memory.list` `kept_only` lists in
-    `namespace`: the sets of its derived shadow that hold the caller's person's kept entry,
-    cut to those the request's scope of `namespace` reads, as `kept_count` cuts them. None
-    for a request that reads as no person or for an audience. Raises
-    `LabelStateUnavailable` where the list would be short, as the count does: the scope
-    could not read the shadow's label sets whole or check every item of its sets
-    (`LabelSetsPastBound` past a bound on the person's sets, or where the sets the scope
-    checks carry more item rows than it loads, which may leave a kept one unchecked), and
-    what a read raises."""
+async def kept_ids(org: str, namespace: str) -> frozenset[int]:
+    """The ids of the label sets of `namespace`'s derived shadow that hold the caller's
+    person's kept entry: the sets `memory.list` `kept_only` may list there, whose items alone
+    its reads check (`checking_only`). None for a request that reads as no person or for an
+    audience. Raises `LabelSetsPastBound` past the sets one item check takes, and what the
+    read raises."""
     person = labels.request_person()
     if not person or reach.narrowed():
-        return ()
-    shadow = naming.shadow_of(namespace)
-    ids = (await namespace_labels.kept_sets(org, person)).get(shadow)
-    if not ids:
-        return ()
+        return frozenset()
+    found = await namespace_labels.kept_sets(org, person)
+    ids = found.get(naming.shadow_of(namespace), frozenset())
     if len(ids) > label_scope.SHADOW_IDS_BOUND_MAX:
         raise namespace_labels.LabelSetsPastBound(_PAST)
+    return ids
+
+
+def checking_only(namespace: str, ids: frozenset[int]) -> AbstractContextManager[None]:
+    """Around the reads of a kept list of `namespace`, which lists the rows of the label sets
+    `ids` of its shadow alone (`kept_ids`): their scopes check the items of those sets and
+    read no other set that carries items (`PerItemScope.checked_sets`), so the shadow's other
+    sets, other people's kept ones among them, neither bound nor fail the list. Nothing for
+    no set, a list of no row."""
+    if not ids:
+        return nullcontext()
+    checked = frozenset((naming.shadow_of(namespace), i) for i in ids)
+    return per_item_scope.bound(replace(per_item_scope.current(), checked_sets=checked))
+
+
+async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
+    """The ids of the label sets of `namespace`'s derived shadow whose rows `memory.list`
+    `kept_only` lists, in id order: of the person's kept sets there (`kept_ids`), those the
+    request's scope of `namespace` reads, cut as `kept_count` cuts them. Read inside
+    `checking_only` of those sets, as the list's reads are. None for a request that reads as
+    no person or for an audience. Raises `LabelStateUnavailable` where the list would be
+    short, as the count does: the scope could not read the shadow's label sets whole or check
+    every item of those sets (`LabelSetsPastBound` past the sets one item check takes or the
+    item rows one read loads), and what a read raises."""
+    ids = await kept_ids(org, namespace)
+    if not ids:
+        return ()
+    shadow = naming.shadow_of(namespace)
     # The list's own scope, which its reads take: a set read on the reader's own rows alone
     # (`own_only`) is listed on those rows, as the list of every row reads it.
     scope = await label_scope.scope(org, [namespace])
     if scope.shadows_unread or scope.items_unchecked or shadow in scope.capped:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     if scope.items_past_bound:
-        raise namespace_labels.LabelSetsPastBound(_LIST_PAST_ITEMS)
-    read = ids.intersection(scope.readable_sets.get(shadow, ()))
-    return tuple((shadow, i) for i in sorted(read))
+        raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS)
+    return tuple(sorted(ids.intersection(scope.readable_sets.get(shadow, ()))))
 
 
 def _link(namespace: str) -> str:

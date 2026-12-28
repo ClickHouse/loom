@@ -3,7 +3,8 @@ the caller still reads, counted to 10,000, with how many namespaces hold them an
 dashboard page that lists them; nothing read for a pack that does not send the field, and
 nothing of the count's scope recorded as the request's reads. memory.list `kept_only`, the
 list that page reads: the person's kept rows of one namespace's shadow, under the request's
-own scope, or no list where it would be short."""
+own scope checking the items of the person's sets alone, or no list where it would be
+short."""
 
 from __future__ import annotations
 
@@ -23,10 +24,13 @@ from server.core import ch, grant_cache, label_scope, per_item_scope, pg, reques
 from server.core.errors import PastTimeUnsupportedError
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory import store as memory_repo
 from server.memory.api.models_context import ContextPackInput, KeptCount
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.app import context_pack, kept_count, labels, past_time_list, query
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.search import pg_validation
+from server.memory.app.served_superseded import ServedFlags
 from server.memory.store import reads as memory_reads
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -409,7 +413,7 @@ async def test_no_person_or_an_audience_counts_none(
     monkeypatch.setattr(reach, "narrowed", lambda: narrowed)
 
     assert await kept_count.kept_count(ORG) == KeptCount(link=KEPT_PAGE)
-    assert await kept_count.kept_list_sets(ORG, "eng") == ()
+    assert await kept_count.kept_ids(ORG, "eng") == frozenset()
     assert (reads.kept_sets, reads.scopes, reads.counted) == ([], [], [])
 
 
@@ -699,7 +703,7 @@ async def test_the_kept_list_reads_the_persons_sets_of_one_shadow_its_own_scope_
     """The person's sets of the namespace's shadow alone, cut to those the request's own
     scope of the namespace reads, the sets it reads on the reader's own rows alone
     included: the list serves its rows, so its scope is the one its reads take, under the
-    request's per-item rules."""
+    request's per-item rules, checking the items of those sets alone."""
     reads = _Reads(
         monkeypatch,
         sets={"eng~derived": frozenset({3, 4, 5}), "ops~derived": frozenset({6})},
@@ -710,12 +714,63 @@ async def test_the_kept_list_reads_the_persons_sets_of_one_shadow_its_own_scope_
     served = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
 
     with per_item_scope.bound(served):
-        pairs = await kept_count.kept_list_sets(ORG, "eng")
+        ids = await _kept_list_ids()
 
-    assert pairs == (("eng~derived", 3), ("eng~derived", 4))
+    assert ids is not None and ids["kept_sets"] == (3, 4)
     assert reads.scopes == [(ORG, ("eng",))]
-    assert reads.bound == [served]
+    mine = frozenset({("eng~derived", 3), ("eng~derived", 4), ("eng~derived", 5)})
+    assert reads.bound == [replace(served, checked_sets=mine)]
     assert reads.counted == []
+
+
+async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shadow's other label sets, other people's kept ones among them, carry more item
+    rows than one read checks: the kept list's scope and the scopes of its page and its
+    count check the items of the person's sets alone, so the list answers."""
+    reads = _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3, 4}), "ops~derived": frozenset({6})},
+        admitted={"eng~derived": (1, 3, 4)},
+    )
+    mine = frozenset({("eng~derived", 3), ("eng~derived", 4)})
+    loaded = label_scope.scope
+
+    async def bounded(org: str, targets: Any) -> label_scope.LabelScope:
+        scope = await loaded(org, targets)
+        # a scope that checks every set of the shadow is past the item rows it loads
+        return replace(scope, items_past_bound=per_item_scope.current().checked_sets != mine)
+
+    listed: list[tuple[str, tuple[int, ...], Any]] = []
+
+    def store_read(name: str, answer: Any) -> Any:
+        async def read(identity: Any, **kw: Any) -> Any:
+            listed.append((name, kw["kept_sets"], per_item_scope.current().checked_sets))
+            return answer
+
+        return read
+
+    async def version(org: str, namespace: str, **kw: Any) -> int:
+        return 7
+
+    async def admit(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "scope", bounded)
+    monkeypatch.setattr(memory_repo, "namespace_version", version)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", store_read("page", []))
+    monkeypatch.setattr(memory_repo, "count_by_namespace", store_read("count", 0))
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    query.reset_list_counts_cache()
+
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        out = await query.handle_memory_list(_kept_list())
+        assert per_item_scope.current().checked_sets is None
+
+    assert out.entries == [] and out.namespace_version == "7"
+    assert {s.checked_sets for s in reads.bound} == {mine}
+    assert listed == [("page", (3, 4), mine), ("count", (3, 4), mine), ("count", (3, 4), mine)]
 
 
 async def test_a_namespace_whose_shadow_holds_none_of_the_persons_sets_lists_none(
@@ -723,10 +778,10 @@ async def test_a_namespace_whose_shadow_holds_none_of_the_persons_sets_lists_non
 ) -> None:
     reads = _Reads(monkeypatch, sets={"ops~derived": frozenset({6})})
 
-    assert await kept_count.kept_list_sets(ORG, "eng") == ()
+    assert await kept_count.kept_ids(ORG, "eng") == frozenset()
+    # and memory.list reads no scope and no row: no memory is in the asked state
+    assert await _kept_list_ids() is None
     assert reads.scopes == []
-    # and memory.list reads no row: no memory is in the asked state
-    assert await query._memory_id_filter(_kept_list()) is None
 
 
 @pytest.mark.parametrize(
@@ -743,10 +798,10 @@ async def test_a_namespace_whose_shadow_holds_none_of_the_persons_sets_lists_non
 async def test_a_kept_list_that_would_be_short_raises(
     monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]
 ) -> None:
-    """Label sets the scope could not read whole, a set whose items were not all checked or
-    were past the item rows the scope loads, and more of the person's sets in the shadow
-    than one item check takes: no list, as no count, rather than a partial one. The two
-    bounds refuse again while the sets stay past them."""
+    """Label sets the scope could not read whole, a kept set whose items were not all
+    checked or were past the item rows the scope loads, and more of the person's sets in
+    the shadow than one item check takes: no list, as no count, rather than a partial one.
+    The two bounds refuse again while the sets stay past them."""
     world: dict[str, Any] = {
         "sets": {"eng~derived": frozenset({3})},
         "admitted": {"eng~derived": (3,)},
@@ -754,7 +809,7 @@ async def test_a_kept_list_that_would_be_short_raises(
     _Reads(monkeypatch, **(world | short))
 
     with pytest.raises(namespace_labels.LabelStateUnavailable) as raised:
-        await query._memory_id_filter(_kept_list())
+        await _kept_list_ids()
     past = "sets" in short or "items_past_bound" in short
     assert isinstance(raised.value, namespace_labels.LabelSetsPastBound) is past
 
@@ -769,8 +824,8 @@ async def test_a_capped_shadow_of_another_namespace_leaves_the_kept_list_whole(
         capped=["ops~derived"],
     )
 
-    ids = await query._memory_id_filter(_kept_list())
-    assert ids is not None and ids["kept_sets"] == (("eng~derived", 3),)
+    ids = await _kept_list_ids()
+    assert ids is not None and ids["kept_sets"] == (3,)
 
 
 def test_a_kept_list_at_another_time_is_refused() -> None:
@@ -783,6 +838,14 @@ def _kept_list(**kw: Any) -> MemoryListInput:
     return MemoryListInput(
         org=ORG, namespace="eng", agent="*", user_id="*", session_id="*", kept_only=True, **kw
     )
+
+
+async def _kept_list_ids(**kw: Any) -> query.MemoryIdFilter | None:
+    """The id filters of a kept list of `eng`, read as `memory.list` reads them: the
+    person's kept sets of its shadow, then its scope checking those alone."""
+    kept = await kept_count.kept_ids(ORG, "eng")
+    with kept_count.checking_only("eng", kept):
+        return await query._memory_id_filter(_kept_list(**kw))
 
 
 # --- the statements on clickhouse-local ------------------------------------------------
@@ -923,12 +986,14 @@ async def test_a_kept_row_a_removal_hides_from_the_person_is_not_counted(
 async def test_the_kept_list_holds_the_persons_kept_rows_of_the_shadow_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list and its count hold ana's live kept rows of `eng`'s shadow, the kept version
-    of a key whose shared version is newer included: not her kept rows under a set the
-    scope no longer reads, nor bo's, nor a labelled row she reads that is no one's kept
-    row, nor a plain row, nor her kept row of another shadow, nor a deleted one."""
-    kept = KeptCH(tmp_path, ddl("memory"))
+    """The list, its count and its order by score hold ana's live kept rows of `eng`'s
+    shadow, the kept version of a key whose shared version is newer included: not her kept
+    rows under a set the scope no longer reads, nor bo's, nor a labelled row she reads that
+    is no one's kept row, nor a plain row, nor her kept row of another shadow, nor a deleted
+    one."""
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_reinforcement"))
     monkeypatch.setattr(ch, "get_client", lambda: kept)
+    monkeypatch.setattr(query, "get_client", lambda: kept)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     # ana's kept sets are 3 and 5 in eng's shadow and 3 in ops's; bo's is 4; 6 is a label
     # set she reads; her scope of eng reads 3 and 6, an item's list no longer admits her in 5
@@ -953,14 +1018,34 @@ async def test_the_kept_list_holds_the_persons_kept_rows_of_the_shadow_alone(
         await _put_row(kept, ORG, ns, key, label, version, gone=gone, memory_id=str(uuid4()))
     every = memory_reads.Identity(org=ORG, namespace="eng", agent="*", user_id="*", session_id="*")
 
-    ids = await query._memory_id_filter(_kept_list())
-    assert ids is not None and ids["kept_sets"] == (("eng~derived", 3),)
+    ids = await _kept_list_ids()
+    assert ids is not None and ids["kept_sets"] == (3,)
     listed = await memory_reads.list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, **ids)
-    assert sorted((r.namespace, r.memory_key) for r in listed) == [
-        ("eng~derived", "both"),
-        ("eng~derived", "kept"),
-    ]
+    mine = [("eng~derived", "both"), ("eng~derived", "kept")]
+    assert sorted((r.namespace, r.memory_key) for r in listed) == mine
     assert await memory_reads.count_by_namespace(every, scope=WHOLE_NAMESPACE, **ids) == 2
+    scored: list[tuple[str, str]] = []
+
+    async def entries(input: Any, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> list[Any]:
+        scored.extend((r["namespace"], r["memory_key"]) for r in rows)
+        return []
+
+    async def as_read(input: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return rows
+
+    async def no_refs(*a: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(query, "_counted_page", as_read)
+    monkeypatch.setattr(query, "_score_entries", entries)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    served: ServedFlags = {
+        "include_duplicates": False,
+        "include_superseded": False,
+        "include_proposed": False,
+    }
+    out = await query._list_by_score(_kept_list(sort_by="score"), None, served, ids, None)
+    assert (sorted(scored), out.total) == (mine, 2)
     # the list of every row serves one version of `both`: the newer, shared one
     plain = await memory_reads.list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True)
     assert sorted((r.namespace, r.memory_key) for r in plain) == [

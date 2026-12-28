@@ -2855,7 +2855,7 @@ def memory_id_where(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
-    kept_sets: Sequence[tuple[str, int]] = (),
+    kept_sets: Sequence[int] = (),
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
@@ -2864,8 +2864,8 @@ def memory_id_where(
     `fact_scope.applies_sql`); `ended` takes the lineages that ended and the merged
     branches as (repo tag, branch tag, merged at); the private notes `private_tag` asks
     for (`record_kinds.private_where`), less the ones the team was given; and only the rows
-    of the (shadow, label set id) pairs `kept_sets` names, the person's kept rows `kept_only`
-    asks for (none = no such filter)."""
+    of the statement's `ns`'s derived shadow under a label set `kept_sets` names, the
+    person's kept rows `kept_only` asks for (none = no such filter)."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
@@ -2881,7 +2881,9 @@ def memory_id_where(
     if private_tag:
         where.append(f"expire_reason != '{MOVED_TO_TEAM}'")
     if kept_sets:
-        where.append("(namespace, label_set_id) IN {kept_sets:Array(Tuple(String, UInt64))}")
+        where.append("namespace = {kept_shadow:String}")
+        where.append("label_set_id IN {kept_sets:Array(UInt64)}")
+        params["kept_shadow"] = shadow_of(params["ns"])
         params["kept_sets"] = list(kept_sets)
 
 
@@ -2913,11 +2915,7 @@ def _identity_where(
 
 
 def _one_version_per_key(
-    label: LabelScope,
-    identity: Identity,
-    scope: ReadFilters,
-    params: dict[str, Any],
-    kept_sets: Sequence[tuple[str, int]],
+    label: LabelScope, identity: Identity, scope: ReadFilters, params: dict[str, Any]
 ) -> list[str]:
     """The condition `list_by_namespace` and `count_by_namespace` share that keeps one live
     version of a key under an identity where the request may read two: a person's kept
@@ -2925,11 +2923,9 @@ def _one_version_per_key(
     kept set the request reads (`label_scope.kept_read`; of any set, in a shadow whose sets
     were read short) keeps the version `get_by_key` serves (`WILDCARD_KEY_ORDER`), picked
     among its live versions before any filter, and the other is left out. Every other row
-    passes, a deleted one too. No condition for a request that reads no kept set, nor for
-    a list of the person's kept sets alone (`kept_sets`): it lists each kept version, as the
-    kept count counts them, whatever version beside it the list of every row serves."""
+    passes, a deleted one too. No condition for a request that reads no kept set."""
     kept = label_scope.kept_read(label, identity.namespace)
-    if kept_sets or (kept is not None and not kept):
+    if kept is not None and not kept:
         return []
     keyed = [
         "org = {org:String}",
@@ -3055,7 +3051,7 @@ async def list_by_namespace(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
-    kept_sets: Sequence[tuple[str, int]] = (),
+    kept_sets: Sequence[int] = (),
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -3077,8 +3073,8 @@ async def list_by_namespace(
     """List active memories under (org, namespace, agent, user, session); with
     `own_kept`, a user it names takes the caller's own kept rows beside it (`user_sql`).
 
-    A key the request reads two live versions of under one identity, a person's kept
-    version and the shared one, lists the one memory.get serves (`_one_version_per_key`).
+    A key read in two live versions under one identity, a person's kept one and the shared
+    one, lists the one memory.get serves (`_one_version_per_key`); `kept_sets` lists each.
 
     Filters:
       - memory_type: exact match (e.g. "preference", "procedural")
@@ -3164,7 +3160,7 @@ async def list_by_namespace(
         params["repo_tags"] = list(repo_tags)
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
-    where.extend(_one_version_per_key(label, identity, scope, params, kept_sets))
+    where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,
@@ -3524,7 +3520,7 @@ async def count_by_namespace(
     ended_lineages: Sequence[str] = (),
     merged: Sequence[tuple[str, str, datetime]] = (),
     private_tag: str | None = None,
-    kept_sets: Sequence[tuple[str, int]] = (),
+    kept_sets: Sequence[int] = (),
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -3559,7 +3555,7 @@ async def count_by_namespace(
         where.append("status != 'proposed'")  # as list_by_namespace
     own_kept = _identity_where(identity, where, params, own_kept, label)
     where.extend(scope_where(scope, params))
-    where.extend(_one_version_per_key(label, identity, scope, params, kept_sets))
+    where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
         where,
         params,

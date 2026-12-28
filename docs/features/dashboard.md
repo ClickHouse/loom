@@ -1311,9 +1311,9 @@ memories](integrations/claude-code.md#kept-memories)). The server applies that s
 (`memory.list kept_only`). It lists none for a token that reads for an audience or as no
 person, and refuses the list, 503 `label_state_unavailable`, rather than answer a short
 one: when the label state it needs could not be read whole, or holds more of your label
-sets, or more items, than one read checks. A replica a release behind
-ignores it, and the page then shows no memory and says "Kept memories need a newer
-server".
+sets, or more items in them, than one read checks. Other people's label sets in the
+namespace count toward neither bound. A replica a release behind ignores it, and the page
+then shows no memory and says "Kept memories need a newer server".
 
 ### Share a memory or ask for review
 

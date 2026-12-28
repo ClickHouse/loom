@@ -205,8 +205,8 @@ _LIST_CHANGES: list[tuple[dict[str, Any], dict[str, Any]]] = [
     ({}, {"id_prefix": "0123"}),
     ({}, {"applies": "session"}),
     # A person's kept rows under one label set of the shadow, then under two.
-    ({}, {"kept_sets": (("team~derived", 3),)}),
-    ({}, {"kept_sets": (("team~derived", 3), ("team~derived", 4))}),
+    ({}, {"kept_sets": (3,)}),
+    ({}, {"kept_sets": (3, 4)}),
     # A person's private notes about one team, then about another, each apart from the
     # listing of every row.
     ({"private_to": "finance"}, {}),

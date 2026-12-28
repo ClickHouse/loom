@@ -46,7 +46,7 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { listMemories } from "../api";
+import { listMemories, searchMemory } from "../api";
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -141,6 +141,23 @@ describe("Memories Kept for you status", () => {
     await waitFor(() => expect(status()).toHaveTextContent("Live"));
     await waitFor(() => expect(listed()).toEqual(KEYS));
     expect(statusParam()).toBeNull();
+  });
+
+  it("adds no search hit from outside the server's kept read", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts): Promise<MemoryListResponse> => {
+      // The keyword half of a search reads every row that holds the words, kept or not.
+      if (opts?.contains) return { entries: [entry("a/shared"), entry("d/kept")], total: 2, today: 0, truncated: false };
+      if (opts?.keptOnly) return { entries: KEPT, total: KEPT.length, today: 0, truncated: false };
+      return { entries: [...LIVE, ...KEPT], total: 4, today: 0, truncated: false };
+    });
+    history.replaceState(null, "", "/memories?namespace=team&status=kept");
+    render(<Recent />);
+    await waitFor(() => expect(listed()).toEqual(["c/kept", "d/kept"]));
+    await userEvent.type(screen.getByLabelText("Search memories"), "value");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    // The search's kept hit stays, and its hit from outside the kept read is not added.
+    await waitFor(() => expect(listed()).toEqual(["d/kept"]));
+    expect(vi.mocked(listMemories).mock.calls.some(([, , opts]) => opts?.contains === "value")).toBe(true);
   });
 
   it("a server a release behind lists no row and says kept needs a newer server", async () => {

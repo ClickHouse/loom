@@ -163,7 +163,7 @@ async def handle_memory_list(
     another time does (`past_time.read_scope`). A decision filter lists decisions only
     (`decision_filters.decisions_only`), and is refused at another time."""
     from server.core.ch import own_write_reads
-    from server.memory.app import past_time_list
+    from server.memory.app import kept_count, past_time_list
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
@@ -177,7 +177,11 @@ async def handle_memory_list(
     else:
         decision_filter = await decision_filters.resolve_filters(input.org, input)
         await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
-        with own_write_reads():
+        # A kept list's reads check the items of the person's kept sets alone.
+        kept = frozenset[int]()
+        if input.kept_only:
+            kept = await kept_count.kept_ids(input.org, input.namespace)
+        with own_write_reads(), kept_count.checking_only(input.namespace, kept):
             out = await _handle_memory_list(input, decision_filter, code_states=code_states)
     if narrowed is not None:
         out.applied.append(narrowed)
@@ -265,8 +269,8 @@ class MemoryIdFilter(TypedDict):
     `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
     `applies="ended"`, the session lineages that ended and the merged branches as (repo
     tag, branch tag, merged at); the tag of the private notes listed (None = every row);
-    and the (shadow, label set id) pairs of the person's kept rows `kept_only` lists
-    (none = every row)."""
+    and the ids of the label sets of the namespace's derived shadow whose rows `kept_only`
+    lists, the person's kept rows (none = every row)."""
 
     ref_states: list[str] | None
     id_prefix: str
@@ -274,7 +278,7 @@ class MemoryIdFilter(TypedDict):
     ended_lineages: list[str]
     merged: list[tuple[str, str, datetime]]
     private_tag: str | None
-    kept_sets: tuple[tuple[str, int], ...]
+    kept_sets: tuple[int, ...]
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -311,7 +315,7 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
         if not (ended_lineages or merged):
             return None
-    kept_sets: tuple[tuple[str, int], ...] = ()
+    kept_sets: tuple[int, ...] = ()
     if input.kept_only:
         kept_sets = await kept_count.kept_list_sets(input.org, input.namespace)
         if not kept_sets:

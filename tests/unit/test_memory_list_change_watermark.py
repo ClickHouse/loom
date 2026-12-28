@@ -186,8 +186,8 @@ async def test_a_kept_list_watches_the_derived_shadow(monkeypatch: pytest.Monkey
         watched.append(ns)
         return 4200
 
-    async def kept_list_sets(org: str, namespace: str) -> tuple[tuple[str, int], ...]:
-        return ((f"{namespace}~derived", 3),)
+    async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
+        return (3,)
 
     monkeypatch.setattr(memory_repo, "namespace_version", nsv)
     monkeypatch.setattr(kept_count, "kept_list_sets", kept_list_sets)
