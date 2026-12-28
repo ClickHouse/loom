@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type InheritedAnswer, ORG_LAYER, type OntologyEntry, type Reach, setInherited } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastError, toastErrorLine } from "../../components/Toast";
+import { ApiError } from "../../lib/errors";
 import { memoryFactsConfirmed } from "./MemoryFactsConfirm";
 import { ReachUnread } from "./ReachConfirm";
 
@@ -86,6 +87,24 @@ describe("memoryFactsConfirmed", () => {
       "Could not check what using caused_by changes. Nothing was saved. Lost connection to Loom.",
       lost,
     );
+    expect(toastError).not.toHaveBeenCalled();
+    expect(confirmAction).not.toHaveBeenCalled();
+  });
+
+  // Fails if a namespace's dry run refused as the change would be is said here as a check
+  // that failed, rather than thrown for the row to say as the change's own failure.
+  it.each([
+    ["a refusal", new ApiError({ status: 422, code: "VALIDATION_ERROR", detail: { reason: "alias_taken" } })],
+    ["a term changed since it was read", new ApiError({ status: 409, code: "PRECONDITION_FAILED" })],
+    ["a server without the op", new ApiError({ status: 404, code: "UNKNOWN_OP" })],
+    [
+      "an unfinished upgrade",
+      new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+    ],
+  ])("throws a namespace's dry run met by %s as it came", async (_case, err) => {
+    vi.mocked(setInherited).mockRejectedValueOnce(err);
+    await expect(memoryFactsConfirmed({ org: "acme", namespace: "billing" }, CAUSED_BY)).rejects.toBe(err);
+    expect(toastErrorLine).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
     expect(confirmAction).not.toHaveBeenCalled();
   });

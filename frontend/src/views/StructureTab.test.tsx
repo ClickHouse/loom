@@ -2404,6 +2404,22 @@ describe("StructureTab team vocabulary", () => {
       expect(toast).not.toHaveBeenCalled();
     });
 
+    // Fails if Use whose dry run meets an unfinished upgrade, which the change would meet
+    // too, says the check failed rather than the change's own failure.
+    it("says Use's own failure when its dry run meets an unfinished upgrade", async () => {
+      listed(causedBy());
+      const rollout = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
+      vi.mocked(api.setInherited).mockRejectedValueOnce(rollout);
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Use for memory facts" }));
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout));
+      expect(toastErrorLine).not.toHaveBeenCalled();
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(api.setInherited).toHaveBeenCalledTimes(1);
+    });
+
     it("hides a seed relation, lists it as hidden with Show again, and undoes the hide", async () => {
       const before = causedBy();
       const hidden = causedBy({ status: "tombstoned", hidden: true, sha256: "f".repeat(64) });

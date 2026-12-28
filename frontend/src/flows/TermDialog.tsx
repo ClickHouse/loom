@@ -844,9 +844,9 @@ export function TermDialog({
       onClose();
     } catch (e) {
       if (!mounted.current) return;
+      if (e instanceof ReachUnread) return setRefused({ line: unreadLine(e) });
       const by = termMoved(e);
-      if (e instanceof ReachUnread) setRefused({ line: unreadLine(e) });
-      else if (by) readMoved(by);
+      if (by) readMoved(by);
       else if (e instanceof NotAppliedError && e.fields.every((f) => f === "parent_type")) {
         // The rest was stored, and no retry can store the parent type before the upgrade.
         toast(t("ui.structure.parent_not_saved"), "info");
@@ -911,9 +911,9 @@ export function TermDialog({
       onClose();
     } catch (e) {
       if (!mounted.current) return;
+      if (e instanceof ReachUnread) return setRefused({ line: unreadLine(e) });
       const by = termMoved(e);
       if (by) readMoved(by);
-      else if (e instanceof ReachUnread) setRefused({ line: unreadLine(e) });
       else setRefused({ line: isOpAbsent(e) ? t("ui.structure.inherited_unsupported") : humanizeError(e) });
     } finally {
       if (mounted.current) setBusy(false);
