@@ -9,19 +9,20 @@ import {
 import { ListTime } from "../../components/ui/ListTime";
 import { SectionHeading } from "../../components/ui";
 
-/** What a source of each kind calls its containers; a Slack source's are channels. */
+/** What a source of each kind calls its containers; a Slack source's are channels, and a
+ *  GitHub source's its repositories and the boards they select. */
 const NOUNS: Record<string, { one: string; many: string }> = {
   linear: { one: "Project", many: "Projects" },
-  github: { one: "Repository", many: "Repositories" },
+  github: { one: "Repository and board", many: "Repositories and boards" },
 };
 const CHANNELS = { one: "Channel", many: "Channels" };
 
 /**
- * A Slack, Linear or GitHub source's channels, projects or repositories, each with its own
- * health, the time every change in it before is in Loom, the code of why it is not ok and
- * its documents given up. The server lists failing and behind ones first and at most 50; a
- * line says how many it left out. Nothing renders for a source without containers or an
- * older server.
+ * A Slack, Linear or GitHub source's channels, projects, or repositories and boards, each
+ * with its own health, the time every change in it before is in Loom, the code of why it
+ * is not ok and its documents given up. The server lists failing and behind ones first and
+ * at most 50; a line says how many it left out. Nothing renders for a source without
+ * containers or an older server.
  */
 export function Containers({ detail }: { detail: KnowledgeSourceDetail }) {
   const containers = detail.sync.containers ?? [];

@@ -76,12 +76,13 @@ pass budget writes nothing (no time is left to write), so a source's listing mus
 one pass; the item and walk bounds keep it there.
 
 A kind whose source reads several containers (a chat source's channels, a tracker
-source's projects, a code host source's repositories) records each one's outcome
-(`TurnResult.container`) in the sync state's `containers` (`source_containers`). A
-container that fails keeps its synced-through time and its copies and leaves the turn
+source's projects, a code host source's repositories and boards) records each one's
+outcome (`TurnResult.container`) in the sync state's `containers` (`source_containers`).
+A container that fails keeps its synced-through time and its copies and leaves the turn
 incomplete, so the stamp holds, while the others advance, the turn ends ok and the sync
-request it served is settled; a turn fails when every container failed. What else such
-a turn retires is the kind's: a tracker turn retires nothing without its whole list, a
+request it served is settled; a turn fails when every container failed. A code host
+board, whose listing writes links and no document, holds only its own entry. What else
+such a turn retires is the kind's: a tracker turn retires nothing without its whole list, a
 code host turn nothing of the failing repository, while a chat turn still applies the
 other channels' deletions and retires the channels the source dropped. A container with
 an item still waiting short of the give-up count keeps its time too: that item is not in
@@ -715,13 +716,16 @@ class TurnResult:
         health: ContainerHealth,
         synced_through: str | None = None,
         error: str = "",
+        marks_turn: bool = True,
     ) -> None:
         """Record one container's outcome this turn; a later record of it keeps the time
         an earlier one reached. A container that could not be read (`failing`,
         `no_access`, `rate_limited`) marks the turn incomplete (`CONTAINER_FAILED`): the
         stamp holds and the engine keeps that container's copies, while the status is
         left to the turn-wide rules and the sync request is still settled, so one
-        container's failure fails no source and holds no request."""
+        container's failure fails no source and holds no request. One that holds none of
+        the source's documents (`marks_turn` False: a code host board, whose listing
+        writes links alone) holds only its own entry: the turn's documents were read."""
         key = cid[:CONTAINER_ID_MAX]
         if synced_through is None and (prior := self.containers.get(key)) is not None:
             synced_through = prior["synced_through"]
@@ -731,7 +735,7 @@ class TurnResult:
             synced_through=synced_through,
             error=error[:ERROR_MAX],
         )
-        if health in source_containers.TROUBLED:
+        if marks_turn and health in source_containers.TROUBLED:
             self.mark(TurnMark.CONTAINER_FAILED)
 
     def fail(self, status: str, error: str) -> None:

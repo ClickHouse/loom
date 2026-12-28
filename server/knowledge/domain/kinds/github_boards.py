@@ -12,6 +12,13 @@ namespace that lists the same board. The link carries the board's status and the
 its other declared fields as attributes keyed by field id (`field.<id>`), so a renamed
 field keeps its key. An item the installation cannot read, or one in a repository outside
 it, is counted, never fetched another way.
+
+A board is due a listing a sync interval after its last one started, or
+BOARD_REFRESH_MAX_S after under a longer interval (`refresh_s`), since its status reaches
+Loom only through that listing. Each selected
+board is a container of its source (`source_containers`), `board:<owner>/<number>`,
+named `<owner>/projects/<number>` and kept apart from every repository's `owner/name`,
+with the health its listing's end maps to (`CONTAINER_HEALTH`).
 """
 
 from __future__ import annotations
@@ -25,8 +32,11 @@ from typing import Any, Final, Literal, Protocol
 
 from server.knowledge.domain.item_links import board_asserter
 from server.knowledge.domain.kinds.github import ADDRESS_ROOT, address, pull_address
+from server.knowledge.domain.source_containers import ContainerHealth
 
-BOARD_REFRESH_S: Final = 900  # not a setting: half the kind's content lag bound
+# When a board is due again under a longer sync interval, so a turn between passes (a sync
+# request's) lists it too.
+BOARD_REFRESH_MAX_S: Final = 900  # not a setting: half the kind's freshness target
 PROPOSAL_REFRESH_S: Final = 3600  # not a setting: proposals are titles, an admin acts on them
 OWNER_LIST_PAGES: Final = 10  # not a setting: 1,000 boards an owner; none past it proposed
 BOARD_ITEM_PAGES: Final = 100  # not a setting: 10,000 items a board listing in one turn
@@ -41,6 +51,18 @@ FIELD_ATTRIBUTE: Final = "field."  # a field's attribute is `field.<field id>`
 COUNTS: Final = ("member", "withheld", "not_indexed", "drafts", "pending")
 # The kind of a board's node in a links read: no item stands for a board.
 NODE_KIND: Final = "board"
+# A board's container health by how its listing ended: its status, or a rate limit, which
+# ends the turn and leaves the status as it was. A `pending` board (not listed yet, or
+# listed while its links could not be written) has none and keeps its stored entry.
+CONTAINER_HEALTH: Final[Mapping[str, ContainerHealth]] = {
+    "ok": "ok",
+    "failed": "failing",
+    "too_large": "failing",
+    "no_access": "no_access",
+    "no_permission": "no_access",
+    "rate_limited": "rate_limited",
+}
+_CONTAINER: Final = "board:"
 _ADDRESS: Final = re.compile(rf"{re.escape(ADDRESS_ROOT)}([^/]+)/projects/([0-9]+)")
 
 
@@ -62,6 +84,29 @@ def board_of(text: str) -> BoardId | None:
     if not owner or not number.isascii() or not number.isdigit():
         return None
     return BoardId(owner, int(number))
+
+
+def refresh_s(interval_s: int) -> int:
+    """How long after a board's listing started it is due again, under a sync interval of
+    `interval_s`: the interval, up to BOARD_REFRESH_MAX_S. The sync waits the interval after
+    each pass, so a turn finds a board listed at the turn before due."""
+    return min(BOARD_REFRESH_MAX_S, interval_s)
+
+
+def container_id(b: BoardId) -> str:
+    """`board:<owner>/<number>`: the board's id among its source's containers."""
+    return f"{_CONTAINER}{b.text()}"
+
+
+def container_name(b: BoardId) -> str:
+    """`<owner>/projects/<number>`: the board as its source's container is named, its
+    address after the scheme (`board_address`)."""
+    return board_address(b).removeprefix(ADDRESS_ROOT)
+
+
+def container_ids(items: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+    """The container ids of the boards the source's items select (`selected`)."""
+    return frozenset(container_id(b) for b in selected(items))
 
 
 def board_address(b: BoardId) -> str:
@@ -249,8 +294,9 @@ def plan(
 __all__ = [
     "AUTHORITY_RULE",
     "BOARD_ITEM_PAGES",
-    "BOARD_REFRESH_S",
+    "BOARD_REFRESH_MAX_S",
     "CARRIED_TYPES",
+    "CONTAINER_HEALTH",
     "COUNTS",
     "FIELD_ATTRIBUTE",
     "NODE_KIND",
@@ -268,11 +314,15 @@ __all__ = [
     "board_at",
     "board_of",
     "candidates",
+    "container_id",
+    "container_ids",
+    "container_name",
     "item_address",
     "matching_rule",
     "open_proposals",
     "owners",
     "plan",
     "readable",
+    "refresh_s",
     "selected",
 ]

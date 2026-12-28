@@ -2774,7 +2774,7 @@ A source's last successful turn is older than its freshness bound: the sync inte
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
 source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
-channels, projects or repositories is no later than the earliest of them that still reads
+channels, projects, repositories or boards is no later than the earliest of them that still reads
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
 is behind once one of them passes the bound, though its turns end `ok`. The sync pass
 publishes the count per kind from the states it reads; sources an admin paused are left

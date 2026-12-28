@@ -69,7 +69,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} {{ $labels.kind }} source(s) have not synced within their freshness bound"
-          description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+          description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
           runbook_url: __RUNBOOK_URL__#loomsourcesyncbehind
       # Tombstones pile up in a derived table: a merge keeps the newest version of each key,
       # a tombstone included, so every scan and FINAL read of the table reads them. `[10m]`

@@ -104,14 +104,15 @@ issue stored before documents carried GitHub's node id is fetched again whenever
 names it, and a repository with one is listed whole again once (`ids_status`), so its
 copies keep their id across a transfer. Once the repositories are read, the boards the
 items select are listed and their members linked (`github_boards.step`), unless a rate
-limit or a refused credential ended the turn. A turn of an earlier build, during a rolling
-upgrade, writes neither pull requests nor node ids, and moves a repository's listing
-cursors and records its ignore lists without the record of them each turn of this build
-leaves (`cursors_left`): the next turn of this build lists the changes since the stamp it
-left again, and the repository whole again when such a turn took up a change of its
-ignore lists, or moved a full listing while the repository reads pull requests or a
-backfill runs. A change of the ignore lists such a turn took up also drops `ruled`, which
-names the issues the lists before it left out.
+limit or a refused credential ended the turn. Each selected board is a container of the
+source too, whose entry a turn that does not list it keeps. A turn of an earlier build,
+during a rolling upgrade, writes neither pull requests nor node ids, and moves a
+repository's listing cursors and records its ignore lists without the record of them each
+turn of this build leaves (`cursors_left`): the next turn of this build lists the changes
+since the stamp it left again, and the repository whole again when such a turn took up a
+change of its ignore lists, or moved a full listing while the repository reads pull
+requests or a backfill runs. A change of the ignore lists such a turn took up also drops
+`ruled`, which names the issues the lists before it left out.
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ from server.knowledge.domain import kinds
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.kinds.base import NativeDocument
+from server.knowledge.domain.kinds.github_boards import container_ids as board_containers
 from server.knowledge.domain.kinds.issues import (
     EVENT_FIELDS_KEY,
     NO_HISTORY,
@@ -290,7 +292,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     kept = _states_of(detail)
     items = github.repositories_of(src)
     keys = list(items)
-    result.container_ids = frozenset(keys)
+    # Its boards too, whatever the turn reaches: a turn that ends before its board step
+    # keeps their entries, and one that no item selects any more is dropped.
+    result.container_ids = frozenset(keys) | board_containers(src.items)
     whole = sync.full_due({"full_listed_at": detail.get(INSTALLATION_LISTED, "")})
     opened = await _installation(src, run, result, keys, whole=whole)
     if opened is None:
