@@ -3,9 +3,11 @@ docs/architecture/content-shards.md#a-change-of-model), over a fake directory an
 shards that answer the store's statements by their markers: the directory names both
 models while the new one leaves a live chunk without a vector, a chunk is queued under
 both, the flip names the new model alone and deletes the old model's space of that
-namespace only, a space no longer configured is deleted, and a deployment with no content
+namespace only, a step follows the row and never this process's content model, a boot
+points every switching row at the configured model, each step that frees a switch starts
+the next, a `metering` count that drifted is put right, and a deployment with no content
 namespace reads nothing. tests/integration/test_content_vectors_shard.py runs the
-statements on a shard."""
+statements on Postgres and a shard."""
 
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, governance_journal
+from server.core import content_directory, governance_journal, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
 from server.knowledge.app import model_switch
 from server.knowledge.store import content_vectors as store
@@ -24,6 +26,7 @@ from server.settings import settings
 
 MODEL = "fake-ngram-3072"
 OLD = f"prefix:512:{MODEL}"
+MID = f"prefix:768:{MODEL}"
 NEW = f"prefix:1024:{MODEL}"
 
 # (ns_id, doc, content_version, chunk)
@@ -55,8 +58,14 @@ class _Shard:
         """The writer's drain: each queued chunk gets its vector, and `metering` its -1."""
         for row in self.queued.pop(model, set()):
             self.vectors.setdefault(model, set()).add(row)
-            key = (row[0], store.unembedded_metric(model))
-            self.metering[key] = self.metering.get(key, 0) - 1
+            self.count(row[0], model, -1)
+
+    def count(self, ns_id: int, model: str, delta: int) -> None:
+        key = (ns_id, store.unembedded_metric(model))
+        self.metering[key] = self.metering.get(key, 0) + delta
+
+    def counted(self, ns_id: int, model: str) -> int:
+        return self.metering.get((ns_id, store.unembedded_metric(model)), 0)
 
     def _missing(self, ns_id: int, model: str) -> list[Chunk]:
         have = self.vectors.get(model, set())
@@ -67,9 +76,11 @@ class _Shard:
         ns_id = params["ns_id"]
         if "/* content:unembedded_chunks */" in sql:
             return [{"n": self.metering.get((ns_id, params["metric"]), 0)}]
+        queued = self.queued.get(params["model"], set())
+        if "/* content:any_queued */" in sql:
+            return [{"queued": 1}] if any(r[0] == ns_id for r in queued) else []
         assert "/* content:chunks_without_vector */" in sql
         missing = self._missing(ns_id, params["model"])
-        queued = self.queued.get(params["model"], set())
         return [{"missing": len(missing), "unqueued": len(set(missing) - queued)}]
 
     async def execute(
@@ -110,58 +121,102 @@ class _Shard:
     def sent(self, marker: str) -> list[tuple[str, dict[str, Any], dict[str, Any] | None]]:
         return [s for s in self.statements if marker in s[0]]
 
+    def deleted(self) -> list[tuple[str, str, int]]:
+        """(table, model, ns_id) of each delete sent."""
+        return [
+            (s[0].split("DELETE FROM ")[1].split()[0], s[1]["model"], s[1]["ns_id"])
+            for s in self.sent("/* content:model_space_delete */")
+        ]
+
+
+def _switching(e: Entry) -> bool:
+    return len(e.models) == 2 or bool(e.retired)
+
 
 class _Directory:
-    """The directory rows `set_models` and `start_switches` compare and write."""
+    """The directory rows `set_models`, `unchanged` and `start_switches` compare and write,
+    as their statements do."""
 
     def __init__(self, shards: dict[int, _Shard]) -> None:
         self.rows: dict[tuple[str, str], Entry] = {}
         self.shards = shards
         self.placed_reads = 0
 
-    def place(self, namespace: str, ns_id: int, *models: str, shard: int = 1) -> Entry:
+    def place(
+        self, namespace: str, ns_id: int, *models: str, retired: tuple[str, ...] = ()
+    ) -> Entry:
         entry = Entry(
             "acme",
             namespace,
             7,
             ns_id,
-            content_directory.one_entry(shard, 1),
+            content_directory.one_entry(1, 1),
             "active",
             1,
             1,
             (),
             models,
+            retired,
         )
         self.rows[(entry.org, namespace)] = entry
         return entry
 
+    def row(self, namespace: str) -> Entry:
+        return self.rows[("acme", namespace)]
+
     def models(self, namespace: str) -> tuple[str, ...]:
-        return self.rows[("acme", namespace)].models
+        return self.row(namespace).models
+
+    def _same(self, entry: Entry) -> bool:
+        row = self.rows.get((entry.org, entry.namespace))
+        return row is not None and (row.ns_id, row.models, row.retired) == (
+            entry.ns_id,
+            entry.models,
+            entry.retired,
+        )
 
     @contextlib.asynccontextmanager
     async def writing(self) -> AsyncIterator[object]:
         yield object()
 
-    async def set_models(self, w: object, entry: Entry, models: Sequence[str]) -> Entry | None:
-        row = self.rows.get((entry.org, entry.namespace))
-        if row is None or row.ns_id != entry.ns_id or row.models != entry.models:
+    async def set_models(
+        self, w: object, entry: Entry, models: Sequence[str], retired: Sequence[str]
+    ) -> Entry | None:
+        if not self._same(entry):
             return None
-        self.rows[(entry.org, entry.namespace)] = new = dataclasses.replace(
-            row, models=tuple(models)
+        key = (entry.org, entry.namespace)
+        self.rows[key] = new = dataclasses.replace(
+            self.rows[key], models=tuple(models), retired=tuple(retired)
         )
         return new
 
-    async def start_switches(self, w: object, model: str, limit: int) -> list[Entry]:
-        room = limit - sum(len(e.models) == 2 for e in self.rows.values())
-        started: list[Entry] = []
+    async def unchanged(self, entry: Entry) -> bool:
+        return self._same(entry)
+
+    async def start_switches(
+        self, w: object, model: str, limit: int, *, redirect: bool = False
+    ) -> list[Entry]:
+        written: list[Entry] = []
+        for key in sorted(self.rows) if redirect else ():
+            row = self.rows[key]
+            if _switching(row) and row.models[-1] != model:
+                retired = row.retired + tuple(m for m in row.models[1:] if m not in row.retired)
+                models = row.models[:1] if row.models[0] == model else (row.models[0], model)
+                self.rows[key] = row = dataclasses.replace(row, models=models, retired=retired)
+                written.append(row)
+        room = limit - sum(_switching(e) for e in self.rows.values())
         for key in sorted(self.rows):
             row = self.rows[key]
-            if len(started) >= room:
+            if room <= 0:
                 break
-            if row.state == "active" and len(row.models) == 1 and row.models[0] != model:
-                self.rows[key] = dataclasses.replace(row, models=(row.models[0], model))
-                started.append(self.rows[key])
-        return started
+            if row.state == "active" and not _switching(row) and row.models[0] != model:
+                self.rows[key] = row = dataclasses.replace(row, models=(row.models[0], model))
+                written.append(row)
+                room -= 1
+        return written
+
+    async def serving_models(self) -> list[str]:
+        return sorted({e.models[0] for e in self.rows.values() if e.models})
 
     async def client(self, shard: int) -> _Shard:
         return self.shards[shard]
@@ -177,7 +232,7 @@ def configured(census_guard: Any, monkeypatch: pytest.MonkeyPatch) -> pytest.Mon
     monkeypatch.setattr(settings, "embedding_dim", 3072)
     monkeypatch.setattr(settings, "content_embedding_model", NEW)
     monkeypatch.setattr(settings, "content_model_switches", 1)
-    monkeypatch.setattr(model_switch.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     return monkeypatch
 
 
@@ -189,7 +244,15 @@ def shard() -> _Shard:
 @pytest.fixture
 def directory(configured: pytest.MonkeyPatch, shard: _Shard) -> _Directory:
     found = _Directory({1: shard})
-    for name in ("writing", "set_models", "start_switches", "client", "any_placed"):
+    for name in (
+        "writing",
+        "set_models",
+        "unchanged",
+        "start_switches",
+        "serving_models",
+        "client",
+        "any_placed",
+    ):
         configured.setattr(content_directory, name, getattr(found, name))
     return found
 
@@ -215,28 +278,32 @@ async def test_a_switch_names_both_models_until_the_new_one_covers_every_live_ch
     # `metering` counts nothing yet: the exact read finds the three chunks and queues them.
     assert await model_switch.advance(team) == team
     assert shard.queued[NEW] == {(1, 1, 1, c) for c in range(3)}
-    assert shard.metering[(1, store.unembedded_metric(NEW))] == 3
-    # While it counts chunks to embed, a step reads `metering` alone.
+    assert shard.counted(1, NEW) == 3
+    # While it counts chunks to embed and has some queued, a step reads no more.
     shard.statements.clear()
     assert await model_switch.advance(team) == team
-    assert [s[0].split(" */")[0] for s in shard.statements] == ["/* content:unembedded_chunks"]
+    assert [s[0].split(" */")[0] for s in shard.statements] == [
+        "/* content:unembedded_chunks",
+        "/* content:any_queued",
+    ]
     assert directory.models("team") == (OLD, NEW)
     assert shard.vectors[OLD] >= {(1, 1, 1, c) for c in range(3)}
 
     shard.embed(NEW)
     done = await model_switch.advance(team)
-    assert done.models == (NEW,) and directory.models("team") == (NEW,)
+    assert (done.models, done.retired) == ((NEW,), ())
+    assert directory.row("team") == done
     # The old model's space of this namespace is gone; the other namespace's stays.
     assert {r[0] for r in shard.vectors[OLD]} == {2}
     assert {r[0] for r in shard.codes[OLD]} == {2}
     assert shard.centres[OLD] == {2}
     assert {r[0] for r in shard.vectors[NEW]} == {1}
     deletes = shard.sent("/* content:model_space_delete */")
-    assert [s[0].split("DELETE FROM ")[1].split()[0] for s in deletes] == [
-        "vectors",
-        "embed_queue",
-        "vector_centres",
-        "vector_codes",
+    assert shard.deleted() == [
+        ("vectors", OLD, 1),
+        ("embed_queue", OLD, 1),
+        ("vector_centres", OLD, 1),
+        ("vector_codes", OLD, 1),
     ]
     assert all(s[1] == {"org_id": 7, "ns_id": 1, "model": OLD} for s in deletes)
     assert deletes[0][2] == {"lightweight_delete_mode": "lightweight_update_force"}
@@ -258,57 +325,93 @@ async def test_a_chunk_written_during_a_switch_is_counted_before_the_flip(
     shard.live.add((1, 2, 1, 0))
     shard.vectors[OLD].add((1, 2, 1, 0))
     shard.queued[NEW] = {(1, 2, 1, 0)}
-    key = (1, store.unembedded_metric(NEW))
-    shard.metering[key] += 1
+    shard.count(1, NEW, 1)
     assert (await model_switch.advance(team)).models == (OLD, NEW)
     shard.embed(NEW)
     assert (await model_switch.advance(team)).models == (NEW,)
 
 
-async def test_a_namespace_whose_metering_drifted_is_read_exactly_before_the_flip(
+async def test_a_namespace_whose_metering_drifted_down_is_read_exactly_before_the_flip(
     directory: _Directory, shard: _Shard
 ) -> None:
-    """`metering` at zero with a live chunk lacking its vector: the exact read finds it
-    queued already, and the flip waits."""
+    """`metering` at zero with live chunks lacking their vector: the exact read finds them
+    queued already, sets the count to them, and the flip waits."""
     directory.place("team", 1, OLD)
     shard.put(1, 2, OLD)
     (team,) = await model_switch.start_at_boot()
     shard.queued[NEW] = {(1, 1, 1, 0), (1, 1, 1, 1)}
     assert (await model_switch.advance(team)).models == (OLD, NEW)
     assert not shard.sent("/* content:requeue_chunks */")
+    assert shard.counted(1, NEW) == 2
 
 
-@pytest.mark.parametrize(
-    ("models", "serving", "deleted"),
-    [
-        # A flip whose delete did not finish: the old space, named second.
-        ((NEW, OLD), NEW, OLD),
-        # A setting changed back during a switch: the space it was building.
-        ((OLD, f"prefix:768:{MODEL}"), OLD, f"prefix:768:{MODEL}"),
-    ],
-)
-async def test_a_space_the_settings_no_longer_name_is_deleted(
-    directory: _Directory,
-    shard: _Shard,
-    configured: pytest.MonkeyPatch,
-    models: tuple[str, str],
-    serving: str,
-    deleted: str,
+async def test_a_count_left_above_zero_with_nothing_queued_is_put_right_and_the_switch_flips(
+    directory: _Directory, shard: _Shard
 ) -> None:
-    configured.setattr(settings, "content_embedding_model", NEW if serving == NEW else OLD)
-    team = directory.place("team", 1, *models)
-    directory.place("wiki", 2, *models)
-    shard.put(1, 2, *models)
-    shard.put(2, 2, *models)
+    """Two steps that queued the same chunks at once counted them twice, and the drain took
+    back one count each: with nothing queued under the model, a step reads exactly, takes
+    the count back to what it found, and flips."""
+    directory.place("team", 1, OLD)
+    shard.put(1, 3, OLD)
+    (team,) = await model_switch.start_at_boot()
+    await model_switch.advance(team)
+    shard.count(1, NEW, 3)  # the second step's count of the same three chunks
+    shard.embed(NEW)
+    assert shard.counted(1, NEW) == 3
     done = await model_switch.advance(team)
-    assert done.models == (serving,)
-    assert {r[0] for r in shard.vectors[deleted]} == {2}
-    assert {r[0] for r in shard.vectors[serving]} == {1, 2}
-    assert directory.models("wiki") == models
-    assert not shard.sent("/* content:chunks_without_vector */")
+    assert done.models == (NEW,)
+    assert shard.counted(1, NEW) == 0
 
 
-async def test_a_step_another_step_overtook_writes_and_deletes_nothing(
+async def test_a_flip_takes_the_old_models_count_back_so_a_switch_back_to_it_flips(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """At a flip the old model still has chunks queued and counted (each chunk written
+    during the switch is queued under both): its delete takes the count back to 0, so a
+    later switch back to that model reads exactly, requeues and flips."""
+    directory.place("team", 1, OLD)
+    shard.put(1, 2, OLD)
+    (team,) = await model_switch.start_at_boot()
+    await model_switch.advance(team)
+    shard.embed(NEW)
+    shard.queued[OLD] = {(1, 1, 1, 0)}
+    shard.count(1, OLD, 4)
+    team = await model_switch.advance(team)
+    assert team.models == (NEW,) and shard.counted(1, OLD) == 0
+
+    configured.setattr(settings, "content_embedding_model", OLD)
+    (team,) = await model_switch.start_at_boot()
+    assert team.models == (NEW, OLD)
+    await model_switch.advance(team)
+    assert shard.queued[OLD] == {(1, 1, 1, 0), (1, 1, 1, 1)}
+    shard.embed(OLD)
+    assert (await model_switch.advance(team)).models == (OLD,)
+
+
+async def test_a_step_follows_the_row_and_not_this_processs_content_model(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """While a new content model reaches the replicas one restart at a time, a step on a
+    replica still configured with the old one builds and flips to the model the row
+    names, and deletes nothing it builds."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 2, OLD)
+    shard.put(2, 1, OLD)
+    (team,) = await model_switch.start_at_boot()
+    configured.setattr(settings, "content_embedding_model", OLD)
+    assert (await model_switch.advance(team)).models == (OLD, NEW)
+    assert shard.queued[NEW] == {(1, 1, 1, 0), (1, 1, 1, 1)}
+    assert not shard.sent("/* content:model_space_delete */")
+    shard.embed(NEW)
+    done = await model_switch.advance(team)
+    assert done.models == (NEW,) and {r[0] for r in shard.vectors[NEW]} == {1}
+    assert {m for _, m, _ in shard.deleted()} == {OLD}
+    # The next switch is toward the model the row now serves, not this process's.
+    assert directory.models("wiki") == (OLD, NEW)
+
+
+async def test_a_step_on_a_row_read_before_another_step_changed_it_deletes_nothing(
     directory: _Directory, shard: _Shard
 ) -> None:
     directory.place("team", 1, OLD)
@@ -317,10 +420,129 @@ async def test_a_step_another_step_overtook_writes_and_deletes_nothing(
     await model_switch.advance(team)
     shard.embed(NEW)
     # Another process flipped it first: this step's compare fails.
-    directory.rows[("acme", "team")] = dataclasses.replace(team, models=(NEW, OLD))
+    directory.rows[("acme", "team")] = dataclasses.replace(team, models=(NEW,), retired=(OLD,))
     assert await model_switch.advance(team) == team
     assert not shard.sent("/* content:model_space_delete */")
     assert shard.vectors[OLD] == {(1, 1, 1, 0)}
+
+
+@pytest.mark.parametrize(
+    ("read", "now"),
+    [
+        # Read mid-switch; the switch has since flipped and deleted the old space.
+        (((OLD, NEW), ()), ((NEW,), ())),
+        # Read while it retired an abandoned NEW; its switch to NEW has since started again.
+        (((OLD,), (NEW,)), ((OLD, NEW), ())),
+    ],
+)
+async def test_a_step_on_a_stale_row_never_deletes_a_space_the_row_names_now(
+    directory: _Directory,
+    shard: _Shard,
+    configured: pytest.MonkeyPatch,
+    read: tuple[tuple[str, ...], tuple[str, ...]],
+    now: tuple[tuple[str, ...], tuple[str, ...]],
+) -> None:
+    """Whatever this process's content model, a step confirms the row it read, by a read
+    or a compare-and-set, before any delete, so NEW's space stays."""
+    configured.setattr(settings, "content_embedding_model", MID)
+    stale = directory.place("team", 1, *read[0], retired=read[1])
+    directory.place("team", 1, *now[0], retired=now[1])
+    shard.put(1, 2, OLD, NEW)
+    assert await model_switch.advance(stale) == stale
+    assert not shard.sent("/* content:model_space_delete */")
+    assert {r[0] for r in shard.vectors[NEW]} == {1}
+    assert (directory.models("team"), directory.row("team").retired) == now
+
+
+async def test_a_boot_that_changes_the_model_points_each_switching_row_at_it(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """A boot configured with MID while team switches to NEW: team switches to MID and
+    retires NEW, keeping its switch, so MID's switch runs at once. A step deletes NEW's
+    space before it builds MID's."""
+    team = directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 2, OLD)
+    shard.put(2, 1, OLD)
+    (team,) = await model_switch.start_at_boot()
+    await model_switch.advance(team)
+    configured.setattr(settings, "content_embedding_model", MID)
+    (team,) = await model_switch.start_at_boot()
+    assert (team.models, team.retired) == ((OLD, MID), (NEW,))
+    assert directory.models("wiki") == (OLD,)
+    # A chunk the writer inserts now goes to the serving model and to MID, never to NEW.
+    assert model_switch.queued_models(team) == (OLD, MID)
+    team = await model_switch.advance(team)
+    assert (team.models, team.retired) == ((OLD, MID), ())
+    assert shard.deleted() == [
+        ("vectors", NEW, 1),
+        ("embed_queue", NEW, 1),
+        ("vector_centres", NEW, 1),
+        ("vector_codes", NEW, 1),
+    ]
+    assert shard.queued[NEW] == set() and shard.counted(1, NEW) == 0
+    await model_switch.advance(team)
+    shard.embed(MID)
+    assert (await model_switch.advance(team)).models == (MID,)
+    assert directory.models("wiki") == (OLD, MID)
+
+
+async def test_a_boot_that_sets_the_serving_model_back_retires_the_switch_and_frees_it(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """A boot configured with OLD again while team switches to NEW and wiki already serves
+    NEW: team serves OLD alone and retires NEW, holding its switch until a step deletes
+    NEW's space, which then starts wiki's switch back to OLD."""
+    directory.place("team", 1, OLD, NEW)
+    directory.place("wiki", 2, NEW)
+    shard.put(1, 2, OLD, NEW)
+    shard.put(2, 1, NEW)
+    configured.setattr(settings, "content_embedding_model", OLD)
+    (team,) = await model_switch.start_at_boot()
+    assert (team.models, team.retired) == ((OLD,), (NEW,))
+    assert directory.models("wiki") == (NEW,)
+    assert model_switch.queued_models(team) == (OLD,)
+    team = await model_switch.advance(team)
+    assert (team.models, team.retired) == ((OLD,), ())
+    assert {r[0] for r in shard.vectors[NEW]} == {2}
+    assert {r[0] for r in shard.vectors[OLD]} == {1}
+    assert directory.models("wiki") == (NEW, OLD)
+
+
+async def test_a_flip_a_step_did_not_finish_is_finished_and_starts_the_next(
+    directory: _Directory, shard: _Shard
+) -> None:
+    """A process that named the new model and retired the old one, then stopped: the next
+    step deletes the old space, clears it and starts the next switch."""
+    team = directory.place("team", 1, NEW, retired=(OLD,))
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 1, OLD, NEW)
+    shard.put(2, 1, OLD)
+    done = await model_switch.advance(team)
+    assert (done.models, done.retired) == ((NEW,), ())
+    assert {r[0] for r in shard.vectors[OLD]} == {2}
+    assert {r[0] for r in shard.vectors[NEW]} == {1}
+    assert directory.models("wiki") == (OLD, NEW)
+    assert not shard.sent("/* content:chunks_without_vector */")
+
+
+async def test_a_model_retired_and_switched_to_is_built_once_its_old_space_is_gone(
+    directory: _Directory, shard: _Shard
+) -> None:
+    """A row that switches to NEW while an earlier, abandoned space of NEW is being
+    deleted: the writer queues nothing under NEW until the delete ends, then NEW is built
+    from an exact read."""
+    team = directory.place("team", 1, OLD, NEW, retired=(NEW,))
+    shard.put(1, 2, OLD)
+    shard.vectors[NEW] = {(1, 1, 1, 0)}
+    shard.count(1, NEW, 5)
+    assert model_switch.queued_models(team) == (OLD,)
+    team = await model_switch.advance(team)
+    assert (team.models, team.retired) == ((OLD, NEW), ())
+    assert shard.vectors[NEW] == set() and shard.counted(1, NEW) == 0
+    assert model_switch.queued_models(team) == (OLD, NEW)
+    await model_switch.advance(team)
+    assert shard.queued[NEW] == {(1, 1, 1, 0), (1, 1, 1, 1)}
 
 
 @pytest.mark.parametrize("state", ["moving", "restoring", "dropping"])
@@ -350,7 +572,7 @@ def test_a_row_naming_no_model_serves_none() -> None:
 async def test_clickhouse_only_reads_nothing_and_never_resolves_the_content_model(
     directory: _Directory, configured: pytest.MonkeyPatch
 ) -> None:
-    configured.setattr(model_switch.pg, "enabled", lambda: False)
+    configured.setattr(pg, "enabled", lambda: False)
     configured.setattr(settings, "content_embedding_model", "not-a-prefix")
     assert await model_switch.start_at_boot() == []
     assert directory.placed_reads == 0
@@ -371,3 +593,15 @@ async def test_a_cell_with_content_namespaces_refuses_a_content_model_it_cannot_
     configured.setattr(settings, "content_embedding_model", f"prefix:4096:{MODEL}")
     with pytest.raises(ValueError, match="wider than"):
         await model_switch.start_at_boot()
+
+
+async def test_a_boot_refuses_a_namespace_serving_a_model_it_cannot_embed_with(
+    directory: _Directory, configured: pytest.MonkeyPatch
+) -> None:
+    """A change of `embedding_model` leaves a namespace serving the old model's prefix,
+    which no embedder of this process can embed a query or a queued chunk with: the boot
+    stops before it points any row at the new model."""
+    directory.place("team", 1, "prefix:1024:text-embedding-3-large")
+    with pytest.raises(ValueError, match="content namespaces serve 'prefix:1024:text-emb"):
+        await model_switch.start_at_boot()
+    assert directory.models("team") == ("prefix:1024:text-embedding-3-large",)

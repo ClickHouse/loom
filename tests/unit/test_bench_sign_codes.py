@@ -79,12 +79,14 @@ def test_codes_rank_the_candidates_by_the_servers_code_score(
         (0.991, 0.995, True),
         (0.986, 1.0, True),
         (0.999, 0.999, True),
+        # A scan that keeps more of the float top 10 than the reference measured passes.
+        (0.9995, 1.0, True),
+        (1.0, 1.0, True),
         (0.985, 1.0, False),
-        (0.9995, 1.0, False),
         (0.993, 0.9949, False),
     ],
 )
-def test_the_gate_holds_int8_to_its_band_and_codes_to_their_floor(
+def test_the_gate_holds_int8_and_codes_to_their_floors(
     int8: float, codes: float, verdict: bool
 ) -> None:
     metrics = {"int8_recall_at_10": int8, f"codes_{sc.CANDIDATES}_recall_at_10": codes}
@@ -156,6 +158,45 @@ def test_a_fake_embedder_or_a_width_past_the_models_is_refused(tmp_path: Path) -
     for dims in (0, 9):
         with pytest.raises(SystemExit, match="dims"):
             sc.report(_Embedder(), docs, ["refund"], dims, tmp_path, {})
+
+
+def test_a_sign_codes_run_keeps_its_vectors_and_writes_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    toy = _beir(tmp_path / "toy")
+    out = tmp_path / "toy.json"
+    monkeypatch.setattr(bk, "get_embedder", _Embedder)
+    argv = ["prog", "--data", str(toy), "--sign-codes", "8", "--out", str(out)]
+    monkeypatch.setattr("sys.argv", [*argv, "--vectors", str(tmp_path / "v")])
+    code = bk.main()
+    found = json.loads(out.read_text())
+    assert code == (0 if found["passed"] else 1)
+    assert found["instrument"]["dataset"] == "toy" and found["params"]["dims"] == 8
+    assert len(list((tmp_path / "v").glob("*.npy"))) == 2
+
+
+@pytest.mark.parametrize(
+    ("flags", "said"),
+    [
+        (["--param", "rerank=off"], "--sign-codes asks no server, so --param would be ignored"),
+        (["--op", "search.query"], "so --op would be ignored"),
+        (["--setting", "search_fusion_rrf_k"], "so --setting would be ignored"),
+        (["--phase", "search"], "so --phase would be ignored"),
+        (["--namespace", "bench-kr-toy"], "so --namespace would be ignored"),
+        (["--prefix-dims", "4"], "not allowed with argument"),
+    ],
+)
+def test_a_sign_codes_run_refuses_a_server_runs_flags_and_the_prefix_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    said: str,
+) -> None:
+    monkeypatch.setattr("sys.argv", ["prog", "--data", "toy", "--sign-codes", "4", *flags])
+    with pytest.raises(SystemExit) as stopped:
+        bk.main()
+    assert stopped.value.code == 2
+    assert said in capsys.readouterr().err
 
 
 SETS = {

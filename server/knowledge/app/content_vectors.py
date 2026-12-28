@@ -1,5 +1,5 @@
-"""A content writer's reuse of stored vectors (design §3.4 step 4,
-docs/architecture/content-shards.md#vectors-of-record): the chunks of a new version whose
+"""A content writer's reuse of stored vectors
+(docs/architecture/content-shards.md#vectors-of-record): the chunks of a new version whose
 embedding inputs the document's live version already embedded keep those vectors, so an
 edited document keeps vector search for its unchanged chunks and only the others are
 queued. The writer's batch calls `reuse` with the version's document keys it unwrapped.

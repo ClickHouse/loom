@@ -1886,9 +1886,9 @@ prefix becomes what a writer stores: its int8 vector of record with one scale, a
   best 200 windows rescored by int8.
 
 Each figure is recall@10 averaged over the set's judged test queries: the share of the
-reference's top 10 the scan returns in its top 10. The gate holds the int8 scan within
-0.005 of the 0.991-0.994 measured on other corpora (0.986 to 0.999) and the codes' best
-1,000 at 0.995 or above:
+reference's top 10 the scan returns in its top 10. The gate holds the int8 scan at 0.986
+or above, 0.005 below the 0.991-0.994 measured on other corpora, and the codes' best 1,000
+at 0.995 or above:
 
 | Set      | Queries | Windows | int8 against float | Codes' top 1,000 against int8 | Codes' top 200 against int8 |
 | -------- | ------: | ------: | -----------------: | ----------------------------: | --------------------------: |

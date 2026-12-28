@@ -15,7 +15,8 @@ from server.core import ch
 from server.knowledge.domain.content_vectors import Int8Vector, StoredVector
 
 # A delete on `vectors` writes a patch part, never a rewrite of the compact part it deletes
-# from, and fails rather than fall back to one (design §3.6).
+# from, and fails rather than fall back to one
+# (docs/architecture/content-shards.md#a-change-of-model).
 PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
 
 # The vectors of one version of a document under one model: the reuse read, which names
@@ -70,6 +71,12 @@ _REQUEUE = (
 _UNEMBEDDED = (
     "/* content:unembedded_chunks */ SELECT sum(value) AS n FROM metering "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND metric = {metric:String}"
+)
+# Whether the namespace has a chunk queued under the model: a read of the key's prefix.
+_ANY_QUEUED = (
+    "/* content:any_queued */ SELECT 1 AS queued FROM embed_queue "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
+    "LIMIT 1"
 )
 
 # A model's space of a namespace on the shard, one lightweight delete a table: its vectors
@@ -165,6 +172,36 @@ async def unembedded(client: ch.ContentShardClient, org_id: int, ns_id: int, mod
     return int(rows[0]["n"] or 0) if rows else 0
 
 
+async def count_unembedded(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    model: str,
+    delta: int,
+    *,
+    org: str,
+    namespace: str,
+) -> None:
+    """Add `delta` to the namespace's `metering` count of chunks without a vector under
+    `model` on the shard."""
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
+    row = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "hour": hour,
+        "metric": unembedded_metric(model),
+        "value": delta,
+        "org": org,
+        "namespace": namespace,
+    }
+    await client.insert("metering", [row])
+
+
+async def any_queued(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> bool:
+    """Whether the namespace has a chunk on the shard queued under `model`."""
+    return bool(await client.query_all(_ANY_QUEUED, _space(org_id, ns_id, model)))
+
+
 async def without_vector(
     client: ch.ContentShardClient, org_id: int, ns_id: int, model: str
 ) -> tuple[int, int]:
@@ -174,7 +211,13 @@ async def without_vector(
     return (int(rows[0]["missing"]), int(rows[0]["unqueued"])) if rows else (0, 0)
 
 
-async def requeue(
+async def requeue(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> int:
+    """Queue under `model` each live chunk of the namespace on the shard that has no vector
+    under it and is not queued for one: the chunks queued."""
+    return await client.execute(_REQUEUE, _space(org_id, ns_id, model), dedup=False)
+
+
+async def delete_space(
     client: ch.ContentShardClient,
     org_id: int,
     ns_id: int,
@@ -182,31 +225,17 @@ async def requeue(
     *,
     org: str,
     namespace: str,
-) -> int:
-    """Queue under `model` each live chunk of the namespace on the shard that has no vector
-    under it and is not queued for one, and count them in `metering`: the chunks queued."""
-    queued = await client.execute(_REQUEUE, _space(org_id, ns_id, model), dedup=False)
-    if queued:
-        hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
-        row = {
-            "org_id": org_id,
-            "ns_id": ns_id,
-            "hour": hour,
-            "metric": unembedded_metric(model),
-            "value": queued,
-            "org": org,
-            "namespace": namespace,
-        }
-        await client.insert("metering", [row])
-    return queued
-
-
-async def delete_space(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> None:
+) -> None:
     """Delete the namespace's vectors, queued chunks, centres and codes under `model` on the
-    shard, the vectors by a patch part. Each statement names `(org_id, ns_id, model)`, so it
-    reads the namespace's partition, other namespaces' rows in it included, once a switch."""
+    shard, the vectors by a patch part, and take its `metering` count of chunks without a
+    vector under `model` back to 0, so a later switch to `model` starts from an exact read.
+    Each delete names `(org_id, ns_id, model)`, so it reads the namespace's partition,
+    other namespaces' rows in it included, once a switch."""
     params = _space(org_id, ns_id, model)
     await client.execute(_DELETE_VECTORS, params, settings=PATCH_DELETE)
     await client.execute(_DELETE_QUEUED, params)
     await client.execute(_DELETE_CENTRES, params)
     await client.execute(_DELETE_CODES, params)
+    counted = await unembedded(client, org_id, ns_id, model)
+    if counted:
+        await count_unembedded(client, org_id, ns_id, model, -counted, org=org, namespace=namespace)

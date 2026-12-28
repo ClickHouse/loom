@@ -569,12 +569,15 @@ no lease and runs no mutation.
 
 A content namespace embeds with `content_embedding_model`, read only under the Postgres
 authority: `prefix:<dims>:<embedding_model>`, the served model's vectors cut to their first
-`dims` coordinates and renormalised, at most the model's width, and `prefix:1024:<model>`
-when the setting is empty, the width a 1,024-dimension prefix passed on five BEIR sets
-([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)). A label
-of another model, or wider than `embedding_dim`, is refused by a placement and by a boot
-whose cell has content namespaces. A search over memories and documents embeds its query
-once and cuts the document query from the same vector (`server/embedding/content.py`).
+`dims` coordinates and renormalised, at most the model's width. When the setting is empty
+it is `prefix:1024:<model>`, the width a 1,024-dimension prefix passed on five BEIR sets
+([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)), or the
+model's own width when that is narrower. A label of another model, or wider than
+`embedding_dim`, is refused by a placement and by a boot whose cell has content
+namespaces. A namespace embeds with the models its directory row names, never the
+configured one: a search with its serving model, a chunk with each model it is queued
+under (`server/embedding/content.py`). A search over memories and documents embeds its
+query once and cuts the document query from the same vector at the serving model's width.
 Memories keep the full width; no float copy of a content vector is kept.
 
 A chunk version's vector under a model is one `vectors` row
@@ -610,34 +613,57 @@ the new version's key and the new chunk's hidden flag and passage; the rest are 
 
 ## A change of model
 
-The directory row's `models` names the models a namespace's shards hold vectors of: the
-serving model first, which searches embed with, and while the namespace changes model a
-second one ([content directory](content-directory.md#the-tables)).
-`server/knowledge/app/model_switch.py` holds the steps:
+A change of `content_embedding_model` is a new embedding space beside the old one, one
+namespace at a time (`server/knowledge/app/model_switch.py`). The process embeds every
+model from the one served model, so a change keeps `embedding_model` and names another
+width of it: a boot whose cell has a namespace serving another model's prefix refuses,
+since no embedder of the process could embed that namespace's queries.
 
-1. A boot whose content model is not a namespace's serving model names it second on the
-   active rows, in name order, while at most `content_model_switches` rows hold two models.
-2. While the second model is the configured one, its space is being built. The writer
-   queues each chunk it writes under both models, so neither space misses it, and counts
-   each chunk without a vector in `metering` under `unembedded_chunks:<model>`, a signed
-   delta its embedding takes back. A step (`advance`) reads that count. At zero it reads
-   the shards exactly: every live chunk without a vector under the model, the ones not yet
-   queued queued at their version's own time, so they drain behind the namespace's new
-   writes, and counted.
-3. Once no live chunk lacks a vector, the step names the new model first, deletes the old
-   model's `vectors` (a patch part, with `lightweight_delete_mode =
-'lightweight_update_force'`), queued chunks, centres and codes of the namespace on each
-   of its shards, one lightweight delete a table on `(org_id, ns_id, model)`, then names the
-   new model alone and starts the next switch. `vectors`' key leads with the content
-   version, so its delete reads every part of the namespace's partition, once a switch.
-4. A second model that is not the configured one is a space being deleted: the old one
-   after a flip whose deletes did not finish, or one a changed setting abandoned. The step
-   deletes it and names the serving model alone.
+The directory row says where each namespace is
+([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
+never on its process's setting, which reaches the replicas one restart at a time:
 
-Each directory write compares the models its step read, and the queue and the deletes are
-idempotent, so a step is safe to repeat or to run twice at once. The deletes run under the
-`knowledge.model_switch` path of the governance journal, a housekeeping path: no search
-embeds with the space they remove. A namespace that is not `active` waits.
+- `models` names the serving model first, which searches embed with, and while the
+  namespace switches the model it switches to.
+- `retired` names the models whose space on the namespace's shards is being deleted: no
+  search reads them and no write is queued under them. A model the row both switches to
+  and retires is built once its old space is gone.
+
+A boot decides, under one Postgres advisory lock that every write of a switch takes:
+
+1. Each switching row, one naming two models or retiring one, is pointed at the configured
+   model: the model it switched to is retired, and it switches to the configured model, or
+   serves it alone when it serves that model already. A switching row keeps its switch.
+2. Active rows that are not switching and serve another model start switching to it, in
+   name order, while at most `content_model_switches` rows switch.
+
+So every switching row then serves or switches to the configured model, and a step that
+frees a switch starts the next one toward the model its row now serves.
+
+A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once:
+
+1. A row that retires models: once a read of the row confirms it still retires them, the
+   step deletes each one's `vectors` (a patch part, with `lightweight_delete_mode =
+'lightweight_update_force'`), queued chunks, centres and codes on each of the
+   namespace's shards, one lightweight delete a table on `(org_id, ns_id, model)`, and
+   takes that model's count in `metering` back to 0. It then clears `retired` by a
+   compare-and-set on the row it read, and a row left serving one model starts the next
+   switch in the same transaction. `vectors`' key leads with the content version, so its
+   delete reads every part of the namespace's partition.
+2. A row building a model: the writer queues each chunk it writes under both models and
+   counts each chunk without a vector in `metering` under `unembedded_chunks:<model>`, a
+   signed delta its embedding takes back. While a shard counts chunks and has some queued
+   under the model, the step reads no more. Otherwise it reads the shard exactly: each live
+   chunk without a vector under the model, queueing those not queued at their version's own
+   time, so they drain behind the namespace's new writes, and it writes the delta that
+   moves the count to what it found, so a count that drifted, as when two steps queue the
+   same chunks at once, is put right by the next exact read.
+3. Once no live chunk lacks a vector, one compare-and-set names the new model alone and
+   retires the old one, and the step deletes it as in 1.
+
+The deletes run under the `knowledge.model_switch` path of the governance journal, a
+housekeeping path: no search embeds with the space they remove. A namespace that is not
+`active` waits.
 
 ## Registries
 

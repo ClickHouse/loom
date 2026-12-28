@@ -601,9 +601,9 @@ _PATHS: dict[str, PathRule] = {
         frozenset({"content.vectors", "content.vector_centres", "content.vector_codes"}),
         "worker",
         reason=(
-            "deletes a namespace's space under a model no search embeds with: the old one "
-            "once the directory names the new model first, or one a changed setting "
-            "abandoned before its flip"
+            "deletes a namespace's space under a model its directory row retired, which no "
+            "search embeds with: the old one once the row names the new model alone, or one "
+            "a boot with another content model abandoned"
         ),
     ),
     "reembed.delete_old": PathRule(

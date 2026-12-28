@@ -14,10 +14,7 @@
   "narrow": 200
  },
  "gate": {
-  "int8_band": [
-   0.986,
-   0.999
-  ],
+  "int8_floor": 0.986,
   "codes_floor": 0.995
  },
  "metrics": {

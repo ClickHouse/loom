@@ -91,7 +91,7 @@ from typing import Any
 
 import httpx
 
-from bench import prefix_dims
+from bench import prefix_dims, sign_codes
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -421,14 +421,16 @@ def main() -> int:
         "admin token), the arm `retrieval_gate.py --arm-setting` compares",
     )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
-    ap.add_argument(
+    # Each mode asks no server and answers its own question: a run takes one.
+    no_server = ap.add_mutually_exclusive_group()
+    no_server.add_argument(
         "--prefix-dims",
         type=int,
         metavar="DIMS",
         help="no Loom server: rank by an exact scan at the embedder's full width and at its "
         "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
     )
-    ap.add_argument(
+    no_server.add_argument(
         "--sign-codes",
         type=int,
         metavar="DIMS",

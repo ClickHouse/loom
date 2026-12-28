@@ -110,9 +110,10 @@ class Entry:
     generation: int
     writer_buckets: int
     target: tuple[ShardRange, ...] = ()
-    # The embedding models its shards hold vectors of: the serving one first, then a space
-    # being built or deleted while it changes model (server/knowledge/app/model_switch.py).
+    # Its change of embedding model (server/knowledge/app/model_switch.py): the serving
+    # model first, then the one it switches to, and the models whose space is being deleted.
     models: tuple[str, ...] = ()
+    retired: tuple[str, ...] = ()
 
     def shard_of_bucket(self, bucket: int) -> int:
         for r in self.shards:
@@ -516,7 +517,9 @@ async def place(
     return made
 
 
-_ENTRY_COLUMNS = "namespace, ns_id, shard, target, state, generation, writer_buckets, models"
+_ENTRY_COLUMNS = (
+    "namespace, ns_id, shard, target, state, generation, writer_buckets, models, retired"
+)
 
 
 async def _row_for_update(conn: Any, org: str, namespace: str) -> Mapping[str, Any]:
@@ -591,18 +594,30 @@ async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
     await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:{ns_id}:")
 
 
-async def set_models(w: Writing, entry: Entry, models: Sequence[str]) -> Entry | None:
-    """Name `models` on `entry`'s row while the row still has the `ns_id` and the models
-    `entry` read: the row as written, or None when it moved on meanwhile."""
+# A change of model's directory writes serialise on this lock, so two processes starting
+# switches at once do not both see room for one more, and a boot's choice of the rows'
+# models does not interleave with a step's write.
+_SWITCH_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.content_model_switch', 0))"
+
+
+async def set_models(
+    w: Writing, entry: Entry, models: Sequence[str], retired: Sequence[str]
+) -> Entry | None:
+    """Name `models` and `retired` on `entry`'s row while the row still has the `ns_id`,
+    the models and the retired models `entry` read: the row as written, or None when it
+    moved on meanwhile."""
+    await w.conn.execute(_SWITCH_LOCK)
     row = await w.conn.fetchrow(
-        "UPDATE loom.content_namespaces SET models = $5, version = version + 1 "
-        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND models = $4 "
+        "UPDATE loom.content_namespaces SET models = $6, retired = $7, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND models = $4 AND retired = $5 "
         f"RETURNING {_ENTRY_COLUMNS}",
         entry.org,
         entry.namespace,
         entry.ns_id,
         list(entry.models),
+        list(entry.retired),
         list(models),
+        list(retired),
     )
     if row is None:
         return None
@@ -610,33 +625,72 @@ async def set_models(w: Writing, entry: Entry, models: Sequence[str]) -> Entry |
     return await _entry_of(w.conn, entry.org, row)
 
 
-# Rows switching serialise on this lock, so two processes starting switches at once do not
-# both see room for one more.
-_SWITCH_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.content_model_switch', 0))"
-# The active rows serving another model, in name order, up to the room `$2` leaves beside
-# the rows already holding two models: each starts building `$1` beside its serving model.
-_START_SWITCHES = (
+async def unchanged(entry: Entry) -> bool:
+    """Whether `entry`'s row still has the `ns_id`, the models and the retired models
+    `entry` read."""
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.content_namespaces WHERE org = $1 "
+            "AND namespace = $2 AND ns_id = $3 AND models = $4 AND retired = $5)",
+            entry.org,
+            entry.namespace,
+            entry.ns_id,
+            list(entry.models),
+            list(entry.retired),
+        )
+    )
+
+
+_SWITCHING = "cardinality(models) = 2 OR cardinality(retired) > 0"
+_RETURNING = "RETURNING n.org, " + ", ".join(f"n.{c}" for c in _ENTRY_COLUMNS.split(", "))
+# Each switching row whose last model (the one it switches to, or else the one it serves)
+# is not `$1`: the model it switched to is retired, unless it is already, and the row
+# switches to `$1`, or serves it alone when it serves `$1` already. A model a row both
+# switches to and retires is built once its old space is deleted.
+_REDIRECT = (
+    "UPDATE loom.content_namespaces AS n SET "
+    "retired = CASE WHEN cardinality(n.models) = 2 AND NOT n.models[2] = ANY(n.retired) "
+    "THEN array_append(n.retired, n.models[2]) ELSE n.retired END, "
+    "models = CASE WHEN n.models[1] = $1 THEN ARRAY[n.models[1]] "
+    "ELSE ARRAY[n.models[1], $1] END, version = n.version + 1 "
+    f"WHERE ({_SWITCHING}) AND n.models[cardinality(n.models)] <> $1 {_RETURNING}"
+)
+# The active rows that are not switching and serve another model than `$1`, in name order,
+# up to the room `$2` leaves beside the rows switching: each starts switching to `$1`.
+_START = (
     "WITH picked AS (SELECT org, namespace FROM loom.content_namespaces "
-    "WHERE state = 'active' AND cardinality(models) = 1 AND models[1] <> $1 "
-    "ORDER BY org, namespace LIMIT greatest($2 - "
-    "(SELECT count(*) FROM loom.content_namespaces WHERE cardinality(models) = 2), 0)) "
+    "WHERE state = 'active' AND cardinality(models) = 1 AND cardinality(retired) = 0 "
+    "AND models[1] <> $1 ORDER BY org, namespace LIMIT greatest($2 - "
+    f"(SELECT count(*) FROM loom.content_namespaces WHERE {_SWITCHING}), 0)) "
     "UPDATE loom.content_namespaces AS n SET models = ARRAY[n.models[1], $1], "
     "version = n.version + 1 FROM picked AS p WHERE n.org = p.org AND n.namespace = p.namespace "
-    "RETURNING n.org, " + ", ".join(f"n.{c}" for c in _ENTRY_COLUMNS.split(", "))
+    f"{_RETURNING}"
 )
 
 
-async def start_switches(w: Writing, model: str, limit: int) -> list[Entry]:
-    """Name `model` second on the active rows that serve another model, so their shards
-    build its space beside the serving one, while at most `limit` rows hold two models:
-    the rows that started."""
+async def start_switches(
+    w: Writing, model: str, limit: int, *, redirect: bool = False
+) -> list[Entry]:
+    """Start switching to `model` the active rows that serve another model and are not
+    switching, while at most `limit` rows switch: those naming two models or retiring one.
+    With `redirect` (a boot's choice), first point every switching row at `model`. The
+    rows written."""
     await w.conn.execute(_SWITCH_LOCK)
-    started = []
-    for row in await w.conn.fetch(_START_SWITCHES, model, limit):
-        started.append(await _entry_of(w.conn, str(row["org"]), row))
-    for org in dict.fromkeys(e.org for e in started):
+    rows = list(await w.conn.fetch(_REDIRECT, model)) if redirect else []
+    rows += await w.conn.fetch(_START, model, limit)
+    written = [await _entry_of(w.conn, str(row["org"]), row) for row in rows]
+    for org in dict.fromkeys(e.org for e in written):
         await w.bump(org)
-    return started
+    return written
+
+
+async def serving_models() -> list[str]:
+    """The models the cell's content namespaces serve."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT models[1] AS model FROM loom.content_namespaces "
+        "WHERE cardinality(models) > 0"
+    )
+    return [str(r["model"]) for r in rows]
 
 
 # -- reads --------------------------------------------------------------------------------
@@ -649,7 +703,7 @@ _READ_ORG = (
     "SELECT (SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $3) AS g, "
     "(SELECT org_id FROM loom.content_orgs WHERE org = $1) AS org_id, "
     "w.name AS namespace, n.ns_id, n.shard, n.target, n.state, n.generation, "
-    "n.writer_buckets, n.models, CASE WHEN n.ns_id IS NULL THEN "
+    "n.writer_buckets, n.models, n.retired, CASE WHEN n.ns_id IS NULL THEN "
     "EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1 AND namespace = w.name) "
     "OR EXISTS (SELECT 1 FROM loom.knowledge_mirrors "
     "WHERE org = $1 AND mirror = w.name AND w.name = ANY($4::text[])) "
@@ -671,6 +725,7 @@ def _entry(org: str, org_id: int, row: Mapping[str, Any]) -> Entry:
         int(row["writer_buckets"]),
         _ranges(row["target"]),
         tuple(row["models"]),
+        tuple(row["retired"]),
     )
 
 

@@ -9,7 +9,8 @@ DIMS-prefix and stored as a writer stores it (`content_vectors.int8_of`, `sign_c
 each question is cut the same way. Two recall@10 figures, averaged over the questions:
 
 - int8: the exact int8 scan's top 10 against the exact float top 10 at the prefix. It
-  passes within 0.005 of the 0.991-0.994 measured on 16k-380k chunks (`INT8_BAND`).
+  passes at `INT8_FLOOR` or above, 0.005 below the 0.991-0.994 measured on 16k-380k
+  chunks: a scan closer to the float one passes too.
 - codes: the windows with the best `code_score` of the question's 4-bit levels against
   their sign codes, the top `CANDIDATES`, rescored by int8, against the exact int8 top 10.
   It passes at `CODES_FLOOR` or above. The top `NARROW` is reported beside it, the depth
@@ -32,7 +33,7 @@ from server.knowledge.domain import content_vectors as cv
 K = 10
 CANDIDATES = 1000
 NARROW = 200
-INT8_BAND = (0.986, 0.999)
+INT8_FLOOR = 0.986
 CODES_FLOOR = 0.995
 
 
@@ -51,7 +52,9 @@ def measure(windows: np.ndarray, questions: np.ndarray, dims: int) -> dict[str, 
     values = np.stack([s.values for s in stored]).astype(np.float32)
     scales = np.array([s.scale for s in stored], dtype=np.float32)
     codes = np.array([cv.sign_code(s.values) for s in stored], dtype=np.uint64)
-    int8, wide, narrow = [], [], []
+    int8: list[float] = []
+    wide: list[float] = []
+    narrow: list[float] = []
     for q in asked:
         exact = [int(i) for i in np.argsort(-(docs @ q), kind="stable")[:K]]
         truth = cv.exact_int8_top_k(q, values, scales, K)
@@ -69,9 +72,8 @@ def measure(windows: np.ndarray, questions: np.ndarray, dims: int) -> dict[str, 
 
 
 def passed(metrics: Mapping[str, float]) -> bool:
-    low, high = INT8_BAND
     return (
-        low <= metrics["int8_recall_at_10"] <= high
+        metrics["int8_recall_at_10"] >= INT8_FLOOR
         and metrics[f"codes_{CANDIDATES}_recall_at_10"] >= CODES_FLOOR
     )
 
@@ -81,12 +83,12 @@ def report(
     docs: Sequence[Mapping[str, Any]],
     questions: Sequence[str],
     dims: int,
-    store: Path,
+    store: Path | None,
     instrument: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """The gate's report on `docs`' windows and `questions` at `embedder`'s `dims`-prefix.
-    Refuses a fake embedder and a prefix wider than the model, before anything is
-    embedded."""
+    """The gate's report on `docs`' windows and `questions` at `embedder`'s `dims`-prefix,
+    the vectors kept in `store` as `prefix_dims.embed` keeps them. Refuses a fake embedder
+    and a prefix wider than the model, before anything is embedded."""
     model = embedder.model_name
     if not model or model.startswith("fake"):
         raise SystemExit(f"embedding model {model!r} is unknown or fake: no numbers")
@@ -104,7 +106,7 @@ def report(
             "questions": len(questions),
         },
         "params": {"dims": dims, "candidates": CANDIDATES, "narrow": NARROW},
-        "gate": {"int8_band": list(INT8_BAND), "codes_floor": CODES_FLOOR},
+        "gate": {"int8_floor": INT8_FLOOR, "codes_floor": CODES_FLOOR},
         "metrics": metrics,
         "passed": passed(metrics),
     }

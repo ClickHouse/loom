@@ -3918,8 +3918,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
     # ---- content shards (Postgres authority) ----
-    # Content namespaces of the cell that change embedding model at once (design §2.3): each
-    # holds both models' vectors and codes on its shards until its switch ends.
+    # Content namespaces of the cell that change embedding model at once
+    # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
+    # vectors and codes on its shards until its switch ends.
     content_model_switches: int = Field(default=4, ge=1)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
@@ -6768,10 +6769,12 @@ class ModelSettings(BaseModel):
     # the server refuses to start. Change it together with `embedding_dim`; a new
     # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
-    # Content namespaces' embedding model under the Postgres authority (design §2.3): "" is
+    # Content namespaces' embedding model under the Postgres authority
+    # (docs/architecture/content-shards.md#vectors-of-record): "" is
     # `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and
-    # renormalised; `prefix:<dims>:<embedding_model>` names another width, at most the
-    # model's. A change switches each content namespace to it from the next boot.
+    # renormalised, or its own width when narrower; `prefix:<dims>:<embedding_model>` names
+    # another width, at most the model's. A change switches each content namespace to it
+    # from the next boot.
     content_embedding_model: str = ""
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
@@ -8153,23 +8156,31 @@ class ProviderSettings(ModelSettings):
 
     def content_model(self) -> str:
         """`content_embedding_model` as content namespaces embed with it, read only under
-        the Postgres authority: "" is `prefix:1024:<embedding_model>`. ValueError for a
-        label that is not a prefix of `embedding_model`, or one wider than its
-        `embedding_dim`."""
+        the Postgres authority: "" is `prefix:<dims>:<embedding_model>` at 1,024 dims, or
+        at `embedding_dim` when that is narrower. ValueError for a label
+        `content_model_refusal` refuses."""
         label = self.content_embedding_model.strip()
-        label = label or f"prefix:{CONTENT_DIMS}:{self.embedding_model}"
+        if not label:
+            return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self.embedding_model}"
+        if why := self.content_model_refusal(label):
+            raise ValueError(f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {why}")
+        return label
+
+    def content_model_refusal(self, label: str) -> str | None:
+        """Why this process cannot embed content with `label`, or None when it can: the
+        label must be a prefix of `embedding_model` at most `embedding_dim` wide."""
         parsed = parse_prefix_label(label)
         if parsed is None or parsed[1] != self.embedding_model:
-            raise ValueError(
-                f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: content namespaces embed with "
-                f"prefix:<dims>:{self.embedding_model}, the embedding model's vectors cut"
+            return (
+                f"content namespaces embed with prefix:<dims>:{self.embedding_model}, the "
+                "embedding model's vectors cut"
             )
         if parsed[0] > self.embedding_dim:
-            raise ValueError(
-                f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {parsed[0]} dims is wider than "
-                f"{self.embedding_model}'s {self.embedding_dim}; name a narrower prefix"
+            return (
+                f"{parsed[0]} dims is wider than {self.embedding_model}'s "
+                f"{self.embedding_dim}; name a narrower prefix"
             )
-        return label
+        return None
 
     def feature_map(self) -> dict[str, str]:
         """`inference_feature_map_json` parsed: Loom feature -> the gateway's."""

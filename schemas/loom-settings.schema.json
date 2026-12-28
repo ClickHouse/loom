@@ -3239,13 +3239,13 @@
         "content_embedding_model": {
           "default": "",
           "type": "string",
-          "description": "Content namespaces' embedding model under the Postgres authority (design §2.3): \"\" is `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and renormalised; `prefix:<dims>:<embedding_model>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
+          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and renormalised, or its own width when narrower; `prefix:<dims>:<embedding_model>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
         },
         "content_model_switches": {
           "default": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Content namespaces of the cell that change embedding model at once (design §2.3): each holds both models' vectors and codes on its shards until its switch ends."
+          "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
         },
         "context_offload_max_bytes": {
           "default": 8000000,

@@ -1,6 +1,6 @@
 """A content namespace's vector of record and its sign code, and the query words the
-vector leg scores them with (docs/architecture/content-shards.md#vectors-of-record,
-design §2.3, §3.6, §4.3). Pure: no I/O.
+vector leg scores them with (docs/architecture/content-shards.md#vectors-of-record). Pure:
+no I/O.
 
 A vector of record is the int8 form of the content model's vector (`int8_of`): its values
 and one float32 scale, the largest magnitude over 127, so `values * scale` is the vector
@@ -8,7 +8,7 @@ to within half a step. Its sign code (`sign_code`) has one bit a dimension, set 
 int8 value is above 0, in 64-bit words: bit `j` of word `w` is dimension `64 * w + j`,
 sixteen words at 1,024 dimensions, as `vector_codes.code` holds them. A query is scored
 against the codes at signed 4-bit levels (`query_levels`) by six bit counts
-(`code_score`), and its best candidates are rescored by their int8 vectors (`dot`). The
+(`code_scores`), and its best candidates are rescored by their int8 vectors (`dot`). The
 width comes from the vector: nothing here assumes 1,024.
 """
 
@@ -72,7 +72,7 @@ def exact_int8_top_k(
     query: Sequence[float] | np.ndarray, values: np.ndarray, scales: np.ndarray, k: int
 ) -> list[int]:
     """The indexes of the `k` best rows of `values` by `dot`, best first, ties in row order:
-    the exact int8 scan recall is measured against (design §4.4)."""
+    the exact int8 scan recall is measured against."""
     scores = dot(query, values, scales)
     return [int(i) for i in np.argsort(-scores, kind="stable")[:k]]
 
@@ -96,7 +96,7 @@ def sign_code(values: np.ndarray) -> tuple[int, ...]:
 
 def query_levels(query: Sequence[float] | np.ndarray) -> QueryWords:
     """`query` scaled by its largest magnitude to integer levels -7..7, the largest at 7,
-    with the words `code_score` counts against a code."""
+    with the words `code_scores` counts against a code."""
     q = np.asarray(query, dtype=np.float32)
     top = np.abs(q).max(initial=0.0)
     levels = (
@@ -110,21 +110,12 @@ def query_levels(query: Sequence[float] | np.ndarray) -> QueryWords:
     return QueryWords(levels, pos, neg)
 
 
-def code_score(code: Sequence[int], query: QueryWords) -> int:
-    """Σ_j 2^j (popcount(code ∧ pos_j) − popcount(code ∧ neg_j)) over the three magnitude
-    bits: Σ_i level_i · bit_i, the 4-bit query's dot product with the code's set bits. It
-    is affine in that query's dot product with sign(x), so it ranks rows alike; the vector
-    leg's six bit-count sums in SQL equal it."""
-    total = 0
-    for j in range(QUERY_BITS):
-        ones = sum((c & p).bit_count() for c, p in zip(code, query.pos[j], strict=True))
-        minus = sum((c & n).bit_count() for c, n in zip(code, query.neg[j], strict=True))
-        total += (ones - minus) << j
-    return total
-
-
 def code_scores(codes: np.ndarray, query: QueryWords) -> np.ndarray:
-    """`code_score` of each row of `codes` (uint64 words, one code a row), at once."""
+    """The code score of each row of `codes` (uint64 words, one code a row):
+    Σ_j 2^j (popcount(code ∧ pos_j) − popcount(code ∧ neg_j)) over the three magnitude
+    bits, which is Σ_i level_i · bit_i, the 4-bit query's dot product with the code's set
+    bits. It is affine in that query's dot product with sign(x), so it ranks rows alike;
+    the vector leg's six bit-count sums in SQL must equal it."""
     rows = np.asarray(codes, dtype=np.uint64)
     total = np.zeros(rows.shape[0], dtype=np.int64)
     for j in range(QUERY_BITS):

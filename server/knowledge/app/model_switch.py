@@ -1,33 +1,34 @@
-"""A content namespace's change of embedding model under the Postgres authority (design
-§2.3, docs/architecture/content-shards.md#a-change-of-model): a new space beside the old
-one, one namespace at a time.
+"""A content namespace's change of embedding model under the Postgres authority
+(docs/architecture/content-shards.md#a-change-of-model): a new space beside the old one, one
+namespace at a time.
 
-The directory row names the models its shards hold vectors of (`Entry.models`): the
-serving model first, which searches embed with (`serving_model`), and while the namespace
-changes model a second one.
-- A second model that is the configured content model (`settings.content_model()`) is the
-  space being built. The writer queues each chunk it writes under both models
-  (`queued_models`), and `advance` queues every live chunk that has no vector under it.
-- Once `metering` counts no chunk without a vector under it and an exact read of the
-  shards finds none, `advance` names the new model first, deletes the old space's vectors,
-  queued chunks, centres and codes on each shard of the namespace, then names the new
-  model alone.
-- A second model that is not the configured one is a space being deleted: the old one
-  after a flip a step did not finish, or one a changed setting abandoned. `advance`
-  deletes it and names the serving model alone.
+The directory row says where a namespace is, and a step acts on the row alone, never on
+this process's `content_embedding_model`, which reaches the replicas one restart at a
+time:
+- `models` names the serving model first, which searches embed with (`serving_model`),
+  and while the namespace switches the model it switches to. The writer queues each chunk
+  it writes under both (`queued_models`), and `advance` queues every live chunk that has
+  no vector under the second.
+- `retired` names the models whose space is being deleted: the old serving model after a
+  flip, or a model a boot abandoned. `advance` deletes them once a read of the row confirms
+  it still retires them, then clears them.
+- Once `metering` and an exact read of the shards agree that every live chunk has a vector
+  under the second model, `advance` names it alone and retires the old one, in one
+  compare-and-set, then deletes the old space.
 
-A change of `content_embedding_model` starts switches at the next boot
-(`start_at_boot`), at most `content_model_switches` namespaces holding two models at once,
-and each flip starts the next. `advance` takes one step and is safe to repeat or to run
-twice at once: the directory writes compare the models they read, the queue and the
-deletes are idempotent, and the namespace's writer takes the steps with its batches.
-ClickHouse-only and Lite have no content namespace and read nothing here.
+A boot decides, under the switches' lock (`start_at_boot`): every switching row is pointed
+at the configured content model, the model it switched to retired, and the rows that are
+not switching start, while at most `content_model_switches` rows switch. A step that
+leaves a row serving one model and retiring none starts the next row, toward the model
+that row now serves, which is the one the last boot configured. Each directory write
+compares the row it read and the queue and the deletes are idempotent, so a step is safe
+to repeat or to run twice at once. ClickHouse-only and Lite have no content namespace and
+read nothing here.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
 
 from server.core import content_directory, governance_journal, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
@@ -46,51 +47,61 @@ def serving_model(entry: Entry) -> str:
 
 def queued_models(entry: Entry) -> tuple[str, ...]:
     """The models a chunk the writer inserts is queued under: the serving one, and the one
-    the namespace is switching to, so neither space misses a chunk written meanwhile."""
-    building = settings.content_model()
-    return (serving_model(entry), *(m for m in entry.models[1:] if m == building))
+    the namespace switches to unless its old space is still being deleted, so neither
+    space misses a chunk written meanwhile."""
+    return (serving_model(entry), *(m for m in entry.models[1:] if m not in entry.retired))
 
 
 async def start_at_boot() -> list[Entry]:
-    """Under the Postgres authority, in a cell with content namespaces: start the switch of
-    the active namespaces that serve another model than the configured one, while at most
-    `content_model_switches` hold two models. A content model the settings refuse stops
-    the boot. The rows that started."""
+    """Under the Postgres authority, in a cell with content namespaces: point every
+    switching namespace at the configured content model, and start the switch of the
+    active ones that serve another, while at most `content_model_switches` switch. A
+    content model the settings refuse, or a namespace serving a model this process cannot
+    embed with, stops the boot. The rows written."""
     if not pg.enabled() or not await content_directory.any_placed():
         return []
-    started = await _start(settings.content_model())
-    if started:
-        log.info("content model switch: %d namespaces started", len(started))
-    return started
-
-
-async def _start(model: str) -> list[Entry]:
+    model = settings.content_model()
+    for served in await content_directory.serving_models():
+        if why := settings.content_model_refusal(served):
+            raise ValueError(
+                f"content namespaces serve {served!r}, which this process cannot embed "
+                f"with: {why}. A change of content model keeps embedding_model and names "
+                "another width of it"
+            )
     async with content_directory.writing() as w:
-        return await content_directory.start_switches(w, model, settings.content_model_switches)
-
-
-async def _name(entry: Entry, models: Sequence[str]) -> Entry | None:
-    async with content_directory.writing() as w:
-        return await content_directory.set_models(w, entry, models)
+        written = await content_directory.start_switches(
+            w, model, settings.content_model_switches, redirect=True
+        )
+    if written:
+        log.info("content model switch: %d namespaces pointed at the content model", len(written))
+    return written
 
 
 async def _covered(entry: Entry, model: str) -> bool:
-    """Whether every live chunk of the namespace has a vector under `model`: first the
-    `metering` count on each shard, then an exact read, which queues the chunks it finds
-    with no vector that are not queued yet."""
+    """Whether every live chunk of the namespace has a vector under `model`. Not while a
+    shard's `metering` count is above 0 and it has chunks queued under the model; else an
+    exact read of each shard counts its live chunks without a vector, queues those not
+    queued yet, and moves the count to what it found, so a count that drifted either way
+    is put right."""
     clients = [await content_directory.client(s) for s in entry.shard_ids()]
+    counts = []
     for client in clients:
-        if await store.unembedded(client, entry.org_id, entry.ns_id, model) > 0:
+        counted = await store.unembedded(client, entry.org_id, entry.ns_id, model)
+        if counted > 0 and await store.any_queued(client, entry.org_id, entry.ns_id, model):
             return False
+        counts.append(counted)
     covered = True
-    for client in clients:
+    for client, counted in zip(clients, counts, strict=True):
         missing, unqueued = await store.without_vector(client, entry.org_id, entry.ns_id, model)
         if unqueued:
-            await store.requeue(
+            await store.requeue(client, entry.org_id, entry.ns_id, model)
+        if missing != counted:
+            await store.count_unembedded(
                 client,
                 entry.org_id,
                 entry.ns_id,
                 model,
+                missing - counted,
                 org=entry.org,
                 namespace=entry.namespace,
             )
@@ -98,34 +109,50 @@ async def _covered(entry: Entry, model: str) -> bool:
     return covered
 
 
-async def _delete(entry: Entry, model: str) -> None:
+async def _retire(entry: Entry) -> Entry:
+    """Delete the spaces `entry` retires on each shard of the namespace once a read of its
+    row confirms it still retires them, then clear them. A row left serving one model
+    starts the next switch, in the same transaction. The row as it then stands, or
+    `entry` when the row moved on."""
+    if not await content_directory.unchanged(entry):
+        return entry
     with governance_journal.not_journalled("knowledge.model_switch"):
         for shard in entry.shard_ids():
             client = await content_directory.client(shard)
-            await store.delete_space(client, entry.org_id, entry.ns_id, model)
+            for model in entry.retired:
+                await store.delete_space(
+                    client,
+                    entry.org_id,
+                    entry.ns_id,
+                    model,
+                    org=entry.org,
+                    namespace=entry.namespace,
+                )
+    async with content_directory.writing() as w:
+        done = await content_directory.set_models(w, entry, entry.models, ())
+        if done is not None and len(done.models) == 1:
+            await content_directory.start_switches(
+                w, done.models[0], settings.content_model_switches
+            )
+    return done or entry
 
 
 async def advance(entry: Entry) -> Entry:
-    """Take the next step of `entry`'s change of model: queue the chunks the new space
-    lacks, or flip to it once it covers every live chunk, or delete a space no longer
-    configured. The row as it then stands; `entry` itself when there is no step to take,
-    or when another step changed the row first. A namespace that is not `active` waits."""
-    if entry.state != "active" or len(entry.models) < 2:
+    """Take the next step of `entry`'s change of model, as its row names it: delete the
+    spaces it retires, or queue the chunks the new space lacks, or flip to it once it
+    covers every live chunk and delete the old one. The row as it then stands; `entry`
+    itself when there is no step to take, or when another step or a boot changed the row
+    first. A namespace that is not `active` waits."""
+    if entry.state != "active" or (len(entry.models) < 2 and not entry.retired):
         return entry
-    serving, second = entry.models
-    model = settings.content_model()
-    if second != model:
-        await _delete(entry, second)
-        return await _name(entry, (serving,)) or entry
+    if entry.retired:
+        return await _retire(entry)
+    serving, model = entry.models
     if not await _covered(entry, model):
         return entry
-    flipped = await _name(entry, (model, serving))
+    async with content_directory.writing() as w:
+        flipped = await content_directory.set_models(w, entry, (model,), (serving,))
     if flipped is None:
         return entry
-    await _delete(flipped, serving)
-    done = await _name(flipped, (model,))
-    if done is None:
-        return flipped
     log.info("content model switch: a namespace now serves its new model")
-    await _start(model)
-    return done
+    return await _retire(flipped)

@@ -3,9 +3,11 @@ ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#vectors-of-record,
 docs/architecture/content-shards.md#a-change-of-model): a placement names the content model;
 a writer's reuse reads one version's vectors through the key prefix and writes them back under
-the new version's digest; and a switch queues the live chunks the new model lacks, flips once
+the new version's digest; a switch queues the live chunks the new model lacks, flips once
 they have vectors, and deletes the old model's vectors (by a patch part, with no mutation),
-codes, centres and queued chunks of that namespace alone, under its journal path."""
+codes, centres and queued chunks of that namespace alone, under its journal path; and a boot
+that changes the model again retires a switch's space, which a step deletes before the next
+switch starts."""
 
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ pytestmark = pytest.mark.asyncio
 
 MODEL = "fake-ngram-3072"
 OLD = f"prefix:512:{MODEL}"
+MID = f"prefix:768:{MODEL}"
 NEW = f"prefix:1024:{MODEL}"
 RNG = np.random.default_rng(11)
 # A content version is the writer's clock in nanoseconds.
@@ -144,12 +147,17 @@ async def _count(client: Any, table: str, entry: content_directory.Entry, model:
 
 
 async def _models(shards: Shards, org: str, namespace: str) -> list[str]:
+    return (await _switch(shards, org, namespace))[0]
+
+
+async def _switch(shards: Shards, org: str, namespace: str) -> tuple[list[str], list[str]]:
+    """The row's models and retired models, as Postgres holds them."""
     rows = await shards.fetch(
-        "SELECT models FROM loom.content_namespaces WHERE org = $1 AND namespace = $2",
+        "SELECT models, retired FROM loom.content_namespaces WHERE org = $1 AND namespace = $2",
         org,
         namespace,
     )
-    return list(rows[0]["models"])
+    return list(rows[0]["models"]), list(rows[0]["retired"])
 
 
 async def test_a_placement_names_the_content_model(shards: Shards) -> None:
@@ -220,11 +228,11 @@ async def test_reuse_reads_one_versions_vectors_and_writes_them_under_the_new_di
         NewChunk(1, "an edited window"),
         NewChunk(2, texts[2], hidden=True, hidden_passage=42),
     ]
-    rows = await reuse(
+    reused = await reuse(
         client, entry.org_id, entry.ns_id, _doc(1), OLD, live=live, new=new, chunks=chunks
     )
-    assert rows[1] is None
-    kept = [r for r in rows if r is not None]
+    assert reused[1] is None
+    kept = [r for r in reused if r is not None]
     await client.insert("vectors", kept)
     back = await client.query_all(
         "SELECT chunk, vector, scale, hex(input_hmac) AS input_hmac, hidden, hidden_passage "
@@ -388,3 +396,49 @@ async def test_a_switch_flips_once_every_live_chunk_has_a_new_vector_and_deletes
         parameters={"db": database},
     ).result_rows[0][0]
     assert mutations == 0
+
+
+async def test_a_boot_retires_a_switchs_space_and_the_step_that_deletes_it_starts_the_next(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """team (placed under OLD) switches to NEW, then a boot sets OLD back: team serves OLD
+    alone and retires NEW, and still counts as switching, so wiki (placed under NEW) waits.
+    A step deletes team's NEW space and its count, clears it and starts wiki's switch to
+    OLD. A boot that names MID then points wiki at it and retires OLD."""
+    org = unique_org("cv-retire")
+    shard = shards.pooled[0]
+    team = await _place(org, "team", shard)
+    monkeypatch.setattr(settings, "content_embedding_model", NEW)
+    wiki = await _place(org, "wiki", shard)
+    client = await content_directory.client(shard)
+    await _head(client, team, 1, VERSION, "live", 1)
+    await _version(client, team, 1, VERSION, 2, (OLD,))
+    await _head(client, wiki, 1, VERSION, "live", 1)
+    await _version(client, wiki, 1, VERSION, 1, (NEW,))
+
+    (team,) = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert team.models == (OLD, NEW)
+    await model_switch.advance(team)
+    assert await _count(client, "embed_queue", team, NEW) == 2
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 2
+
+    monkeypatch.setattr(settings, "content_embedding_model", OLD)
+    (team,) = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert (team.models, team.retired) == ((OLD,), (NEW,))
+    assert await _switch(shards, org, "team") == ([OLD], [NEW])
+    assert await _switch(shards, org, "wiki") == ([NEW], [])
+
+    done = await model_switch.advance(team)
+    assert (done.models, done.retired) == ((OLD,), ())
+    assert await _switch(shards, org, "team") == ([OLD], [])
+    assert await _count(client, "embed_queue", team, NEW) == 0
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 0
+    assert await _count(client, "vectors", wiki, NEW) == 1
+    assert await _switch(shards, org, "wiki") == ([NEW, OLD], [])
+
+    monkeypatch.setattr(settings, "content_embedding_model", MID)
+    written = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert [(e.namespace, e.models, e.retired) for e in written] == [("wiki", (NEW, MID), (OLD,))]
+    assert await _switch(shards, org, "team") == ([OLD], [])
+    resolved = await content_directory.resolve(org, ["wiki"])
+    assert resolved.placed["wiki"].retired == (OLD,)

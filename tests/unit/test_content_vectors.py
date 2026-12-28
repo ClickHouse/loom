@@ -86,7 +86,9 @@ def test_the_sign_code_sets_a_bit_exactly_where_the_int8_value_is_above_zero() -
 
 def test_a_code_recomputed_from_a_stored_row_equals_the_writers() -> None:
     vector = cv.int8_of(_unit(1)[0])
-    row = store.vector_row(7, 11, DOC, 5, 0, "m", vector, b"\0" * 32, hidden=0, hidden_passage=0)
+    row = store.vector_row(
+        7, 11, DOC, 5, 0, "m", vector, b"\0" * 32, hidden=False, hidden_passage=0
+    )
     read_back = np.asarray(row["vector"], dtype=np.int8)
     assert cv.sign_code(read_back) == cv.sign_code(vector.values)
 
@@ -109,9 +111,9 @@ def test_the_code_score_is_the_levels_dot_the_set_bits_and_ranks_as_q4_dot_sign(
         words = cv.query_levels(query)
         levels = words.levels.astype(np.int64)
         expected = bits @ levels
-        scores = [cv.code_score([int(w) for w in c], words) for c in codes]
-        assert scores == expected.tolist()
-        assert cv.code_scores(codes, words).tolist() == scores
+        assert cv.code_scores(codes, words).tolist() == expected.tolist()
+        # One code alone, as the vector leg's SQL scores a row, gives the same score.
+        assert cv.code_scores(codes[:1], words).tolist() == expected[:1].tolist()
         # Affine in the 4-bit query's dot product with sign(x): 2·score − Σ levels.
         signs = 2 * bits - 1
         assert (signs @ levels).tolist() == (2 * expected - levels.sum()).tolist()
@@ -123,7 +125,7 @@ def test_the_code_score_is_the_levels_dot_the_set_bits_and_ranks_as_q4_dot_sign(
 def test_a_vectors_row_holds_plain_columns_and_its_chunks_hidden_flag_and_passage() -> None:
     vector = cv.int8_of(_unit(1)[0])
     digest = input_digest(_key(), "a window")
-    row = store.vector_row(7, 11, DOC, 5, 3, "m", vector, digest, hidden=1, hidden_passage=99)
+    row = store.vector_row(7, 11, DOC, 5, 3, "m", vector, digest, hidden=True, hidden_passage=99)
     assert row == {
         "org_id": 7,
         "ns_id": 11,
@@ -207,7 +209,7 @@ async def test_reuse_keeps_an_unchanged_chunks_vector_with_its_digest_under_the_
     # "new" is another document's input: no row of it is read, so it is embedded.
     assert rows[0] is None
     assert rows[1] == store.vector_row(
-        7, 11, DOC, 9, 1, "m", kept, input_digest(new.key, "kept"), hidden=1, hidden_passage=4
+        7, 11, DOC, 9, 1, "m", kept, input_digest(new.key, "kept"), hidden=True, hidden_passage=4
     )
     [(sql, params)] = shard.reads
     assert "WHERE content_version = {content_version:UInt64} AND org_id" in sql
@@ -248,11 +250,21 @@ def test_an_empty_content_model_is_the_1024_prefix_of_the_embedding_model(
     assert settings.content_model() == "prefix:1536:text-embedding-3-large"
 
 
+@pytest.mark.parametrize(("dim", "label"), [(384, "prefix:384:m"), (1024, "prefix:1024:m")])
+def test_an_empty_content_model_of_a_narrower_model_is_its_own_width(
+    provider: pytest.MonkeyPatch, dim: int, label: str
+) -> None:
+    provider.setattr(settings, "embedding_model", "m")
+    provider.setattr(settings, "embedding_dim", dim)
+    assert settings.content_model() == label
+    assert settings.content_model_refusal(label) is None
+
+
 @pytest.mark.parametrize(
     ("named", "dim", "refusal"),
     [
         ("prefix:4096:text-embedding-3-large", 3072, "wider than"),
-        ("", 768, "wider than"),
+        ("prefix:1024:text-embedding-3-large", 768, "wider than"),
         ("prefix:1024:text-embedding-3-small", 3072, "prefix:<dims>:text-embedding-3-large"),
         ("text-embedding-3-small", 3072, "prefix:<dims>:text-embedding-3-large"),
     ],
@@ -264,6 +276,7 @@ def test_a_content_model_wider_than_the_model_or_of_another_model_is_refused(
     provider.setattr(settings, "embedding_dim", dim)
     with pytest.raises(ValueError, match=refusal):
         settings.content_model()
+    assert refusal in str(settings.content_model_refusal(named))
 
 
 def test_the_content_model_is_not_a_live_setting() -> None:
@@ -290,12 +303,34 @@ async def test_a_memory_and_document_search_embeds_once_and_cuts_the_document_qu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     served = _Counting()
-    monkeypatch.setattr(settings, "embedding_model", served.model_name)
-    monkeypatch.setattr(settings, "embedding_dim", 3072)
-    monkeypatch.setattr(settings, "content_embedding_model", "")
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
-    memories, documents = await content_embedding.query_vectors("who owns billing")
+    serving = f"prefix:1024:{served.model_name}"
+    memories, documents = await content_embedding.query_vectors("who owns billing", serving)
     assert served.calls == 1
     assert len(memories) == 3072 and len(documents) == 1024
     assert documents == project(memories, 1024)
-    assert content_embedding.content_embedder().model_name == f"prefix:1024:{served.model_name}"
+    assert content_embedding.content_embedder(serving).model_name == serving
+
+
+async def test_a_search_embeds_with_the_namespaces_serving_model_not_the_configured_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While a namespace switches from 1,024 to 1,536 dims its searches read the 1,024
+    space, so the document query is cut at the serving model's width."""
+    served = _Counting()
+    monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
+    monkeypatch.setattr(settings, "content_embedding_model", f"prefix:1536:{served.model_name}")
+    serving = f"prefix:1024:{served.model_name}"
+    memories, documents = await content_embedding.query_vectors("who owns billing", serving)
+    assert len(documents) == 1024 and documents == project(memories, 1024)
+
+
+@pytest.mark.parametrize("model", ["prefix:1024:text-embedding-3-large", "prefix:4096:{served}"])
+async def test_a_model_the_served_embedder_cannot_cut_is_refused(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    served = _Counting()
+    monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
+    with pytest.raises(ValueError):
+        await content_embedding.query_vectors("who", model.format(served=served.model_name))
+    assert served.calls == 0
