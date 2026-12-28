@@ -583,6 +583,9 @@ class KnowledgeSource:
     # for none. Stored under AUDIENCE_ADMISSION in the row's options, a worker row's in its
     # history bytes, only when set.
     audience_admission: tuple[Enrolment, ...] = ()
+    # Whether the row's stored audience admission does not read, so it enrols no bot;
+    # never stored. A value written over it replaces it, `[]` included.
+    audience_admission_unread: bool = False
     # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
     # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
     # TENANT_KEY in a native row's options only when known. A connected source keeps its
@@ -1602,6 +1605,7 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         reads_as={},
         reads_as_unread=False,
         audience_admission=(),
+        audience_admission_unread=False,
         tier_override="",
     )
     history = src.worker_history

@@ -61053,7 +61053,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "With --audience-admission: the active person accountable for every binding the run names; by default you",
+               "help": "With --audience-admission: the active person accountable for every binding the run names; by default you. Bindings that name different people are set on the source card's Answer in team channels",
                "metavar": "EMAIL"
               },
               {
@@ -61068,7 +61068,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "With --audience-admission: the bot's host keeps its answers to each group, so every binding the run names is BOT=GROUP, with no conversation",
+               "help": "With --audience-admission: the bot's host keeps its answers to each group, so every binding the run names is BOT=GROUP, with no conversation. Host-enforced bindings beside ones in a conversation are set on the source card",
                "metavar": null
               },
               {

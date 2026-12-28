@@ -528,6 +528,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         group_evidence=group_evidence_option(stored),
         # Every mode keeps it in the same column, a worker row in its history bytes.
         audience_admission=enrolments or (),
+        audience_admission_unread=enrolments is None,
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),

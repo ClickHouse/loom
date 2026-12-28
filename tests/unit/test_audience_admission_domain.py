@@ -65,10 +65,12 @@ def test_a_stored_value_that_does_not_read_enrols_no_bot(value: Any) -> None:
     """Fails when part of a malformed value is read as enrolments: a bot would read under
     an audience no admin's call bound it to as stored."""
     assert admission.parse(value) is None
-    assert admission.option({AUDIENCE_ADMISSION: value}) == ()
     row = store._row(_native(), store._raw_columns(_native()))
     row["options_json"] = json.dumps({AUDIENCE_ADMISSION: value, "repo": "acme/docs"})
-    assert store._source(row).audience_admission == ()
+    read = store._source(row)
+    assert read.audience_admission == () and read.audience_admission_unread
+    held = store._source(store._row(_native(), store._raw_columns(_native())))
+    assert not held.audience_admission_unread
 
 
 def test_only_an_added_binding_widens() -> None:

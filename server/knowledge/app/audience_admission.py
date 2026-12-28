@@ -20,12 +20,11 @@ own admission check admits it.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from server.auth import authz, reach, reader_identity, scim
 from server.auth.context import current_auth
-from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
@@ -49,15 +48,9 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, from_json
 from server.knowledge.domain.audience_admission import GROUP_PREFIX, Binding, Enrolment
 from server.knowledge.domain.document_access import fresh
-from server.knowledge.domain.org_identity import (
-    ORG_NAMESPACE,
-    ORG_SOURCE_ID,
-    as_declared,
-    evidence_routes,
-)
+from server.knowledge.domain.org_identity import as_declared
 from server.knowledge.domain.refusal_text import shown
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import org_identity as org_store
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
@@ -85,15 +78,6 @@ class Resolved:
 
 
 @dataclass(frozen=True, slots=True)
-class _Sent:
-    bot: str
-    group: str
-    conversation: str
-    host_enforced: bool
-    accountable: str  # as sent, or the caller's handle
-
-
-@dataclass(frozen=True, slots=True)
 class _Group:
     # The verified addresses the group's evidence holds within the source's bound; None
     # when it holds none current, or more than a binding admits.
@@ -102,24 +86,33 @@ class _Group:
     count: int | None
 
 
-def require_admits(src: KnowledgeSource) -> None:
-    """An enrolment belongs to a source whose copies are read per item (mirrored or
-    observed), shared by its collection or assigned to a worker subject: a namespace-wide
-    source is read by every reader of its collection, and a connected, crawl or source
-    worker's own source through its owner."""
+def _not_admitting(src: KnowledgeSource) -> str:
+    """Why `src` takes no enrolment; '' when it takes one. An enrolment belongs to a source
+    whose copies are read per item (mirrored or observed), shared by its collection or
+    assigned to a worker subject: a namespace-wide source is read by every reader of its
+    collection, and a connected, crawl or source worker's own source through its owner."""
     if src.access not in (domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS):
-        raise BadConfigError(
+        return (
             "audience_admission applies to a source whose copies are read per item: a "
-            "namespace-wide source is read by every reader of its collection",
-            reason="audience_admission_source",
+            "namespace-wide source is read by every reader of its collection"
         )
     if not domain.is_assigned(src) and (
         src.credential_mode != "shared" or domain.is_worker_source(src)
     ):
-        raise BadConfigError(
-            "audience_admission applies to a shared source or one assigned to a worker subject",
-            reason="audience_admission_source",
-        )
+        return "audience_admission applies to a shared source or one assigned to a worker subject"
+    return ""
+
+
+def admits(src: KnowledgeSource) -> bool:
+    """Whether `src` takes an enrolment (`require_admits`)."""
+    return not _not_admitting(src)
+
+
+def require_admits(src: KnowledgeSource) -> None:
+    """Refuse an enrolment on a source that takes none (`admits`): 422 BAD_CONFIG
+    `audience_admission_source`."""
+    if refusal := _not_admitting(src):
+        raise BadConfigError(refusal, reason="audience_admission_source")
 
 
 def _incomplete(message: str) -> ValidationError:
@@ -136,10 +129,12 @@ def _group(text: str) -> str:
     return audience.wire()
 
 
-def _sent(sent: Sequence[KnowledgeSourceAudienceEnrolment], caller: str) -> list[_Sent]:
-    """Each binding sent, its shape checked: a conversation or `host_enforced`, never
-    both, and an accountable person, the caller when none is named."""
-    out: list[_Sent] = []
+def _sent(
+    sent: Sequence[KnowledgeSourceAudienceEnrolment], caller: str
+) -> list[tuple[str, Binding]]:
+    """Each (bot, binding) sent, its shape checked: a conversation or `host_enforced`,
+    never both, and an accountable person as sent, the caller when none is named."""
+    out: list[tuple[str, Binding]] = []
     for enrolment in sent:
         bot = enrolment.bot.strip()
         if not bot:
@@ -163,14 +158,8 @@ def _sent(sent: Sequence[KnowledgeSourceAudienceEnrolment], caller: str) -> list
                     f"{group}: a binding names its accountable person"
                     + (": the caller is no person, so name one" if b.accountable is None else "")
                 )
-            out.append(_Sent(bot, group, b.conversation, b.host_enforced, accountable))
+            out.append((bot, Binding(group, b.conversation, b.host_enforced, accountable)))
     return out
-
-
-def _held(src: KnowledgeSource, b: _Sent) -> bool:
-    """Whether the source holds `b` as sent, its accountable person as stored."""
-    binding = Binding(b.group, b.conversation, b.host_enforced, b.accountable)
-    return (b.bot, binding) in admission.pairs(src.audience_admission)
 
 
 async def resolve(
@@ -184,27 +173,18 @@ async def resolve(
     (422 `conversation_not_private`; `conversation_unverified` when no private chat
     source holds it). A binding the source holds as sent is not checked again."""
     bindings = _sent(sent, reader_identity.reader_subject(current_auth()))
-    added = [b for b in bindings if not _held(src, b)]
-    for bot in sorted({b.bot for b in added}):
+    held = admission.pairs(src.audience_admission)
+    added = [(bot, b) for bot, b in bindings if (bot, b) not in held]
+    for bot in sorted({bot for bot, _ in added}):
         await _require_bot(src.org, bot)
-    persons = await _accountable(src.org, {b.accountable for b in added})
-    conversations = await conversation_states(src, {b.conversation for b in bindings} - {""})
-    for b in added:
+    persons = await _accountable(src.org, {b.accountable for _, b in added})
+    conversations = await conversation_states(src, {b.conversation for _, b in bindings} - {""})
+    for _, b in added:
         if b.conversation and (refusal := conversations[b.conversation][1]):
             raise _conversation_refused(b.conversation, refusal)
     enrolments = admission.normalized(
-        Enrolment(
-            b.bot,
-            (
-                Binding(
-                    b.group,
-                    b.conversation,
-                    b.host_enforced,
-                    persons.get(b.accountable, b.accountable),
-                ),
-            ),
-        )
-        for b in bindings
+        Enrolment(bot, (replace(b, accountable=persons.get(b.accountable, b.accountable)),))
+        for bot, b in bindings
     )
     return Resolved(enrolments, {c: state for c, (state, _) in conversations.items()})
 
@@ -338,11 +318,19 @@ async def dry_run(src: KnowledgeSource, resolved: Resolved) -> KnowledgeSourceAu
     confirm sends. The copies are counted from the lists the source holds, on a request
     marked as reading a mirror (503 otherwise, which no op call meets); the counts leave
     the private work, never a list or a member. A group past the most a binding admits
-    is counted without reading its members back."""
-    if not request_work.mark_mirrored():
-        raise BackendUnavailableError("the source's copies cannot be counted here")
+    is counted without reading its members back. No binding reads nothing."""
     least = int(settings.knowledge_audience_admission_min_members)
     most = int(settings.knowledge_audience_admission_max_members)
+    shown = KnowledgeSourceAudienceAdmission(
+        enrolments=stored_shown(resolved.enrolments),
+        min_members=least,
+        max_members=most,
+        preview_sha256=preview_hash(src, resolved.enrolments),
+    )
+    if not resolved.enrolments:
+        return shown
+    if not request_work.mark_mirrored():
+        raise BackendUnavailableError("the source's copies cannot be counted here")
     pairs = [(e.bot, b) for e in resolved.enrolments for b in e.bindings]
     mirror = await live_mirror(src.org, src.namespace)
     bound = source_access.membership_bound_s(src)
@@ -350,21 +338,14 @@ async def dry_run(src: KnowledgeSource, resolved: Resolved) -> KnowledgeSourceAu
         groups = await _groups(src, mirror, {b.group for _, b in pairs}, most, bound)
         members = {m for g in groups.values() for m in g.members or ()}
         people = sorted(members | {b.accountable for _, b in pairs})
-        identities: dict[str, ReaderIdentity | None] = {}
-        counted = await _counted(src, mirror, people, bound, identities)
-        presenting = await _presenting(src, people, identities)
+        presence = await _presence(src, people) if src.access == domain.OBSERVED_ACCESS else None
+        counted = await _counted(src, mirror, people, bound, presence)
     previews = [
-        _preview(bot, b, groups[b.group], counted, presenting, resolved, least, most)
+        _preview(bot, b, groups[b.group], counted, presence, resolved, least, most)
         for bot, b in pairs
     ]
-    return KnowledgeSourceAudienceAdmission(
-        enrolments=stored_shown(resolved.enrolments),
-        min_members=least,
-        max_members=most,
-        bindings=previews,
-        bots=[await _bot_preview(src.org, e.bot) for e in resolved.enrolments],
-        preview_sha256=preview_hash(src, resolved.enrolments),
-    )
+    bots = [await _bot_preview(src.org, e.bot) for e in resolved.enrolments]
+    return shown.model_copy(update={"bindings": previews, "bots": bots})
 
 
 async def _groups(
@@ -373,24 +354,17 @@ async def _groups(
     """Each group audience of `groups` with the members the source's group evidence holds
     for its id within `bound_s`: the source's own memberships, or the org identity
     source's for a source that declares `group_evidence: org`, matched as a read matches
-    them (`org_identity.evidence_routes`). A group with no current row does not resolve."""
+    them (`source_access.evidence_asked`). A group with no current row does not
+    resolve."""
     names = {g: g.removeprefix(GROUP_PREFIX) for g in groups}
     if not names or not mirror or bound_s <= 0:
         return {g: _Group(None, None) for g in names}
     key = (mirror, src.source_id)
     wanted = sorted({(*key, name) for name in names.values()})
-    asked = wanted
-    routes: dict[str, set[tuple[str, str, str]]] = {}
-    evidence = src.group_evidence
-    if evidence.org:
-        authoritative = {key} if evidence.authoritative_directory else set()
-        addresses = {t[2] for t in wanted if authoritative and "@" in t[2]}
-        by_email = await org_store.groups_by_email(src.org, addresses) if addresses else {}
-        routes = evidence_routes(wanted, authoritative, by_email)
-        asked = sorted((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)
-    rows = await access_store.group_member_lists(src.org, asked, most=most)
-    if evidence.org:
-        rows = as_declared(rows, routes, [key])
+    declared = {key: src.group_evidence} if src.group_evidence.org else {}
+    asked, routes = await source_access.evidence_asked(src.org, wanted, declared)
+    read = await access_store.group_member_lists(src.org, asked, most=most)
+    rows = as_declared(read, routes, declared.keys())
     at = source_access.now()
     out: dict[str, _Group] = {}
     for group, name in names.items():
@@ -411,6 +385,37 @@ async def _groups(
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class _Presence:
+    """An observed source's presenters as one dry run reads them: the spellings each person
+    asked about is named by, none for a person not resolved to one account, and those of
+    every person who presents with a fresh listing."""
+
+    spellings: Mapping[str, Sequence[str]]
+    fresh: frozenset[str]
+
+    def presents(self, person: str) -> bool:
+        return not self.fresh.isdisjoint(self.spellings[person])
+
+
+async def _presence(src: KnowledgeSource, people: Sequence[str]) -> _Presence:
+    identities = await reader_identity.resolve_readers(src.org, people)
+    spellings = {
+        p: source_access.person_spellings(r.subject) if (r := identities.get(p)) else []
+        for p in people
+    }
+    rows = await presenter_store.source_rows(src.org, src.source_id)
+    bound = int(settings.knowledge_source_acl_stale_seconds)
+    at = source_access.now()
+    presenting = frozenset(
+        s
+        for r in rows
+        if observed.fresh(r, bound, at)
+        for s in source_access.person_spellings(r.person)
+    )
+    return _Presence(spellings, presenting)
+
+
 # Each distinct list of the source's copies, with how many copies hold it and whom of
 # the people asked it admits; None when the lists were not counted.
 _Counted = list[tuple[int, frozenset[str]]] | None
@@ -421,7 +426,7 @@ async def _counted(
     mirror: str,
     people: Sequence[str],
     bound_s: int,
-    identities: dict[str, ReaderIdentity | None],
+    presence: _Presence | None,
 ) -> _Counted:
     if not mirror:
         return []
@@ -431,8 +436,8 @@ async def _counted(
     lists: list[AccessList] = [from_json(str(r.get("access_json") or "")) for r in rows]
     counts = [int(r["n"]) for r in rows]
     admitted: list[frozenset[str]] | None
-    if src.access == domain.OBSERVED_ACCESS:
-        admitted = await _observed_admitted(src, mirror, lists, people, identities)
+    if presence is not None:
+        admitted = await _observed_admitted(src, mirror, lists, people, presence)
     else:
         admitted = await item_check.lists_admitting(
             src.org,
@@ -441,24 +446,11 @@ async def _counted(
             people,
             evidence=src.group_evidence,
             bound_s=bound_s,
-            identities=identities,
+            identities={},
         )
     if admitted is None:
         return None
     return list(zip(counts, admitted, strict=True))
-
-
-async def _spellings(
-    org: str, people: Sequence[str], identities: dict[str, ReaderIdentity | None]
-) -> dict[str, list[str]]:
-    """Each of `people` -> the spellings their presenter rows and sets name them by; none
-    for a person not resolved to one account."""
-    if missing := [p for p in people if p not in identities]:
-        identities.update(await reader_identity.resolve_readers(org, missing))
-    return {
-        p: source_access.person_spellings(r.subject) if (r := identities.get(p)) else []
-        for p in people
-    }
 
 
 async def _observed_admitted(
@@ -466,17 +458,15 @@ async def _observed_admitted(
     mirror: str,
     lists: Sequence[AccessList],
     people: Sequence[str],
-    identities: dict[str, ReaderIdentity | None],
+    presence: _Presence,
 ) -> list[frozenset[str]]:
     """For each observed list, which of `people` it admits: a person its presenter set
     names who presents with a fresh listing, as a read admits an observed copy."""
-    spellings = await _spellings(src.org, people, identities)
-    fresh_presenters = await _fresh_presenters(src)
     sets = await presenter_store.sets_holding(
         src.org,
         mirror,
         {a.presenters for a in lists if a.presenters},
-        {s for named in spellings.values() for s in named},
+        {s for named in presence.spellings.values() for s in named},
     )
     out: list[frozenset[str]] = []
     for access in lists:
@@ -485,39 +475,10 @@ async def _observed_admitted(
             frozenset(
                 p
                 for p in people
-                if named.intersection(spellings[p]) and fresh_presenters.intersection(spellings[p])
+                if presence.presents(p) and not named.isdisjoint(presence.spellings[p])
             )
         )
     return out
-
-
-async def _fresh_presenters(src: KnowledgeSource) -> set[str]:
-    """The spellings of every person who presents to the observed `src` with a fresh
-    listing."""
-    rows = await presenter_store.source_rows(src.org, src.source_id)
-    bound = int(settings.knowledge_source_acl_stale_seconds)
-    at = source_access.now()
-    return {
-        s
-        for r in rows
-        if observed.fresh(r, bound, at)
-        for s in source_access.person_spellings(r.person)
-    }
-
-
-# Of an observed source, the people of those asked who present with a fresh listing; None
-# for another source.
-_Presenting = frozenset[str] | None
-
-
-async def _presenting(
-    src: KnowledgeSource, people: Sequence[str], identities: dict[str, ReaderIdentity | None]
-) -> _Presenting:
-    if src.access != domain.OBSERVED_ACCESS:
-        return None
-    spellings = await _spellings(src.org, people, identities)
-    fresh_presenters = await _fresh_presenters(src)
-    return frozenset(p for p in people if fresh_presenters.intersection(spellings[p]))
 
 
 def _preview(
@@ -525,7 +486,7 @@ def _preview(
     binding: Binding,
     group: _Group,
     counted: _Counted,
-    presenting: _Presenting,
+    presence: _Presence | None,
     resolved: Resolved,
     least: int,
     most: int,
@@ -561,12 +522,12 @@ def _preview(
         else:
             items_admitted = 0
     members_presenting = accountable_presenting = None
-    if presenting is not None:
-        accountable_presenting = accountable in presenting
+    if presence is not None:
+        accountable_presenting = presence.presents(accountable)
         if not accountable_presenting:
             warnings.append("accountable_not_presenting")
         if members is not None:
-            members_presenting = sum(m in presenting for m in members)
+            members_presenting = sum(presence.presents(m) for m in members)
             if members_presenting < len(members):
                 warnings.append("members_not_presenting")
     return KnowledgeSourceAudienceBindingPreview(
@@ -619,6 +580,7 @@ async def _bot_preview(org: str, bot: str) -> KnowledgeSourceAudienceBotPreview:
 __all__ = [
     "LISTS_MAX",
     "Resolved",
+    "admits",
     "answer",
     "conversation_states",
     "dry_run",

@@ -531,7 +531,11 @@ def with_audience_admission(
     """The assigned row `row` with its audience admission set to `enrolments`, in its field
     and in its stored options, which hold the key only when a bot is enrolled."""
     stored = audience_admission.stored(enrolments)
-    return replace(_with_option(row, AUDIENCE_ADMISSION, stored), audience_admission=enrolments)
+    return replace(
+        _with_option(row, AUDIENCE_ADMISSION, stored),
+        audience_admission=enrolments,
+        audience_admission_unread=False,
+    )
 
 
 def with_ack_options(row: KnowledgeSource) -> KnowledgeSource:

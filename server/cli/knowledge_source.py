@@ -956,13 +956,15 @@ def _admitting(p: argparse.ArgumentParser) -> None:
         default=None,
         metavar="EMAIL",
         help="With --audience-admission: the active person accountable for every binding the "
-        "run names; by default you",
+        "run names; by default you. Bindings that name different people are set on the "
+        "source card's Answer in team channels",
     )
     p.add_argument(
         "--host-enforced",
         action="store_true",
         help="With --audience-admission: the bot's host keeps its answers to each group, so "
-        "every binding the run names is BOT=GROUP, with no conversation",
+        "every binding the run names is BOT=GROUP, with no conversation. Host-enforced "
+        "bindings beside ones in a conversation are set on the source card",
     )
     p.add_argument(
         "--preview-sha256",
@@ -4891,6 +4893,22 @@ def audience_bindings(
     return [{"bot": bot, "bindings": bindings} for bot, bindings in by_bot.items()]
 
 
+# The dests of `update`'s audience admission flags (`_admitting`), each None, [] or False
+# when not given.
+_ADMISSION_FLAGS = (
+    "audience_admission",
+    "no_audience_admission",
+    "accountable",
+    "host_enforced",
+    "preview_sha256",
+)
+
+
+def _admission_given(args: argparse.Namespace) -> list[str]:
+    """The audience admission flags the run gives."""
+    return [d for d in _ADMISSION_FLAGS if getattr(args, d) not in (None, [], False)]
+
+
 def _routed_first(args: argparse.Namespace) -> int | None:
     """`update`'s exit status when it changes the derivation or the audience admission,
     each given alone, or names a flag that qualifies an audience admission without one
@@ -4957,6 +4975,11 @@ def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
     if not isinstance(found, dict):
         return []
     previews = [b for b in found.get("bindings") or () if isinstance(b, dict)]
+    if not previews and args.dry_run:
+        return [
+            "No binding: nothing was written, and the run without --dry-run clears every "
+            "binding the source holds."
+        ]
     if not previews:
         stored = sum(len(e.get("bindings") or ()) for e in found.get("enrolments") or ())
         return [f"Bindings stored: {stored}."]
@@ -4975,6 +4998,7 @@ def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
             else f"{admitted} of {b.get('items')} item(s) admitted"
         )
         lines.append(f"{b.get('bot')} {b.get('group')} {where}: {size}; {items}")
+        lines += [f"  {line}" for line in _presence_lines(b)]
         if warnings := b.get("warnings"):
             lines.append("  warnings: " + ", ".join(str(w) for w in warnings))
     for bot in found.get("bots") or ():
@@ -4986,6 +5010,24 @@ def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
         lines.append(
             f"Nothing was written. Confirm with --preview-sha256 {confirm} in place of --dry-run."
         )
+    return lines
+
+
+def _presence_lines(b: Mapping[str, Any]) -> list[str]:
+    """A previewed binding's members presenting, on an observed source, and its accountable
+    person's state, in the source card's words (`frontend/src/lib/audienceAdmission.ts`)."""
+    lines = []
+    present, members = b.get("members_presenting"), b.get("members")
+    if present is not None and members is not None:
+        lines.append(
+            f"{present} of {members} member{'' if members == 1 else 's'} present; items are "
+            f"admitted only when all of {b.get('group')} present"
+        )
+    accountable = b.get("accountable")
+    if b.get("accountable_presenting") is False:
+        lines.append(f"{accountable} presents: no")
+    elif (on := b.get("items_accountable")) is not None:
+        lines.append(f"{accountable} is on {on} of {b.get('items')} items' lists")
     return lines
 
 
@@ -5333,6 +5375,7 @@ def _derivation_update(args: argparse.Namespace) -> int:
         other.append("profile_file")
     alone = ("dry_run", "apply", "json", "collection_wide_ack", "upstream_rights")
     other += [d for d in alone if getattr(args, d) not in (None, False)]
+    other += _admission_given(args)
     if other:
         print(
             "--derivation is given alone: run it without "

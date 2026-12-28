@@ -1069,23 +1069,34 @@ async def org_groups(
     is an address of (one more statement). A group the directory knows only by its
     display name matches nothing."""
 
-    def rows_of(triples: Iterable[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
-        return group_rows(triples) if capped else sorted(set(triples))
-
-    own = [t for t in wanted if (t[0], t[1]) not in declared]
-    by_org = [t for t in wanted if (t[0], t[1]) in declared]
-    asked = rows_of(own)
-    routes: dict[str, set[tuple[str, str, str]]] = {}
-    if by_org:
-        authoritative = {k for k, e in declared.items() if e.authoritative_directory}
-        addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
-        by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
-        routes = evidence_routes(by_org, authoritative, by_email)
-        asked = sorted({*asked, *rows_of((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)})
+    triples, routes = await evidence_asked(org, wanted, declared)
+    asked = group_rows(triples) if capped else sorted(set(triples))
     read = store.named_group_members if named else store.group_members
     rows = await read(org, asked, emails)
-    declaring = {(t[0], t[1]) for t in by_org}
+    declaring = {(t[0], t[1]) for t in wanted if (t[0], t[1]) in declared}
     return as_declared(rows, routes, declaring), group_rows(wanted)
+
+
+async def evidence_asked(
+    org: str,
+    wanted: Sequence[tuple[str, str, str]],
+    declared: Mapping[tuple[str, str], GroupEvidence],
+) -> tuple[list[tuple[str, str, str]], dict[str, set[tuple[str, str, str]]]]:
+    """The (mirror, source id, group) triples a membership read of `wanted` asks for, and
+    the routes `as_declared` re-keys the org identity source's rows by. A source that
+    `declared` holds as declaring `group_evidence: org` asks for the org identity source's
+    group of each entry's stable id, and, where its directory is declared authoritative,
+    for each group the entry is an address of (one more statement); any other source for
+    its own."""
+    own = [t for t in wanted if (t[0], t[1]) not in declared]
+    by_org = [t for t in wanted if (t[0], t[1]) in declared]
+    if not by_org:
+        return own, {}
+    authoritative = {k for k, e in declared.items() if e.authoritative_directory}
+    addresses = {t[2] for t in by_org if (t[0], t[1]) in authoritative and "@" in t[2]}
+    by_email = await org_store.groups_by_email(org, addresses) if addresses else {}
+    routes = evidence_routes(by_org, authoritative, by_email)
+    return [*own, *((ORG_NAMESPACE, ORG_SOURCE_ID, g) for g in routes)], routes
 
 
 def membership_bound_s(src: KnowledgeSource) -> int:

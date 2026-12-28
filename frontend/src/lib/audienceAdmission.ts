@@ -134,6 +134,24 @@ export function bindingLine(b: AudienceBindingPreview, least: number, most: numb
   return `${b.bot} · ${b.group} ${where}: ${size}; ${items}`;
 }
 
+/** A previewed binding's members presenting, on an observed source, and its accountable
+ *  person's state, in the words the CLI's dry run prints too; [] when neither is known. */
+export function presenceLines(b: AudienceBindingPreview): string[] {
+  const lines: string[] = [];
+  if (b.members_presenting != null && b.members != null) {
+    lines.push(
+      `${b.members_presenting} of ${b.members} member${b.members === 1 ? "" : "s"} present; ` +
+        `items are admitted only when all of ${b.group} present`,
+    );
+  }
+  if (b.accountable_presenting === false) {
+    lines.push(`${b.accountable} presents: no`);
+  } else if (b.items_accountable != null) {
+    lines.push(`${b.accountable} is on ${b.items_accountable} of ${b.items ?? 0} items' lists`);
+  }
+  return lines;
+}
+
 /** A previewed binding's warnings in words; [] for none. */
 export function warningWords(b: AudienceBindingPreview): string[] {
   return b.warnings.map((w) => WARNING_WORDS[w] ?? w);

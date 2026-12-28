@@ -516,27 +516,24 @@ async def sets_holding(
 ) -> dict[str, set[str]]:
     """Each presenter set the mirror holds under one of `set_ids`, with which of
     `spellings` (several people's own) it names: one statement per form field's worth of
-    spellings, which never reads a set's other members back. A set naming none of them
-    is left out."""
+    set ids and of spellings (`ch_params.chunks`), which never reads a set's other members
+    back. A set naming none of them is left out."""
     if not set_ids or not spellings:
         return {}
+    named_parts = list(ch_params.chunks(sorted(set(spellings))))
     out: dict[str, set[str]] = {}
     with query_tag("knowledge.presenters.holding"), decision_reads():
-        for part in ch_params.chunks(sorted(set(spellings))):
-            found = await (ch or _default_client()).query_all(
-                "SELECT set_id, arrayIntersect(presenters, {spellings:Array(String)}) AS named "
-                f"FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
-                "AND mirror = {mirror:String} AND set_id IN {ids:Array(String)} "
-                "AND hasAny(presenters, {spellings:Array(String)})",
-                params={
-                    "org": org,
-                    "mirror": mirror,
-                    "ids": sorted(set(set_ids)),
-                    "spellings": part,
-                },
-            )
-            for r in found:
-                out.setdefault(str(r["set_id"]), set()).update(str(n) for n in r["named"])
+        for ids in ch_params.chunks(sorted(set(set_ids))):
+            for part in named_parts:
+                found = await (ch or _default_client()).query_all(
+                    "SELECT set_id, arrayIntersect(presenters, {spellings:Array(String)}) "
+                    f"AS named FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
+                    "AND mirror = {mirror:String} AND set_id IN {ids:Array(String)} "
+                    "AND hasAny(presenters, {spellings:Array(String)})",
+                    params={"org": org, "mirror": mirror, "ids": ids, "spellings": part},
+                )
+                for r in found:
+                    out.setdefault(str(r["set_id"]), set()).update(str(n) for n in r["named"])
     return out
 
 

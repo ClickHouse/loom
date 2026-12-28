@@ -115,12 +115,6 @@ def parse(value: object) -> tuple[Enrolment, ...] | None:
     return normalized(out)
 
 
-def option(options: Mapping[str, Any]) -> tuple[Enrolment, ...]:
-    """The enrolments a source's stored options hold; () for none and for a value that does
-    not read."""
-    return parse(options.get(AUDIENCE_ADMISSION)) or ()
-
-
 def pairs(enrolments: Iterable[Enrolment]) -> frozenset[tuple[str, Binding]]:
     """Each (bot, binding) the enrolments hold."""
     return frozenset((e.bot, b) for e in enrolments for b in e.bindings)
@@ -142,7 +136,6 @@ __all__ = [
     "Binding",
     "Enrolment",
     "normalized",
-    "option",
     "pairs",
     "parse",
     "stored",

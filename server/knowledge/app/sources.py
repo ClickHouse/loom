@@ -103,7 +103,10 @@ from server.identity.app import collection_readers, namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
-from server.knowledge.api.models_audience_admission import KnowledgeSourceAudienceEnrolmentStored
+from server.knowledge.api.models_audience_admission import (
+    KnowledgeSourceAudienceEnrolment,
+    KnowledgeSourceAudienceEnrolmentStored,
+)
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
@@ -308,6 +311,7 @@ from server.operations.base import Role
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from server.knowledge.app.audience_admission import Resolved
     from server.knowledge.app.source_controls import GovernanceView
 
 log = logging.getLogger(__name__)
@@ -5279,7 +5283,7 @@ async def _set_alone(
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
     if input.audience_admission is not None:
-        return await _set_audience_admission(src, input)
+        return await _set_audience_admission(src, input, input.audience_admission)
     if input.duplicate_reason is not None:
         return await _set_duplicate_reason(src, input, input.duplicate_reason)
     if input.discover_org_wide is not None:
@@ -5766,36 +5770,33 @@ _ADMISSION_WORKER = (
 
 
 async def _set_audience_admission(
-    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+    src: KnowledgeSource,
+    input: KnowledgeSourceUpdateInput,
+    sent: Sequence[KnowledgeSourceAudienceEnrolment],
 ) -> KnowledgeSourceUpdateOutput:
     """Store the bots enrolled on the source and the group audiences each is bound to,
     sent with no other change but `dry_run` and `preview_sha256`, for a namespace
-    administrator: it replaces every enrolment the source holds, under the sources lease,
-    and enrolments the source holds write nothing. Any enrolment needs a source whose
-    copies are read per item, shared by its collection or assigned to a worker subject
+    administrator: it replaces every enrolment the source holds, under the sources lease;
+    enrolments the source holds write nothing, but any value replaces a stored one that
+    does not read, so `[]` clears it too. Any enrolment needs a source whose copies are
+    read per item, shared by its collection or assigned to a worker subject
     (`audience_admission.require_admits`); clearing them needs none. A source assigned to
     a worker keeps them in its history options, any administrator of the namespace
     changing them, since they are no part of the assignment its subject sends. The dry run
     answers what each binding admits and the hash a confirm sends, and a change that adds
-    a binding needs it (`preview_required`, `preview_changed`). An enrolment is stored
-    only once every live process keeps it (`AUDIENCE_ADMISSION_MIGRATION`); clearing them
-    writes no new shape."""
-    from server.knowledge.app import audience_admission  # it imports this module's store
+    a binding needs it (`preview_required`, `preview_changed`). The confirm checks the
+    bindings against the row read under the lease, so one another administrator removed
+    meanwhile is checked as an added one. An enrolment is stored only once every live
+    process keeps it (`AUDIENCE_ADMISSION_MIGRATION`); clearing them writes no new
+    shape."""
+    from server.knowledge.app import audience_admission  # it imports this module
 
-    sent = input.audience_admission
-    if sent is None:
-        raise ValidationError("send audience_admission", field="audience_admission")
     if domain.is_worker_source(src) and not domain.is_assigned(src):
         raise ValidationError(_ADMISSION_WORKER, code="SOURCE_WORKER_OWNED")
     domain.changed_alone(input, _ADMISSION_CALL, reason="audience_admission_alone")
     await require_source_admin(input.org, input.namespace, refused=_ADMISSION_ADMIN)
-    if sent:
-        audience_admission.require_admits(src)
-    resolved = await audience_admission.resolve(src, sent)
-    wanted = resolved.enrolments
-    if wanted:
-        await source_gates.require_fleet(admission_domain.AUDIENCE_ADMISSION_MIGRATION)
     if input.dry_run:
+        resolved = await _admission_resolved(src, sent)
         return KnowledgeSourceUpdateOutput(
             name=src.name,
             audience_admission=await audience_admission.dry_run(src, resolved),
@@ -5803,9 +5804,8 @@ async def _set_audience_admission(
         )
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        if wanted:
-            audience_admission.require_admits(fresh)
-        if fresh.audience_admission != wanted:
+        wanted = (await _admission_resolved(fresh, sent)).enrolments
+        if fresh.audience_admission != wanted or fresh.audience_admission_unread:
             if admission_domain.widens(fresh.audience_admission, wanted):
                 widening.require_preview(
                     input.preview_sha256,
@@ -5819,7 +5819,11 @@ async def _set_audience_admission(
 
                 await set_audience_admission(fresh, wanted)
             else:
-                await store.insert_source(dataclasses.replace(fresh, audience_admission=wanted))
+                await store.insert_source(
+                    dataclasses.replace(
+                        fresh, audience_admission=wanted, audience_admission_unread=False
+                    )
+                )
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
         audience_admission=audience_admission.answer(wanted),
@@ -5827,16 +5831,30 @@ async def _set_audience_admission(
     )
 
 
+async def _admission_resolved(
+    src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment]
+) -> Resolved:
+    """`audience_admission.resolve` of `sent` on `src`, on a source that takes an
+    enrolment unless `sent` clears them, and once every live process keeps the key when
+    it enrols a bot."""
+    from server.knowledge.app import audience_admission  # it imports this module
+
+    if sent:
+        audience_admission.require_admits(src)
+    resolved = await audience_admission.resolve(src, sent)
+    if resolved.enrolments:
+        await source_gates.require_fleet(admission_domain.AUDIENCE_ADMISSION_MIGRATION)
+    return resolved
+
+
 async def _audience_admission_shown(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceAudienceEnrolmentStored] | None:
-    """The source's enrolments, to the namespace's admin: who answers for each binding
-    is theirs to see; None to anyone else."""
-    from server.knowledge.app import audience_admission  # it imports this module's store
+    """The source's enrolments, to the namespace's admin, of a source that takes one or
+    holds some: who answers for each binding is theirs to see; None to anyone else."""
+    from server.knowledge.app import audience_admission  # it imports this module
 
-    if src.access not in (domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS) and not (
-        src.audience_admission
-    ):
+    if not src.audience_admission and not audience_admission.admits(src):
         return None
     if not await viewer.admin(src):
         return None

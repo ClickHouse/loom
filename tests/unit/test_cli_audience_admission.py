@@ -84,10 +84,40 @@ def test_the_dry_run_prints_what_each_binding_admits_and_the_confirm(
     assert sent[-1] == {**CALL, "audience_admission": enrolments, "preview_sha256": HASH}
 
 
-def test_clearing_sends_no_enrolment(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_dry_run_prints_the_presenters_and_the_accountable_persons_state(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the dry run leaves out counts the source card shows: on an observed
+    source how many members present and whether the accountable person does, and else
+    how many of the items' lists name the accountable person (`presenceLines`)."""
+    answer = _preview()
+    (binding,) = answer["audience_admission"]["bindings"]
+    binding |= {"members": 4, "members_within_bounds": True, "items_accountable": 5}
+    binding |= {"members_presenting": 3, "accountable_presenting": False}
+    answer_every_call(monkeypatch, 200, answer)
+    spec = ["--audience-admission", "desk-bot=group:eng@C0ENG", "--dry-run"]
+    assert run_source([*UPDATE, *spec]) == 0
+    assert capsys.readouterr().err.splitlines()[1:3] == [
+        "  3 of 4 members present; items are admitted only when all of group:eng present",
+        "  ann presents: no",
+    ]
+    binding |= {"members_presenting": None, "accountable_presenting": None}
+    assert run_source([*UPDATE, *spec]) == 0
+    assert capsys.readouterr().err.splitlines()[1] == "  ann is on 5 of 9 items' lists"
+
+
+def test_clearing_sends_no_enrolment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     sent = answer_every_call(monkeypatch, 200, {"name": "handbook"})
     assert run_source([*UPDATE, "--no-audience-admission"]) == 0
     assert sent == [{**CALL, "audience_admission": []}]
+    # A dry run of no binding says it wrote nothing.
+    answer = _preview()
+    answer["audience_admission"] |= {"bindings": [], "bots": []}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source([*UPDATE, "--no-audience-admission", "--dry-run"]) == 0
+    assert capsys.readouterr().err.splitlines()[-1].startswith("No binding: nothing was written")
 
 
 @pytest.mark.parametrize(
@@ -100,6 +130,8 @@ def test_clearing_sends_no_enrolment(monkeypatch: pytest.MonkeyPatch) -> None:
         ["--audience-admission", "b=g@C1", "--no-audience-admission"],
         ["--audience-admission", "b=g@C1", "--dry-run", "--preview-sha256", HASH],
         ["--audience-admission", "b=g"],
+        ["--derivation", "resume", "--audience-admission", "b=g@C1"],
+        ["--derivation", "resume", "--accountable", "ann"],
     ],
 )
 def test_a_refused_combination_sends_nothing(

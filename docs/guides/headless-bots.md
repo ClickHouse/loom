@@ -1042,18 +1042,21 @@ source reports public, joinable or a group conversation is refused 422
 `BOT=GROUP` with `--host-enforced`, which needs no chat source. The person accountable for
 each binding is you, or the active Loom person `--accountable <email>` names. The flags
 name every binding the source keeps, and replace the stored ones;
-`--no-audience-admission` clears them. The dashboard's source card sets the same under
-Access → **Answer in team channels**.
+`--no-audience-admission` clears them. `--accountable` and `--host-enforced` apply to
+every binding of the run, so bindings that name different accountable people, or
+host-enforced bindings beside ones in a conversation, are set on the source card. The
+dashboard's source card sets the same under Access → **Answer in team channels**.
 
 The dry run prints, per binding, the team's members as the source's group evidence holds
 them, whether their number lies within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` and
 `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (2 and 50 by default), and how many of the
-source's items every member and the accountable person may read; on an observed source,
-who of them presents their own account. Per bot it says what its writes cost after an
-admitted read: each write of its run within `LOOM_LABELS_TOKEN_RUN_WINDOW_S` carries a
-per-item label naming the items read, or is kept in the person's own scope, unless a
-platform admin registered the bot with `--isolates-contexts`, which counts only the reads
-of the write's own context. A binding the source does not hold needs the printed hash: 409
+source's items every member and the accountable person may read, and on how many of the
+items' lists the accountable person is; on an observed source, how many members present
+their own account and whether the accountable person does. Per bot it says what its
+writes cost after an admitted read: each write of its run within
+`LOOM_LABELS_TOKEN_RUN_WINDOW_S` carries a per-item label naming the items read, or is
+kept in the person's own scope, unless a platform admin registered the bot with
+`--isolates-contexts`, which counts only the reads of the write's own context. A binding the source does not hold needs the printed hash: 409
 `preview_required` without one, `preview_changed` when the source or the bindings changed
 since. This release stores and previews bindings; a read under a team's audience still
 serves no per-item item ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).

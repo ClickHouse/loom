@@ -111,6 +111,7 @@ describe("Answer in team channels", () => {
     await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
     await settle();
     expect(screen.getByText(/4 members; 7 of 12 items admitted/)).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com is on 10 of 12 items' lists")).toBeInTheDocument();
     expect(screen.getByText(/may read fewer of the items/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: SAVE_AUDIENCE }));
     await settle();
@@ -143,6 +144,28 @@ describe("Answer in team channels", () => {
       audience_admission: [{ bot: "helpdesk", bindings: [{ group: "group:ops", host_enforced: true }] }],
       dry_run: true,
     });
+  });
+
+  // Fails when an observed source's check hides how many members present, or that the
+  // accountable person does not; the CLI's dry run prints the same lines.
+  it("shows on an observed source how many members present and whether the accountable person does", async () => {
+    const user = userEvent.setup();
+    shown();
+    const [binding] = PREVIEW.audience_admission.bindings;
+    const observed = {
+      ...binding,
+      members_presenting: 3,
+      accountable_presenting: false,
+      warnings: ["members_not_presenting", "accountable_not_presenting"],
+    };
+    answers = [{ ...PREVIEW, audience_admission: { ...PREVIEW.audience_admission, bindings: [observed] } }];
+    await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
+    await settle();
+    expect(
+      screen.getByText("3 of 4 members present; items are admitted only when all of group:support present"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ada@example.com presents: no")).toBeInTheDocument();
+    expect(screen.queryByText(/items' lists/)).not.toBeInTheDocument();
   });
 
   it("shows a server that ignored the field as not applied", async () => {

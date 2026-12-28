@@ -43,6 +43,7 @@ from server.knowledge.domain.audience_admission import (
     Enrolment,
 )
 from server.knowledge.domain.slack import channel_entry
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from server.transport.mcp_op import _PERSON_FIELD_INSTEAD
 from tests.unit import test_assigned_source as assigned
@@ -358,6 +359,50 @@ def test_a_held_binding_is_kept_without_its_checks(world: _World) -> None:
     assert world.store.rows[KEY].audience_admission == (Enrolment(BOT, (ENG,)),)
 
 
+def test_a_binding_removed_since_the_source_was_read_is_checked_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirm judges which bindings the source holds by the row read
+    before the lease: a binding another admin removed meanwhile, once its person left,
+    would be stored again unchecked, under a hash that still matches."""
+    world.store.rows[KEY] = dataclasses.replace(
+        world.store.rows[KEY], audience_admission=(Enrolment(BOT, (ENG,)),)
+    )
+    preview = _run(_admit(dry_run=True)).audience_admission
+    world.deactivated.add(ANN)
+
+    async def removed_meanwhile(src: domain.KnowledgeSource, op: str) -> Any:
+        world.store.rows[KEY] = dataclasses.replace(src, audience_admission=())
+        return world.store.rows[KEY]
+
+    monkeypatch.setattr(app, "fresh_under_lease", removed_meanwhile)
+    e = _refusal(_admit(preview_sha256=preview.preview_sha256))
+    assert (e.status_code, _reason(e)) == (422, "binding_incomplete")
+    assert world.store.rows[KEY].audience_admission == ()
+
+
+def test_an_empty_list_clears_a_stored_value_that_does_not_read(world: _World) -> None:
+    """Fails when `[]` leaves a stored value that does not read in place: it reads as no
+    enrolment, so a comparison alone writes nothing, and its bytes, which may name
+    accountable people, stay until the source is retired."""
+    world.store.rows[KEY] = dataclasses.replace(
+        world.store.rows[KEY], audience_admission_unread=True
+    )
+    _run(_update(audience_admission=[]))
+    cleared = world.store.rows[KEY]
+    assert not cleared.audience_admission_unread
+    assert '"audience_admission"' not in source_store._raw_columns(cleared)["options_json"]
+    # Read as holding nothing, `[]` writes nothing more.
+    _run(_update(audience_admission=[]))
+    assert world.store.rows[KEY] is cleared
+
+
+def test_a_dry_run_of_no_binding_reads_nothing(world: _World) -> None:
+    shown = _run(_update(audience_admission=[], dry_run=True)).audience_admission
+    assert (shown.enrolments, shown.bindings, shown.bots) == ([], [], [])
+    assert world.read == [] and world.fleet["asked"] == []
+
+
 def test_a_host_enforced_binding_names_no_conversation(world: _World) -> None:
     host = _binding(conversation="", host_enforced=True)
     preview = _run(_admit(host, dry_run=True)).audience_admission
@@ -420,6 +465,26 @@ def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
     assert asyncio.run(app.handle_knowledge_source_inspect(inspect)).audience_admission is None
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"access": domain.NAMESPACE_ACCESS},
+        {"credential_mode": "connected"},
+        {"credential_mode": "worker"},
+    ],
+)
+def test_inspect_offers_no_enrolment_on_a_source_that_takes_none(
+    world: _World, changes: dict[str, Any]
+) -> None:
+    """Fails when an admin is shown Answer in team channels on a source whose every check
+    is refused: one read collection-wide, through its owner or by a source worker's own
+    registration."""
+    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], **changes)
+    assert not admission_app.admits(world.store.rows[KEY])
+    inspect = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(inspect)).audience_admission is None
+
+
 def test_the_audit_row_counts_the_bindings_and_names_no_person(world: _World) -> None:
     out = _run(_admit(dry_run=True))
     subject = app.source_update_audit_subject(_admit(dry_run=True), out.model_dump())
@@ -438,7 +503,7 @@ def test_on_an_assigned_source_it_is_kept_in_its_history_options(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an assigned source's enrolments are written to a native row's options,
-    which its registration does not read, or a re-sent assignment drops them."""
+    which its registration does not read."""
     registry.rows["notes"] = dataclasses.replace(assigned._row(), access=domain.MIRRORED_ACCESS)
 
     async def bot_row(name: str) -> Any:

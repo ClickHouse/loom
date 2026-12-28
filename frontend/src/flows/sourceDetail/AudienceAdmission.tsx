@@ -18,6 +18,7 @@ import {
   bindingLine,
   CHECK_AUDIENCE,
   HOST_ENFORCED_LABEL,
+  presenceLines,
   rowComplete,
   rowLine,
   rowsOf,
@@ -168,6 +169,9 @@ export function AudienceAdmission({
           {checked.bindings.map((b) => (
             <div key={`${b.bot}|${b.group}|${b.conversation}|${b.accountable}`}>
               <div>{bindingLine(b, checked.min_members, checked.max_members)}</div>
+              {presenceLines(b).map((line) => (
+                <div key={line}>{line}</div>
+              ))}
               {warningWords(b).map((w) => (
                 <div key={w} className="text-text-muted">
                   {w}
