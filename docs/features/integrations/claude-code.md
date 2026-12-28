@@ -1639,15 +1639,16 @@ the configured key and scope. The symptom stays out of the lookup. A miss or an
 unusable answer adds no lead and triggers no search. A prompt that names another
 case leaves the read available.
 
-Save the lead under a key such as `cases/OPS-42` in the session's namespace. Give
-`memory.set` a value like `{"topic":"OPS-42","lead":"Check the storage queue."}`.
+Save the lead under a key such as `cases/OPS-42` in the session's namespace. For an
+episodic or semantic memory, give `memory.set` a value like `{"topic":"OPS-42","lead":"Check the storage queue."}`.
 Use a slash-separated prefix of letters, digits, underscores or hyphens, then an
 ID of letters and digits starting with a letter, a hyphen and digits. The full key
 can have up to 160 characters. The ID in the prompt and the topic must match it
 exactly. The plugin quotes only the lead (up to 320 characters) with the key and
-agent name. It skips private, expired and inactive rows, and rows whose stored
-confidence falls below `LOOM_PROMPT_RECALL_MIN_CONF`. Verify the lead against
-current evidence.
+agent name. It skips private, highly sensitive, scoped, undecided, expired and
+inactive rows. A known checkout excludes leads tagged only for other repositories.
+The stored confidence must reach `LOOM_PROMPT_RECALL_MIN_CONF`. Verify the lead
+against current evidence.
 
 Set the Claude Code plugin's `server_url` to a memory endpoint such as
 `https://loom.example.com/mcp?toolset=recall&schema_profile=plugin&mode=memory`.

@@ -274,7 +274,7 @@ function triggerOf({ firstDone, memories, step }) {
  *  else null. */
 async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary, seen, paused, step }) {
   const session = payload.session_id;
-  const firstDone = MODE !== "on" && firstPromptDone(session);
+  const firstDone = (MODE !== "on" || Boolean(CASE_KEY)) && firstPromptDone(session);
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE !== "on" && planeEnabled("code") ? codeLookup(prompt, token) : null;
@@ -294,13 +294,25 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     return null;
   }
   if (CASE_KEY) {
-    if (payload.agent_id || !session || firstPromptDone(session) || !caseInPrompt(CASE_KEY, prompt, token)) return null;
+    if (payload.agent_id || !session || firstDone || !caseInPrompt(CASE_KEY, prompt, token)) return null;
     if (paused) {
       noteSilent(session, "paused");
       return null;
     }
-    markFirstPromptDone(session);
-    return readCase(CASE_KEY, scopeOf(), payload, { token, bound, minConf: MIN_CONF, maxChars: MAX_CHARS });
+    // Claim the single read even when two prompts arrive together. No state, no lookup.
+    try {
+      fs.closeSync(fs.openSync(firstMarkerPath(session), "wx", 0o600));
+    } catch {
+      return null;
+    }
+    const scope = scopeOf();
+    return readCase(CASE_KEY, scope, payload, {
+      token,
+      bound,
+      minConf: MIN_CONF,
+      maxChars: MAX_CHARS,
+      repoIds: checkoutRepoIds(scope, cwd),
+    });
   }
   // A prompt with a history cue asks for past-session turns, on at most
   // HISTORY_PASSES prompts a session, searched without the cue phrases, which say

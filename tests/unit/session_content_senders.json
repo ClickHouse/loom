@@ -677,11 +677,11 @@
       "category": "reference",
       "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
     },
-    "integrations/claude-code-plugin/lib/case-recall.mjs:memory.get:0c3de54bb47c4719aa98:1": {
+    "integrations/codex-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
       "category": "reference",
       "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
     },
-    "integrations/codex-plugin/lib/case-recall.mjs:memory.get:0c3de54bb47c4719aa98:1": {
+    "integrations/claude-code-plugin/lib/case-recall.mjs:memory.get:14cb5b06de85fa6f0656:1": {
       "category": "reference",
       "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
     }
@@ -779,9 +779,9 @@
     "sdk/typescript/src/integrations/openai-agents.ts": "a37aa1d3b53bfed7ffbcc8b90065ecf025d37fc16a3e1ec8455a749b0f596c6e",
     "sdk/typescript/src/session.ts": "4a1fd44f169097ae4e8bc7cdc3d087da2851abcd4546785bd807554188e686f4",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
-    "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs": "9c0df42795aeb79de47bb5331df082119f6f8758c306fecfcfaa299d08bf0cf9",
-    "integrations/claude-code-plugin/lib/case-recall.mjs": "612e5ddddb2ae911a2c9804a1e5bcdeefc61ecdd579972725b8a855c739b62a6",
-    "integrations/codex-plugin/hooks/loom-prompt-recall.mjs": "9c0df42795aeb79de47bb5331df082119f6f8758c306fecfcfaa299d08bf0cf9",
-    "integrations/codex-plugin/lib/case-recall.mjs": "612e5ddddb2ae911a2c9804a1e5bcdeefc61ecdd579972725b8a855c739b62a6"
+    "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
+    "integrations/claude-code-plugin/lib/case-recall.mjs": "ec11a537a4fe2832c7ffbe522a617a7dabec22b977575b112a34628ca17ab517",
+    "integrations/codex-plugin/hooks/loom-prompt-recall.mjs": "90200460b4e4cef6ff861013252b3bcf54a03c32434befb0088a970dbc1dfe58",
+    "integrations/codex-plugin/lib/case-recall.mjs": "ec11a537a4fe2832c7ffbe522a617a7dabec22b977575b112a34628ca17ab517"
   }
 }
