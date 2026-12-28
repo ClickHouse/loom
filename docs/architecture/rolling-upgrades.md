@@ -25637,10 +25637,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       view too, where N-1 answers them in the summary view alone. N reads of the key
       those three parts alone and ignores any other, reads a count that is no whole
       number above zero as none and counts no withheld reason it does not know, and
-      answers the page `complete: false` all the same, so nothing a later build parks
-      under the key fails a page. Nothing else is stored, so a rollback needs no step.
-      `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
-      side; the mixed-version gate does not check this rule.
+      answers the page that reads the key `complete: false` all the same; the list a
+      page ordered by date stores for the page after it holds the key only for the
+      counts N read, so nothing a later build parks under the key fails a page. Nothing
+      else is stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

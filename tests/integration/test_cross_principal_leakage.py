@@ -22299,7 +22299,9 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
         async def listed() -> dict[str, Any] | None:
             out = await pages._post(http, "search.query", asked)
             follows = (out["knowledge"].get("cut") or {}).get("next")
-            return out if out["knowledge"]["results"] and follows else None
+            # The lowered limit binds once the server has read its overrides again.
+            bound = unread(out)[0] == "partial"
+            return out if out["knowledge"]["results"] and follows and bound else None
 
         answer = await eventually(listed, max_wait=30, description="a page of next documents")
         state, reason, names = unread(answer)
