@@ -1,0 +1,131 @@
+"""A question about a missing value needs matching field order, padding and position."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_scoped_pairs import _COMMIT, _PAIR, _catalog, _listing
+
+_DATA = """class RowSet:
+    def contents(self):
+        items = tuple(self.items)
+        names = tuple(self.names)
+        aligned = names[:len(items)] + ('unknown',) * max(0, len(items) - len(names))
+        return ((str(item), name) for item, name in zip(items, aligned, strict=True))
+"""
+_CONTEXT = "class Number:\n    pass\n"
+_REPORT = "A table backed by a Number field has five items but only two names. "
+_RESULT = "What name does RowSet supply for the last item?"
+_CONDITION = "If I give a table for a Number field five items and just two names, "
+_ASK = "what does RowSet use as the name for item number four?"
+_QUERY = _CONDITION + _ASK
+
+
+def _check(query: str, text: str, expected: tuple[str, ...]) -> None:
+    sources = dict(zip(_PAIR, (text, _CONTEXT), strict=True))
+    catalog = _catalog(_listing(sources))
+    reader = Mock(return_value=sources)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and lazy
+    assert not lazy.shortlist(query, expected_commit="b" * 40)
+    reader.assert_not_called()
+    assert eager.shortlist(query, expected_commit=_COMMIT) == expected
+    assert lazy.shortlist(query, expected_commit=_COMMIT) == expected
+    if expected:
+        reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT + _RESULT,
+        "When we pass five items and two names, what does RowSet use as the name for item four?",
+        _QUERY,
+        _REPORT + _ASK,
+        _CONDITION + _RESULT,
+        "When we pass 16 items and 14 names, what does RowSet provide as the name for item 15?",
+        _QUERY.replace("two names", "one name"),
+        _QUERY.replace("two names", "zero names"),
+        _QUERY.replace("number four", "number five"),
+    ],
+)
+def test_only_positions_beyond_the_supplied_column_need_padding(query: str) -> None:
+    _check(query, _DATA, (_PAIR[0],))
+
+
+def test_the_column_names_and_their_local_bindings_can_differ() -> None:
+    text = _DATA.replace("self.items", "self.cities").replace("self.names", "self.codes")
+    _check(_QUERY.replace("names", "codes").replace("as the name", "as the code"), text, ())
+    text = text.replace("self.cities", "self.towns")
+    _check(_QUERY.replace("item", "town").replace("name", "code"), text, (_PAIR[0],))
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("self.names", "self.captions"),
+        ("self.items", "self.names"),
+        ("self.names", "other.names"),
+        ("names[:", "items[:"),
+        ("names[:len(items)]", "names[:len(names)]"),
+        ("len(items) - len(names)", "len(names) - len(items)"),
+        ("max(0", "min(0"),
+        ("max(0", "max(1"),
+        ("zip(items, aligned", "zip(items, names"),
+        ("zip(items, aligned", "zip(aligned, items"),
+        ("str(item), name", "str(item), item"),
+        ("str(item), name", "str(item), other"),
+        ("for item, name", "for item, other"),
+        ("def contents", "@wrap\n    def contents"),
+        ("def contents(self)", "def contents(self, zip)"),
+        ("aligned =", "names = ()\n        aligned ="),
+        ("class RowSet", "tuple = other\nclass RowSet"),
+        ("class RowSet", "from .entries import zip\nclass RowSet"),
+        ("aligned =", "return []\n        aligned ="),
+    ],
+)
+def test_every_operand_must_belong_to_the_returned_pairs(old: str, new: str) -> None:
+    assert old in _DATA
+    _check(_QUERY, _DATA.replace(old, new), ())
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("number four", "number two"),
+        ("number four", "number six"),
+        ("number four", "number zero"),
+        ("two names", "six names"),
+        ("two names", "two keys"),
+        ("five items", "five rows"),
+        ("RowSet", "Number"),
+        ("as the name", "as the price"),
+        ("for item", "for article"),
+        ("number four?", "number four in another module?"),
+        ("number four?", "number four and which helper adds it?"),
+    ],
+)
+def test_counts_and_requested_item_must_agree(old: str, new: str) -> None:
+    assert old in _QUERY
+    _check(_QUERY.replace(old, new), _DATA, ())
+
+
+def test_an_out_of_range_request_does_not_trigger_a_read() -> None:
+    catalog = _catalog(_listing(dict(zip(_PAIR, (_DATA, _CONTEXT), strict=True))))
+    assert not catalog.source_paths_for(_QUERY.replace("four", "six"), expected_commit=_COMMIT)
+
+
+def test_no_planned_read_outside_the_class_index_budget() -> None:
+    catalog = _catalog(_listing({_PAIR[0]: _DATA}))
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_COMMIT)
+
+
+def test_a_changed_method_span_cannot_supply_padding() -> None:
+    sources = dict(zip(_PAIR, (_DATA, _CONTEXT), strict=True))
+    catalog = _catalog(_listing(sources))
+    changed = {**sources, _PAIR[0]: "\n" + _DATA.removesuffix("\n")}
+    local = catalog.with_sources(changed, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_QUERY, expected_commit=_COMMIT)

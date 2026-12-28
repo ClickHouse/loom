@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_paired_columns
 from loom.file_hooks import _dataclasses
 from loom.file_intent import paired_locations
 from loom.file_lookups import _body
@@ -171,7 +172,9 @@ def _questions(query: str) -> _Questions | None:
 
 def needs_verification(catalog: FileCatalog, query: str) -> bool:
     """Defer a name match only where the source checker can run."""
-    return _questions(query) is not None and _eligible(catalog)
+    return (
+        _questions(query) is not None or file_paired_columns.paths(catalog, query) is not None
+    ) and _eligible(catalog)
 
 
 def request(catalog: FileCatalog, query: str) -> Request | None:
@@ -466,7 +469,7 @@ def sites(
     found: set[tuple[str, bytes]] = set()
     for path, text in sources.items():
         if "class " not in text or not re.search(
-            r"\b(?:startswith|lower|upper|strip|casefold|next|items)\s*\(", text
+            r"\b(?:startswith|lower|upper|strip|casefold|next|items|zip)\s*\(", text
         ):
             continue
         try:
@@ -511,4 +514,10 @@ def sites(
                     else _selections(fn, builtin_next="next" in text and not names["next"])
                 )
                 found.update((owner.qualified, key) for key in keys)
+                if (
+                    "zip" in text
+                    and not file_paired_columns.BUILTINS.intersection(names)
+                    and (padding := file_paired_columns.padding(fn))
+                ):
+                    found.add((owner.qualified, padding))
     return frozenset(found)

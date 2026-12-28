@@ -27,6 +27,7 @@ from loom import (
     file_field_writes,
     file_generators,
     file_java_conditions,
+    file_paired_columns,
     file_paired_inputs,
     file_path_builders,
     file_rust_conditions,
@@ -818,6 +819,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
     if (building := file_path_builders.paths(catalog, query)) is not None:
         return bool(building)
+    if (column := file_paired_columns.paths(catalog, query)) is not None:
+        return bool(column)
     if (sequence := sequence_paths(catalog, query)) is not None:
         return bool(sequence)
     return bool(_locations(query, paths[:1])) and (
@@ -2176,6 +2179,10 @@ class SourceCatalog:
             return ordered
         if request := file_class_operands.request(self.catalog, query):
             return request.paths if request.actions <= self._class_operands else ()
+        if (
+            column := file_paired_columns.paths(self.catalog, query, self._class_operands)
+        ) is not None:
+            return column
         if self._aggregates and (pair := file_aggregate_errors.paths(query, self._aggregates)):
             return pair
         if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
