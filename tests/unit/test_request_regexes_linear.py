@@ -87,6 +87,11 @@ def _then(read: Callable[[str], object], tail: str) -> Callable[[str], object]:
     return lambda s: read(s + tail)
 
 
+def _quoted(s: str) -> object:
+    # Not `bounded_error`: it never raises, so it would swallow the cap's TimeoutError.
+    return event_args._without_quoted(s, identifiers=False)
+
+
 def _amounts(s: str) -> object:
     row = SimpleNamespace(content_excerpt=s, memory_key="k", valid_at="")
     return prompts.amount_candidates([row], money=None)
@@ -266,19 +271,19 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("forget_requests.forget_sentences", _forget, "", "forget that I like jazz. "),
     ("definitions._untemplated nested lists", _nested_lists, "", "Q<"),
     ("definitions._nouns namespaces", _constructor, "", "a::"),
-    ("event_args.bounded_error quoted spans", event_args.bounded_error, "", "x 'a' "),
-    ("event_args.bounded_error words' apostrophes", event_args.bounded_error, "", "can't "),
-    ("event_args.bounded_error marks after a word", event_args.bounded_error, "", "ab'cd "),
-    ("event_args.bounded_error escaped marks", event_args.bounded_error, "", "\\' "),
+    ("event_args._without_quoted quoted spans", _quoted, "", "x 'a' "),
+    ("event_args._without_quoted words' apostrophes", _quoted, "", "can't "),
+    ("event_args._without_quoted marks after a word", _quoted, "", "ab'cd "),
+    ("event_args._without_quoted escaped marks", _quoted, "", "\\' "),
     (
-        "event_args.bounded_error backslashes in a span",
-        _then(event_args.bounded_error, "' y"),
+        "event_args._without_quoted backslashes in a span",
+        _then(_quoted, "' y"),
         "x '",
         "\\",
     ),
     (
-        "event_args.bounded_error backslashes before a lone mark",
-        _then(event_args.bounded_error, "' y"),
+        "event_args._without_quoted backslashes before a lone mark",
+        _then(_quoted, "' y"),
         "x ",
         "\\",
     ),
