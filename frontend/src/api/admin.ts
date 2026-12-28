@@ -366,6 +366,8 @@ export interface NamespaceInfo {
   /** The categories its mined decisions take; [] while it holds none, so the defaults
    *  apply. Absent from a server a release behind. */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from its uploads. Absent from a server a release behind. */
+  mine_uploads?: boolean | null;
   /** Its label settings; null while each holds its default, or when they could not be read,
    *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
    *  release behind. */
@@ -468,6 +470,7 @@ export interface SharedSettingsFields {
   facet_person_grouping?: PersonGrouping;
   /** The whole list; [] clears it, so the defaults apply. */
   decision_categories?: string[];
+  mine_uploads?: boolean;
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -488,6 +491,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
   decision_categories: 1,
+  mine_uploads: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,
