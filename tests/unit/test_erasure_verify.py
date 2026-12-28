@@ -160,7 +160,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # its memory chunk index, the memory coded copies, the records and labels of the
     # assistant answers asked in or reading the namespace, each vector class's graph and
     # staging tables, the mining state of the documents of its sources and of the documents
-    # stored in it, and the publication requests about the shadows of its rows
+    # stored in it, and the publication requests about the rows of its derived shadow
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
     assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
     assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
