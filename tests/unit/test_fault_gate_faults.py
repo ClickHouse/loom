@@ -129,10 +129,10 @@ def test_a_catch_up_waits_for_what_the_log_held_when_it_began() -> None:
     waiting = CatchUp()
     fetch, late = (99, "GET_PART", ""), (101, "GET_PART", "")
     assert waiting.left(_waiting(5, 7, 100), {"memory": 0}) == [
-        "memory (log pointer 5 of 7, queued {})"
+        "memory (next log entry 5, waits for 7, queued {})"
     ]
     assert waiting.left(_waiting(8, 7, 101, fetch, late), {"memory": 0}) == [
-        "memory (log pointer 8 of 7, queued {'GET_PART': 1})"
+        "memory (next log entry 8, waits for 7, queued {'GET_PART': 1})"
     ]
     assert waiting.left(_waiting(9, 12, 102, late), {"memory": 0}) == []
 
@@ -167,7 +167,7 @@ def test_a_catch_up_reads_the_clock_after_the_log() -> None:
 def test_a_catch_up_names_the_error_a_table_is_stuck_on() -> None:
     stuck = (90, "MUTATE_PART", "Code: 236")
     assert CatchUp().left(_waiting(8, 7, 100, stuck), {"memory": 0}) == [
-        "memory (log pointer 8 of 7, queued {'MUTATE_PART': 1}, Code: 236)"
+        "memory (next log entry 8, waits for 7, queued {'MUTATE_PART': 1}, Code: 236)"
     ]
 
 
@@ -223,5 +223,5 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
     empty, unread = _waiting(0, 0, 100), _waiting(0, 0, 100, unread=1)
     with pytest.raises(GateError, match="1 left: replica 2 cannot read the logs of .'memory'"):
         _Waited(empty, unread).catch_up(1, 0)
-    with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .log pointer 5"):
+    with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .next log entry 5"):
         _Waited(short, done).catch_up(1, 0)

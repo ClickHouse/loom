@@ -166,7 +166,7 @@ class CatchUp:
                 kinds = Counter(kind for _, kind, _ in old)
                 said = next((e for _, _, e in old if e), "")
                 out.append(
-                    f"{table} (log pointer {pointer} of {mark}, queued {dict(kinds)}"
+                    f"{table} (next log entry {pointer}, waits for {mark}, queued {dict(kinds)}"
                     f"{', ' + said if said else ''})"
                 )
         return out
@@ -673,9 +673,9 @@ class ReplicatedDeployment(Deployment):
 
     def catch_up(self, replica: int, timeout: float) -> None:
         """Wait until `replica` serves and holds what its tables' logs held when they could
-        first be read (`CatchUp`); GateError past `timeout` names what is left. Both replicas
-        are up by then: without the other's pointers a table this one does not list yet, or
-        the only entry of a log, would pass unseen."""
+        first be read (`CatchUp`); GateError past `timeout` names what is left. It does not
+        pass until both replicas answer: without the other's pointers a table this one does not
+        list yet, or the only entry of a log, would pass unseen."""
         waiting = CatchUp()
         peer = 3 - replica
         left: list[str] = []
