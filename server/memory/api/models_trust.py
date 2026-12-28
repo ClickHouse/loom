@@ -376,7 +376,7 @@ _ASKED_FOR = (
     "caller_review",
 )
 # The single-row reads' extra fields, left out with them: a row with no origin served.
-DECISION_ROW_EXTRAS = ("quote", "source_gone")
+DECISION_ROW_EXTRAS = ("quote", "source_gone", "rederiving")
 
 
 class DecisionTrustOptional(BaseModel):
@@ -438,9 +438,9 @@ class DecisionAddressesOptional(BaseModel):
 
 def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
     """`data`, a dump of `row`, without the trust fields `row` leaves unset, its people
-    fields among them, without `quote` and `source_gone` when it serves no origin, and
-    without an unset `kind_state` (`without_unset_kind`): every model serving rows of every
-    type calls this."""
+    fields among them, without `quote`, `source_gone` and `rederiving` when it serves no
+    origin, and without an unset `kind_state` (`without_unset_kind`): every model serving
+    rows of every type calls this."""
     for name in (*DECISION_TRUST_FIELDS, *_ASKED_FOR):
         if getattr(row, name, None) is None:
             data.pop(name, None)

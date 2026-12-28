@@ -40,6 +40,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
 from server.memory.domain.decision_people import key_tags
+from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.decision_schema import REF_FIELDS, SCRUBBED_FIELDS
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, MemoryKey
@@ -168,6 +169,10 @@ DECISION_PURGE_TABLES: Final = {
         " residue-checked before the edges"
     ),
     "loom.decision_proposals": "every version of the keys' proposals, by identity and key",
+    "loom.decision_rederivations": (
+        "the keys' pending re-derivation rows, by identity and key; a row that ended stays,"
+        " references only, as its removal's counts, until a namespace erasure"
+    ),
     "loom.decision_reviews": (
         "review records of the purged decisions, by memory_id"
         " (decision_reviews.delete_by_memory_ids)"
@@ -347,8 +352,10 @@ _LINKS: Final = (
     "loom.memory_categories",
     "loom.derived_facts",
 )
-# The deletes after the graph: the extractor's entity vectors, by-id refs, and the caches
-# that cite a purged key.
+# The deletes after the graph: the extractor's entity vectors, by-id refs, the caches
+# that cite a purged key, the keys' proposals, and their pending re-derivation rows,
+# which would mark a later decision under the key as being stated again and name memory
+# versions of its by number. A row that ended stays: its removal's counts read it.
 _AFTER_GRAPH: Final = (
     ("loom.entity_vectors", _BY_USER),
     ("loom.memory_code_links", _IDS),
@@ -362,6 +369,7 @@ _AFTER_GRAPH: Final = (
         _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
     ),
     ("loom.decision_proposals", _MINE),
+    ("loom.decision_rederivations", _MINE + f" AND state = '{REDERIVE_PENDING}'"),
 )
 # Each graph table, its key-link table and the columns of its graph key: constants, never
 # input.
@@ -891,7 +899,8 @@ async def delete_after_graph(
     ch: _CHClient | None = None,
 ) -> int:
     """The identity's entity vectors, the by-id refs, the cached answers and precedents
-    citing a key, and the keys' proposals. Answers the statements sent."""
+    citing a key, the keys' proposals and their pending re-derivation rows. Answers the
+    statements sent."""
     client = ch or _default_client()
     params = {
         **_scope(org, namespace, keys, identity),

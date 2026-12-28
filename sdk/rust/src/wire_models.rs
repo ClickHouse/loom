@@ -608,6 +608,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.publish_request", true, false, &["org"], &[]),
     ("memory.publish_decline", true, false, &["org"], &[]),
     (
+        "memory.delete_unreadable",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.brief",
         true,
         true,
@@ -12642,6 +12649,12 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub unchanged: Option<bool>,
     #[serde(
         default,
@@ -12859,6 +12872,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub lineage_folded: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rederiving: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -13859,6 +13878,8 @@ pub struct MemorySearchOutput {
     pub searched: String,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_memory_search_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_memory_search_output_code_note")]
     pub code_note: String,
     #[serde(default = "default_memory_search_output_reader_block")]
@@ -23086,6 +23107,8 @@ pub struct DecisionRow {
     pub record_id: String,
     #[serde(default = "default_decision_row_lineage_folded")]
     pub lineage_folded: Integer,
+    #[serde(default = "default_decision_row_rederiving")]
+    pub rederiving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42713,6 +42736,8 @@ pub struct ConnectionEntry {
     #[serde(default = "default_connection_entry_scopes")]
     pub scopes: Vec<String>,
     pub connect_url: String,
+    #[serde(default = "default_connection_entry_covered")]
+    pub covered: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47303,6 +47328,8 @@ pub struct CostSummaryRow {
     pub source_name: Option<String>,
     #[serde(default = "default_cost_summary_row_idp_group")]
     pub idp_group: Option<String>,
+    #[serde(default = "default_cost_summary_row_removal")]
+    pub removal: Option<String>,
     pub ops: Integer,
     pub errors: Integer,
     pub tokens: Integer,
@@ -47419,6 +47446,8 @@ pub enum CostSummaryInputGroupByItem {
     Source,
     #[serde(rename = "idp_group")]
     IdpGroup,
+    #[serde(rename = "removal")]
+    Removal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76009,6 +76038,31 @@ pub struct TierCheckView {
     pub r#override: Option<TierOverrideView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWarningCode {
+    #[serde(rename = "already_registered")]
+    AlreadyRegistered,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceRegistration {
+    pub namespace: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWarning {
+    pub code: KnowledgeSourceWarningCode,
+    pub message: String,
+    #[serde(default = "default_knowledge_source_warning_registrations")]
+    pub registrations: Vec<KnowledgeSourceRegistration>,
+    #[serde(default = "default_knowledge_source_warning_hidden")]
+    pub hidden: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddOutput {
@@ -76059,6 +76113,8 @@ pub struct KnowledgeSourceAddOutput {
     pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_add_output_mining_origin")]
     pub mining_origin: String,
+    #[serde(default = "default_knowledge_source_add_output_warnings")]
+    pub warnings: Vec<KnowledgeSourceWarning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76070,6 +76126,15 @@ pub enum KnowledgeSourceAddInputCredentialMode {
     Connected,
     #[serde(rename = "crawl")]
     Crawl,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAddInputAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "mirrored")]
+    Mirrored,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78747,6 +78812,12 @@ pub struct KnowledgeSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub access: Option<Option<KnowledgeSourceAddInputAccess>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub crawl_options: Option<Option<KnowledgeSourceCrawlOptions>>,
     #[serde(
         default,
@@ -78883,6 +78954,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub duplicate_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -78906,6 +78983,7 @@ impl KnowledgeSourceAddInput {
             config: None,
             include: None,
             credential_mode: None,
+            access: None,
             crawl_options: None,
             credential: None,
             mine_decisions: None,
@@ -78929,6 +79007,7 @@ impl KnowledgeSourceAddInput {
             profile: None,
             tier: None,
             tier_override_reason: None,
+            duplicate_reason: None,
             dry_run: None,
             include_per_item: None,
         }
@@ -78986,6 +79065,14 @@ impl KnowledgeSourceAddInput {
         credential_mode: KnowledgeSourceAddInputCredentialMode,
     ) -> Self {
         self.credential_mode = Some(credential_mode);
+        self
+    }
+    pub fn access(mut self, access: KnowledgeSourceAddInputAccess) -> Self {
+        self.access = Some(Some(access));
+        self
+    }
+    pub fn access_null(mut self) -> Self {
+        self.access = Some(None);
         self
     }
     pub fn crawl_options(mut self, crawl_options: KnowledgeSourceCrawlOptions) -> Self {
@@ -79165,6 +79252,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn tier_override_reason_null(mut self) -> Self {
         self.tier_override_reason = Some(None);
+        self
+    }
+    pub fn duplicate_reason(mut self, duplicate_reason: impl Into<String>) -> Self {
+        self.duplicate_reason = Some(Some(duplicate_reason.into()));
+        self
+    }
+    pub fn duplicate_reason_null(mut self) -> Self {
+        self.duplicate_reason = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -80347,6 +80442,8 @@ pub struct KnowledgeSourceSync {
     pub comments_cut: Integer,
     #[serde(default = "default_knowledge_source_sync_comments_unread")]
     pub comments_unread: Integer,
+    #[serde(default = "default_knowledge_source_sync_parts_left_out")]
+    pub parts_left_out: Integer,
     #[serde(default = "default_knowledge_source_sync_skipped_blocks")]
     pub skipped_blocks: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_sync_secrets_masked")]
@@ -80451,6 +80548,17 @@ pub struct KnowledgeSourceDocument {
     pub item_time: String,
     #[serde(default = "default_knowledge_source_document_time_precision")]
     pub time_precision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceOverlap {
+    #[serde(default = "default_knowledge_source_overlap_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_knowledge_source_overlap_name")]
+    pub name: String,
+    #[serde(default = "default_knowledge_source_overlap_items")]
+    pub items: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81992,6 +82100,12 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents: Vec<KnowledgeSourceDocument>,
     #[serde(default = "default_knowledge_source_inspect_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_covered")]
+    pub covered: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_overlaps")]
+    pub overlaps: Option<Vec<KnowledgeSourceOverlap>>,
+    #[serde(default = "default_knowledge_source_inspect_output_duplicate_reason")]
+    pub duplicate_reason: String,
     #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
     pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
@@ -86124,6 +86238,12 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub duplicate_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub mailboxes: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -86225,6 +86345,7 @@ impl KnowledgeSourceUpdateInput {
             group_evidence: None,
             preview_sha256: None,
             recheck_after_s: None,
+            duplicate_reason: None,
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
@@ -86596,6 +86717,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn recheck_after_s_null(mut self) -> Self {
         self.recheck_after_s = Some(None);
+        self
+    }
+    pub fn duplicate_reason(mut self, duplicate_reason: impl Into<String>) -> Self {
+        self.duplicate_reason = Some(Some(duplicate_reason.into()));
+        self
+    }
+    pub fn duplicate_reason_null(mut self) -> Self {
+        self.duplicate_reason = Some(None);
         self
     }
     pub fn mailboxes(mut self, mailboxes: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -104115,6 +104244,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub unchanged: Option<bool>,
     #[serde(
         default,
@@ -104332,6 +104467,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub lineage_folded: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rederiving: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -104597,6 +104738,8 @@ pub struct MemoryBulkGetOutput {
     pub missing: Vec<String>,
     #[serde(default = "default_memory_bulk_get_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_memory_bulk_get_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108634,6 +108777,56 @@ impl MemoryDefinitionsListInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryDeleteUnreadableOutput {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryDeleteUnreadableInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_id: String,
+}
+impl MemoryDeleteUnreadableInput {
+    pub fn new(memory_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: memory_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryDeleteUnreadableOutput>, crate::CallFailure> {
+        client
+            .call("memory.delete_unreadable", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryDeleteVersionOutput {
     pub tombstoned: bool,
     #[serde(default = "default_memory_delete_version_output_version")]
@@ -109698,6 +109891,8 @@ pub struct MemoryExportEvidenceOutput {
     pub held_high: Integer,
     #[serde(default = "default_memory_export_evidence_output_own")]
     pub own: bool,
+    #[serde(default = "default_memory_export_evidence_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111396,6 +111591,8 @@ pub struct MemoryGetByIdOutput {
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
     pub source_gone: bool,
+    #[serde(default = "default_memory_get_by_id_output_rederiving")]
+    pub rederiving: bool,
     #[serde(default = "default_memory_get_by_id_output_reviews")]
     pub reviews: Option<Vec<ReviewEntry>>,
     #[serde(default = "default_memory_get_by_id_output_review_actions")]
@@ -112155,6 +112352,8 @@ pub struct DecisionVersionOut {
     pub memory_versions: Vec<String>,
     #[serde(default = "default_decision_version_out_source_gone")]
     pub source_gone: bool,
+    #[serde(default = "default_decision_version_out_rederiving")]
+    pub rederiving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112515,6 +112714,10 @@ pub struct MemoryImportOutput {
     pub skipped_protected: Vec<String>,
     #[serde(default = "default_memory_import_output_labels_applied")]
     pub labels_applied: Integer,
+    #[serde(default = "default_memory_import_output_chunked")]
+    pub chunked: Integer,
+    #[serde(default = "default_memory_import_output_clipped")]
+    pub clipped: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114328,6 +114531,8 @@ pub struct MemoryKeysOutput {
     pub keys: Vec<MemoryKeyRef>,
     #[serde(default = "default_memory_keys_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_memory_keys_output_applied")]
+    pub applied: Vec<Applied>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172911,6 +173116,9 @@ fn default_memory_search_output_searched() -> String {
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_search_output_code_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -174703,6 +174911,9 @@ fn default_decision_row_record_id() -> String {
 }
 fn default_decision_row_lineage_folded() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_row_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
@@ -177777,6 +177988,9 @@ fn default_connection_entry_account_email() -> Option<String> {
 fn default_connection_entry_scopes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_connection_entry_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_content_screen_output_spans() -> Vec<ScreenSpan> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -178083,6 +178297,9 @@ fn default_cost_summary_row_source_name() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_cost_summary_row_idp_group() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_removal() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_cost_summary_row_cache_hits() -> Integer {
@@ -183185,6 +183402,15 @@ fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
 fn default_knowledge_source_add_output_mining_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_warning_registrations() -> Vec<KnowledgeSourceRegistration> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_warning_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_add_output_warnings() -> Vec<KnowledgeSourceWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -183683,6 +183909,9 @@ fn default_knowledge_source_sync_comments_cut() -> Integer {
 fn default_knowledge_source_sync_comments_unread() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_sync_parts_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_sync_skipped_blocks() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -183960,7 +184189,7 @@ fn default_knowledge_source_sync_identities() -> Option<KnowledgeSourceIdentitie
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"parts_left_out\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -183994,6 +184223,24 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 }
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_covered() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_overlap_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_overlap_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_overlaps() -> Option<Vec<KnowledgeSourceOverlap>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_duplicate_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_permission_evidence() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -184965,7 +185212,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"parts_left_out\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"unfurl\":null,\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"mining_queued\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -188130,6 +188377,9 @@ fn default_memory_bulk_get_output_missing() -> Vec<String> {
 fn default_memory_bulk_get_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_bulk_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_chain_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -188852,6 +189102,9 @@ fn default_memory_export_evidence_output_held_high() -> Integer {
 fn default_memory_export_evidence_output_own() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_export_evidence_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_extraction_retry_mine_output_requeued() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -189316,6 +189569,9 @@ fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
 fn default_memory_get_by_id_output_source_gone() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_get_by_id_output_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_get_by_id_output_reviews() -> Option<Vec<ReviewEntry>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -189635,6 +189891,9 @@ fn default_decision_version_out_memory_versions() -> Vec<String> {
 fn default_decision_version_out_source_gone() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_decision_version_out_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -189690,6 +189949,12 @@ fn default_memory_import_output_skipped_protected() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_output_labels_applied() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_chunked() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_import_output_clipped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_import_curated_output_audience() -> Option<String> {
@@ -190007,6 +190272,9 @@ fn default_instructions_sync_output_unwritable_namespaces() -> Vec<String> {
 }
 fn default_memory_keys_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_keys_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_lineage_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

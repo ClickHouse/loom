@@ -30,6 +30,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.excerpt import EXCERPT_LIMIT
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.store import MemoryRow
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.settings import settings
@@ -636,6 +637,8 @@ async def test_memory_set_writes_the_chunks_after_the_row_and_answers_the_count(
     # row (value + key axis) in one batch, then one batch for the chunks.
     assert len(emb.batches) == 2 and len(emb.batches[0]) == 2
     assert out.model_dump()["chunks_written"] == out.chunks_written
+    # What a bulk write answers for an entry it wrote alone.
+    assert out._set_chunks == SetChunks(chunked=True)
 
 
 @pytest.mark.asyncio
@@ -646,6 +649,34 @@ async def test_memory_set_of_a_short_value_answers_zero_chunks(
     _wire_set(monkeypatch, ch, _BatchEmbedder())
     out = await write_mod.handle_memory_set(_input("Deploys happen on Thursday"))
     assert out.chunks_written == 0 and ch.rows_for("loom.memory_chunks") == []
+    assert out._set_chunks == SetChunks()
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_of_a_long_value_answers_the_chunks_it_would_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH()
+    _wire_set(monkeypatch, ch, _BatchEmbedder())
+    out = await write_mod.handle_memory_set(_input(_NOTE_5KB, dry_run=True))
+    assert out.dry_run and out.chunks_written == 0 and ch.inserts == []
+    assert out._set_chunks == SetChunks(chunked=True)
+
+
+def test_the_plan_of_a_rows_chunks_follows_its_embedding_and_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long value is chunked only on a row that is embedded and is no duplicate, whose
+    canonical answers for it; past the cap its tail is clipped."""
+    row = {"memory_key": _KEY, "memory_type": "semantic", "sensitivity": "", "status": "active"}
+    assert sc.planned(row, _NOTE_5KB) == SetChunks(chunked=True)
+    assert sc.planned(row, "Deploys happen on Thursday") == SetChunks()
+    assert sc.planned({**row, "sensitivity": "high"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "memory_type": "episodic"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "status": "duplicate"}, _NOTE_5KB) == SetChunks()
+    assert sc.planned({**row, "status": "proposed"}, _NOTE_5KB) == SetChunks(chunked=True)
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 2)
+    assert sc.planned(row, _NOTE_5KB) == SetChunks(chunked=True, clipped=True)
 
 
 @pytest.mark.asyncio
@@ -658,6 +689,8 @@ async def test_memory_set_succeeds_when_the_chunk_insert_fails(
     out = await write_mod.handle_memory_set(_input(_NOTE_5KB))
     assert out.memory_id and out.version > 0 and out.noop is False
     assert out.chunks_written == 0
+    # What a bulk write answers for an entry it wrote alone: no chunk was stored.
+    assert out._set_chunks == SetChunks()
     assert any(t == "loom.memory" for t, _, _ in ch.inserts)
 
 

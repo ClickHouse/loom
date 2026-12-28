@@ -558,6 +558,9 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
     ),
+    # Always on: finds the per-item label sets whose items left Loom, for the worklist. A
+    # pass with nothing to check reads the orgs (two statements) and nothing else.
+    _Worker("label_item_upkeep", "server.memory.workers.label_item_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1160,6 +1163,18 @@ _WORKERS: tuple[_Worker, ...] = (
         300,
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
+    # States again each decision version a privacy removal stripped while another source
+    # still supports it, from its remaining sources' quotes, and purges each one not stated
+    # again 24 hours after the removal. An erasure step: no mining switch or budget stops
+    # it, the notice and the namespace's cost cap do. It runs with no model too, since its
+    # purge at the deadline needs none: each try then fails as the provider's.
+    _Worker(
+        "decision_rederive",
+        "server.memory.workers.decision_rederive",
+        None,
+        60,
+        max_pass_live="max_pass_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
     # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
@@ -1743,6 +1758,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.app.decision_backfill.maker_leg",
         ),
     ),
+    "decision_rederive": _picks(
+        (
+            "server.memory.store.decision_rederivations.due",
+            "server.memory.store.decision_rederivations.late",
+        ),
+        "server.memory.app.decision_rederive.run_pass",
+    ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
@@ -1759,6 +1781,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.label_upkeep._pass",
             "server.memory.workers.label_upkeep.backlog_pass",
         ),
+    ),
+    "label_item_upkeep": _picks(
+        "server.memory.store.label_item_upkeep.orgs",
+        "server.memory.workers.label_item_upkeep._pass",
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,

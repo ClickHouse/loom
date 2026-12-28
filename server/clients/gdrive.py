@@ -451,6 +451,27 @@ async def file_permissions(
         await asyncio.sleep(pace_s)
 
 
+async def sharing_shown(token: Credential, file_id: str) -> bool | None:
+    """Whether the store tells the account who the file is shared with, from one entry of
+    its permission list: False when it refuses (a 403: the account may not share the
+    file), None when the file is gone. A rate limit or a refused credential raises."""
+    try:
+        await bearer_get(
+            get_client(),
+            _file_url(file_id, "/permissions"),
+            token,
+            f"file {file_id}",
+            params={"fields": "permissions(id)", "pageSize": "1", "supportsAllDrives": "true"},
+        )
+    except NotFound:
+        return None
+    except CredentialRefused as e:
+        if e.status == 403:
+            return False
+        raise
+    return True
+
+
 async def file_state(token: Credential, file_id: str) -> dict[str, Any]:
     """What says whether a file is still a source's: `trashed`, `parents`, `driveId`,
     and what a filter matches (`name`, `mimeType`, `modifiedTime`); NotFound when the
@@ -497,9 +518,10 @@ async def comments(
     token: Credential, file_id: str, *, limit: int = COMMENTS_MAX, pace_s: float = PAGE_PACE_S
 ) -> tuple[list[dict[str, Any]], bool]:
     """The file's comments that are not deleted, oldest first, each with its replies that
-    are not deleted: at most `limit`, and whether the file holds more. No page is read
-    once `limit` are in. Pages are paced; a failure on any page raises."""
-    params = {"fields": COMMENT_FIELDS, "pageSize": str(_COMMENTS_PAGE)}
+    are not deleted: at most `limit`, and whether the file holds more. A page asks for no
+    more than `limit`, and no page is read once `limit` are in. Pages are paced; a failure
+    on any page raises."""
+    params = {"fields": COMMENT_FIELDS, "pageSize": str(min(limit, _COMMENTS_PAGE))}
     found: list[dict[str, Any]] = []
     unread = False  # a page left unread once `limit` are in
     while True:
@@ -618,6 +640,7 @@ __all__ = [
     "quoted",
     "require_drive",
     "require_folder",
+    "sharing_shown",
     "stream",
     "subfolders",
     "valid_file_id",

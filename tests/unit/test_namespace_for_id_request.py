@@ -17,6 +17,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.auth import authz, fail_closed, namespace_labels
 from server.core import request_work
+from server.core.errors import BackendUnavailableError
 from server.core.label_scope import RequestedRow
 from server.memory.app import id_namespace
 from server.operations.base import Role
@@ -107,6 +108,28 @@ async def test_a_soft_deleted_holder_is_never_found_through_a_request(
         "acme", ROW, Role.VIEWER, strong=False, via_request=True
     )
     assert found == "t"
+
+
+async def test_a_requested_row_whose_directory_read_fails_is_the_server_s(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a holder the directory could not check is answered through a request:
+    it could be a soft-deleted copy. The read answers as for a missing id, marked as the
+    server's failure."""
+    world["requested"] = {SHADOW: (RequestedRow(ROW, 7, SHA, "t"),)}
+
+    async def unread(org: str) -> frozenset[str]:
+        raise BackendUnavailableError("the directory could not be read")
+
+    monkeypatch.setattr(id_namespace, "soft_deleted", unread)
+    request_work.begin()
+    assert (
+        await id_namespace.namespace_for_id(
+            "acme", ROW, Role.VIEWER, strong=False, via_request=True
+        )
+        is None
+    )
+    assert fail_closed.answered_unverified()
 
 
 async def test_a_holder_reached_by_a_grant_is_answered_as_before(world: dict[str, Any]) -> None:

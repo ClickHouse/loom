@@ -23,6 +23,7 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import Version
+from server.memory.store import decision_rederivations
 from server.memory.store.history import HistoryVersion
 from server.memory.store.records import KindRecord
 from server.observability import degradations
@@ -209,9 +210,13 @@ class _Reads:
             self.cited = cited
             return CitedDocs(set(readable), dict(facts or {}), set())
 
+        async def none_pending(org: str, keys: Any) -> dict[MemoryKey, set[str]]:
+            return {}
+
         monkeypatch.setattr(decision_versions_read, "versions", versions)
         monkeypatch.setattr(past_time, "refused_texts", refused_texts)
         monkeypatch.setattr(decision_history, "cited_documents", cited_documents)
+        monkeypatch.setattr(decision_rederivations, "pending_of", none_pending)
 
 
 async def _versions(
