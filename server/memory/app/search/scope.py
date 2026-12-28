@@ -23,6 +23,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import type_filter
 from server.memory.app.identity import EntityIdentity
 from server.memory.app.private_notes import PrivateReach
+from server.memory.app.recall_credit import CreditDecision
 from server.memory.app.search import type_check
 from server.memory.app.search.context import NamespaceOrder
 from server.memory.app.search.query_plan import _enrichment_parser_gate_active
@@ -63,6 +64,9 @@ class _SearchRun:
     # Where the caller's private notes are (`private.launch_reach`); None when the request
     # gets none.
     private_reach_task: asyncio.Task[PrivateReach | None] | None = None
+    # The recall-credit decision (`launch_recall_decision`); None when the pass cannot
+    # credit (auto-touch off, or merged into its parent).
+    recall_decision_task: asyncio.Task[CreditDecision] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
     namespace_order: NamespaceOrder = "directory"
@@ -114,9 +118,10 @@ class _SearchRun:
         await self.close(failure=failure)
 
     def cancel_pending(self) -> list[asyncio.Task[Any]]:
-        """Cancel every task this pass launched that is still running. The normal path has
-        awaited them all; an exception, or a `wait_for` timeout cancelling a re-entrant pass,
-        would otherwise leave their ClickHouse reads running after the search returned."""
+        """Cancel every task this pass launched that is still running: what an early return,
+        an exception or a `wait_for` timeout cancelling a re-entrant pass left unawaited,
+        and a recall-credit decision that no served hit needed. The closer read a cancelled
+        decision joined is shared and runs on (`recall_credit._CLOSER_READS`)."""
         tasks = [
             task
             for task in (
@@ -128,6 +133,7 @@ class _SearchRun:
                 self.identity_task,
                 self.type_task,
                 self.term_task,
+                self.recall_decision_task,
                 *self.side_tasks,
             )
             if task is not None
@@ -156,13 +162,14 @@ class _SearchRun:
 
 
 def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
-    """Phase 4: launch the config-plane reads (rerank config, calibration,
-    fan-out namespaces, taken-up namespaces, private notes) as tasks so they overlap the
-    plan/LLM/embed phases, and note whether the token's namespace order is
-    authoritative."""
+    """Phase 4: launch the config-plane reads (rerank config, calibration, fan-out
+    namespaces, taken-up namespaces, private notes) as tasks so they overlap the
+    plan/LLM/embed phases, and start the recall-credit decision (`launch_recall_decision`),
+    which runs on the pass's scan slots beside retrieval."""
     from server.memory.app.embedder_calibration import resolve_calibration
     from server.memory.app.rerank import get_namespace_rerank_config
     from server.memory.app.search import private, taken_up
+    from server.memory.app.search.telemetry import launch_recall_decision
 
     # Config-plane reads depend only on request identity, so they run
     # concurrently with the plan/LLM/embed stages and are awaited at first use.
@@ -187,6 +194,7 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
         fanout_task=_fanout_task,
         taken_up_namespaces_task=taken_up.launch_take_up_read(input),
         private_reach_task=private.launch_reach(input),
+        recall_decision_task=launch_recall_decision(input),
     )
 
 

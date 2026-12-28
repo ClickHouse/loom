@@ -5,6 +5,7 @@ listing read for a person."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 from server.auth import consent, grant_claims, oauth, revocation, sharing
 from server.core import ch, governance_journal, leases
 from server.core.errors import BackendUnavailableError, GrantBusyError, ValidationError
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.settings import settings
 from tests.unit.claims_fake import MemoryClaims
 
@@ -188,6 +190,18 @@ async def test_a_group_consent_is_written_under_its_claim_then_recorded_then_aud
     assert audited["actor"] == "lead@example.com"
     assert audited["subject"]["consent_id"] == c.consent_id
     assert audited["subject"]["renewed"] is False
+    # The row is filed under `-` and lists the consent's namespace in the field its
+    # readers scope: one whose read of the org shows none of them is told their count.
+    assert (audited["namespace"], audited["subject"]["ns_roles"]) == (
+        "-",
+        [["support", "viewer"]],
+    )
+    answered = json.loads(
+        caller_audit_subject(
+            "auth.delegation_admin_consent_set", json.dumps(audited["subject"]), org="acme"
+        )
+    )
+    assert (answered["ns_roles"], answered["ns_roles_hidden"]) == ([], 1)
 
 
 async def test_setting_it_again_keeps_its_id_and_the_admin_who_created_it(store: Store) -> None:

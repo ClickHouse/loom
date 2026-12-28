@@ -185,6 +185,10 @@ VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
 # `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
 VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
 
+# The share of a scope's searches a graph does not serve past which it reads as not
+# helping, which a dry run's `rarely_served` warning names.
+VECTOR_NOT_HELPING_SETTING = "vector_method_not_helping_share"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -632,6 +636,7 @@ __all__ = [
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
     "VECTOR_MIN_CHUNKS_SETTING",
+    "VECTOR_NOT_HELPING_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
     "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",

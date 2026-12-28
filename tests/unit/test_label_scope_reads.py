@@ -740,6 +740,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _SOURCE,
     ),
+    "server.knowledge.store.documents:shared_items": (
+        "a sync turn's count of the items two registrations of one upstream both hold: it "
+        "serves no row, `knowledge.source.inspect` names the other registration only where "
+        "the caller reads its namespace, and a count against copies read per item goes only "
+        "to a caller shown mirror figures"
+    ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
         "delete whatever a reader may see; inspect, which names them to every reader of the "

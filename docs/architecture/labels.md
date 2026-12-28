@@ -2041,8 +2041,9 @@ section among them. Its `memory_key` and the identifiers, digests and answer fie
 removed or was served such a row keeps no payload (`request_work.args_withheld`,
 `ledger.emit_agent_event`), as the row of an op that retains no payload does: its op, run,
 timing, outcome and spend stay, its `memory_key` is empty, and of the request's work columns
-it keeps the numeric counters and waits, how its idempotency key answered it and the
-writer rule and kind of its label, closed words that name no row
+it keeps the numeric counters and waits, its stage timings and the vector legs it ran, how
+its idempotency key answered it and the writer rule and kind of its label, closed words and
+figures that name no row
 (`event_args.private_work_columns`), never a marked or covering section, which names a
 document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
 row of an op that retains no payload and touched no labelled row keeps every work column.
@@ -3906,11 +3907,12 @@ requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_RE
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`, which leaves out a soft-deleted namespace as
-every op by id does, though `namespace.delete` leaves the requests on its shadow open), then
-serve it only when a grant of the caller reaches its namespace or it is the requested
-version (`id_namespace.requested_only`); every other op addressed by id, an as-of read among
-them, answers the row as missing.
+(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
+reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
+other op addressed by id, an as-of read among them, answers the row as missing. Like every
+op by id, the lookup through the request leaves out a soft-deleted namespace, whose
+shadow's requests `namespace.delete` leaves open. A read of the requests or a check of a
+holder that fails admits no one, and marks the reply the server's.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target
@@ -3925,7 +3927,10 @@ page and takes no `limit`. Each is read as the caller reads the requested versio
 Decline (`memory.publish_decline {request_id}`) closes it as `declined` for every holder; a
 request not naming the caller is answered `declined: false`, as a missing one is. Only the
 holder's own call declines, as only the person's own call requests: an agent's token or a bot
-acting for them is refused 403 `person_only` before anything is read.
+acting for them is refused 403 `person_only` before anything is read. A decline reads its
+request before the requests naming the caller, which read as none while their store does not
+answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
+authority, and is not answered `declined: false`.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder

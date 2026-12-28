@@ -261,9 +261,11 @@ JSON-RPC error frame but show a tool result to the model:
   `UNKNOWN_BRANCH` for a branch the caller cannot read, starts with the code, and the
   reason in parentheses when the body names one. The text of the screen's refusal of a
   namespace, an org or a code or tracker index (`NAMESPACE_NOT_ACCESSIBLE`,
-  `ORG_MISMATCH`, `AUTH_INSUFFICIENT`), and of the role check's (`AUTH_INSUFFICIENT`),
-  starts with the message. `Next:` and the body's next step, when it has one, follow the
-  message ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next
+  `ORG_MISMATCH`, `AUTH_INSUFFICIENT`, and `UNKNOWN_NAMESPACE` for a tracker tool or a
+  code write that names a namespace no index has), and of the role check's
+  (`AUTH_INSUFFICIENT`), starts with the message. `Next:` and the body's next step,
+  when it has one, follow the message ([refusal reasons](#refusal-reasons)), except
+  from `assistant.ask`, whose next
   step stands on a line of its own (the assistant's bullet under
   [the error envelope](#the-error-envelope-over-http)). The last line is the class in
   words, such as `(auth: do not retry unchanged)` ([MCP errors](./mcp.md#errors)). Invalid

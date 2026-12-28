@@ -1289,7 +1289,12 @@ rewinds only one of them. So after a restore of either store, once the erasures 
 reason `restore`: no restored `ready` row vouches for partitions, or a generation of
 centroids, that changed after the point. Until each index is built again, a namespace whose
 graph is asked for reads its fallback
-([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)).
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and one whose `method` row says `ivf` reads its clusters by the generation its
+`generation` row names, or its whole copy as one cluster where ClickHouse holds none of
+that generation (`ivf_routers.load_generation`), until its build serves a new one. The
+keyed read of `chunks` decides each hit, so clusters out of step with the copy can cost
+recall and never add a row.
 The reset is written over an erasure's `drop: pending` reset too, which a Postgres restore
 between a user erasure's two resets brings back while ClickHouse records the step as done.
 Every server and worker is stopped. An `hnsw` build drops every partition of the namespace
@@ -1943,8 +1948,11 @@ names it.
 A graph or coded copy table's part budget is `vector_index_part_budget`, or half the
 `max_parts_in_total` ClickHouse holds the table to where that is less
 (`budget.part_budget`): the table's own setting, as `system.tables` shows it in its
-`SETTINGS` clause, else the server's MergeTree default from
-`system.merge_tree_settings`, which each process reads again after five minutes.
+`SETTINGS` clause, else the server's default for the table's engine, from
+`system.merge_tree_settings`, or for a Replicated engine (`LOOM_CH_REPLICATED_MERGETREE`)
+from `system.replicated_merge_tree_settings`, which ClickHouse builds from the
+`<replicated_merge_tree>` section over `<merge_tree>` (`budget.limit_of`). Each process
+reads it again after five minutes.
 ClickHouse counts that limit per table, over the active parts of all its partitions, a
 managed service's as well, so a table's room depends on its own parts alone. The other
 half is room for the parts the inserts of the namespaces already placed in the table make
@@ -1957,7 +1965,11 @@ An index of one graph table is placed there with no count read and is never held
 every documents table offered at its budget, a documents build is held before it starts:
 its row is `held` with the reason `vector_index_parts`, `limit`
 `vector_index_part_budget` (or `vector_index_parts_per_org_max`), the parts it read of
-each table, and no fill.
+each table, and no fill. Its status sentence, and a set's refusal of `hnsw` then, name
+half the tables' `max_parts_in_total` as the bound in place of the setting when every
+offered table's budget is under the setting (`half_limit_binds` in
+`server/knowledge/domain/vector_search_option.py`), since raising the setting gives none
+of them room.
 Each pass with time for it reads the counts again, once per pass however many builds it
 places, and counts the partition each placement adds (`placement.Counted`), so the
 placements of one pass spread over the tables with room. A held build holds no
@@ -1965,8 +1977,9 @@ partition, no write copies a row for it, its namespace's searches read its fallb
 ([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
 and no write reads the counts: an insert is never refused for the part budget. A table
 the build counts at 80% of its budget or more is logged once (`budget.note_parts`); the
-status's and the set's reads of the same counts log nothing. `loom.vector_index.parts`, by
-table, against `loom.vector_index.part_budget` fires `LoomVectorIndexBudget`
+status's and the set's reads of the same counts log nothing. `loom.vector_index.parts`
+against `loom.vector_index.part_budget`, each by table and matched on it, fires
+`LoomVectorIndexBudget`
 ([alerts](../operations/alerts.md#loomvectorindexbudget)). A count or a table's
 `max_parts_in_total` that cannot be read raises, and the build begins nothing.
 
@@ -2169,7 +2182,9 @@ namespace's method can be read: the search ranks each by its scan and names none
 `vector_index_skipped`. The deployment that turned its indexes off
 (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) ranks every namespace whose graph is
 asked for by its fallback's scan, the coded copy's or the exact one, and names none; one
-whose `method` row says `ivf` keeps its clustered read.
+whose `method` row says `ivf` takes the class's scan too, and names none: no process
+loads a router then, and no build or upkeep keeps the clusters, so a clustered read
+would read the whole copy, past the rows the scan threshold bounds a copy read to.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's

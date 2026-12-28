@@ -438,12 +438,19 @@ def test_the_settings_an_answer_names_are_live_settings() -> None:
     assert all(is_live(named.Settings.model_fields[name]) for name in names)
 
 
-def _parts(table: int, own: str = "", server: int = 100_000) -> _Client:
-    """A table of `table` active parts, whose `SETTINGS` clause names `own` as its
-    max_parts_in_total ('' for none), on a server whose MergeTree default is `server`."""
-    return _Client(
-        **{budget.PARTS: {"parts": table}, budget.MAX_PARTS: {"own": own, "server": server}}
-    )
+def _parts(
+    table: int,
+    own: str = "",
+    server: int = 100_000,
+    *,
+    engine: str = "MergeTree",
+    replicated: int = 100_000,
+) -> _Client:
+    """A table of `table` active parts and `engine`, whose `SETTINGS` clause names `own`
+    as its max_parts_in_total ('' for none), on a server whose MergeTree default is
+    `server` and whose Replicated MergeTree default is `replicated`."""
+    limits = {"engine": engine, "own": own, "plain": server, "replicated": replicated}
+    return _Client(**{budget.PARTS: {"parts": table}, budget.MAX_PARTS: limits})
 
 
 @pytest.fixture
@@ -489,6 +496,27 @@ async def test_a_part_budget_is_at_most_half_the_tables_max_parts_in_total(
     assert await budget.part_room("chunk_vectors", 2, ch=ch) == "vector_index_part_budget"  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    ("engine", "own", "expected"),
+    [
+        ("ReplicatedReplacingMergeTree", "", 75),  # the Replicated default, 150
+        ("ReplicatedMergeTree", "", 75),
+        ("ReplicatedReplacingMergeTree", "1000", 100),  # its own limit still comes first
+        ("ReplacingMergeTree", "", 100),  # the plain default, 100,000
+    ],
+)
+@pytest.mark.usefixtures("parts_budget")
+async def test_a_replicated_tables_limit_is_the_servers_replicated_default(
+    engine: str, own: str, expected: int
+) -> None:
+    """A table of a Replicated engine with no limit of its own is held to the server's
+    Replicated MergeTree default, which ClickHouse builds from `<replicated_merge_tree>`
+    over `<merge_tree>`, and a plain one to the MergeTree default: on a Replicated layout
+    whose Replicated default is lowered, the budget stays at half of it."""
+    ch = _parts(0, own, 100_000, engine=engine, replicated=150)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == expected  # type: ignore[arg-type]
+
+
 async def test_the_setting_at_its_bound_stays_under_a_limit_it_equals(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -508,7 +536,7 @@ async def test_a_tables_limit_is_kept_for_a_while_and_then_read_again(
     monkeypatch.setattr(budget.time, "monotonic", clock.monotonic)
     ch = _parts(0, "", 150)
     assert await budget.part_budget("chunk_vectors", ch=ch) == 75  # type: ignore[arg-type]
-    ch.answers[budget.MAX_PARTS] = {"own": "", "server": 100_000}
+    ch.answers[budget.MAX_PARTS] = {"engine": "MergeTree", "own": "", "plain": 100_000}
     clock.advance(budget.MAX_PARTS_SECONDS - 1)
     assert await budget.part_budget("chunk_vectors", ch=ch) == 75  # type: ignore[arg-type]
     assert await budget.part_budget("chunk_vectors_2", ch=ch) == 100  # type: ignore[arg-type]
@@ -532,11 +560,22 @@ async def test_an_unread_part_count_or_limit_raises() -> None:
         await budget.part_room("chunk_vectors", 1, ch=ch)  # type: ignore[arg-type]
 
 
+# A server whose Replicated MergeTree tables are held to fewer parts than its others.
+_LIMITS_CONFIG = """<clickhouse>
+  <merge_tree><max_parts_in_total>700</max_parts_in_total></merge_tree>
+  <replicated_merge_tree><max_parts_in_total>300</max_parts_in_total></replicated_merge_tree>
+</clickhouse>"""
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_tables_limit_is_its_own_setting_else_the_servers(tmp_path: Path) -> None:
-    """`MAX_PARTS` reads max_parts_in_total from a table's `SETTINGS` clause, wherever
-    the clause names it, 0 too, and the server's MergeTree default for a table that
-    names none."""
+    """`MAX_PARTS` reads a table's engine, max_parts_in_total from its `SETTINGS` clause,
+    wherever the clause names it, 0 too, and the server's MergeTree and Replicated
+    MergeTree defaults, each as the server's configuration sets it, for a table that
+    names none; `MAX_PARTS_OF` reads the same of several tables at once."""
+    config = tmp_path / "limits.xml"
+    config.write_text(_LIMITS_CONFIG)
+    data = tmp_path / "data"
     tables = {
         "own": "SETTINGS index_granularity = 8192, max_parts_in_total = 500",
         "first": "SETTINGS max_parts_in_total = 70, index_granularity = 8192",
@@ -550,23 +589,26 @@ def test_a_tables_limit_is_its_own_setting_else_the_servers(tmp_path: Path) -> N
             for t, c in tables.items()
         ],
         "SELECT 1",
-        path=tmp_path,
+        path=data,
     )
-    read = {}
-    for table in tables:
-        (row,) = clickhouse_local.run(
-            ["USE loom"], budget.MAX_PARTS, {"table": table}, path=tmp_path
-        )
-        read[table] = (row["own"], int(row["server"]))
-    assert read == {
-        "own": ("500", 100_000),
-        "first": ("70", 100_000),
-        "none": ("0", 100_000),
-        "plain": ("", 100_000),
+
+    def read(sql: str, params: dict[str, Any]) -> dict[str, tuple[str, str, int, int]]:
+        rows = clickhouse_local.run(["USE loom"], sql, params, path=data, config=config)
+        return {
+            r["table"]: (r["engine"], r["own"], int(r["plain"]), int(r["replicated"])) for r in rows
+        }
+
+    expected = {
+        "own": ("MergeTree", "500", 700, 300),
+        "first": ("MergeTree", "70", 700, 300),
+        "none": ("MergeTree", "0", 700, 300),
+        "plain": ("MergeTree", "", 700, 300),
     }
-    assert (
-        clickhouse_local.run(["USE loom"], budget.MAX_PARTS, {"table": "gone"}, path=tmp_path) == []
-    )
+    for table, row in expected.items():
+        assert read(budget.MAX_PARTS, {"table": table}) == {table: row}
+    assert read(budget.MAX_PARTS, {"table": "gone"}) == {}
+    of = {"loom_db": "loom", "tables": [*tables, "gone"]}
+    assert read(budget.MAX_PARTS_OF, of) == expected
 
 
 def _graph_rows(scopes: str) -> str:

@@ -21,7 +21,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal
 
-from server.core.vectors.index.classes import CLASS_INDEXES, MEMORY_SCOPES, VectorClass
+from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
+    CLASS_INDEXES,
+    MEMORY_SCOPES,
+    VectorClass,
+)
 from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
@@ -103,6 +108,13 @@ def state_spec(cls: VectorClass) -> IndexSpec:
     if cls == "memory":
         return MEMORY_INDEX
     return DOCUMENT_INDEX if cls == "documents" else CLASS_INDEXES[cls]
+
+
+def scope_spec(cls: VectorClass, scope: str) -> IndexSpec:
+    """The spec whose state holds a scope's method and build rows: the chunk index's for
+    memory's `chunks`, which reads the memory index's state table with build rows of its
+    own, its class's (`state_spec`) for any other."""
+    return MEMORY_CHUNK_INDEX if (cls, scope) == ("memory", CHUNKS_SCOPE) else state_spec(cls)
 
 
 # Provisional, until a measurement on a corpus of production size pins them.

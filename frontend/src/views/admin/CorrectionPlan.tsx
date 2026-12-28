@@ -61,7 +61,7 @@ const STALE: Record<string, string> = {
 const REPORT_OPEN: Record<string, string> = {
   under_test: "the procedure revision is still under test",
   awaits_promotion: "the corrected fact is not promoted yet",
-  not_served_revision: "readers are served another revision",
+  not_served_revision: "readers are served another revision, or a procedure write refuses the procedure's row",
   revision_replaced: "the procedure serves another graph",
   resolve_failed: "resolving failed; accept again to retry",
 };

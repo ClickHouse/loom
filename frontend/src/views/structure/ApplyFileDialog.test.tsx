@@ -84,6 +84,10 @@ function show(applyReason: string | null = null, at = scope) {
   return { onApplied, onClose };
 }
 
+// A plan with no answer, which ends as a fetch does when its signal aborts.
+const stalled: typeof planOntology = (_at, _r, opts) =>
+  new Promise((_answer, fail) => opts?.signal?.addEventListener("abort", () => fail(opts.signal?.reason)));
+
 async function upload(name = "ontology.yaml", text = DOCUMENT) {
   const input = screen.getByLabelText("loom-ontology/1 file", { selector: "input" });
   await userEvent.upload(input, new File([text], name));
@@ -104,8 +108,9 @@ describe("ApplyFileDialog", () => {
     expect(vi.mocked(planOntology).mock.calls[0]).toEqual([
       scope,
       { document: DOCUMENT, format: "yaml", base: undefined, mode: "create_update", prune: false, retarget: false },
+      { signal: expect.any(AbortSignal) },
     ]);
-    expect(screen.getByRole("status", { name: "" }).textContent).toContain("Add 1 · Change 1 · Refused 0 · 1 same");
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe("Add 1 · Change 1 · Refused 0 · 1 same.");
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/invoice", "entity_type/customer"]);
     expect(within(rows[1]).getByText(/Loom: none/)).toBeInTheDocument();
@@ -393,7 +398,7 @@ describe("ApplyFileDialog", () => {
     vi.mocked(applyOntology).mockResolvedValue({ ...plan([ADD]), applied: { written: 1, skipped: [] } });
     show();
     await upload();
-    await screen.findByText("Too many file checks in billing right now; trying again in 3 s");
+    await screen.findByText("Too many file checks in billing right now; trying again in 3 s.");
     const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
     await userEvent.click(prune);
     await act(async () => pruned(plan([ADD])));
@@ -480,7 +485,8 @@ describe("ApplyFileDialog", () => {
   });
 
   // Fails when a re-plan that fails drops the moved terms' sentence though the table, and the
-  // `expect` Apply sends, still hold the plan with those terms.
+  // `expect` Apply sends, still hold the plan with those terms, or when a sentence of the
+  // status line runs on into the next, which a screen reader then reads as one.
   it("keeps the moved terms' sentence when the plan that would replace the refused one fails", async () => {
     vi.mocked(planOntology)
       .mockResolvedValueOnce(plan([CHANGE]))
@@ -495,9 +501,11 @@ describe("ApplyFileDialog", () => {
     await screen.findByText(/1 term changed in Loom after this preview/);
     await userEvent.click(screen.getByRole("radio", { name: "Create only: never change a term Loom holds" }));
     await screen.findByRole("button", { name: "Retry" });
-    const summary = screen.getByRole("status", { name: "" }).textContent;
-    expect(summary).toContain("The options are back to those of this preview.");
-    expect(summary).toContain("1 term changed in Loom after this preview");
+    // The table holds the refused plan, with the moved term as a conflict.
+    const refused = planSummary(plan([moved]));
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe(
+      `${refused} The options are back to those of this preview. 1 term changed in Loom after this preview.`,
+    );
   });
 
   it("keeps every row through a refusal and applies a moved term as chosen, with Loom's digest of it now", async () => {
@@ -736,7 +744,7 @@ describe("ApplyFileDialog", () => {
     await userEvent.click(prune);
     expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
     expect(prune).toBeChecked();
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe(
       `${planSummary(pruned)} The options are back to those of this preview.`,
     );
     await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
@@ -904,6 +912,53 @@ describe("ApplyFileDialog", () => {
     const [, sent, expected] = vi.mocked(applyOntology).mock.calls[0];
     expect(sent).toMatchObject({ mode: "create_only", base: DOCUMENT });
     expect(expected).toEqual(compared.expect);
+  });
+
+  // Fails when a plan that a later change replaces, or that is running as the dialog closes,
+  // keeps its request open: the browser keeps sending a document of up to 2 MiB and waits for
+  // an answer the dialog drops.
+  it("cancels the request of a plan a later change replaces, and of the latest one as the dialog goes", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockImplementationOnce(stalled)
+      .mockImplementationOnce(stalled);
+    const dialog = (open: boolean) => (
+      <>{open && <ApplyFileDialog scope={scope} applyReason={null} onApplied={vi.fn()} onClose={vi.fn()} />}</>
+    );
+    const { rerender } = render(dialog(true));
+    await upload();
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("radio", { name: "Create only: never change a term Loom holds" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Create and update" }));
+    await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
+    const signal = (call: number) => vi.mocked(planOntology).mock.calls[call][2]?.signal;
+    expect(signal(1)?.aborted).toBe(true);
+    expect(signal(2)?.aborted).toBe(false);
+    // The cancelled plan's failure is dropped: the latest plan still runs.
+    expect(screen.queryByText("Could not check the file.")).toBeNull();
+    rerender(dialog(false));
+    expect(signal(2)?.aborted).toBe(true);
+  });
+
+  // Fails when a plan's request carries only the dialog's own signal, which drops the 60 s
+  // bound every read ends in, so a stalled server leaves the dialog on "Checking …". jsdom
+  // runs `AbortSignal.timeout` on its window's clock, which fake timers do not reach, so the
+  // bound is stubbed.
+  it("ends a plan that stalls after 60 s and says the file could not be checked", async () => {
+    vi.mocked(planOntology).mockImplementation(stalled);
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    show();
+    await upload();
+    await waitFor(() => expect(planOntology).toHaveBeenCalled());
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    const status = screen.getByRole("status", { name: "" });
+    expect(status.textContent).toBe("Checking ontology.yaml…");
+    act(() => deadline.abort(new DOMException("signal timed out", "TimeoutError")));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check the file.");
+    expect(alert).toHaveTextContent("Loom didn't answer in time.");
+    expect(status.textContent).toBe("");
   });
 
   // Fails when the prune count is asked over a table whose Retire rows sort below the rows
@@ -1559,7 +1614,7 @@ describe("ApplyFileDialog", () => {
 
 describe("planSummary and appliedWords", () => {
   it("count every action and say what an apply changed", () => {
-    expect(planSummary(plan([REFUSED, ADD, SAME, SAME]))).toBe("Add 1 · Refused 1 · 2 same");
+    expect(planSummary(plan([REFUSED, ADD, SAME, SAME]))).toBe("Add 1 · Refused 1 · 2 same.");
     const notes = { field: "usage_notes", result: "x" };
     expect(
       appliedWords({ rows: [ADD, { ...CHANGE, fields: [notes] }], applied: { written: 2, skipped: [] } }, "billing"),
