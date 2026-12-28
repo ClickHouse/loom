@@ -1059,13 +1059,15 @@ async def list_saved_messages(
     conversation_id: str | None = None,
     before: tuple[datetime, str, str] | None = None,
     limit: int = 50,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of `user_id`'s live saved messages, newest first, keyed by
-    (saved_at, thread_id, msg_id). Grouped per message: a save racing a
+    """One page of `user_id`'s live saved messages that the caller's `reach` holds, newest
+    first, keyed by (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts.
+    `listed` characters, what the listing checks and cuts. A row outside the reach is
+    not read, so it takes no place on a page and moves no page key.
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
@@ -1078,7 +1080,7 @@ async def list_saved_messages(
         "listed": int(listed),
     }
     names, key = await label_scope.terms(params, org=org, targets=[namespace])
-    where = ["org = {org:String}", names]
+    where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
         bound = _thread_bound(key)
@@ -1148,9 +1150,11 @@ async def saved_message_ids(
     *,
     scope: ReadFilters,
     user_id: str,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for."""
+    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for
+    within the caller's `reach`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1164,6 +1168,7 @@ async def saved_message_ids(
         names,
         "thread_id = {tid:String}",
         "msg_id IN {mids:Array(String)}",
+        reach_sql(reach, params),
     ]
     if pg.enabled():
         bound = _thread_bound(key) + " AND msg_id IN {mids:Array(String)}"

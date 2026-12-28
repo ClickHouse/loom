@@ -3540,14 +3540,20 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 # Printed after an add refused for a tier other than the deployment's.
 _TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+# Printed after the server's text of an add that named no permission path.
+_PATH_HINT = (
+    "--dry-run prints the paths and the hash: add it again with --collection-wide-ack "
+    "<hash>, or with --access observed where the dry run offers it."
+)
 
 
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
     the notice and the add command with `--participants-notified`; a tier other than the
-    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
-    add refused for a config key an older build does not read is followed by
-    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; an add that
+    named no permission path prints the server's text whole, which names each path, and
+    `_PATH_HINT`; a recording add refused for a config key an older build does not read is
+    followed by `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
@@ -3556,6 +3562,8 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
         return _notice_lines(notice, _TELL_PARTICIPANTS, command)
     if detail.get("reason") == "tier_mismatch":
         return [line, _TIER_OVERRIDE_HINT]
+    if detail.get("reason") == "permission_path_missing" and (said := detail.get("message")):
+        return [str(said), _PATH_HINT]
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
