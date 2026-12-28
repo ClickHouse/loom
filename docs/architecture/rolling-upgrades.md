@@ -25789,7 +25789,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule.
 
 1036. **A derived shadow's documents scope takes `ivf`, clustered within its label sets,
-      once every live process runs migration 490** (migration 490, a gate with no
+      once every live process runs migration 511** (migration 511, a gate with no
       statement; no setting, no wire field added or removed). N clusters a shadow's copy
       rows within each of their label sets: the target's `build/documents/derived`,
       `generation/documents/derived` and `recentre/documents/derived` rows and its
@@ -25803,16 +25803,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       under its target, means of vectors it erased, and its delete outside the clusters
       lease would record a clustered shadow's clusters under the shadow's own name, where
       no state row may be written, and fail. So a set of `ivf` on the scope waits for
-      every live process to run 490 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
+      every live process to run 511 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
       `rollout_incomplete` until then, and N's index worker trains, moves and serves no
-      shadow's clusters while a process below 490 is live (`shadow_clusters.run_once`).
+      shadow's clusters while a process below 511 is live (`shadow_clusters.run_once`).
       A rollback to N-1 after a shadow was clustered needs a step first, before any N-1
       process starts: set the scope back to a scan and wait for N's index worker to empty
       the target's `build/documents/derived` row. The retire names no generation in the
       `generation` row, then moves every row of the shadow a cluster id holds, of any
       model, back into the fresh tier, and once ClickHouse applied the deletes of their
       former rows deletes every centroid of the scope and empties the build row; it does
-      not run once a process below 490 is live. Without the step N-1's erasure would
+      not run once a process below 511 is live. Without the step N-1's erasure would
       leave the centroids, and its deletes of the shadow's rows, a write's own chunks of
       a document an erasure removed among them, would fail on a row under a cluster id.
       `tests/unit/test_shadow_clusters.py` and

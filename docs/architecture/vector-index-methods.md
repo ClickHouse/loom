@@ -341,7 +341,7 @@ refuses, in this order, and writes nothing on a refusal:
 | 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                                                                                                                                                                                 |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                                                                                                                                                     |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), for documents `ivf` on the scope `derived`, below the one from which every erasure drops a shadow's clusters (490), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), for documents `ivf` on the scope `derived`, below the one from which every erasure drops a shadow's clusters (511), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -637,7 +637,7 @@ the namespace-wide row, which can name a graph; a stored graph a newer build may
 serves that scan (`method_not_served`). A set of a scan queues no build
 (`methods.Switch.builds`): the scan serves at once. A set of `ivf` queues the build of
 the target's `build/documents/derived` row, and waits for every live process to run
-migration 490 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`). With no graph
+migration 511 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`). With no graph
 the scope has no fallback either: a set that names one is refused with
 `fallback_not_offered`, and its status carries none.
 
@@ -792,8 +792,8 @@ generation named in no row and, once no read routes by it, every row of the shad
 cluster id holds, of any model, moved back into the fresh tier; once ClickHouse applied
 the deletes of their former rows, its centroids are deleted and its build row emptied,
 and no row of the shadow is left under a cluster id. Nothing of it runs while a process
-below migration 490 is live ([rolling upgrades](rolling-upgrades.md), the rule of
-migration 490).
+below migration 511 is live ([rolling upgrades](rolling-upgrades.md), the rule of
+migration 511).
 
 ## The upgrade
 

@@ -57,10 +57,10 @@ VECTORS_IN_COPY_MIGRATION: Final = 441
 # Tied to the file by tests/unit/test_vector_copy_rows.py.
 SHADOW_COPY_MIGRATION: Final = 508
 # The migration from which a set takes `ivf` on the documents scope `derived` and the
-# index worker clusters a shadow's copy rows (schemas/migrations/490_shadow_clusters_gate.sql),
+# index worker clusters a shadow's copy rows (schemas/migrations/511_shadow_clusters_gate.sql),
 # each only while every live process runs it: an older build's erasure deletes a shadow's
 # copy rows and leaves its centroids. Tied to the file by tests/unit/test_vector_copy_rows.py.
-SHADOW_CLUSTERS_MIGRATION: Final = 490
+SHADOW_CLUSTERS_MIGRATION: Final = 511
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
 # after it completed every copy no back-fill completed: every copy is then complete.
 VECTORS_IN_COPY_RECORDED: Final = (
