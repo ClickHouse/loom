@@ -190,7 +190,8 @@ async def get_by_key(
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
 
     `own_kept`: the caller's own kept rows of the namespace's derived shadow, read under
-    any user beside the identity's (`user_sql`), for an automatic read of the key. With
+    any user beside the identity's (`user_sql`), for an automatic read of the key, or an
+    earlier store read of it (`per_item_scope._reads_back_own_saves`). With
     `own_kept_only` the read takes those rows alone (`own_kept_sql`), under the agent and
     session it reads: the caller's own kept row of the key, whatever row the identity's
     user holds; None where the request reads no kept row (`own_kept_read`).

@@ -1739,10 +1739,10 @@ jobs:
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment, and the TypeScript SDK's
-      # dependencies, which its stores' kept save runs on. The import check comes first:
-      # without an extra its cases would skip, not fail. The OpenAI Agents session's case
-      # skips here, on a server that does not serve memory.append_batch, and runs in the
-      # integration-postgres job's auth-on step.
+      # dependencies, which its stores' kept save runs on. The import and dependency checks
+      # come first: without an extra or the dependencies their cases would skip, not fail.
+      # The OpenAI Agents session's case skips here, on a server that does not serve
+      # memory.append_batch, and runs in the integration-postgres job's auth-on step.
       - name: Install the framework store extras in a private target
         id: store_extras
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1759,6 +1759,7 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/loom-store-extras
         run: |
           python -c 'import agents, agno, haystack'
+          test -d sdk/typescript/node_modules
           pytest -q tests/integration/test_framework_stores_per_item.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),

@@ -527,8 +527,10 @@ as `recall_per_item: off` on an automatic read, is read on the caller's own rows
 and its kept rows are the caller's own, so they are read back too. Where it is added, the
 read reads every row its agent holds in that shadow, of every user: the term matches a row
 by its label, not by a sort key column, so its cost grows with the agent's shadow rather
-than with the caller's kept rows. Each store's read at `"own"`, the default, by a person
-whose writes kept a row there pays it. A key held both by the user it names and in a kept
+than with the caller's kept rows. That bounds it: the shadow holds only labelled rows, and
+the namespace's own rows are still read by the sort key under the user the read names, as
+the term's condition on the shadow is false for them. Each store's read at `"own"`, the
+default, by a person whose writes kept a row there pays it. A key held both by the user it names and in a kept
 row answers once, with that user's row: `memory.get` looks the kept row up only after its
 reads of the user's row under the agent and under any agent miss, and `memory.list` picks
 one row of each key under an agent and session and counts the keys (`one_per_key`,
