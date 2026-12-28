@@ -7,6 +7,8 @@ deployment, which answers for its profile.
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import os
 import random
 import signal
@@ -246,10 +248,24 @@ class Runner:
             raise GateError("F1b: the promoted node has no replay point")
 
     async def reconcile(self) -> None:
+        """The dry run, then the apply. The deployment keeps its governance journal in the
+        Postgres that failed over, the default, so a reconcile that passed says it cannot
+        show which removals the failover lost, and exits 3. The oracle shows it: a removal
+        the promoted node lacks leaves the rows it erased. Any other reason fails the run."""
+        from server.cli.journal_replay import PG_JOURNAL_RESTORED
+
         start = time.monotonic()
-        args = ("reconcile", "--restored", "postgres", "--point", self.point)
-        await self.blocking(lambda: self.d.loom(*args, timeout=900))
-        await self.blocking(lambda: self.d.loom(*args, "--apply", timeout=900))
+        for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
+            report = self.d.out / f"reconcile-{mode}.json"
+            args = ("--restored", "postgres", "--point", self.point, "--report", str(report))
+            await self.blocking(
+                functools.partial(
+                    self.d.loom, "reconcile", *args, *flags, timeout=900, passes=(0, 3)
+                )
+            )
+            reasons = json.loads(report.read_text())["recovery_target_reasons"]
+            if other := [r for r in reasons if r != PG_JOURNAL_RESTORED]:
+                raise GateError(f"F1b: the reconcile's {mode} missed the recovery target: {other}")
         self.fact("reconcile_s", round(time.monotonic() - start, 1))
 
     async def start_loom(self) -> None:

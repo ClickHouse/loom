@@ -5,17 +5,25 @@ the only entry of a table's log has not caught up."""
 
 from __future__ import annotations
 
+import json
+import sys
 import threading
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
+
+import pytest
 
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
+    GateError,
     ReplicatedDeployment,
     behind,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
+from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 
 
 def _write(n: int, sent: float, status: int) -> Write:
@@ -66,6 +74,44 @@ async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
     assert threading.get_ident() not in {thread for _, _, thread in replicas.calls}
     assert runner.report["faults"]["F2"] == {"late_sends_replica_1": 0, "late_sends_replica_2": 3}
     assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
+
+
+@pytest.mark.parametrize("reasons", [[], [PG_JOURNAL_RESTORED], [PG_JOURNAL_RESTORED, REISSUE]])
+async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgres(
+    reasons: list[str], tmp_path: Path
+) -> None:
+    """`loom reconcile` exits 3 for a journal the failover may have cut, and also for a
+    removal it could not make again, which fails the run."""
+    ran: list[tuple[str, ...]] = []
+
+    def loom(*args: str, timeout: float, passes: tuple[int, ...]) -> str:
+        assert passes == (0, 3)
+        ran.append(args)
+        Path(args[args.index("--report") + 1]).write_text(
+            json.dumps({"recovery_target_reasons": reasons})
+        )
+        return ""
+
+    runner = Runner(cast(Any, SimpleNamespace(out=tmp_path, loom=loom)), cast(Workload, None), 0)
+    runner.phase, runner.point = "F1b", "2026-01-01T00:00:00Z"
+    if REISSUE in reasons:
+        with pytest.raises(GateError, match="dry-run missed the recovery target"):
+            await runner.reconcile()
+        return
+    await runner.reconcile()
+    assert ["--apply" in args for args in ran] == [False, True]
+    assert all(
+        args[:5] == ("reconcile", "--restored", "postgres", "--point", runner.point) for args in ran
+    )
+
+
+def test_a_command_passes_on_the_exit_codes_its_caller_names(tmp_path: Path) -> None:
+    deployment = ReplicatedDeployment.__new__(ReplicatedDeployment)
+    deployment.logs = tmp_path
+    argv = [sys.executable, "-c", "raise SystemExit(3)"]
+    assert deployment.run(argv, passes=(0, 3)).returncode == 3
+    with pytest.raises(GateError, match="exited 3"):
+        deployment.run(argv)
 
 
 def _logs(pointers: tuple[int, int], newest: int = 0) -> dict[int, list[tuple[Any, ...]]]:
