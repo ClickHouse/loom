@@ -1069,9 +1069,8 @@ async def test_a_proposal_stores_the_class_its_statement_declares(
     planes: _Planes, declared: str | None
 ) -> None:
     """Fails when a proposal stores another class than the one its statement declares,
-    the class a version of the same statement would be written with: an accept would
-    store the statement's text with the class of the decision alone. A statement that
-    declares none stores ''."""
+    the class a version of the same statement would be written with, which an accept
+    reads from the proposal. A statement that declares none stores ''."""
     planes.add("decision:other", said=1, pinned=True)
     planes.replies = [_verdict("decision:other", "changes")]
     inp = _inp("Spill at half").model_copy(update={"source_class": declared})

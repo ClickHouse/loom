@@ -1396,20 +1396,22 @@ and its record therefore store the strictest of three classes (`kept_class`): th
 the proposal stores, which its statement declared, the row's and the active record's. The
 words of an `external` source accepted over a decision written in Loom are stored
 `external`, as the version that statement writes directly is. A proposal that stores no
-class (its statement declared none, or a build that keeps none stored it) is written with
-the other two alone. A class Loom does not know is read as `imported`, the proposal's as
-the row's and the record's. A `decline` writes no version and no review record. Either
-stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
-mined text, and the reviewer's act lives in the review record and the audit row, which
-name the proposal and which an erasure of the reviewer reaches. A correction stores each
-people field it sends as `reviewed`, an owner or decision maker keyed as the person it
-names verifiably (`decision_people_resolve.identify_sent`), and turns those it leaves that
-are stored `field` or `asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
-`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
-under the review lease (`RecordChange.read_version`), and names those fields in its review
-record's `fields`; a record another rewrite changed since the read is left as it stands.
-The same person's confirm sent again writes no record and restamps what the first left,
-as it does after a confirm made before `decision_gates.people_ready` held.
+class (its statement declared none, or a build without the column stored it) is written
+with the other two alone, unless its source is a pull request: its statement is then read
+as `external`, the strictest class a pull request's statement declares. A class Loom does
+not know is read as `imported`, the proposal's as the row's and the record's. A `decline`
+writes no version and no review record. Either stores when it was decided on the proposal
+(`decided_at`) and never who: a proposal is mined text, and the reviewer's act lives in
+the review record and the audit row, which name the proposal and which an erasure of the
+reviewer reaches. A correction stores each people field it sends as `reviewed`, an owner
+or decision maker keyed as the person it names verifiably
+(`decision_people_resolve.identify_sent`), and turns those it leaves that are stored
+`field` or `asserted` `reviewed` too. A confirm restamps the people fields stored `field`
+or `asserted` as `reviewed` through `restamp_records`, conditioned on the record version
+read under the review lease (`RecordChange.read_version`), and names those fields in its
+review record's `fields`; a record another rewrite changed since the read is left as it
+stands. The same person's confirm sent again writes no record and restamps what the first
+left, as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 
@@ -2117,4 +2119,5 @@ brings back are N's (rule 320). `supersedes` and the resting documents of an ans
 are N's (rule 537); placement, folding, the `email` and `issue` origins and the cascade's
 judgment version by version wait for every live server to keep one record per mined
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
-none, and N accepts it with the decision's class alone (rule 1006).
+none, and N accepts it with the decision's class alone, a pull request's as `external`
+(rule 1006).

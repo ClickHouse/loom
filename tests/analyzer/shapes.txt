@@ -392,6 +392,7 @@
 0bcc14cb7d65	SELECT concat(?, c.session_id, ?, toString(c.chunk_index)) AS memory_key, c.namespace AS namespace, c.parent_memory_key AS parent_memory_key, c.label_set_id AS label_set_id, c.reach_removed AS reach_r
 0be052e50d3d	SELECT source_name, toString(source_id) AS source_id, change_id, cause, rule_id, state, deletes_at, documents, by_type, previous, next, confirmed_by, created_at, changed_at, reason, requester, version
 0bed3d97ad01	SELECT (SELECT count() FROM loom.qa_item_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:U
+0c00247099b8	SELECT org, namespace, agent, user_id, session_id, memory_key, proposal_id, base_record_id, record_json, source_class, said_at, doc_namespace, source_uri, doc_user_id, quotes, state, decided_by, decid
 0c004fdff19c	SELECT source_uri, count() AS n FROM loom.chunk_vectors_staging WHERE org = {org:String} AND user_id = {uid:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
 0c08f50b8edb	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 0c0a074db3fa	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

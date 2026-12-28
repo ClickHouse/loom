@@ -57,8 +57,8 @@ class Proposal:
     base_record_id: str
     record_json: str
     # The class its statement declared (`derived`, `external` or `imported`), which an
-    # accept writes the version with; '' when it declared none, or on a proposal a build
-    # that keeps none stored.
+    # accept joins into the class of the version it writes (`decision.kept_class`); ''
+    # when it declared none, or a build without the column stored it.
     source_class: str
     said_at: datetime
     doc_namespace: str

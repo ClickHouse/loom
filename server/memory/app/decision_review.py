@@ -119,7 +119,7 @@ from server.memory.domain.decision_people import (
     unconfirmed,
 )
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
+from server.memory.domain.lineage import LineageEdge, MemoryKey, is_pr_address, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.provenance import (
@@ -1533,6 +1533,17 @@ async def _review_revision(
     return await _answer(after or head, stored, record, changed=True, sha=sha, action=action)
 
 
+def _stated_class(p: Proposal) -> str:
+    """The class the proposal's statement declared: the one it stores, a class Loom does
+    not know read as `imported` (`fenced_class`). A proposal that stores none was written
+    by a build that kept none, or its statement declared none: a pull request's is then
+    read as `external`, the strictest class a pull request's statement declares
+    (`pr_source_class`), and any other adds none."""
+    if p.source_class:
+        return fenced_class(p.source_class)
+    return "external" if is_pr_address(p.source_uri) else ""
+
+
 async def _accept(
     input: DecisionReviewInput,
     head: MemoryRow,
@@ -1550,13 +1561,12 @@ async def _accept(
     record naming the fields it changed, which confirms the new content. The edges that
     name no version name the version it replaces first, as a source's own version does.
     The version is the proposal's record as stored, the words of its source, so it is
-    written with the class the proposal stores when a write may declare it, as the
-    version that statement writes directly is. A proposal that stores none adds none,
-    and a class Loom does not know is read as `imported` (`fenced_class`), as the row's
-    and the record's are (`decision.kept_class`)."""
+    written with the class its statement declared (`_stated_class`) when a write may
+    declare it, as the version that statement writes directly is; the row's class and
+    the record's join it (`decision.kept_class`)."""
     await _refuse_drawn_text(input, head)
     p = revision.proposal
-    stated = fenced_class(p.source_class) if p.source_class else ""
+    stated = _stated_class(p)
     writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)

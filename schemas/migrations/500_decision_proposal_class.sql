@@ -3,7 +3,8 @@
 -- class, the row's and the live record's, as a version the same statement writes directly
 -- is stored. '' is a proposal stored with no class (its statement declared none, or a build
 -- without the column stored it), which an accept writes with the row's class and the
--- record's alone. A state change by a build without the column writes the row with '',
+-- record's alone, or as `external` when the proposal's source is a pull request. A
+-- state change by a build without the column writes the row with '',
 -- and only into a state no accept reads (`superseded`, `accepted`, `declined`). A class
 -- name, no content and no identifier: the table's erasure steps cover it with the row.
 -- The sort key and the engine are unchanged.

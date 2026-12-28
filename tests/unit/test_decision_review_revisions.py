@@ -156,7 +156,7 @@ class _People:
             "proposal_id": "p1",
             "base_record_id": base,
             "record_json": json.dumps(PROPOSED),
-            # No class: a proposal a build that stores none wrote.
+            # No class: a build without the column stored it.
             "source_class": "",
             "said_at": SAID,
             "doc_namespace": "ns",
@@ -643,14 +643,13 @@ async def test_an_accepted_revision_stores_the_strictest_class_of_its_statement_
     held: str,
     written: str | None,
 ) -> None:
-    """Fails when an accepted revision declares, for the version it writes, the class of
-    the decision alone: the version states what the proposal's source said, so the words
-    of an `external` source accepted over a decision written in Loom would be stored as
-    written in Loom, where the same statement written as a version stores them
-    `external` (`decision.kept_class`). `stated` is the class the proposal stores, `held`
-    the class of the decision's row and record. A proposal that stores no class, or a
-    class of Loom's own text that no write may declare, adds none: the version declares
-    the decision's class alone."""
+    """An accepted revision declares, for the version it writes, the strictest of the
+    class its proposal stores and the decision's, as the same statement written as a
+    version does (`decision.kept_class`). `stated` is the class the proposal stores,
+    `held` the class of the decision's row and record. A document's proposal that stores
+    no class, or a class of Loom's own text that no write may declare, adds none: the
+    version declares the decision's class alone. Fails when the version declares another
+    class."""
     from server.memory.app import decision
     from server.memory.domain.provenance import is_declarable
 
@@ -667,15 +666,27 @@ async def test_an_accepted_revision_stores_the_strictest_class_of_its_statement_
 async def test_an_accepted_revision_of_a_class_loom_does_not_know_is_stored_imported(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an accept drops a class the proposal stores that Loom does not know, so
-    the version declares the decision's class alone and the proposal's words are stored
-    as written in Loom: such a class on the row or the record is read as `imported`
-    (`provenance.strictest_of`), and the proposal's is read the same way."""
+    """A class the proposal stores that Loom does not know is read as `imported`, as
+    such a class on the row or the record is (`provenance.strictest_of`). Fails when the
+    accept declares the decision's class alone."""
     _classed(people, row="asserted", record="asserted")
     declared = _declared(people, monkeypatch)
     people.propose(source_class="mirrored")
     await _decide(BEN, "accept")
     assert declared == ["imported"]
+
+
+async def test_an_accepted_revision_of_a_pull_request_that_stores_no_class_is_stored_external(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proposal that stores no class names its statement's class by its source: a pull
+    request's statement declares `external` at most, so its accept adds `external`.
+    Fails when such an accept declares the decision's class alone."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["external"]
 
 
 async def test_a_correction_declares_no_class_of_a_pending_revision(

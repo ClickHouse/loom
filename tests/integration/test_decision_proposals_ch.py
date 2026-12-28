@@ -108,10 +108,10 @@ async def test_accept_writes_the_revision_and_decline_leaves_the_decision(org: s
 
 
 async def test_an_accepted_revision_stores_the_class_of_its_statement(org: str) -> None:
-    """Fails when the proposal does not keep the class its statement declared, or when an
-    accept of a revision an `external` statement proposed stores the version, its row or
-    its record, with the class of the mined decision alone (`derived`), so the source's
-    words are read as written in Loom."""
+    """The proposal keeps the class its statement declared, and an accept of a revision
+    an `external` statement proposed stores the version, its row and its record,
+    `external`. Fails when one of them stores the class of the mined decision alone
+    (`derived`)."""
     key, mid = await _confirmed(org)
     pid = await rv.propose(org, NS, key, MONDAY, said=_days_ago(1), source_class="external")
     assert (await _proposal(org, key, pid)).source_class == "external"

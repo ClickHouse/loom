@@ -51,8 +51,8 @@ async def test_insert_stores_every_column_and_stamps_a_version() -> None:
 @pytest.mark.parametrize("stated", ["external", "derived", "imported", ""])
 async def test_a_proposal_reads_back_as_it_was_stored(stated: str) -> None:
     """Fails when the row a proposal is stored as, or the proposal read from that row,
-    drops the class of its statement: an accept would then write the statement's text
-    with the class of the decision alone. '' is a proposal stored with no class."""
+    drops the class of its statement, which an accept reads from the proposal. '' is a
+    proposal stored with no class."""
     ch = RecordingCH()
     stored = _proposal(source_class=stated, version=7)
     await store.insert("o", stored, ch=ch)
