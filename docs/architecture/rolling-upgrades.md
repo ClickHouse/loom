@@ -517,9 +517,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     intent naming that user in `retired[]` stays until N erases the user again, or the
     intent is resolved and its TTL ends it. A projection repair on N-1 leaves every projection kind N adds
     (rule 3), `triples_follow_owed`, `entity_edges_drop_undeclared`,
-    `entity_edges_restore`, `sensitivity_facts_owed` and `memory_belief_sources_apart`
-    among them, active as `unsupported_projection`; N's repair replays them once N-1
-    stops serving.
+    `entity_edges_restore`, `sensitivity_facts_owed`, `memory_belief_sources_apart` and
+    `memory_chunks_apart` among them, active as `unsupported_projection`; N's repair
+    replays them once N-1 stops serving.
 18. **A new revocation key** (such as SCIM's `SCIM_PREFIX`): N-1 does not read
     it, so a token it revokes still works on an N-1 replica. The feature that writes
     it is turned on only once no N-1 replica serves: SCIM provisioning
@@ -25512,6 +25512,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_ttl.py`, `tests/unit/test_record_write_cas.py` and
       `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1026. **A capture drawn from per-item reads stores its turns with its facts once every
+      live build erases them there** (`507_capture_turns_apart_gate.sql`, a migration with
+      no statement; `label_scope.CAPTURE_TURNS_MIGRATION`; projection kind
+      `memory_chunks_apart` added; nothing removed). N stores the evidence rows and
+      raw-turn chunks of a `memory.set_from_messages` call that per-item reads attribute
+      in the target's derived shadow, beside a fact it stores apart and under the call's
+      user (`labels.attribution_of`), which a fact whose own label settles otherwise does
+      not share, the chunks with the facts' label and one of them as their parent, and
+      records no user correction or learning candidate for it. N's session erasure deletes
+      and counts those evidence rows and, before them, those chunks
+      (`scopes.SESSION_SHADOW_ONLY_TABLES`), through whose rows alone a person erasure
+      finds a chunk's user. N-1's session erasure deletes and counts a session's evidence
+      rows in the target alone and none of its chunks, and its person erasure erases a
+      fact N stored apart and leaves the turns stored beside it: either would leave such
+      turns behind and pass its census. N stores them there only once
+      `instances.fleet_at_cached` says every live process runs migration 507; before that
+      it stores none of such a call's turns and names
+      `memory_evidence: projection_skipped` in `degraded`, and its facts are stored apart
+      with no evidence link, so no such turn exists while N-1 serves. N-1 stores such a
+      call's turns in the target for every reader of it, as it stores any capture's, and
+      records its user corrections and learning candidates. N commits the chunks' links
+      before the chunks and records a failed write of either as `memory_chunks_apart`, its
+      payload naming the call's evidence ids, which N-1 leaves active (rule 17), since N-1
+      would write the chunks with no label, which no read of the shadow serves. N records
+      no `memory_chunk_sources` failure for them: N-1 and N replay that kind by linking
+      every chunk of the session to every turn of its source, which in the shadow would
+      link one capture's chunks to another's turns, so a person erasure would delete
+      chunks it keeps and leave chunks it erases. A rollback below migration 507 is
+      refused by `loom doctor --rollback-to` while `loom.memory_evidence` holds a row in a
+      derived shadow, or `loom.memory_chunks` a capture's raw-turn chunk there
+      (`rollback_capture_turns`): N-1's session erasure would leave those turns and pass
+      its census, and its person erasure would leave the turns beside a fact it erases.
+      Its `memory.evidence` would read a row's turns under its target alone, and its
+      session reads would read their evidence rows with no label condition, counting such
+      a turn toward who may delete the session for every caller. Erasing those sessions on
+      N first, or a user erasure of the user they are stored under, or a namespace
+      erasure, deletes them. `tests/unit/test_extraction_stored_apart.py`,
+      `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_session_lexical.py`,
+      `tests/unit/test_speaker_derived_step.py`, `tests/unit/test_apart_turns_sql.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1026. **A derived shadow's chunks are copied by label set and read as key ranges of the
       copy once every live process runs migration 507** (migration 507, a gate with no
