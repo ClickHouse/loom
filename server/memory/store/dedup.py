@@ -234,10 +234,14 @@ async def chained_duplicates(
     org: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The live duplicates `label` admits whose canonical is itself one, each memory_id with
-    its `duplicate_of`: the links `dedup.duplicate_rings` follows."""
+    its `duplicate_of`: the links `dedup.duplicate_rings` follows. A report of the
+    namespace's rows, so no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(
+        label_scope.without_requested(label), params, table="loom.memory"
+    )
     live = f"""FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {in_label} AND {DUPLICATE_SQL} AND tombstoned_at IS NULL"""
     rows = await ch.query_all(

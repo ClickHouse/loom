@@ -64,6 +64,8 @@ ADMITTED_TYPES: Final[Mapping[str, tuple[str, ...]]] = {
     "private": ("UInt8", "Bool", "Nullable(UInt8)", "Nullable(Bool)"),
     "fresh_until": ("DateTime", "DateTime64(3)"),
     "container": ("String",),
+    # Read as text; a NULL names no partition.
+    "partition": ("String", "Nullable(String)", "UInt32", "UInt64", "Int64"),
     "acl_emails": ("Array(String)",),
     "acl_groups": ("Array(String)",),
     "acl_domains": ("Array(String)",),

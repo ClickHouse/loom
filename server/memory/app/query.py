@@ -239,10 +239,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 
 
 # A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
-# and the namespace version they were read at: a write moves the version and a grant change
-# the label scope, so an entry is never stale and only the bound drops it. The scopes and
-# the filters are one digest in the key, so a key does not follow the filters and arguments
-# a request sent; the org and the namespace stay as text.
+# and the namespace version they were read at, with the version of the namespace's derived
+# shadow for a listing that counts rows of it (`_shadow_version`): a write moves one of the
+# two versions and a grant change the label scope, so an entry is never stale and only the
+# bound drops it. The scopes and the filters are one digest in the key, so a key does not
+# follow the filters and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
     math.inf, name="memory.list_counts", maxsize=2048
 )
@@ -774,7 +775,8 @@ async def _list_counts(
     version as it was; nor where the rows matched move with no write (`_moves_with_time`),
     an origin filter's lineage edges among them."""
     # The two counts under FINAL are remembered per (scope, label scope, namespace version,
-    # UTC day) — a changed page recomputes them once, not on every poll that saw a change.
+    # shadow version, UTC day) — a changed page recomputes them once, not on every poll that
+    # saw a change.
     from datetime import UTC, datetime
 
     import server.memory.store as memory_repo
@@ -809,17 +811,18 @@ async def _list_counts(
         input._count_today,
         decision_filter,
     )
+    remembered = (
+        bool(namespace_version)
+        and ids["ref_states"] is None
+        and not _moves_with_time(input, decision_filter)
+    )
     count_key = (
         input.org,
         input.namespace,
         hashlib.blake2b(repr(filters).encode(), digest_size=16).hexdigest(),
         namespace_version,
+        await _shadow_version(input, label) if remembered else 0,
         _today_start.date().isoformat(),
-    )
-    remembered = (
-        bool(namespace_version)
-        and ids["ref_states"] is None
-        and not _moves_with_time(input, decision_filter)
     )
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
@@ -851,6 +854,21 @@ async def _list_counts(
         if remembered:
             _list_counts_cache.put(count_key, (total, today))
     return total, today
+
+
+async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope) -> int:
+    """The newest version of the namespace's derived shadow, for a list that counts rows
+    of it under `label`: those of a set the request reads, the caller's own kept rows
+    among them. A write stored in the shadow alone, a labelled or kept row of a key the
+    namespace does not hold or a disclosure in place, leaves the namespace's own newest
+    version as it was, so the counts are remembered under both. 0 for a list that reads
+    no row of the shadow, which no such write changes."""
+    import server.memory.store as memory_repo
+
+    shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
+    if not shadows:
+        return 0
+    return await memory_repo.namespace_version(input.org, shadows[0])
 
 
 async def _served_by_authority(

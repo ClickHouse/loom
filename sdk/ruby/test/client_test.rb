@@ -187,7 +187,9 @@ class ClientTest < LoomTest
                     { memory_key: "d1", memory_type: "decision", content_excerpt: "Ship on Tuesday.", similarity: 0.8,
                       version: 1, origin: "meeting", confirmation: { state: "unconfirmed", by: [] },
                       check_flags: [{ category: "number", text: "Tuesday", field: "outcome", char_start: 8,
-                                      char_end: 15 }] },
+                                      char_end: 15 }],
+                      decision_maker: "Ada", decision_maker_basis: "stated", owner: "Grace", owner_basis: "field",
+                      due: "2030-01-02", due_basis: "reviewed" },
                     { memory_key: "f1", memory_type: "semantic", content_excerpt: "Deploys run Tue.", similarity: 0.6 }
                   ] })
 
@@ -199,6 +201,9 @@ class ClientTest < LoomTest
     assert_nil fact.origin
     assert_nil fact.confirmation
     assert_nil fact.check_flags
+    people = %i[decision_maker decision_maker_basis owner owner_basis due due_basis]
+    assert_equal %w[Ada stated Grace field 2030-01-02 reviewed], people.map { |name| decision[name] }
+    assert_equal [nil], people.map { |name| fact[name] }.uniq
   end
 
   def test_search_with_no_hits_returns_an_empty_list

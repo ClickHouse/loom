@@ -619,7 +619,7 @@ async def test_prepare_registers_a_cell_once_and_refuses_what_another_holds(own_
             ({"bucket_prefix": f"cells/{first}-scip"}, "shares objects"),
             (
                 {"bucket_prefix": f"cells/{first}-offloads"},
-                r"shares objects .*`-scip` and `-offloads` roots",
+                r"shares objects .*`-scip`, `-offloads` and `-governance-journal` roots",
             ),
             ({"bucket_prefix": "cells"}, "shares objects"),
             ({"bucket_prefix": ""}, "shares objects"),

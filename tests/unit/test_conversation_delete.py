@@ -33,16 +33,25 @@ REAL_ERASE_SESSION = erasure_handlers.erase_session
 
 @pytest.fixture(autouse=True)
 def _world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A session written by `writers`, a caller who is admin only when `admin`, Ana's one
-    general token, no open saga, and a saga that completes."""
+    """A session written by `writers`, with evidence turns in the derived shadow by
+    `apart`, a caller who is admin only when `admin`, Ana's one general token, no open
+    saga, and a saga that completes."""
     from tests.unit.claims_fake import held_leases
 
     held_leases(monkeypatch)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    world: dict[str, Any] = {"writers": {ANA}, "admin": False, "open": [], "erased": []}
+    world: dict[str, Any] = {
+        "writers": {ANA},
+        "apart": set(),
+        "admin": False,
+        "open": [],
+        "erased": [],
+    }
 
     async def session_writers(org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
-        return {pair: set(world["writers"]) for pair in pairs if world["writers"]}
+        return session_lexical.SessionWriters(
+            *({pair: set(world[k]) for pair in pairs if world[k]} for k in ("writers", "apart"))
+        )
 
     async def row_reach(org: str, namespace: str, role: Any) -> bool | None:
         return world["admin"]
@@ -125,6 +134,28 @@ def test_delete_verdict(
     assert delete_verdict(writers, mine, admin=admin) == verdict
 
 
+@pytest.mark.parametrize(
+    ("writers", "apart", "mine", "admin", "verdict"),
+    [
+        ({ANA}, {BEN}, (ANA,), False, "allowed"),  # Ben's turn there neither refuses nor shows
+        ({ANA}, {ANA_CI}, (ANA, ANA_CI), False, "allowed"),
+        ({BEN}, {ANA}, (ANA,), False, "part"),
+        (set(), {ANA}, (ANA,), False, "allowed"),  # a session of Ana's turns there alone
+        (set(), {BEN}, (ANA,), False, "none"),
+        (set(), {BEN, ""}, (), True, "allowed"),
+        (set(), {""}, ("",), False, "none"),  # '' is never anyone's row
+    ],
+)
+def test_delete_verdict_counts_an_evidence_turn_apart_for_its_writer_and_an_admin(
+    writers: set[str], apart: set[str], mine: tuple[str, ...], admin: bool, verdict: str
+) -> None:
+    """Fails when an evidence turn in the derived shadow, which carries no label, counts
+    toward the verdict for a caller who did not write it and is no admin, refusing a
+    session's writer or confirming the session to another reader, or when it counts for
+    nobody, leaving a session of such turns alone missing for its writer and its admins."""
+    assert delete_verdict(writers, mine, admin=admin, apart=apart) == verdict
+
+
 async def test_writer_deletes_own_session(_world: dict[str, Any]) -> None:
     out = await _delete(_signed_in())
     assert _world["erased"] == [(ORG, NS, SID, ANA)]
@@ -187,6 +218,23 @@ async def test_missing_session_404(_world: dict[str, Any]) -> None:
     _world.update(writers=set(), admin=True)
     with pytest.raises(NotFoundError):
         await _delete(_signed_in())
+
+
+@pytest.mark.parametrize(
+    ("subject", "admin"), [("ana@example.com", False), ("ben@example.com", True)]
+)
+async def test_a_session_of_evidence_turns_stored_apart_alone_is_deleted_by_its_writer(
+    _world: dict[str, Any], subject: str, admin: bool
+) -> None:
+    """Fails when a session whose only rows are the evidence turns a capture of Ana's stored
+    in the derived shadow is missing for Ana or for an admin, or found by anyone else."""
+    _world.update(writers=set(), apart={ANA}, admin=admin)
+    await _delete(_signed_in(subject))
+    assert len(_world["erased"]) == 1
+    _world["admin"] = False
+    with pytest.raises(NotFoundError):
+        await _delete(_signed_in("ben@example.com"))
+    assert len(_world["erased"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -290,26 +338,31 @@ def test_confirm_and_session_guards() -> None:
 
 async def test_deletable_reads_whole_session(monkeypatch: pytest.MonkeyPatch) -> None:
     """A session is deletable only when every writer S11 read is the caller's: a page that
-    shows only Ana's turns does not make a session with Ben's or unrecorded rows hers."""
+    shows only Ana's turns does not make a session with Ben's or unrecorded rows hers. A
+    session of evidence turns in the derived shadow alone is deletable by their writer and
+    by an admin."""
     seen: dict[tuple[str, str], set[str]] = {
         (NS, "mine"): {ANA, ANA_CI},
         (NS, "mixed"): {ANA, ""},
         ("other", "bens"): {BEN},
     }
+    apart = {(NS, "apart"): {ANA}, (NS, "bens-apart"): {BEN}, ("other", "apart"): {BEN}}
     reads: list[list[tuple[str, str]]] = []
 
     async def session_writers(org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
         reads.append(pairs)
-        return {p: seen[p] for p in pairs if p in seen}
+        return session_lexical.SessionWriters(
+            {p: seen[p] for p in pairs if p in seen}, {p: apart[p] for p in pairs if p in apart}
+        )
 
     async def row_reach(org: str, namespace: str, role: Any) -> bool:
         return namespace == "other"
 
     monkeypatch.setattr(session_lexical, "session_writers", session_writers)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    sessions = {(NS, "mine"), (NS, "mixed"), ("other", "bens"), (NS, "gone")}
+    sessions = {(NS, "mine"), (NS, "mixed"), ("other", "bens"), (NS, "gone"), *apart}
     got = await conversations.deletable_sessions(ORG, sessions, (ANA, ANA_CI))
-    assert got == {(NS, "mine"), ("other", "bens")}
+    assert got == {(NS, "mine"), ("other", "bens"), (NS, "apart"), ("other", "apart")}
     assert len(reads) == 1  # one statement for the whole page
     assert await conversations.deletable_sessions(ORG, set(), (ANA,)) == set()
     assert len(reads) == 1
@@ -322,7 +375,7 @@ async def test_an_unread_admin_check_leaves_deletable_to_the_writer_rule(
     when that check, which withholds no turn, counts the request as the server's."""
 
     async def session_writers(org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
-        return {(NS, "mine"): {ANA}, (NS, "bens"): {BEN}}
+        return session_lexical.SessionWriters({(NS, "mine"): {ANA}, (NS, "bens"): {BEN}}, {})
 
     async def row_reach(org: str, namespace: str, role: Any) -> None:
         return None
@@ -361,7 +414,7 @@ async def test_search_hits_say_deletable(monkeypatch: pytest.MonkeyPatch) -> Non
 
     async def session_writers(org: str, pairs: list[tuple[str, str]], **_: Any) -> Any:
         reads.append(pairs)
-        return {(NS, "mine"): {ANA}, (NS, "mixed"): {ANA, BEN}}
+        return session_lexical.SessionWriters({(NS, "mine"): {ANA}, (NS, "mixed"): {ANA, BEN}}, {})
 
     async def namespaces_to_search(org: str, namespace: str, scope: Any) -> Any:
         return [namespace], []

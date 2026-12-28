@@ -19,7 +19,7 @@ from server.knowledge.domain.content_postings import (
     Hit,
     Posting,
     TermCount,
-    TermRange,
+    TermRead,
     full_keys,
 )
 
@@ -375,45 +375,36 @@ async def touched(
 
 # -- statistics ---------------------------------------------------------------------------
 
-# Each (namespace, term)'s chunks, postings and crossings (`content_postings.TermStats`),
-# from its counts by level. A level's postings `n` take the running count past a power of
-# two when they set a bit higher than any the count before them, `before`, holds: when
-# `before < bitXor(before, before + n)`.
-STATS_SQL = """
-SELECT ns_id, term, chunks, postings,
+
+def stats_sql(where: str) -> str:
+    """Each (namespace, term)'s chunks, postings and crossings
+    (`content_postings.TermStats`) from its counts by level, of the `term_df` rows `where`
+    takes. A level's postings `n` take the running count past a power of two when they set
+    a bit higher than any the count before them, `before`, holds: when
+    `before < bitXor(before, before + n)`."""
+    return f"""
+SELECT org_id, ns_id, term, chunks, postings,
     arrayFilter(
         (p, i) -> p.2 < bitXor(p.2, p.2 + p.3) OR i = length(points),
         points,
         arrayEnumerate(points)
     ) AS crossings
 FROM (
-    SELECT ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
+    SELECT org_id, ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
         arraySort(groupArrayIf((level, level_postings), level_postings > 0)) AS levels,
         arrayMap(
             (l, upto) -> (l.1, upto - l.2, l.2), levels, arrayCumSum(arrayMap(l -> l.2, levels))
         ) AS points
     FROM (
-        SELECT ns_id, term, level,
+        SELECT org_id, ns_id, term, level,
             sum(chunks) AS level_chunks, sum(postings) AS level_postings
         FROM term_df
-        WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
-          AND term IN {terms:Array(UInt64)}
-        GROUP BY ns_id, term, level
+        WHERE {where}
+        GROUP BY org_id, ns_id, term, level
     )
-    GROUP BY ns_id, term
+    GROUP BY org_id, ns_id, term
 )
 """
-
-
-async def term_rows(
-    c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int], terms: Sequence[int]
-) -> list[dict[str, Any]]:
-    """`term_df`'s rows of `terms` (the corpus term among them) in `ns_ids`, summed a
-    (namespace, term) (`STATS_SQL`): one statement on the shard for every namespace it
-    holds."""
-    return await c.query_all(
-        STATS_SQL, {"org_id": org_id, "ns_ids": list(ns_ids), "terms": list(terms)}
-    )
 
 
 # -- the lexical leg ----------------------------------------------------------------------
@@ -438,45 +429,65 @@ def readable_groups(groups: Mapping[int, Sequence[int]]) -> tuple[str, dict[str,
 
 def leg_sql(
     org_id: int,
-    ranges: Sequence[TermRange],
+    ns_ids: Sequence[int],
+    reads: Sequence[TermRead],
     idfs: Mapping[int, float],
     avgdl: float,
     readable: tuple[str, Mapping[str, Any]],
     keep: int,
 ) -> tuple[str, dict[str, Any]]:
-    """The lexical leg's statement: one key range a (namespace, term) (`TermRange`), each
-    posting kept only when `readable` (SQL over `ns_id` and `group_index`, with its
-    parameters) admits its group, scored by BM25 with the summed statistics, the best `keep`
-    chunk versions a group index. A chunk under two group indexes after a permission change
-    is two rows with one score."""
+    """The lexical leg's statement on one shard: the scope's namespaces `ns_ids` there, one
+    key range a term read (`TermRead`), or a read's `limit` best postings, each posting
+    kept only when `readable` (SQL over `ns_id` and `group_index`, with its parameters)
+    admits its group, scored by BM25 with the scope's statistics, the best `keep` chunk
+    versions a group index. A chunk under two group indexes after a permission change is
+    two rows with one score."""
     test, test_params = readable
     params: dict[str, Any] = {
         "org_id": org_id,
+        "ns_ids": list(ns_ids),
         "terms": list(idfs),
         "idfs": [float(v) for v in idfs.values()],
         "avgdl": float(avgdl) or 1.0,
         "keep": keep,
         **test_params,
     }
-    clauses: list[str] = []
-    for i, r in enumerate(ranges):
-        params[f"n{i}"], params[f"t{i}"], params[f"l{i}"] = r.ns_id, r.term, r.last_level
-        head = f"ns_id = {{n{i}:UInt64}} AND term = {{t{i}:UInt64}}"
-        if r.cutoff is None:
-            clauses.append(f"({head} AND level <= {{l{i}:UInt16}})")
-        else:
-            params[f"k{i}"] = r.cutoff
-            clauses.append(
-                f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
-                f"AND doc_key8 <= {{k{i}:UInt64}})))"
+    # The columns the score and the rows take.
+    columns = (
+        "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
+        "term, term_count, chunk_length"
+    )
+    where = f"org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}} AND {test}"
+    ranges: list[str] = []
+    capped: list[str] = []
+    for i, r in enumerate(reads):
+        params[f"t{i}"] = r.term
+        head = f"term = {{t{i}:UInt64}}"
+        if r.limit is not None:
+            params[f"n{i}"] = r.limit
+            capped.append(
+                f"SELECT {columns} FROM postings WHERE {where} AND {head} "
+                f"ORDER BY level, doc_key8 LIMIT {{n{i}:UInt32}}"
             )
+        elif r.level is None:
+            ranges.append(f"({head})")
+        elif r.key is None:
+            params[f"l{i}"] = r.level
+            ranges.append(f"({head} AND level <= {{l{i}:UInt16}})")
+        else:
+            params[f"l{i}"], params[f"k{i}"] = r.level, r.key
+            ranges.append(
+                f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
+                f"AND doc_key8 < {{k{i}:UInt64}})))"
+            )
+    ranged = f"SELECT {columns} FROM postings WHERE {where} AND ({' OR '.join(ranges) or '0'})"
+    read = [ranged, *capped]
     idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
     sql = f"""
 SELECT ns_id, doc_key8, content_version, chunk, group_index,
     any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
-FROM postings
-WHERE org_id = {{org_id:UInt64}} AND ({" OR ".join(clauses) or "0"}) AND {test}
+FROM ({" UNION ALL ".join(f"({q})" for q in read)})
 GROUP BY ns_id, doc_key8, content_version, chunk, group_index
 ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
 LIMIT {{keep:UInt32}}

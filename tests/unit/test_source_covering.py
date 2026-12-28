@@ -412,9 +412,9 @@ async def test_registrations_are_the_central_copies_of_the_tenant(world: _World)
     worker = dataclasses.replace(WIDE, source_id="w", credential_mode="worker")
     elsewhere = dataclasses.replace(WIDE, source_id="x", tenant_key="linear:org-2")
     world.sources = [PERSON, WIDE, PER_ITEM, worker, elsewhere]
-    found = await source_covering.registrations_of(ORG, TENANT)
+    found = await source_covering.tenant_registrations(ORG, TENANT)
     assert [s.source_id for s in found] == [WIDE_SID, ITEM_SID]
-    assert await source_covering.registrations_of(ORG, "") == []
+    assert await source_covering.tenant_registrations(ORG, "") == []
 
 
 async def test_the_warning_names_only_registrations_the_caller_reads(
@@ -441,7 +441,7 @@ async def test_a_second_chat_source_of_one_team_warns_of_nothing(world: _World) 
     namespace: a second one duplicates nothing, so its add answers no warning."""
     team = dataclasses.replace(WIDE, kind="slack", source_id="s", tenant_key="slack:T0TEAM01")
     world.sources = [team]
-    assert await source_covering.registrations_of(ORG, "slack:T0TEAM01") == [team]
+    assert await source_covering.tenant_registrations(ORG, "slack:T0TEAM01") == [team]
     assert await source_covering.warning_for(ORG, "slack:T0TEAM01") is None
 
 

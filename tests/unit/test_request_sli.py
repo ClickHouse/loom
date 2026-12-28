@@ -1468,9 +1468,17 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "never"))  # True and None mark
     never, cond = "never", "conditional"
     assert unmarked == {
+        # The observed sources the caller may present to, listed over the org's: a
+        # collection whose grant cannot be read is left out, and `degraded` notes
+        # `identity: presentable sources`, naming no collection.
+        ("server/knowledge/app/presenters.py", "list_presentable", never),
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # (whether the request's audience alone cut a namespace the audience gate refused: an
+        # unread caller grant answers `not_found` instead of `skipped: audience`, and the call
+        # reads nothing there either way)
+        ("server/live/app/reach.py", "_read_cut", never),
         # A cited statement's proven-query record, kept after the answer: an unread writer
         # check keeps none, and the answer is served whole either way.
         ("server/live/app/proven.py", "_record", never),

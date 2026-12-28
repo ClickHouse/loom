@@ -137,14 +137,18 @@ class FieldClassesUnavailable(BackendUnavailableError):
     under a hidden field could not be read; nothing was served. (Values past one read's
     bound mask the items' texts whole.) A read that masks nothing also answers it where a
     class is hidden from the request only in a namespace whose classes were read while a
-    role could not be (`_refused`). Resend after `retry_after_s`."""
+    role could not be (`_refused`). Resend after `retry_after_s`. Where an answer is
+    served without the part that raised it, `degraded` names the reason alone
+    (`noted_as`)."""
+
+    noted_as = "field_classes_unavailable"
 
     def __init__(self) -> None:
         super().__init__(
             "The field classes of what this read serves could not be read, so nothing was "
             "served; try again in a few seconds.",
             retry_after_s=5,
-            reason="field_classes_unavailable",
+            reason=self.noted_as,
         )
 
 
@@ -867,6 +871,23 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
     for key, m in answers:
         walk.apply(m, walk.at(key))
     _record(walk.counts, surface)
+
+
+async def masked_attributes(
+    org: str, links: Sequence[tuple[Sequence[Item], Mapping[str, str]]]
+) -> list[Mapping[str, str]]:
+    """Each link's attributes as an edge serves them: masked once under the maskings of
+    the items stored at its keys joined, as an edge is under the items it records
+    (`GraphEdge._masked_under`), in one values read, for a filter that matches only what
+    the reader is served. A link that hides nothing keeps its attributes. Nothing is
+    served, so nothing is counted; a masking that cannot be read raises
+    `FieldClassesUnavailable`."""
+    walk = await _page(org, [], placed=[key for keys, _ in links for key in keys])
+    if walk is None:
+        return [attributes for _, attributes in links]
+    return [
+        walk.value(dict(attributes), walk.joined(keys), text=True) for keys, attributes in links
+    ]
 
 
 async def mask_list_rows(org: str, rows: Sequence[_KnowledgeListEntry]) -> None:

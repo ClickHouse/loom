@@ -190,7 +190,8 @@ def test_rows_added_from_the_search_are_erased_only_by_a_caller_who_reaches_them
     assert [(x["line"], x["text"], x["kind"]) for x in rows[uri]["lines"]] == [
         (2, f"owner: {EMAIL}", "identifier")
     ]
-    assert [x["text"] for x in rows[memory_id]["lines"]] == [fact]
+    # A memory's lines are those of its value as stored, a JSON string.
+    assert [x["text"] for x in rows[memory_id]["lines"]] == [json.dumps(fact)]
 
     # E's admin reads none of O's rows, and may not erase them.
     e_admin = mint_test_token(org=org, namespaces=[e], roles=["admin"], subject="ada")

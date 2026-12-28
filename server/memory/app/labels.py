@@ -2602,9 +2602,10 @@ async def key_pairs(
     identity: Identity, memory_keys: Sequence[str]
 ) -> dict[str, Pair[dict[str, Any]]]:
     """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
-    key's live head under the target and under its derived shadow, with its version and
-    label columns alone, in one sequentially consistent read, split by the request's label
-    scope of the target. A key with no live head under either name is absent."""
+    key's live head under the target and under its derived shadow, with its version, label
+    columns and writer alone, in one sequentially consistent read, split by the request's
+    label scope of the target as `key_pair` splits it. A key with no live head under either
+    name is absent."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(identity.namespace)
@@ -2916,8 +2917,9 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
-# Who the label sets a re-point stores were written by: the process, never a principal.
-REPOINT_ACTOR: Final = "process:items-repoint"
+# A re-point's label sets name no principal: `worker:` is a kind no token's actor takes, and
+# `process:items-repoint` would read as a service account of that name (`trust.subject_of`).
+REPOINT_ACTOR: Final = "worker:items-repoint"
 
 
 async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:

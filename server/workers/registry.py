@@ -1100,6 +1100,16 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Reads the deleted-row share of the link, alias, facet and entity tables once an hour,
+    # one statement per table over its tombstone column, for LoomDerivedTableDeletedShare;
+    # writes nothing. A new lease holder reads at once.
+    _Worker(
+        "knowledge_derived_share",
+        "server.knowledge.workers.derived_share",
+        None,
+        3600,
+        first_pass_due="first_pass_due",
+    ),
     # Purges the documents removed for privacy (retention, store deletion, exclusion rules,
     # channel changes, opt-outs, erasure handoffs): every version and copy, within 24 h.
     # A pass that left due records is followed by the next one after the behind interval.
@@ -1124,6 +1134,19 @@ _WORKERS: tuple[_Worker, ...] = (
         first_pass_due="first_pass_due",
         behind_interval="knowledge_content_recount_behind_interval_seconds",
         max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
+    # Copies the term counts content shards changed, an hour at a time, into the cell's
+    # term statistics, which the lexical leg plans from (Postgres authority: content
+    # shards). A pass that runs out of time with hours left is followed by the next after
+    # the behind interval.
+    _Worker(
+        "content_term_stats",
+        "server.knowledge.workers.content_term_stats",
+        None,
+        "knowledge_content_term_stats_interval_seconds",
+        runs_under="postgres",
+        behind_interval="knowledge_content_term_stats_behind_interval_seconds",
+        max_pass_setting="knowledge_content_term_stats_pass_seconds",
     ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
@@ -1179,7 +1202,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
     # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
     # rows of no cluster, counting each hourly, then counts every namespace's copy once a
-    # day.
+    # day and fills the copy of each derived shadow it counts.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1670,6 +1693,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "deletes replaced versions of imported-class documents and old tombstones of what"
         " documents derive, by age"
     ),
+    "knowledge_derived_share": (
+        "reads deployment-wide row counts of the derived tables; writes no org's rows"
+    ),
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
@@ -1718,6 +1744,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "content_recount": _picks(
         "server.knowledge.app.content_recount.recount",
         "server.knowledge.app.content_recount._marked",
+    ),
+    "content_term_stats": _picks(
+        "server.knowledge.app.content_term_stats.refresh",
+        "server.knowledge.app.content_term_stats._page",
     ),
     "projection_repair": _picks(
         (

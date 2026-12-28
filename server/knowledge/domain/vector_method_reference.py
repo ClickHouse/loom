@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 from typing import Final, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import Method, VectorClass
@@ -38,7 +39,6 @@ from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
     WarningCode,
     duration_text,
-    percent,
     words,
 )
 from server.settings import (
@@ -390,10 +390,12 @@ def _cautions(
     if loaded and budget is not None and budget.limit:
         share = (budget.deployment + loaded - budget.own) / budget.limit
         if share > WARN_SHARE:
-            text = BUDGET_SHARE.format(percent=f"{share:.0%}") if platform_admin else BUDGET_MOST
+            text = (
+                BUDGET_SHARE.format(percent=f"{percent(share)}%") if platform_admin else BUDGET_MOST
+            )
             warnings.append(Caution("budget_share", VECTOR_BUDGET_SETTING, text))
         if dry.org_share is not None and dry.org_share > WARN_SHARE:
-            text = ORG_SHARE.format(percent=f"{dry.org_share:.0%}")
+            text = ORG_SHARE.format(percent=f"{percent(dry.org_share)}%")
             warnings.append(Caution("org_share", VECTOR_ORG_SHARE_SETTING, text))
     if dry.parts and dry.table_parts > WARN_SHARE * dry.part_budget:
         text = PART_BUDGET.format(parts=f"{dry.table_parts:,}", budget=f"{dry.part_budget:,}")

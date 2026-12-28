@@ -12,7 +12,7 @@ from server.knowledge.store import conversations as conversation_repo
 from server.memory.app import ask_literal_evidence as le
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import every_session, reader_of
+from tests.unit.session_reach_fakes import every_session, read_for_a_group, reader_of
 
 
 def test_question_literals_places_quotes_and_nothing_for_abstract_questions() -> None:
@@ -235,6 +235,33 @@ async def test_literal_completion_reads_the_turns_in_the_callers_session_reach(
         )
     assert read == ([MINE, THEIRS, UNWRITTEN] if recording else [MINE])
     assert le.LAST_LITERAL_STATEMENTS.get() == len(read)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_literal_completion_for_an_audience_reads_turns_only_where_every_session_is_read(
+    monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The literal statement run on the table. Read for an audience that narrows it, a
+    turn of the caller's own session is no hit and no statement of the count in a
+    namespace that is not the caller's own and does not record conversations, where only
+    a session's writers read it. Where the namespace records conversations every reader
+    reads every session, so the caller's turn and another writer's are both read. The
+    turns left out are no degradation of the answer. Fails when an ask for an audience
+    reads the caller's own sessions."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=recording) as me:
+        turns = (
+            _said(1, MINE, writer=me),
+            _said(2, THEIRS, writer="process:sa:other", session="s2"),
+        )
+        alone = await _read(monkeypatch, *turns)
+        with read_for_a_group(ORG), degradations.unit():
+            for_a_group = await _read(monkeypatch, *turns)
+            noted = degradations.current()
+    assert alone == ([MINE, THEIRS] if recording else [MINE])
+    assert for_a_group == ([MINE, THEIRS] if recording else [])
+    assert le.LAST_LITERAL_STATEMENTS.get() == len(for_a_group)
+    assert noted == []
 
 
 @needs_clickhouse

@@ -4,7 +4,8 @@ Under the Postgres authority, a deployment with content shards keeps each conten
 namespace's documents in a shard: a ClickHouse database in a content warehouse, apart from
 the cell's own service. This page describes the tables every shard holds, how the migration
 runner applies them, and how the erasure, label and governance registries classify them.
-The [content directory](content-directory.md) maps each namespace to its shards.
+The [content directory](content-directory.md) maps each namespace to its shards, and each
+namespace's [writers](content-writers.md) make every change to its documents there.
 
 ClickHouse-only and Loom Lite never create or read a content database: only the content
 modules and the fault gate call the shard schema's runner
@@ -99,6 +100,7 @@ rebuilds them on its target.
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
 | `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
 | `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
+| `term_changes`                                       | ReplacingMergeTree, `(…, term)`, written by a view on `term_df`                                                                      | the term statistics refresh, an hour at a time                                                                                                           |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
 | `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
 | `embed_queue`                                        | ReplacingMergeTree, `(…, doc_key, content_version, chunk, model)`                                                                    | the chunk versions waiting for a vector                                                                                                                  |
@@ -126,6 +128,11 @@ plain, under its bloom filter index, so a speaker erasure finds its rows in SQL.
 `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
 value, which `value_enc` holds sealed.
 
+A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
+`taken_back` once its writer took it back, which leaves the document with no head,
+`withdrawn` when it closes a batch that did not land, or `erased` ([content
+writers](content-writers.md#epochs)).
+
 Hidden passages are per chunk: `segments`, `postings` and `vectors` carry the chunk's
 `hidden` flag and `hidden_passage`, the passage's id (the first 8 bytes of the SHA-256 of
 the passage, 0 for none), and a head's `hidden_visible` lists the passages a person showed.
@@ -144,8 +151,9 @@ covers its originals with its other rows.
 `ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
 its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
 by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
-30-day TTL removes an abandoned run's. Every other table is unpartitioned. No table has a
-projection.
+30-day TTL removes an abandoned run's. `term_changes` is partitioned by hour, so an hour the
+term statistics refresh has copied leaves by `DROP PARTITION` too. Every other table is
+unpartitioned. No table has a projection.
 
 `heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
 any part they merge), so a key's check, a candidate's rescoring or its completion reads one
@@ -296,7 +304,7 @@ any copy address where the stamps were not read; any other address carrying a wi
 withheld pairs and tags take as many parameters as a form field's size needs, as main's do.
 The namespaces the request's audience cut, and their derived shadows, leave its scope, as
 main's `hides_address` cuts them, and a strict caller is refused where main's strict `kept`
-refuses (`access_scope.refuses`); the documents' tags are the heads' own, read by the
+refuses (`Withheld.refuses`); the documents' tags are the heads' own, read by the
 statement that applies them. The vector leg may subtract the `ALL` bitmap rows of the
 withheld copy sources (`AccessScope.withheld_sources`), which only saves reads.
 
@@ -449,28 +457,41 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 
 ## The lexical leg
 
-Each process caches each namespace's corpus row and each query term's document frequency and
-its posting counts at a few levels, on each shard for `knowledge_bm25_corpus_ttl_s`, keyed
-by the shard and the org and namespace ids (`server/knowledge/app/content_bm25.py`). The
-levels kept are a term's crossings: each level, heaviest first, where its running count of
-postings reaches a power of two, and its last level, at most 65 however many levels hold
-postings. A miss reads `term_df` with one statement per shard for every namespace of the
-search the shard holds, which sums each term's counts and returns its crossings alone. A
-search sums N, the summed length and each term's document frequency over the namespaces it
-reads and the shards that hold them, as the cell's BM25 sums each namespace's, and scores
-the postings of every shard with those sums.
+The leg plans a search once, from the scope's term statistics, and sends every shard the
+same plan (`server/knowledge/app/content_bm25.py`). The statistics come from the cell's
+rollup ([term statistics](#term-statistics)) in one statement: the corpus rows of the
+scope's slices, each a namespace's rows on one shard, and the rows of the query's terms. A
+search sums N, the summed length and each term's document frequency over those slices, as
+the cell's BM25 sums each namespace's, and scores the postings of every shard with those
+sums.
 
-For each (namespace, term) the leg reads one range of the `postings` key, sized to read
-`knowledge_content_lexical_postings_per_term` postings. At the first kept level where the
-term's running count reaches that many, when the levels before it hold fewer, the range
-reads them and, in that level, the posting keys up to a cut-off. Document keys are uniform
-hashes, so a cut-off at the share of the key space the remaining postings need, a quarter
-more as margin, reads about that many. When the levels before it hold that many or more, the
-count reached it in a level not kept, and the range reads every level before this one: the
-count at the kept level before was below that many, and no power of two lies between it and
-the count before this level, so the range reads fewer than twice as many. A term with fewer
-postings reads them all. A stale count changes only how many postings a range reads, never a
-score. A caller who can read a share of the namespace below
+A term in more than `knowledge_content_lexical_df_share_cap` of the scope's counted chunks
+draws no candidates: the leg reads none of its postings, and its IDF stays in the scope's
+statistics. Each other term reads about `knowledge_content_lexical_read_margin` ×
+`knowledge_content_lexical_postings_per_term` postings across the whole scope, its best by
+level, wherever they sit. The planner sums
+the term's crossings over the slices into one curve: each slice's running count at a level
+is exact at a kept level and just before one, and log-linear between them, where the counts
+differ by less than twice. On that curve it finds the first level τ whose running count
+reaches the target, and the share q of τ's postings the levels before τ leave to read. Every
+shard then reads the term's postings at levels before τ, and at τ those whose posting key
+is below `floor(q·2^64)`: one range of the `postings` key a term. Posting keys are uniform
+hashes of the document key, so q takes the same share of every slice's postings at τ, and
+the shards' reads together are the scope's best postings of the term in (level, key) order.
+A namespace whose postings weigh more keeps its share, as a split of the budget by each
+shard's document frequency would not. A term with no more postings than the target is read
+whole.
+
+The statistics trail the shards: a document's counts reach them when the refresh copies
+the hour it was written in, about `knowledge_content_term_stats_interval_seconds` plus
+`knowledge_content_term_stats_settle_s` after that hour ends, and later when the refresh is
+behind. Until then a read uses the counts it finds, so its N, lengths and IDFs, and how far
+into each term it reads, are those of the slices' last refresh. A term the statistics hold
+no postings of, written since its slices' last refresh or in none of them, is read on each
+shard to the target, its best postings in (level, key) order, with the IDF of a term no
+chunk holds. So a word that only new documents hold is found from their first search.
+
+A caller who can read a share of the scope below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
 many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
 most.
@@ -482,6 +503,67 @@ under two group indexes until the old group's postings are deleted: a caller who
 gets it twice with one score, and the coordinator keeps one
 (`content_postings.one_per_chunk`). Postings are not masked: the page's head check refuses a
 row whose version ended or whose group is not its head's.
+
+## Term statistics
+
+`loom.content_term_stats`, on the cell's ClickHouse and never on a shard, holds each slice's
+corpus row and term counts: per (org id, term, namespace id, shard), the term's counted
+chunks, its postings and its crossings, as `term_df` sums them (`stats_sql` in
+`server/knowledge/store/content_postings.py`). It holds term ids and counts, no text, and
+carries the org and namespace names, so an org's deletion takes its rows and a namespace's
+erasure deletes them (`term_aggregates.delete`). It is not partitioned by org: a partition
+per org holds parts no merge joins with another org's
+([partitioning](clickhouse.md#partitioning-and-ttl)), and a read leads its key with the org
+id either way.
+
+Each shard's materialized view on `term_df` writes every term an insert counts into
+`term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
+it as a writer does. The `content_term_stats` worker runs under the Postgres authority every
+`knowledge_content_term_stats_interval_seconds`
+(`server/knowledge/app/content_term_stats.py`), on each shard's writer service ([warehouse
+services](content-directory.md#warehouse-services)), since it carries and drops the hours
+its reads decide. A pass takes the shards in rounds, each shard's turn its oldest hour that
+ended `knowledge_content_term_stats_settle_s` ago, and each turn an even share of the
+`knowledge_content_term_stats_pass_seconds` the pass has left. A turn walks the hour's
+changed (namespace, term) keys in key order, a page at a time. One shard statement picks the
+page and returns each key's counts from `term_df`, with the namespace's names while its
+`placement` row is `active`, and one insert writes the page's rows of `active` namespaces,
+each namespace's corpus row among them. A term `term_df` no longer counts is written as
+deleted, which `FINAL` leaves out. A corpus row never is, even for a slice that counts no
+chunk (a mirror, or a namespace whose documents all carry access lists), so the slice's
+stamp still moves. Right after the insert the refresh reads the page's `placement` rows
+again and deletes the rows it wrote of a slice whose namespace left `active` meanwhile. Then
+the turn drops the hour's partition, once it has carried on what the hour still owes: the
+keys after its last page, when its share ran out, to a partition one second on, which the
+next turn reads first, and the keys of an org that takes no work, to the current hour, so
+they are read again an hour on and no other namespace of the hour is written again. A pass
+that runs out of time with hours left is followed by the next one after
+`knowledge_content_term_stats_behind_interval_seconds`, even when a shard's turn failed in
+it: that shard sits out the rest of the pass and holds back no other. A rewrite reads the
+current counts, so a page read again writes the same rows.
+
+A slice's stamp is the write time of its corpus row, which every insert that writes the
+slice's terms writes too, so a reader sees the stamp move with them. A process keeps each
+scope's merged statistics, keyed by the org and its slices, with the stamps it read, and
+serves them for `knowledge_bm25_corpus_ttl_s` after that read, whatever the refresh wrote
+since: an entry is at most that much older than the rollup. A read that finds the same
+stamps adds its terms to the entry; one that finds another replaces it. The cache only
+spares reads: a miss, or a term the entry lacks, reads the rollup, and the merge of a wide
+scope's slices runs off the event loop.
+
+A deleted row stays as its key's last version until a merge with cleanup, which ClickHouse
+keeps experimental and Loom does not turn on. So the table keeps a row for every term a
+slice ever counted, and grows with the distinct terms its slices ever held rather than with
+what they hold now: a namespace whose documents churn, most of all one with ID-like tokens,
+adds a deleted row for each word that leaves it. A deleted row holds the key and no counts,
+about 13 bytes compressed against about 19 for a live row of a rare term. A read takes only
+the query's terms by key, so it meets a deleted row only of a slice that once held one of
+them. A slice's rows leave with it: a namespace's erasure deletes them
+(`term_aggregates.delete`), and an org's deletion takes them. No refresh writes a slice that
+is not `active`, and a refresh that read it before deletes what it wrote. The content drop
+step, which the erasure census names `content.drop` and no code runs yet, must also delete
+an old `ns_id`'s rows once its `placement` row left `active`. Until the shards drop an
+erased namespace, its `term_df` keeps its counts, and the rollup can copy them again.
 
 ## The daily recount
 
@@ -561,9 +643,15 @@ interval. Each pass reports the corrections it held back (`held`), the steps it 
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's
-corrections are taken for a duplicate. A path marks after the last attempt of the write it
-covers, so no recount that read before that attempt landed clears its mark. The pass holds
-no lease and runs no mutation.
+corrections are taken for a duplicate. Two runners that read the same drift would each add
+their correction, so the corrections and the clear are sent only under a fresh workers lease
+([background workers](failure-and-recovery.md#background-workers)): each attempt, a retry's
+included, starts only once the lease is found fresh after the step's reads, and a stale
+runner sends neither and ends its pass, leaving the step, or the mark, to the next runner.
+An attempt sent just before the lease went stale can still land, within its statement
+deadline. A path marks after the last attempt of the write it covers, so no recount that
+read before that attempt landed clears its mark. The pass holds no lease of its own and runs
+no mutation.
 
 ## Vectors of record
 
@@ -580,7 +668,9 @@ cell has content namespaces. A namespace embeds with the models its directory ro
 never the configured one: a search with its serving model, a chunk with each model it is
 queued under (`server/embedding/content.py`). A search over memories and documents embeds
 its query once and cuts the document query from the same vector at the serving model's
-width. Memories keep the full width; no float copy of a content vector is kept.
+width. Memories keep the full width; no float copy of a content vector is kept. A
+deployment may embed content with a model of its own
+([the content embedder](#the-content-embedder)).
 
 A chunk version's vector under a model is one `vectors` row
 (`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
@@ -613,13 +703,76 @@ document's rows. It matches them in process against the digests of the new chunk
 under the live version's key. A match is written for the new version with its digest under
 the new version's key and the new chunk's hidden flag and passage; the rest are queued.
 
+## The content embedder
+
+`content_embedding_provider` `compatible` sends content embedding to the OpenAI-compatible
+endpoint at `content_embedding_base_url`, with `LOOM_CONTENT_EMBEDDING_API_KEY` when set,
+through the client of any compatible endpoint (`server/embedding/compatible.py`).
+`content_embedding_model` then names the endpoint's model, which answers at its native 1,024
+dimensions. Content embedding reads both only under the Postgres authority, with the content
+model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
+prefix label, a missing URL or one that is not an HTTP(S) API root without credentials,
+query or fragment, and a URL set while the provider is empty. The outbound host check reads
+the URL whenever it is set; the gateway check, the model endpoint posture and the residency
+places count it as a model endpoint only with the provider `compatible` under the Postgres
+authority, where content embeds there. `content_embedding_max_input_tokens` states the
+model's context, as `embedding_max_input_tokens` does for the embedding endpoint. Loom
+counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a longer
+chunk is refused by that count. A text the model's own tokenizer splits into more than 1.25
+times as many tokens still passes, and an endpoint that truncates, as the chart's does,
+embeds its head. Empty, content embeds with the embedding provider's prefix, the default
+until the answer-quality and cost gates pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). The chart's regional embedder
+serves such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
+
+- The service batches the calls of every process and org at once, keeps no state and logs no
+  input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
+  served a vector another org's call cached, or learns that another embedded the same text.
+- A search over memories and documents sends its two embeds at once: the embedding
+  provider's for memories and the endpoint's for documents. Each client counts its wait as
+  provider time, and overlapping waits count once, apart from Loom's own time. With the
+  endpoint unavailable the search keeps its memories vector and has no documents vector, so
+  only the documents' vector leg is lost; a failed memories embed fails the query and
+  cancels the endpoint's call.
+- The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
+  `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
+  retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.
+- An answer must name the model sent, or the call answers `PROVIDER_UNAVAILABLE` and
+  nothing is cached: a server of other weights answers any model name it is sent, as one
+  rolled to a new revision does for a replica still on the old one, and its vectors would be
+  stored and cached as the old model's.
+
 ## A change of model
 
 A change of `content_embedding_model` is a new embedding space beside the old one, one
-namespace at a time (`server/knowledge/app/model_switch.py`). The process embeds every
-model from the one served model, so a change keeps `embedding_model` and names another
-width of it: a boot whose cell has a namespace serving another model's prefix refuses,
-since no embedder of the process could embed that namespace's queries.
+namespace at a time (`server/knowledge/app/model_switch.py`). A process embeds the prefixes
+of its one served model and, when content embeds with one, the endpoint's model
+([the content embedder](#the-content-embedder)). Switches run a few at a time, and each
+re-embeds its namespace's chunks, so the last namespace waits about as long as a re-embed
+of the whole cell.
+
+`content_embedding_previous_model` keeps the old model's queries meanwhile, after a change
+of the endpoint's model or revision or a move from the endpoint back to the prefix. It names
+the endpoint model the namespaces served, embedded by the endpoint at
+`content_embedding_previous_base_url` with the same key, and only a query of a namespace
+still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
+model wait until its flip deletes them, so the old endpoint takes no backfill. Every boot
+under the Postgres authority, with or without content namespaces, refuses the setting
+without its URL, with a URL that is not an HTTP(S) API root without credentials, query or
+fragment, as a prefix label, or naming the content model. Once no namespace serves the old
+model, the setting can go, and only then can the model change again, since only one previous
+model is kept:
+
+```sql
+SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';
+```
+
+A namespace serving any other model, such as the old prefix after a change of
+`embedding_model` (a full re-embed of memories as well), is one the process cannot embed
+with. The boot logs it and switches it as it does any other namespace, and the process
+treats its model as an endpoint that is down: until its switch flips, its searches get no
+documents vector and lose only their vector leg, and its chunks queued under the old model
+wait until the flip deletes them. Memories and the other namespaces are not affected.
 
 The directory row says where each namespace is
 ([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
@@ -645,11 +798,12 @@ frees a switch starts the next one toward the model its row now serves.
 A placement and a boot read their own process's setting, so a change of it is done only once
 a boot follows the last replica still on the old one. While the change rolls out, a replica
 on the old setting places a new namespace under the old model; unless the end of a running
-switch starts that namespace's switch, it waits for the next boot, and its searches work
-meanwhile, since every model cuts the one served model. A replica on the old setting that
-boots before the rollout ends points every switching row back at the old model, retiring the
-space built so far, and the next boot on the new setting points them forward again. After a
-rollout, restarting one replica starts any switch the old replicas left behind.
+switch starts that namespace's switch, it waits for the next boot, and meanwhile its
+searches keep their vector leg on each replica that embeds the old model. A replica on the
+old setting that boots before the rollout ends points every switching row back at the old
+model, retiring the space built so far, and the next boot on the new setting points them
+forward again. After a rollout, restarting one replica starts any switch the old replicas
+left behind.
 
 A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
 It runs on each shard's writer service ([warehouse
@@ -721,4 +875,5 @@ The shard tables are named `content.<table>` in the registries:
   deletes from in its rule.
 - The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
   table no fault case covers yet with the change whose cases will; the recount's case covers
-  `postings` and `term_df`.
+  `postings` and `term_df`, and the term statistics refresh's row gives the reason
+  `term_changes` needs no case.

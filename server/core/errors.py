@@ -29,6 +29,9 @@ class LoomServerError(Exception):
 
     code: str = "INTERNAL_ERROR"
     status_code: int = 500
+    # What a `degraded` note says of the error where an answer is served without the part
+    # that raised it; empty for its code and message.
+    noted_as: str = ""
 
     def __init__(self, message: str = "", **extra: Any) -> None:
         super().__init__(message)
@@ -403,12 +406,15 @@ class ValidationError(LoomServerError):
     `link_filter_address` and `field` `linked_to.address` for an address no link can
     name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
     `limit` for an item with more links, or more candidate documents holding a link,
-    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
-    with more candidate documents than one `not_linked` reads, or whose mirrored copies
-    take longer to read than one read may run; the message names the narrowing to send, and
-    nothing was searched. A read that takes `fields` answers it with `reason`
-    `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
-    `known_fields` for a name the op does not serve, before any read.
+    than that setting, the same with `field` `linked_to.attributes` and `setting`
+    `knowledge_relation_attributes_max` for more `linked_to.attributes` than that
+    setting, `attribute_unknown` and `field` `linked_to.attributes` for an attribute no
+    relation of `linked_to.relations` declares, and `link_filter_candidates` and `field`
+    `not_linked` for a search with more candidate documents than one `not_linked` reads,
+    or whose mirrored copies take longer to read than one read may run; the message names
+    the narrowing to send, and nothing was searched. A read that takes `fields` answers it
+    with `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields`
+    and `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -1121,7 +1127,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person or service account behind it, or a service account's correction, mark or
     withdraw); the message names no email. `knowledge.source.add` answers it with `reason:
     admin_required` for a `tier_override_reason` from a caller who is no admin of the
-    namespace. `memory.set_aside` answers it with `reason:
+    namespace, and `knowledge.source.update` with `reason: org_admin_required` for a Drive
+    source's terms attestation from a caller who is no org admin in their own right.
+    `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
@@ -2531,9 +2539,11 @@ class OverloadedError(LoomServerError):
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a push source's
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a
+    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
+    `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2751,7 +2761,13 @@ class BackendUnavailableError(LoomServerError):
     documents answers it with `reason: "namespace_moved"` and a 1 s wait when the namespace
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
-    restored: resend the call.
+    restored: resend the call. A namespace's writer (docs/architecture/content-writers.md)
+    answers it with `reason: "writer_starting"` and the wait until it starts, or while an
+    operation holds its lease, having written nothing; with `reason: "namespace_moved"`
+    when the namespace moved during the write; and with `reason: "outcome_unknown"` and
+    `outcome_unknown: true` when it lost its lease during the write, or its holder failed
+    or did not answer, so the write may have landed: read the documents back before
+    sending them again.
     `memory.instructions_plan` answers it when each of its two passes read a memory
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
@@ -3124,7 +3140,10 @@ class ProviderUnavailableError(LoomServerError):
     `provider` and `model` name the call; the message names the last failure's status and
     any error code the body adds to it, never the provider's answer body. A request the
     provider refused (another 4xx) keeps its own error, and a leg that can do without the
-    call drops and is named in `degraded` instead."""
+    call drops and is named in `degraded` instead. Content embedding under the Postgres
+    authority also raises it, and caches nothing, when the content endpoint answers as
+    another model than the one sent. It raises it without sending anything for a content
+    model this process cannot embed with, which a namespace serves until its switch flips."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

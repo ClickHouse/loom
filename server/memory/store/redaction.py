@@ -155,9 +155,11 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _PURGE_ACTOR = "process:memory-redact"
-_CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# Public for the scrubs built elsewhere: `run_scrubs` follows a Scrub whose delete is this
+# one with a purge request for the chunk index.
+CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
 # The index whose copies a delete leaves behind, by the delete.
-_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, _CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
+_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
 # A kind's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
 _RECORDS_PURGE = "DELETE FROM loom.memory_records"
@@ -797,7 +799,7 @@ async def key_derivative_scrubs(
         ),
         Scrub(
             "loom.memory_chunks",
-            _CHUNKS_PURGE,
+            CHUNKS_PURGE,
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = {u:String} AND parent_memory_key = {k:String} "
             f"AND {stale_chunk}",
@@ -949,6 +951,7 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 
 __all__ = [
+    "CHUNKS_PURGE",
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",

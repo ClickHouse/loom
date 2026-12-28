@@ -139,18 +139,20 @@ def test_a_refusal_prints_one_line_and_a_bad_flag_exits_2(
     assert refused.value.code == 2
 
 
-@pytest.mark.parametrize("view", ["--progress", "--unread"])
+@pytest.mark.parametrize("view", ["--progress", "--unread", "--presentable"])
 def test_another_table_beside_the_flag_exits_2_before_any_call(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], view: str
 ) -> None:
-    """Fails when `--unresolved` beside `--progress` or `--unread` prints one of them and
-    drops the other."""
+    """Fails when `--unresolved` beside `--progress`, `--unread` or `--presentable` prints
+    one of them and drops the other."""
     sent = answer_every_call(monkeypatch, 200, ANSWER)
     assert run_source([*UNRESOLVED, view]) == 2
     assert sent == []
     printed = capsys.readouterr()
     assert printed.out == ""
-    assert printed.err.splitlines() == ["--unresolved goes without --progress or --unread"]
+    assert printed.err.splitlines() == [
+        "--unresolved goes without --progress, --unread or --presentable"
+    ]
 
 
 def test_server_strings_print_on_their_own_line(

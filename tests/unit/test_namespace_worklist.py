@@ -249,6 +249,7 @@ FIXED_ORDER = [
     "extractor_audit_due",
     "channel_pending_notice",
     "channel_proposed",
+    "observed_waiting",
     "question",
     "correction",
     "labelled_output",
@@ -835,6 +836,9 @@ class _OwnersWhoLeft:
     def __init__(self) -> None:
         self.counts: list[decision_owners_store.OwnerCount] = []
         self.names: dict[str, str] = {}
+        # The class each named owner is read by; none for one a writer gave of a decision
+        # written in Loom.
+        self.classes: dict[str, str] = {}
         self.error: Exception | None = None
 
     async def inactive_keys(self, org: str) -> decision_owners_app.InactiveOwners:
@@ -851,9 +855,11 @@ class _OwnersWhoLeft:
 
     async def quoted(
         self, org: str, namespace: str, counts: list[decision_owners_store.OwnerCount]
-    ) -> dict[tuple[str, tuple[str, str, str]], str]:
+    ) -> dict[tuple[str, tuple[str, str, str]], decision_owners_app.QuotedOwner]:
         return {
-            (c.oldest_key, c.oldest_writer): self.names[c.oldest_key]
+            (c.oldest_key, c.oldest_writer): decision_owners_app.QuotedOwner(
+                self.names[c.oldest_key], self.classes.get(c.oldest_key, "")
+            )
             for c in counts
             if c.oldest_key in self.names
         }
@@ -862,7 +868,14 @@ class _OwnersWhoLeft:
 def _left(person: int, open_count: int) -> decision_owners_store.OwnerCount:
     """The open decisions of the `person`th owner who left, the oldest said at `AT`."""
     return decision_owners_store.OwnerCount(
-        "n", person, open_count, AT, f"decision:topic-{person}", f"id-{person}", ("bot", "-", "-")
+        "n",
+        person,
+        open_count,
+        AT,
+        f"decision:topic-{person}",
+        f"id-{person}",
+        ("bot", "-", "-"),
+        "asserted",
     )
 
 
@@ -1346,6 +1359,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "question",
         "correction",
         "labelled_output",
@@ -1464,6 +1478,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -1655,6 +1670,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -2135,6 +2151,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "code": "",
             },
             {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "observed_waiting", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
             {
                 "kind": "kept_person_inactive",
@@ -2161,6 +2178,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "kept_person_inactive",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
@@ -2204,6 +2222,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "kept_person_inactive",
     ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
@@ -2272,6 +2291,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
         # A channel a propose item offered is its admins' to list and to confirm.
         "channel_proposed": ("admin", "knowledge.source.update", "admin", 1),
+        # An observed source's waiting presenters are its admins' to list, and a
+        # cadence an admin sets admits them.
+        "observed_waiting": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A possibly stale vocabulary term is its admins' to read and to confirm, as only
@@ -2318,6 +2340,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["channel_proposed"] is knowledge_worklist.channels_proposed
     assert "channel_proposed" in worklist_app.ANY_CALLER
+    assert worklist_app.LISTERS["observed_waiting"] is knowledge_worklist.observed_waiting
+    assert "observed_waiting" in worklist_app.ANY_CALLER
     # Nor the entity suggestions' read.
     assert (
         worklist_app.LISTERS["entity_suggestion"]
@@ -2853,6 +2877,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "answer_report": 1,
         "channel_pending_notice": 1,
         "channel_proposed": 1,
+        "observed_waiting": 0,
         "curator_draft": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
@@ -3189,6 +3214,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -3368,6 +3394,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "question",
         "correction",
         "labelled_output",
@@ -5125,6 +5152,35 @@ def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decision
     assert suggested.model_dump()["open_count"] == 2
     other = WorklistEntry(**vars(_entry("stale_section", 1)))
     assert "open_count" not in other.model_dump()
+
+
+def test_an_owner_a_copied_decision_quotes_is_served_with_its_class_and_fenced_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when the entry of an owner who left does not name the copied class of the
+    decision its label quotes, when the fence an MCP answer passes through leaves that
+    label as it is, or when an entry over a decision written in Loom names a class or is
+    fenced."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.extend([_left(1, 3), _left(2, 1)])
+    owners_who_left.names = {"decision:topic-1": "Ann Lee", "decision:topic-2": "Bo Chen"}
+    owners_who_left.classes = {"decision:topic-1": "external"}
+    out = _run(kinds=["decision_owner_inactive"], limit=5)
+    copied, written = out.entries
+    assert (copied.label, copied.source_class) == ("Ann Lee", "external")
+    assert (written.label, written.source_class) == ("Bo Chen", None)
+    served = out.model_dump(mode="json")
+    assert [e.get("source_class") for e in served["entries"]] == ["external", None]
+    assert "source_class" not in served["entries"][1]
+    fenced, count = fence_untrusted(served, "0a1b2c3d")
+    assert count == 1
+    assert fenced["entries"][0] == served["entries"][0] | {
+        "label": "<<data label 0a1b2c3d>>\nAnn Lee\n<</data 0a1b2c3d>>"
+    }
+    assert fenced["entries"][1] == served["entries"][1]
 
 
 def test_an_owner_who_left_is_not_listed_to_a_viewer_and_a_directory_failure_fails_the_kind(

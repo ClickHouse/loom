@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -636,6 +637,7 @@ async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
 
     monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
     monkeypatch.setattr(decision_current, "build_revision_row", revision)
+    monkeypatch.setattr(decision_current, "_retire_emptied", AsyncMock())
     assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
     assert writes == []
     ((empty,), read) = inserted[0]
@@ -646,6 +648,53 @@ async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
     inserted.clear()
     assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
     assert inserted == []
+
+
+async def test_an_emptied_rows_vectors_are_retired_again_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a settle whose current version is stripped leaves the row's vectors live,
+    retires them with their text, reads them without the write's consistency, loses its
+    audit row when the retirement fails, or does not make a failed one again."""
+    from server.core.ch import sequential_reads_active
+
+    record = json.dumps({"outcome": "", "category": "design:joins", "scenario": ""})
+    stripped = KindRecord(KEY, ME, "v1", record, _at(1), "active", _at(1), None, 101)
+    held = [stripped, _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=2)
+    row = _row("Hash join memory. v2", ["acme"])
+    row.version = 5
+    _row_writes(monkeypatch, row)
+    audited: list[dict[str, Any]] = []
+    retired: list[tuple[Any, bool, bool, int]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
+        row.value, row.version = "", 9
+        return len(rows)
+
+    async def audit(org: str, namespace: str, subject: dict[str, Any]) -> None:
+        audited.append(subject)
+
+    async def retire(items: list[tuple[Any, int]], *, bare: bool = False) -> int:
+        retired.append((items, bare, sequential_reads_active(), len(audited)))
+        if len(retired) == 1:
+            raise RuntimeError("the store is down")
+        return 1
+
+    monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(decision_current, "build_revision_row", lambda _row, new: dict(new))
+    monkeypatch.setattr(decision_current, "identity_key", lambda _row: KEY)
+    monkeypatch.setattr(decision_current, "audit_version", audit)
+    monkeypatch.setattr(decision_current, "retire_vectors_for_keys", retire)
+    with pytest.raises(RuntimeError):
+        await decision_current.retire_versions("o", "ns", KEY, ["v2"])
+    assert len(audited) == 1  # written before the retirement that failed
+    # The next settle finds the records settled and the row empty: it changes nothing else.
+    held[:] = [stripped]
+    reads.restamps.clear()
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert reads.restamps == [] and len(audited) == 1
+    assert retired == [([(KEY, 9)], True, True, 1)] * 2
 
 
 async def test_a_history_version_the_blacklist_refuses_writes_nothing(

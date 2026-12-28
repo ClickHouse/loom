@@ -469,19 +469,29 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     assert stopped.is_set()
 
 
+# The reads of the readable shadows beside one scan: for each precision, the scan of the
+# unfilled ones' chunks and the ranking of the filled ones' copy, whose 135 candidate keys
+# of a page of 125 rows take three keyed reads.
+_SHADOW_READS = 2 * (1 + 3)
+
+
 @pytest.mark.parametrize(
     ("unheld", "over", "slots"),
     [
         # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
         # graph read and in each of the exact and the codes-first scans of the copy,
-        # each scan beside a scan of the shadows for each precision they are read at,
-        # and the shadows of the graph's namespaces in one statement per precision more.
-        ({}, {}, 3 + 2 * (3 + 2) + 2),
+        # each scan beside the reads of the shadows, and the shadows of the graph's
+        # namespaces in as many more.
+        ({}, {}, 3 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 2) + 2),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 2) + 2),
+        (
+            {"s": ("acme/private",)},
+            {"tags": ["policy"]},
+            8 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS,
+        ),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -493,9 +503,9 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
     request shows before its plan: a scan per scan method, each with the keyed reads of
-    its ranking of the copy and the scans of the readable shadows beside it, one per
-    precision, the scans of the readable shadows of the namespaces read through an index,
-    one per precision too, and the keyed reads of the groups of graph legs it can form;
+    its ranking of the copy and the reads of the readable shadows beside it at each
+    precision, the reads of the readable shadows of the namespaces read through an index
+    at each precision too, and the keyed reads of the groups of graph legs it can form;
     with no room it is not sent, and the page is served."""
     from server.core import label_scope
 

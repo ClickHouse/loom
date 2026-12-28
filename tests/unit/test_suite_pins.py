@@ -182,7 +182,8 @@ def test_a_case_drifts_when_an_item_it_pins_changed_or_is_gone() -> None:
 
 
 def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]]) -> list[Any]:
-    """Each item store's read answers from `held` by kind, recording what it was asked."""
+    """Each item store's read answers from `held` by kind, recording what it was asked; no
+    document comes from a rolling source."""
     asked: list[Any] = []
 
     def _read(kind: str) -> Any:
@@ -192,7 +193,11 @@ def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]])
 
         return read
 
+    async def head_labels(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(pin_reads, "_READS", {kind: _read(kind) for kind in pin_reads._READS})
+    monkeypatch.setattr(pin_reads.documents, "head_labels", head_labels)
     return asked
 
 

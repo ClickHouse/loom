@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from server.clients import _http
+from server.core.errors import BackendUnavailableError, LoomServerError
 from server.observability import degradations as D
 from server.observability import provider_health
 from server.settings import settings
@@ -148,6 +149,47 @@ def test_a_partial_note_leaves_provider_health_alone():
     D.partial("code_index", "lexical_leg_dropped", ConnectionError("x"))
     assert D.current() == ["code_index: lexical_leg_dropped (ConnectionError)"]
     assert "code_index" not in (provider_health.status().get("providers") or {})
+
+
+class _PartUnread(BackendUnavailableError):
+    """A refused read's error that names its reason for a note."""
+
+    noted_as = "part_unread"
+
+
+def test_a_note_of_an_error_that_names_its_reason_lists_the_reason_alone():
+    """Fails when the note of an answer served without one part lists the code and
+    message of the error that part raised, which are those of a refused call. Provider
+    health still gets the error's code."""
+    from server.knowledge.app.field_masking import FieldClassesUnavailable
+
+    unread = FieldClassesUnavailable()
+    assert unread.noted_as == unread.extra["reason"] == "field_classes_unavailable"
+    D.note("rerank", "input_order_kept", _PartUnread("nothing was served; try again"))
+    D.partial("memory.stack", "knowledge_dropped", unread)
+    assert D.current() == [
+        "rerank: input_order_kept (part_unread)",
+        "memory.stack: knowledge_dropped (field_classes_unavailable)",
+    ]
+    assert D.noted({}, "search", "links_expand_dropped", unread) == {
+        "degraded": ["search: links_expand_dropped (field_classes_unavailable)"]
+    }
+    assert provider_health.status()["providers"]["rerank"]["last_error"] == "BACKEND_UNAVAILABLE"
+
+
+def test_a_note_of_an_error_that_names_no_reason_lists_its_code_and_message_or_its_kind():
+    """A Loom error with no `noted_as` reads as its code and message, and an error that
+    is no Loom error as its kind."""
+    D.partial("code.symbol", "lead_tested_unread", BackendUnavailableError("ClickHouse is down"))
+    D.partial("catalog_probe", "route_unknown", BackendUnavailableError())
+    D.partial("memory", "first", LoomServerError("x"))
+    D.partial("code_index", "lexical_leg_dropped", RuntimeError("Code: 210. Connection refused"))
+    assert D.current() == [
+        "code.symbol: lead_tested_unread (BACKEND_UNAVAILABLE: ClickHouse is down)",
+        "catalog_probe: route_unknown (BACKEND_UNAVAILABLE)",
+        "memory: first (INTERNAL_ERROR: x)",
+        "code_index: lexical_leg_dropped (RuntimeError)",
+    ]
 
 
 def test_a_unit_reads_only_its_own_notes_and_the_request_still_names_them():

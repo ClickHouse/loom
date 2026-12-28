@@ -1027,14 +1027,43 @@ other than its default, and `detect_updates` when value-update detection is on.
 Such a fact adopts no stored memory, since the revision would serve it to every reader of
 that memory. It is linked to its evidence turns by its memory id, under the derived
 namespace it is stored in, where a user's erasure and the search's evidence count read its
-links; a link that fails is retried by the projection repair, by that id. It is neither
-the parent of a raw-turn chunk nor a source of the session digest, both of which every
-reader of the session reads. A typed record stored in the derived namespace gets no
-`memory_records` row, since that table has no user or label to keep it from other readers;
-the call names `records: projection_skipped` in `degraded`. The turns themselves are
-stored as for any capture, with no label and for every reader of the namespace: their
-evidence rows and raw-turn chunks, the user corrections they hold and the assistant rules
-filed from them. Only the extracted facts and their evidence links are kept apart.
+links; a link that fails is retried by the projection repair, by that id. It is no source
+of the session digest, which every reader of the session reads. A typed record stored in
+the derived namespace gets no `memory_records` row, since that table has no user or label
+to keep it from other readers; the call names `records: projection_skipped` in `degraded`.
+
+While a server of an older version still runs, whose erasures do not reach turns kept
+apart, the call stores none of its turns and names `memory_evidence: projection_skipped` in
+`degraded`; its facts are stored apart with no evidence link. Once every server runs this
+version, the turns are kept apart with the facts:
+
+- **Evidence rows.** Stored in the derived namespace once a fact is stored there, under
+  the call's `user_id`: the person's when the call is kept for a person, else the
+  request's. A fact can be stored under another `user_id`, such as one that revises a
+  person's kept fact. A call that stores no fact there stores no turn and names
+  `memory_evidence: projection_skipped` in `degraded`. `memory.evidence`
+  and `memory.search` with `bodies: "source"` serve them through the links of a fact their
+  reader is served; every other read of a capture's turns, such as session search, reads
+  the namespace itself and does not serve them. The check of who may delete a session
+  counts them only for the caller who stored them and an admin of the namespace, so that
+  caller can still delete a session that holds only those turns.
+- **Raw-turn chunks.** Stored in the derived namespace beside the evidence rows, under the
+  same `user_id`, with the facts' label, and with one of the facts as their parent. The
+  chunk leg of `memory.search` serves them to the readers it serves the facts to. A chunk
+  write that fails is retried by the projection repair with that label, from the call's
+  own turns. Captures that chunk the same text in one session share the chunk's key, so
+  the last one stored keeps it, with its label.
+- **User corrections and assistant rules.** Not recorded: the corrections table and the
+  learnings queue have no label to keep the items' text from the namespace's admins, who
+  read every author's corrections and review the queue. The call names
+  `user_corrections: projection_skipped` or `learning_candidates: projection_skipped` in
+  `degraded` when it skips them.
+
+A user erasure of the `user_id` they are stored under and an erasure of the namespace
+delete the evidence rows and chunks, as each does for a capture's turns in the namespace
+itself, and an erasure of the call's session deletes both too. A person erasure that
+erases one of the facts deletes the turns its links name and the chunks that copy them
+under the turns' `user_id`, whichever `user_id` the fact is stored under.
 
 A later capture of the same key that no restricted read draws on is stored over the fact
 in the derived namespace, not beside it, so the key keeps one current version: with auth

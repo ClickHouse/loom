@@ -4,6 +4,9 @@ import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 /** The tabs a namespace's or a collection's settings open on. */
 export type SettingsTab = "general" | "answers" | "governance" | "vector_search";
 
+/** Every tab, in the order the tab bar shows them; a link's `settings_tab` names one. */
+export const SETTINGS_TABS: readonly SettingsTab[] = ["general", "answers", "governance", "vector_search"];
+
 /** Each tab's name. */
 export const SETTINGS_TAB_TITLE: Record<SettingsTab, string> = {
   general: "General",
@@ -20,12 +23,12 @@ export type SettingsSubject =
 /** The tabs the subject's settings show this caller: every tab for one who manages it, a
  *  repository's namespace included; none below that, where the settings are one pane. */
 export function tabsShown(_subject: SettingsSubject, canManage: boolean): SettingsTab[] {
-  return canManage ? ["general", "answers", "governance", "vector_search"] : [];
+  return canManage ? [...SETTINGS_TABS] : [];
 }
 
 /** Below admin: the sections shown read-only, stacked under one another with no tab bar.
- *  General holds the fields, locked; Vector search the namespace's method and the state of
- *  its index, with no change control. */
+ *  General holds the fields, locked; Vector search each class's methods and the state of
+ *  each scope's index, with no change control. */
 export function readOnlySections(_subject: SettingsSubject, canManage: boolean): SettingsTab[] {
   return canManage ? [] : ["general", "vector_search"];
 }

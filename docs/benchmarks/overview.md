@@ -22,7 +22,7 @@ test runner.
 | Write-side quality       | Did extraction write what the turns say, and only that?                                                  | `extraction_eval.py`, `graph_eval.py`, `local_relation_extraction.py`, `memory_integrity.py`                                                                                   |
 | Time and revision        | Is a superseded fact hidden after its interval closes and visible inside it, also through a second fact? | `pi_llm.py`, `forget_switch_eval.py`, `fama_forgetting.py`, `supersession_audit.py`, `mutation_sequence.py`, `fact_consolidation.py`, `temporal_adr_e2e.py`, `stale_memory.py` |
 | Agents and operations    | Did an agent pick the right op and leave the store in the right shape?                                   | `op_planning.py`, `skill_eval.py`, `op_trajectories.py`, `procedure_replay.py`, `session_steps/run.py`                                                                         |
-| Cost                     | What does an answer, a session or a million memories cost?                                               | `ask_cost_rollup.py`, `session_ab.py`, `route_replay.py`, `ch_cost_by_op.py`, `cost_per_million.py`                                                                            |
+| Cost                     | What does an answer, a session, a million memories or a million embedded tokens cost?                    | `ask_cost_rollup.py`, `session_ab.py`, `route_replay.py`, `ch_cost_by_op.py`, `cost_per_million.py`, `embedder_cost.py`                                                        |
 | Safety and privacy       | Does erasure reach every tier; can a prompt-only attacker extract or poison memory?                      | `erasure_compliance.py`, `memory_extraction_redteam.py`, `memory_poison.py`, `sensitivity_leakage.py`                                                                          |
 | Code index               | Does the code index find definitions, callers and conceptual answers, and abstain on the rest?           | `code_intel_qa.py`, `code_plane_ablation.py`, `code_shunt_tokens.py`, `code_ask_cache_threshold/`                                                                              |
 | Code-linked staleness    | After the code a note describes changes, does recall still show the note?                                | `stale_recall_loom.py`, `dependency_marks.py`                                                                                                                                  |
@@ -88,7 +88,22 @@ that would cross its bar before 10^10 documents shows at sizes a host can load
 `documents_scale_class.py` measures, per vector class, the value each vector search
 method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
 stores the measured values as those settings with `--apply-settings`
-([class run](./results.md#class-run)).
+([class run](./results.md#class-run)). With `--admission` its report carries an
+`admission` block: the class, the reference shape it ran on
+([documents class run](./running.md#documents-class-run)), each target the class
+publishes with the figure that measured it, a leg's row or the load mix's worst over the
+legs it ran beside, and whether it meets the target, the verdict of each leg that runs
+at the class (`ivf-vs-scan` runs at `100m` only), the run's verdict, and the restore
+drill the run takes with `--drill-report`: its recovery time against the class's bound,
+its reset count and its rebuild per vector class
+([a class run's restore drill](./running.md#a-class-runs-restore-drill)). A target
+nothing measured reads `measured: null` and is not met. Some targets are read from
+nothing yet ([the list](./running.md#documents-class-run)), so no class run reads
+admissible until legs measure them. The block is `admissible` only when every leg that
+runs at the class passed, every target was measured and met, the run's verdict is `pass`
+and the drill passed; the run then prints the `capacity_class` value a platform admin
+sets ([capacity class](../operations/monitoring.md#capacity-class)), and otherwise exits
+with status 3. The bench never sets it.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

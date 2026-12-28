@@ -19,7 +19,12 @@ from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.discussion import TurnMap
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+)
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store import speaker_matches
@@ -211,8 +216,11 @@ def _mirrors(monkeypatch: pytest.MonkeyPatch, *found: tuple[str, str]) -> Record
 async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a source whose copies live in the mirror, an observed one among them,
+    is left off the mirror's line, or a namespace source is put on it."""
     found = [
         _source("Team Drive", "gdrive", MIRRORED_ACCESS),
+        _source("Wiki", "notion", OBSERVED_ACCESS),
         _source("Shared Drive", "gdrive"),
         _source("Weekly", "recording"),
     ]
@@ -230,7 +238,7 @@ async def test_only_a_source_shared_per_item_is_on_its_namespaces_mirror(
     monkeypatch.setattr(sources_store, "read_states_of", read_states_of)
     _mirrors(monkeypatch, ("acl-mirror", "eng"))
     srcs = await docs.sources_of("acme", ["eng"])
-    assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive",)}}
+    assert srcs.mirrors == {"eng": {"acl-mirror": ("Team Drive", "Wiki")}}
     assert srcs.kinds[("eng", "Shared Drive")] == "gdrive"
     assert srcs.participants_unavailable == frozenset({("eng", "Weekly")})
     assert asked == [{("eng", "Weekly"): "id-Weekly"}]  # sync states of recording sources only
@@ -449,14 +457,27 @@ async def test_a_namespace_previewed_alone_is_counted_whatever_sources_it_holds(
 async def test_the_uploads_are_asked_for_by_their_empty_tag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An upload carries no `source:` tag, so S4t reads its tag as '' and is asked for ''.
-    Fails when a label read from several sources in the one read is not answered with
-    each of their names: the suggestions tell a fully keyed source's label from another's
-    by them."""
+    """An upload carries no `source:` tag, so S4t reads its tag as '' and is asked for ''."""
     asked: list[list[str]] = []
 
     async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
         asked.append(list(kw["source_tags"]))
+        return [("", "name:ana r.")]
+
+    monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
+    top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
+    assert asked == [["", "source:Weekly"]]
+    assert top == {"name:ana r.": {""}}
+
+
+async def test_a_label_read_from_several_sources_is_answered_with_each_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label read from several sources in the one S4t is not answered with
+    each of their names: the suggestions tell a fully keyed source's label from another's
+    by them."""
+
+    async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
         return [
             ("", "name:ana r."),
             ("source:Weekly", "name:ana r."),
@@ -465,7 +486,6 @@ async def test_the_uploads_are_asked_for_by_their_empty_tag(
 
     monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
     top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
-    assert asked == [["", "source:Weekly"]]
     assert top == {"name:ana r.": {"", "Weekly"}, "name:ben": {"Weekly"}}
 
 

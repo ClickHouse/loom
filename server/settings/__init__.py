@@ -135,6 +135,14 @@ ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
 # (`server.knowledge.app.link_filters`).
 LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
 
+# The bound on the attributes a link carries, which a `linked_to` naming more names
+# (`server.knowledge.app.link_filters`).
+RELATION_ATTRIBUTES_MAX_SETTING = "knowledge_relation_attributes_max"
+
+# The capacity class a deployment was admitted to, which `loom doctor --capacity` judges
+# from the stored overrides (`server.cli.doctor_capacity`).
+CAPACITY_CLASS_SETTING = "capacity_class"
+
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
 # in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
@@ -144,6 +152,8 @@ ENDPOINT_SETTINGS = frozenset(
     {
         # model, embedding and rerank providers, and the gateway's token endpoint
         "anthropic_base_url",
+        "content_embedding_base_url",
+        "content_embedding_previous_base_url",
         "embedding_base_url",
         "inference_token_url",
         "local_llm_base_url",
@@ -619,6 +629,7 @@ __all__ = [
     "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
     "BUILTIN_LOCAL",
+    "CAPACITY_CLASS_SETTING",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
@@ -633,6 +644,7 @@ __all__ = [
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RELATION_ATTRIBUTES_MAX_SETTING",
     "RERANK_JOINED_LIVE",
     "RerankEndpoint",
     "Settings",

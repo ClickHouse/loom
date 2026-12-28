@@ -479,6 +479,14 @@ def entity_seed(address: str, namespace: str, shown_namespace: str) -> SeedRef:
     return SeedRef(namespace, address, address, shown_namespace, ())
 
 
+def board_seed(org: str, address: str, namespace: str) -> SeedRef:
+    """The seed of the board at the canonical `address` (`github_boards.board_at`), read
+    in `namespace`: linked by its address's key alone, since no item stands for a board
+    to own an alias, and stored at no address, so every row read from it has its owner
+    checked."""
+    return SeedRef(namespace, "", address, namespace, (key(org, address),))
+
+
 # --- Resolving the other ends ----------------------------------------------------------
 
 
@@ -1519,11 +1527,8 @@ def _edge(
 ) -> GraphEdge:
     """`link` as the node of `seed` lists it, served at `hop`, `end` what its other end
     names. The edge records where the items whose values mask its attributes are stored
-    (`GraphEdge._masked_under`): the item that lists it, its other end when that is an
-    item, every other item an address form of the link found at that end's address
-    (`Resolved.also_found`), and every item that asserts the link, one of which stored
-    the attributes. The one builder of a stored link's edge records them, so every read
-    that serves the edge masks it under the same items."""
+    (`GraphEdge._masked_under`, from `masked_under`). The one builder of a stored link's
+    edge records them, so every read that serves the edge masks it under the same items."""
     relation, direction = render(link, ix.inverse_of)
     node, other = seed.address, end.address
     ends = (node, other) if link.direction == "out" else (other, node)
@@ -1541,12 +1546,22 @@ def _edge(
             "hop": hop,
         }
     )
-    # An end with no storage namespace (an entity, a board) is no item: `_node` records
-    # none for it either.
+    edge._masked_under = masked_under(seed, link, end)
+    return edge
+
+
+def masked_under(seed: SeedRef, link: LogicalLink, end: Resolved) -> tuple[Address, ...]:
+    """Where the items whose values mask `link`'s attributes are stored, as the node of
+    `seed` lists it and `end` is what its other end names: the item that lists it, its
+    other end when that is an item, every other item an address form of the link found
+    at that end's address (`Resolved.also_found`), and every item that asserts the link,
+    one of which stored the attributes. A board's seed, stored at no address, and an end
+    with no storage namespace (an entity, a board) are no item: `_node` records none for
+    such an end either."""
+    own = [_at(seed)] if seed.source_uri else []
     stored = [(end.namespace, end.source_uri)] if end.namespace else []
     found = [at for at in end.also_found if at[0]]
-    edge._masked_under = tuple(dict.fromkeys([_at(seed), *stored, *found, *link.owners]))
-    return edge
+    return tuple(dict.fromkeys([*own, *stored, *found, *link.owners]))
 
 
 def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:

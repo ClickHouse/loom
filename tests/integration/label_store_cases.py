@@ -23,7 +23,8 @@ BLOCK = "notes-block"
 class StoreCase:
     """`body` (without org and namespace), sent after each `(op, body)` of `before`; the
     stored head is the row of `table` whose `column` is `value`; `answer` is the part of
-    the reply that carries `label_checked` and `input_namespaces`."""
+    the reply that carries `label_checked` and `input_namespaces`, and `written` the part
+    that carries the stored row's `withheld` where that is another part."""
 
     body: dict[str, Any]
     table: str
@@ -31,6 +32,11 @@ class StoreCase:
     value: str
     answer: Callable[[dict[str, Any]], dict[str, Any]] = lambda reply: reply
     before: tuple[tuple[str, dict[str, Any]], ...] = field(default_factory=tuple)
+    written: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+    def stored(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """The part of `reply` that says how the row was stored (its `withheld`)."""
+        return (self.written or self.answer)(reply)
 
 
 def _first(rows: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
@@ -76,6 +82,8 @@ STORE_CASES: dict[str, StoreCase] = {
         "source_uri",
         "notes/bulk.md",
         _first("outcomes"),
+        # A written entry answers how it was stored on its `written` row.
+        written=_first("written"),
     ),
     "working_memory.set": StoreCase(
         {"agent": AGENT, "block_key": BLOCK, "content": TEXT},

@@ -557,7 +557,7 @@ async def test_a_label_reach_blanks_the_titles_it_reaches_and_keeps_the_heads(
         read = await _create(thread_id, metadata='{"team": "web"}')
         if thread_id != "plain":
             async with pg.transaction() as conn:
-                await pg_threads.set_title(
+                titled = await pg_threads.set_title(
                     conn,
                     "o",
                     "n",
@@ -567,6 +567,8 @@ async def test_a_label_reach_blanks_the_titles_it_reaches_and_keeps_the_heads(
                     metadata=read.metadata,
                     reach_removed=["ops#5:public"],
                 )
+                assert titled is not None
+                await pg_threads.publish(conn, titled)  # as the titler does
     before = {j["id"] for j in await _jobs()}
     # Every publication runs under a lease, as a claim leaves it: one of a blanked head may
     # still send the titled version it read, so the reach waits out those leases alone.

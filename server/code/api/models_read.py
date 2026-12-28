@@ -16,7 +16,7 @@ from server.code.domain.bundle import (
 )
 from server.code.domain.units import TOKENIZER_NOTE
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -157,7 +157,7 @@ class CountBlock(BaseModel):
     fits: bool
 
 
-class CodeReadOutput(_LessonsOut, AudienceEcho):
+class CodeReadOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # Empty for a bundle or a count.
     results: list[CodeReadRange]
     as_of: dict[str, Any]

@@ -97,6 +97,11 @@ Then it writes from each build and reads from the other, and checks:
   answer and takes its asker's label, and answers a label on the run it left unrecorded
   as 404 `RESOURCE_NOT_FOUND` (beside an N-1 with the table, it records at once and
   answers a run no answer recorded as 404);
+- a webhook registered for the memory events alone is stored by either build; while N-1
+  serves, N refuses one that names `source.state_changed` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and stores nothing; N-1's delivery worker,
+  run alone, posts the memory event of a write N served, reading N's outbox row by its
+  own columns (both skipped where N-1 carries the outbox's source columns);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -436,9 +441,9 @@ Then it writes from each build and reads from the other, and checks:
   build before the migration that lets a write store chunk vectors in the copy alone,
   with the rows a search that asks for brute force returns; each build answers its
   status, N with a default method for every vector class; and a `brute_force` set through
-  N writes its row over the `ivf` one, after which N-1 searches by the scan within one
-  method state cache period (the base build's checks skipped where it has no vector
-  search method);
+  N writes its row over the `ivf` one, after which either build still searches as before
+  the set, since no worker has checked it (the base build's checks skipped where it has no
+  vector search method);
 - a `decision.record` naming an owner is served by a base build without the people
   fields, which stores no owner and names it in `ignored_args`; while a base build
   without the person erasure's decision migration serves, N refuses it with a 503
@@ -619,6 +624,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -628,6 +634,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
@@ -645,6 +652,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
 
 from server.core.instances import FLEET_CACHE_S  # noqa: E402
 from server.core.sql_literal import sql_string  # noqa: E402
+from server.core.webhook_secrets import webhook_secret_org_prefix  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
@@ -978,6 +986,31 @@ def base_tree(rev: str, into: Path) -> Path:
     return into
 
 
+@contextlib.contextmanager
+def receiver() -> Iterator[tuple[str, list[tuple[str, dict[str, Any]]]]]:
+    """A webhook receiver on a free local port: its URL, and the path and JSON body of
+    each POST it took."""
+    took: list[tuple[str, dict[str, Any]]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            took.append((self.path, json.loads(body)))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_: Any) -> None:
+            """Quiet: the gate prints what it checks."""
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", took
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 class Server:
     """One Loom process of one build; `restart` keeps its port."""
 
@@ -990,6 +1023,8 @@ class Server:
         self.workers = "off"
         # When the process last answered healthy: it beat once before it served.
         self.serving_since = 0.0
+        # Variables one check adds for a restart, such as a webhook's signing secret.
+        self.extra_env: dict[str, str] = {}
 
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
@@ -1021,6 +1056,10 @@ class Server:
             LOOM_CONFLICT_THRESHOLD="0.5",
             LOOM_OTEL_ENABLED="false",
             LOOM_INSTANCE_LABEL=f"ci:mixed-version-{self.name}",
+            # The gate's own webhook receiver, on this host.
+            LOOM_MEMORY_WEBHOOK_ALLOW_HTTP="true",
+            LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS="127.0.0.1",
+            **self.extra_env,
         )
         if self.workers != "off":
             env["LOOM_DEPLOYMENT"] = "1"  # one shared lease, not one per instance label
@@ -1179,7 +1218,9 @@ class LinkGateWorld:
     def documents(self) -> dict[str, Any]:
         """The `knowledge.bulk_add` of every item."""
         uris = [self.hub, self.issue, self.fix, *self.backports, *self.leaves]
-        entries = [{"source_uri": u, "title": u, "content": f"A note of {u}."} for u in uris]
+        entries = [
+            {"source_uri": u, "title": u, "content": f"A note of {u}.", "labels": []} for u in uris
+        ]
         return {**self.scope, "entries": entries}
 
     def _links(self) -> list[tuple[str, str, datetime, bool]]:
@@ -1526,6 +1567,8 @@ class Scenario:
         self.dashboard_loads_across()
         self.shared_history_across()
         self.chunk_vectors_wait_for_the_fleet()
+        # Runs N-1's workers: last before every process runs them.
+        self.source_events_wait_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -1542,6 +1585,7 @@ class Scenario:
         ids = {}
         for label in self.builds:
             body = {**self.ident, "memory_key": f"facts/{label}", "value": f"by {label}"}
+            body["labels"] = []  # from outside Loom: the gate's token, a bot's, has read nothing
             ids[label] = str(self.call(label, "memory.set", body)["memory_id"])
         for label, other in (("N", "N-1"), ("N-1", "N")):
             got = self.get(label, f"facts/{other}")
@@ -1582,7 +1626,8 @@ class Scenario:
             }
             what = f"{restorer} restores a snapshot {taker} took"
             try:
-                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                fact = {**at, "namespace": source, "value": text, "labels": []}
+                self.call(taker, "memory.set", fact, token)
                 if labelled:
                     self.call(taker, "memory.set", summary, token)
                 payload = self.call(
@@ -2806,6 +2851,73 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def source_events_wait_for_the_fleet(self) -> None:
+        """Webhooks on a mixed fleet. A registration of the memory events alone is stored
+        by either build: it reads no fleet. While N-1 serves, N refuses one that names
+        `source.state_changed` 503 `OVERLOADED` `rollout_incomplete` with a 30-second retry
+        and stores nothing: N-1's delivery worker would send a source event shaped as a
+        memory event, and its `webhook.list` could not read the type. N-1's delivery
+        worker, run alone, posts the memory event of a write N served to both webhooks,
+        reading N's outbox row, which carries the source columns, by its own columns. A
+        base build that carries those columns is no such replica."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        secret_ref = f"{webhook_secret_org_prefix(self.org)}GATE"
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        lacks_columns = not any(migrations.glob("*_webhook_source_events.sql"))
+        with receiver() as (url, took):
+
+            def register(build: str, path: str, events: list[str]) -> tuple[int, dict[str, Any]]:
+                body = {**scope, "url": url + path, "secret_ref": secret_ref, "events": events}
+                return self.answer(build, "webhook.register", body)
+
+            if lacks_columns:
+                status, detail = register("N", "/source", ["source.state_changed"])
+                self.check(
+                    (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+                    == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                    "N refuses a webhook naming source.state_changed with a 503 OVERLOADED "
+                    "rollout_incomplete and a 30-second retry while N-1 serves",
+                )
+                listed = self.call("N", "webhook.list", scope)["webhooks"]
+                self.check(
+                    all(w["url"] != url + "/source" for w in listed),
+                    "N stores no webhook it refused for the source event",
+                )
+            else:
+                print("  skip  the source event's fleet gate: N-1 has the outbox's source columns")
+            memory = ["memory.written"]
+            for build in self.builds:
+                self.check(
+                    register(build, f"/{build}", memory)[0] == 200,
+                    f"{build} registers a webhook for a memory event while the other serves",
+                )
+            if not lacks_columns:
+                return
+            key = f"webhooks/{uuid.uuid4().hex[:8]}"
+            self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "posted"})
+            base = self.builds["N-1"]
+            base.workers, base.extra_env = "auto", {secret_ref: "gate-signing-secret"}
+            base.restart()
+            try:
+                deadline = time.monotonic() + SETTLE_S
+
+                def posted() -> set[str]:
+                    return {
+                        path
+                        for path, body in took
+                        if (body.get("type"), body.get("memory_key")) == ("memory.written", key)
+                    }
+
+                while posted() != {"/N-1", "/N"} and time.monotonic() < deadline:
+                    time.sleep(2)
+                self.check(
+                    posted() == {"/N-1", "/N"},
+                    f"N-1's delivery worker posts a write N served to both webhooks ({posted()})",
+                )
+            finally:
+                base.workers, base.extra_env = "off", {}
+                base.restart()
 
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
@@ -4650,7 +4762,7 @@ class Scenario:
             body = {"org": org, "namespace": name, "owner_email": owner}
             self.call("N", "namespace.register", body, boss)
         key = {"org": org, "namespace": team, "agent": "gate", "memory_key": "facts/labelled"}
-        self.call("N", "memory.set", {**key, "value": "read beside hr alone"}, boss)
+        self.call("N", "memory.set", {**key, "value": "read beside hr alone", "labels": []}, boss)
         change = {"org": org, "namespace": team, "owner_email": owner, "default_label": [hr]}
         if not any((tree / "schemas" / "migrations").glob("*_label_state.sql")):
             status, detail = self.answer(
@@ -7705,8 +7817,9 @@ class Scenario:
         phase of an `ivf` build; a base build that predates the blocks its flat
         `brute_force` method. A `brute_force` set through N writes the class's scan over
         `ivf`, which a base build that compares the request with `hnsw` alone would
-        answer as no change, and the base build searches by the scan once the method
-        state it read before the set has aged out of its cache (`STATE_CACHE_SECONDS`).
+        answer as no change. The clusters answer until a worker has checked that move, and
+        either build still searches as it did once the method state it read before the set
+        has aged out of its cache (`STATE_CACHE_SECONDS`).
         A search that sends `brute_force` names `brute_force` in `vector_methods` on
         either build, whatever scan ranked it. A base build with no vector search method
         is checked for nothing here."""
@@ -7730,7 +7843,10 @@ class Scenario:
             "The harbour crane lifts containers onto the freight train.",
             "Fishing boats return to the harbour before the evening tide.",
         )
-        entries = [{"source_uri": f"gate://methods/{i}", "content": t} for i, t in enumerate(texts)]
+        entries = [
+            {"source_uri": f"gate://methods/{i}", "content": t, "labels": []}
+            for i, t in enumerate(texts)
+        ]
         search = {**scope, "query": "when do boats come back to the harbour", "top_k": 3}
 
         def answered(label: str, op: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -7755,6 +7871,7 @@ class Scenario:
         # the namespace's turn while the builds read it.
         ivf_phases = ("queued", "clustering", "verifying", "ready", "failed")
         scans: dict[str, list[tuple[Any, Any]]] = {}
+        method_of: dict[str, str] = {}
         for label in self.builds:
             status = answered(label, "knowledge.vector_search_status", scope)
             if status is None and label == "N-1":
@@ -7787,7 +7904,7 @@ class Scenario:
                 f"{label} searches a namespace whose stored method is ivf "
                 + ("through its clusters" if clustered else "by the scan"),
             )
-            scans[label] = hits(exact)
+            scans[label], method_of[label] = hits(exact), method
         changed = answered("N", "knowledge.vector_search_set", {**scope, "method": "brute_force"})
         stored = sql(
             self.ch_port,
@@ -7800,18 +7917,21 @@ class Scenario:
             "N writes a brute_force set over a stored ivf as the class's scan",
         )
         if "N-1" in scans:
-            # N-1 serves the method state it read before the set until its cache ages out;
-            # 5 s more for the search that reads the state again.
-            deadline = time.monotonic() + STATE_CACHE_SECONDS + 5
+            # The clusters answer until a worker has checked the move to the scan, and no
+            # build runs workers here. N-1 serves the method state it read before the set
+            # until its cache ages out, so it is asked 5 s after that.
+            time.sleep(STATE_CACHE_SECONDS + 5)
             after = answered("N-1", "knowledge.search", search)
-            while (after or {}).get("vector_methods") == ["ivf"] and time.monotonic() < deadline:
-                time.sleep(2)
-                after = answered("N-1", "knowledge.search", search)
+            now = answered("N", "knowledge.search", search)
+            self.check(
+                hits(now) == scans["N"] and (now or {}).get("vector_methods") == ["ivf"],
+                "N searches through the clusters until its brute_force set is checked",
+            )
             self.check(
                 bool(hits(after))
                 and hits(after) == scans["N-1"]
-                and (after or {}).get("vector_methods") == ["brute_force"],
-                "N-1 searches by the scan after N's brute_force set",
+                and (after or {}).get("vector_methods") == [method_of["N-1"]],
+                "N-1 searches as before N's brute_force set until the set is checked",
             )
 
     def decision_schema_across(self) -> None:

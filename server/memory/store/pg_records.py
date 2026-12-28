@@ -9,9 +9,10 @@ before them, and its job is deleted, scrubbed or fenced with the rest, or after 
 finds no head of the removed records to fold.
 
 A record write holds its job from the commit that inserts it (`jobs.enqueue_held`), sends
-it before it answers and then deletes it (`server.memory.app.record_publish.send_held`); a
-send that fails leaves the job to the publish loop. The first boot's copy of the heads and
-their reconcile after a restore are in `records_copy`.
+it before it answers and then deletes it, or leaves it done when an insert may have been
+sent twice (`jobs.end_held`, called by `server.memory.app.record_publish.send_held`); a send
+that fails leaves the job to the publish loop. The first boot's copy of the heads and their
+reconcile after a restore are in `records_copy`.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from uuid import UUID
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.memory.domain.decision_schema import REF_FIELDS
-from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
+from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, current_record_sql
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store.rows import as_uuid, next_version
 from server.settings import settings
@@ -1028,23 +1029,29 @@ async def head(
 
 
 async def scoped_heads(
-    org: str, refs: Collection[tuple[str, str, str]], label: label_scope.LabelScope
+    org: str,
+    refs: Collection[tuple[str, str, str]],
+    label: label_scope.LabelScope,
+    *,
+    include_ended: bool = False,
 ) -> list[dict[str, Any]]:
     """The head of each (namespace, schema_name, memory_key) of `refs` that `label` admits,
     judged as a record write judges the head it folds onto: by its writer's memory row at
-    the key (`_WRITER_LABEL`), whatever label it was published with. Each comes with its
+    the key (`_WRITER_LABEL`), whatever label it was published with, and served now by its
+    end (`record_kinds.current_record_sql`) unless `include_ended`. Each comes with its
     record id, writer, JSON, the class it stores (`source_class`, '' for a head an older
     build wrote) and that row's removal entries (`reach_removed`). A key with none, or one
     Postgres cannot store, is absent."""
     wanted = sorted({k for k in refs if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []
+    held = "" if include_ended else f" AND {current_record_sql('r')}"
     rows = await pg.fetch(
         "SELECT DISTINCT ON (r.namespace, r.schema_name, r.memory_key) r.namespace, "
         "r.schema_name, r.memory_key, r.record_id::text AS rid, r.identity_agent, r.user_id, "
         f"r.session_id, r.record_json, r.source_class, w.* FROM loom.records r {_WRITER_LABEL} "
         "WHERE r.org = $1 AND (r.namespace, r.schema_name, r.memory_key) "
-        "IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])) "
+        f"IN (SELECT * FROM unnest($2::text[], $3::text[], $4::text[])){held} "
         "ORDER BY r.namespace, r.schema_name, r.memory_key, r.version DESC",
         org,
         *([k[i] for k in wanted] for i in range(3)),
@@ -1142,9 +1149,10 @@ async def heads_by_ids(
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
     """The heads of `record_ids` the request may read (`_served`), newest update first, as
     memory.record.query hydrates them, and their field states by record id. An id no head
-    holds, or one whose writer's row the request's label scope leaves out, is not
-    answered: the scan judged the record by the label its published version carries,
-    which a version published before its writer's row took a removal lacks."""
+    holds, one whose writer's row the request's label scope leaves out, or one past its end
+    (`record_kinds.current_record_sql`), is not answered: the scan judged the record by the
+    label its published version carries, which a version published before its writer's row
+    took a removal lacks, and tested its end before this read, on ClickHouse's clock."""
     ids = _uuids(record_ids)
     if not ids or not _storable(org, namespace):
         return [], {}
@@ -1154,8 +1162,8 @@ async def heads_by_ids(
         "SELECT r.record_id::text AS rid, r.schema_name, r.memory_key, "
         "r.memory_id::text AS mid, r.record_json, r.valid_at, r.valid_to, r.updated_at, "
         "r.version::text AS version, r.source_class FROM loom.records r "
-        f"WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]){served} "
-        "ORDER BY r.updated_at DESC",
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.record_id = ANY($3::uuid[]) "
+        f"AND {current_record_sql('r')}{served} ORDER BY r.updated_at DESC",
         *args,
     )
     states: dict[str, dict[str, str]] = {}

@@ -532,17 +532,17 @@ async def _success_response(
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     lean_dict = _with_request_notes(lean_dict, call)
-    lean_dict = fit_for_assistant(op.name, lean_dict)
-    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
-    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
-    shortened = request_work.reply_carried(op.name)
-
     # The text is the structured content as sent.
     sent = _SentText(
         lambda _, structured: tool_text(op.output_model, structured),
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    lean_dict = fit_for_assistant(op.name, lean_dict, sent.measure)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
+
     # Activation has no continuation. A prefix of the rendered pack would
     # leave out pins just before their read receipts commit.
     whole_pack = op.name == "context.pack" and served_reads.embedding_pack()

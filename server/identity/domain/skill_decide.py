@@ -167,8 +167,12 @@ def no_publisher(sign_in_required: bool, other_admin_grants: int) -> str:
     return "" if other_admin_grants else NO_OTHER_ADMIN
 
 
-# Where a person publishes: `skill.decide` is no tool of an agent's connection.
-_WHERE = "from the dashboard, the CLI or an SDK; an agent's tool connection does not publish"
+_WHERE = "from the dashboard, the CLI or an SDK"
+_PERSON_ONLY = "Agents cannot approve or publish via MCP."
+_REVIEW = (
+    "Other writers may review it. Approval by an administrator who did not "
+    "contribute lets a contributor publish this revision."
+)
 
 
 def _either(names: Sequence[str], more: bool, namespace: str) -> str:
@@ -189,8 +193,8 @@ def draft_next(
     more: bool,
     agent: bool = False,
 ) -> str:
-    """What happens to a draft a call stored, in two sentences: it is not served, and who
-    may publish it, from the hint (`no_publisher`, `self_publish`, `publishers`). Over an
+    """What happens to a draft and who may publish it based on the hints
+    (`no_publisher`, `self_publish`, `publishers`). Over an
     agent's tool connection, or with a token that is not the person's own (`agent`), a
     self-publish is left to the person: that call is not theirs to publish from, and an
     agent may have sent it."""
@@ -207,9 +211,16 @@ def draft_next(
             "it for them."
         )
     if self_publish:
-        return f"{saved} You may publish it yourself {_WHERE}."
+        return (
+            f"Only writers can read this draft. You may publish it yourself {_WHERE}. "
+            f"In a shared namespace you can ask for a review first. {_PERSON_ONLY}"
+        )
     if publishers:
-        return f"{saved} {_either(publishers, more, namespace)} can publish it {_WHERE}."
+        names = _either(publishers, more, namespace)
+        return (
+            f"Only writers can read this draft. {names} can publish it {_WHERE}. "
+            f"{_REVIEW} {_PERSON_ONLY}"
+        )
     if code == NO_OTHER_ADMIN:
         return (
             f"{saved} No other administrator of {namespace} holds a grant, so it may have "
@@ -218,7 +229,10 @@ def draft_next(
             "publish it if they saved no part of it or the namespace does not require "
             "independent review."
         )
-    return f"{saved} An administrator of {namespace} publishes it {_WHERE}."
+    return (
+        f"Only writers can read this draft. An eligible administrator of {namespace} can publish "
+        f"it {_WHERE}. {_REVIEW} {_PERSON_ONLY}"
+    )
 
 
 def matching(reviewers: set[str], contributors: Iterable[str]) -> list[str]:

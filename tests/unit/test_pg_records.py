@@ -1073,6 +1073,37 @@ async def test_the_writer_sends_its_job_then_finishes_it(
     assert sent.tables == [pg_records.RECORDS, pg_records.FIELDS] and done == [UUID(int=1)]
 
 
+@pytest.mark.parametrize("by", ["client", "driver"])
+async def test_a_held_record_job_whose_insert_was_sent_again_is_left_done(
+    monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Fails when the job is deleted while its first insert may still run on the server: an
+    erasure would not wait that insert out."""
+    from server.core import rmt_carry
+
+    done: list[str] = []
+
+    async def insert(_table: str, _rows: Any) -> None:
+        rmt_carry.note_send("cut")  # its connection dropped before an answer
+        if by == "client":
+            rmt_carry.note_send("again")
+            rmt_carry.note_ended("again")
+        else:  # the driver's own resend carries the same id
+            rmt_carry.note_ended("cut", resent=True)
+
+    async def complete(job: jobs.Job) -> None:
+        done.append("complete")
+
+    async def finish_held(job: jobs.Job) -> None:
+        done.append("finish")
+
+    monkeypatch.setattr(pg_publish_jobs, "insert", insert)
+    monkeypatch.setattr(jobs, "complete", complete)
+    monkeypatch.setattr(jobs, "finish_held", finish_held)
+    await record_publish.send_held(_held_job(), record_id=NEW)
+    assert done == ["complete"]
+
+
 async def test_a_job_fenced_during_its_send_leaves_the_write_standing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

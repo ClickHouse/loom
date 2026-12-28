@@ -50,7 +50,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
 from tests.integration._resources import grant_rows, register_rows, unique_org
-from tests.integration.label_world import labelled_reads as labelled_reads
+from tests.integration.label_world import boot_label_loader
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,14 +68,13 @@ BOT = principal_of(Claims("sa:bot", is_service_account=True))
 
 
 @pytest_asyncio.fixture
-async def served(
-    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
-) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP, on a server that
     requires a token, in this process, beside this process's ClickHouse client; every
-    replica runs this build."""
+    replica runs this build. It installs the label scope loader itself."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
+    boot_label_loader(monkeypatch)
     from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.transport import http as http_transport

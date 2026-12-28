@@ -21,6 +21,8 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+from loom import WITHHELD_FOR_AUDIENCE
+from loom.audience import asker_note
 
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
@@ -363,17 +365,21 @@ async def test_live_query_out_of_reach_answers_as_missing(
     assert "events answered" not in json.dumps(out)
 
 
-async def test_live_query_for_an_audience_answers_a_namespace_it_does_not_read_as_missing(
+async def test_live_query_for_an_audience_skips_a_namespace_only_the_caller_reads(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:
     """A call runs only in a namespace the audience reads too. `everyone` reads no
-    collection or repository of this org, so a call to the source's operation answers
-    exactly as one to an operation that does not exist, the answer echoes the audience,
-    and the target runs no statement for it."""
+    collection or repository of this org, so a call to the source's operation, and one to
+    an operation that does not exist there, answer `skipped` with reason `audience`,
+    naming no source and listing no close match, and their coverage legs tell the asker
+    that the audience withheld live evidence; a call in a namespace the caller cannot read
+    still answers `not_found`. The answer echoes the audience, and the target runs no
+    statement for it."""
     org, viewer, user = await _source(served, mint_test_token, live_targets)
     calls = [
         {"op": "analytics/events/event", "params": {"id": 1}, "id": "a"},
-        {"op": "analytics/nothing/event", "params": {"id": 1}, "id": "a"},
+        {"op": "analytics/nothing/event", "params": {"id": 1}, "id": "b"},
+        {"op": "elsewhere/events/event", "params": {"id": 1}, "id": "c"},
     ]
     answered = await post(
         served, viewer, "live.query", {"org": org, "calls": calls, "audience": "everyone"}
@@ -381,11 +387,17 @@ async def test_live_query_for_an_audience_answers_a_namespace_it_does_not_read_a
     assert answered.status_code == 200, answered.text[:400]
     out = answered.json()
     assert out["audience"] == "everyone"
-    cut, missing = out["calls"]
-    assert cut["status"] == missing["status"] == "not_found"
-    assert cut.get("source") is None and missing.get("source") is None
-    assert cut["rewrite"]["operations"] == missing["rewrite"]["operations"] == []
-    assert cut["rewrite"]["text"] == "No operation analytics/events/event that you can read."
+    cut, unknown, closed = out["calls"]
+    for call in (cut, unknown):
+        assert (call["status"], call["reason"]) == ("skipped", "audience")
+        assert call.get("source") is None and call.get("rewrite") is None
+    assert closed["status"] == "not_found" and closed.get("source") is None
+    assert closed["rewrite"]["operations"] == []
+    assert closed["rewrite"]["text"] == "No operation elsewhere/events/event that you can read."
+    legs = {leg["leg"]: (leg["state"], leg.get("reason")) for leg in out["coverage"]["legs"]}
+    assert legs["live:analytics/events/event"] == ("skipped", "audience")
+    assert out["coverage"]["complete"] is False
+    assert asker_note(out) == WITHHELD_FOR_AUDIENCE
     assert "events answered" not in json.dumps(out)
     assert _logged(live_targets, user["login"]) == []
 

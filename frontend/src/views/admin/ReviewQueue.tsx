@@ -44,7 +44,9 @@ import {
   type LearningEntry,
   type LearningStatus,
   proposeRevision,
-  type RevisionSuggestion,
+  type RevisionAdvice,
+  type RevisionMemory,
+  type MemoryById,
   getMemoryById,
   listAuditLog,
   parseAuditSubject,
@@ -103,6 +105,7 @@ import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { canonicalJson } from "../../lib/sourceProfile";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
 import { PAGE_OP_MIN_ROLE, callReason, canCallPage, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
@@ -264,7 +267,7 @@ const TAB_HELP: Partial<Record<QueueTab, string>> = {
     "Check whether two similar memories disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
   exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
   stewardship:
-    "Schedule checks for information that can go stale. For example, have Support review the refund policy every 90 days. Skip one-off meeting notes.",
+    "An admin sets the schedule, for example to check a refund policy every 90 days. The owner follows up when it’s due. Any signed-in writer or admin can review it. Review history shows who checked each version.",
   schema_checks:
     "Catch outdated database instructions. If a saved query uses orders.total and the column changes, a schema check flags the memory or document that mentions it.",
   curator:
@@ -489,7 +492,8 @@ const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
   other: NEEDS_NAMESPACE,
   suggestions: LINK_SCOPE,
   proposals: "Decisions need a token that can read the whole namespace.",
-  conflicts: "You can check conflicts in scope. Resolving them needs a token that can read the whole namespace.",
+  conflicts:
+    "You can compare the memories you can see. Suggestions and decisions need a token that can read the whole namespace.",
   duplicates: "Checking duplicate memories needs a token that can read the whole namespace.",
   auto: "The audit history and undo need a token that can read the whole namespace.",
 };
@@ -1631,6 +1635,14 @@ const REVIEW_REASON = {
   retry: "The last decision needs another look. Check the current memories before deciding.",
   protected: "A pinned or sensitive memory needs an individual decision.",
   unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
+  values: "Check the subject and dates. If the claims apply in different situations, you can keep both.",
+  measures: "These memories describe a count and a duration. Choose Allow both if both apply.",
+  targets:
+    "Check each claim against its source, service and date. Choose Allow both only if all the claims can be true together.",
+  locations: "These readings refer to different locations. Check the signs and choose Allow both if both apply.",
+  compatible: "The minimum and maximum can both apply. Choose Allow both if they define the same range.",
+  inverted: "The minimum exceeds the maximum. Check the limits and units in both sources before deciding.",
+  same: "These memories give the same current value. Check the dates and any earlier values before deciding.",
   unknown: "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.",
   changed: "At least one memory has changed since the comparison. Check the current versions below.",
   contradiction: "The resolver found a contradiction. It could not tell which memory to keep.",
@@ -1648,6 +1660,19 @@ const REVIEW_REASON = {
 };
 type ManualReason = keyof typeof REVIEW_REASON;
 
+function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
+  if (pair.action !== "nothing" && pair.action !== "flag") return null;
+  if (pair.reason === "different_values") return "values";
+  if (pair.reason === "inverted_bounds") return "inverted";
+  if (pair.reason === "different_targets") return "targets";
+  if (pair.action !== "nothing") return null;
+  if (pair.reason === "same_current_value") return "same";
+  if (pair.reason === "different_measures") return "measures";
+  if (pair.reason === "different_locations") return "locations";
+  if (pair.reason === "compatible_bounds") return "compatible";
+  return null;
+}
+
 /** Only a verified update of the same fact can retire another memory in bulk. */
 function whyReviewPair(
   target: ConflictRow,
@@ -1658,7 +1683,8 @@ function whyReviewPair(
 ): ManualReason | null {
   if (unsettled) return "retry";
   if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high") return "protected";
-  if (pair.action !== "flag") return "unchanged";
+  const reason = valueReviewReason(pair);
+  if (pair.action !== "flag" && !reason) return "unchanged";
   if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
     return "unknown";
   if (
@@ -1667,6 +1693,7 @@ function whyReviewPair(
     pair.peer_sha256 !== peer.content_sha256
   )
     return "changed";
+  if (reason) return reason;
   if (pair.verdict === "contradiction") return "contradiction";
   if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true) return "different";
   if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence)) return "individual";
@@ -1815,8 +1842,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const [total, setTotal] = useState<ConflictCount | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
-  // Side B's key as its card read it by id, for a peer the queue does not list.
-  const [peerRead, setPeerRead] = useState<{ id: string; key: string } | null>(null);
+  // A lookup can display B before the queue lists it. Check that copy against the advice too.
+  const [peerRead, setPeerRead] = useState<MemoryById | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [historyIncomplete, setHistoryIncomplete] = useState(false);
@@ -2680,10 +2707,10 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   // Side B by key, for the delete's confirm and a decision's notice, as its card names it:
   // the value that replaced a restated one, else the peer the queue lists or the card read
   // by id. None for a peer the card could not read.
-  const peerKey =
-    restate?.successorKey ??
-    (peerId ? byId.get(peerId)?.memory_key : undefined) ??
-    (peerRead !== null && peerRead.id === peerId ? peerRead.key : undefined);
+  const visiblePeer = peerId
+    ? (byId.get(peerId) ?? (peerRead?.memory_id === peerId ? peerRead : undefined))
+    : undefined;
+  const peerKey = restate?.successorKey ?? visiblePeer?.memory_key;
   const displayed =
     peerId && peerKey !== undefined
       ? (byId.get(peerId) ?? { memory_id: peerId, memory_key: peerKey, value: null })
@@ -3120,17 +3147,23 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           placeholder="Optional — recorded in the audit trail"
           rows={3}
         />
-        {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
-            restatement is kept or removed, not revised. */}
-        {wholeNamespace && current.sensitivity !== "high" && !restate && (
-          <RevisionHint
-            key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
-            memoryId={current.memory_id}
-            peerId={pair?.memory_id}
-            multiple={allConflicts}
-            automatic={suggestionsAsked && !suggestions.has(selectedPair)}
-          />
-        )}
+        {wholeNamespace &&
+          !restate &&
+          (current.sensitivity === "high" || visiblePeer?.sensitivity === "high" ? (
+            <p className="mt-3 text-sm text-text-muted">
+              Suggestions skip sensitive values. Read them by key in Memories before deciding.
+            </p>
+          ) : (
+            <RevisionHint
+              key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
+              target={current}
+              visiblePeer={visiblePeer}
+              peerId={pair?.memory_id}
+              refresh={!staleResults && !refreshBesideWarning && (next !== null || !missing) && refreshConflicts}
+              multiple={allConflicts}
+              automatic={suggestionsAsked && !suggestions.has(selectedPair)}
+            />
+          ))}
         <div className="mt-4 flex items-center justify-end gap-2 flex-wrap">
           <Button
             type="empty"
@@ -3306,30 +3339,78 @@ export function decidedLine(decision: ResolveDecision, a: string, b: string | un
   return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
 
+function adviceNotice(
+  hint: RevisionAdvice,
+  target: RevisionMemory,
+  peer?: RevisionMemory,
+): { message: string; canRefresh: boolean } | null {
+  if (!hint.found)
+    return {
+      message: "This memory is no longer available for comparison. Refresh conflicts to see what remains.",
+      canRefresh: true,
+    };
+  if (!hint.suggestions.length) {
+    if (hint.note && hint.note !== "No changes were applied.") return { message: hint.note, canRefresh: true };
+    return {
+      message:
+        "Loom needs another readable memory to suggest a decision. Leave this conflict open until you can compare the claims.",
+      canRefresh: false,
+    };
+  }
+  // The committed versions can lead the queue. Check what the reviewer can see.
+  if (hint.memories) {
+    for (const row of peer ? [target, peer] : [target]) {
+      const read = hint.memories.find((m) => m.memory_id === row.memory_id);
+      if (!read) {
+        return {
+          message: "Loom cannot verify both records on screen. Leave this conflict open until you can compare them.",
+          canRefresh: true,
+        };
+      }
+      if (
+        read.pinned !== row.pinned ||
+        read.memory_key !== row.memory_key ||
+        canonicalJson(read.value) !== canonicalJson(row.value)
+      ) {
+        return {
+          message: "This comparison changed since it was loaded. Refresh conflicts before deciding.",
+          canRefresh: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /** A rule-based suggestion for the same decision the buttons offer. */
 function RevisionHint({
-  memoryId,
+  target,
+  visiblePeer,
   peerId,
   automatic,
   multiple,
+  refresh,
 }: {
-  memoryId: string;
+  target: ConflictRow;
+  visiblePeer?: RevisionMemory;
   peerId?: string;
   automatic: boolean;
   multiple: boolean;
+  refresh: ReactNode;
 }) {
   const identity = useIdentity();
-  // null until asked; `gone` when the conflict is no longer open.
-  const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
+  const [hint, setHint] = useState<RevisionAdvice | null>(null);
+  // Even a decision that covers all of A's conflicts has to match the B on screen.
+  const notice = hint && adviceNotice(hint, target, visiblePeer);
   const mounted = useMounted();
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLDivElement>(null);
   const ask = async (manual = true) => {
     setBusy(true);
     try {
-      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId, peerId);
+      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, target.memory_id, peerId);
       if (!mounted.current) return;
-      setHint(r.found ? r.suggestions : "gone");
+      setHint(r);
       // The link that had focus is gone; the answer takes it.
       if (manual) region.current?.focus();
     } catch (e) {
@@ -3350,12 +3431,9 @@ function RevisionHint({
       )}
       {/* Mounted empty, so the answer is announced when it fills in. */}
       <div ref={region} role="status" aria-label="Suggested decision" tabIndex={-1} className="outline-none">
-        {hint === "gone" && "This conflict is no longer open."}
-        {Array.isArray(hint) &&
-          hint.length === 0 &&
-          "Loom needs another readable memory to suggest a decision. Leave this conflict open until you can compare the claims."}
-        {Array.isArray(hint) &&
-          hint.map((s) =>
+        {notice && <p>{notice.message}</p>}
+        {!notice &&
+          hint?.suggestions.map((s) =>
             s.decision === "allow" ? (
               <p key={s.decision}>
                 <strong>Can these claims coexist?</strong> Different keys can still describe the same fact. Check which
@@ -3376,6 +3454,7 @@ function RevisionHint({
             ),
           )}
       </div>
+      {notice?.canRefresh && refresh}
     </div>
   );
 }
@@ -4469,7 +4548,7 @@ function PeerSide({
   beginLookup: () => AbortSignal;
   peerId?: string;
   focusComparison: () => void;
-  onRead: (peer: { id: string; key: string }) => void;
+  onRead: (peer: MemoryById | null) => void;
   label?: string;
 }) {
   const identity = useIdentity();
@@ -4477,8 +4556,8 @@ function PeerSide({
   const { row: fetched, error, retry } = useMemoryById(identity.org, listed ? undefined : peerId);
   const read = fetched && fetched.namespace === identity.namespace && fetched.memory_id === peerId ? fetched : null;
   useEffect(() => {
-    if (peerId && read) onRead({ id: peerId, key: read.memory_key });
-  }, [peerId, read, onRead]);
+    onRead(read);
+  }, [read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
     const unavailable =

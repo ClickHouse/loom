@@ -1673,6 +1673,31 @@ describe("Skills", () => {
     expect(within(dialog).queryByText(/It is served once an administrator/)).toBeNull();
   });
 
+  it("jumps to the review status on a first draft without recording a decision", async () => {
+    at("/skills?skill=ns/deploy-notes&revision=1&tab=changes");
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      revision: 1,
+      state: "unpublished",
+      notice: "Revision 1 is a draft.",
+      open_draft: { revision: 1, content_sha256: "d".repeat(64), author: "human:bob", saved_at: "2026-01-02 03:04:05" },
+      history: [{ act: "save", revision: 1, actor: "human:bob", at: "2026-01-02 03:04:05" }],
+      approvals: [{ actor: "human:erin", admin: false, at: "2026-01-02 04:00:00" }],
+    });
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+    const jump = screen.getByRole("button", { name: "See review status" });
+    expect(
+      jump.compareDocumentPosition(screen.getByRole("heading", { name: "SKILL.md" })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(jump);
+    expect(within(decision).getByRole("heading", { name: "Decision" })).toHaveFocus();
+    expect(within(decision).getByText(/erin.*Peer review/)).toBeVisible();
+    expect(vi.mocked(decideSkill)).not.toHaveBeenCalled();
+  });
+
   const WAITS = "An administrator can approve this draft for the author or publish it directly.";
   /** The cell of the State row. */
   const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
@@ -2421,6 +2446,7 @@ describe("Skills", () => {
     expect(within(failed).getByText("Couldn't load this skill")).toBeVisible();
     expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Decision" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "See review status" })).toBeNull();
 
     await user.click(within(failed).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("region", { name: "Evidence" })).toBeVisible();

@@ -40,6 +40,7 @@ vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
+    post: vi.fn(),
     listTokens: vi.fn(async (): Promise<TokenEntry[]> => []),
     listMine: vi.fn(async () => []),
     listCodeRepos: vi.fn(async (): Promise<CodeRepoSummary[]> => []),
@@ -55,6 +56,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 import {
   createToken,
+  post,
   getNamespace,
   isAuthDisabled,
   listCodeRepos,
@@ -141,6 +143,7 @@ const pickOption = async (label: RegExp, option: RegExp) => {
 const TOOLSET_KEY = "loom_last_mcp_toolset_v1";
 const TOOLSETS = [
   "Client default",
+  "Case lookup (recall)",
   "Read only (context)",
   "Memory and read (core+context)",
   "Coding and read (coding+context)",
@@ -988,6 +991,7 @@ describe("the token form", () => {
   it("a My coding agent token's setup carries Coding and read when chosen", async () => {
     vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
     render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     expect(await create()).toMatchObject({ personal: true });
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
@@ -997,21 +1001,20 @@ describe("the token form", () => {
     expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
   });
 
-  it("the plugin step keeps the coding tools under a toolset without them, and says so", async () => {
+  it("a plugin cannot replace a selected toolset with coding", async () => {
     localStorage.setItem(TOOLSET_KEY, "context");
     render(<Setup />);
     await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
     await create();
     await screen.findByRole("dialog", { name: "Token created" }, WAIT);
     const coding = "http://loom.test/mcp?toolset=coding&schema_profile=plugin";
-    expect(pluginUrl()).toBe(coding);
-    expect(screen.getByTestId("plugin-keeps-coding-tools")).toHaveTextContent(
-      "The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the command below.",
-    );
+    expect(screen.queryByTestId("claude-code-recommended")).toBeNull();
     expect(mcpAdd()).toContain('"http://loom.test/mcp?toolset=context&schema_profile=compact"');
     await pickToolset("Memory and read (core+context)");
-    expect(pluginUrl()).toBe(coding);
-    expect(screen.getByTestId("plugin-keeps-coding-tools")).toBeInTheDocument();
+    expect(screen.queryByTestId("claude-code-recommended")).toBeNull();
+    await pickToolset("Case lookup (recall)");
+    expect(screen.queryByTestId("claude-code-recommended")).toBeNull();
+    expect(mcpAdd()).toContain("toolset=recall");
     await pickToolset("Client default");
     expect(pluginUrl()).toBe(coding);
     expect(screen.queryByTestId("plugin-keeps-coding-tools")).toBeNull();
@@ -1594,10 +1597,13 @@ describe("the token form", () => {
     vi.mocked(createToken).mockResolvedValueOnce(
       created({ namespaces: ["ns-c"], ns_roles: { "ns-c": "viewer" }, reads_everything: false, personal: true }),
     );
-    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    const issuing = vi.fn();
+    render(<QuickConnect onMinting={issuing} onMinted={() => {}} onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     expect(screen.getByRole("radio", { name: "My coding agent (acts as you)" })).toBeChecked();
     expect(await create()).toMatchObject({ personal: true });
+    expect(issuing.mock.calls).toEqual([[true], [false]]);
     // Its setup opens on Claude Code whatever it reads, with no Standard-token line.
     expect(await screen.findByLabelText(/^Connect/, undefined, WAIT)).toHaveTextContent("Claude Code");
     expect(screen.queryByTestId("standard-token-writes-as-itself")).toBeNull();
@@ -1614,6 +1620,7 @@ describe("the token form", () => {
     expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
     cleanup();
     render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     expect(screen.queryByRole("radio", { name: "My coding agent (acts as you)" })).toBeNull();
     expect(screen.getByRole("radio", { name: "Standard token" })).toBeChecked();
@@ -1624,6 +1631,7 @@ describe("the token form", () => {
     const payload = btoa(JSON.stringify({ sub: "alice", org: ORG })).replace(/=+$/, "");
     vi.mocked(storedToken).mockReturnValue(`h.${payload}.s`);
     render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     const personal = screen.getByRole("radio", { name: "My coding agent (acts as you)" });
     expect(personal).toHaveAttribute("aria-disabled", "true");
@@ -1636,6 +1644,7 @@ describe("the token form", () => {
     const signedIn = btoa(JSON.stringify({ sub: "alice", org: ORG, sid: "s1", fps: true })).replace(/=+$/, "");
     vi.mocked(storedToken).mockReturnValue(`h.${signedIn}.s`);
     render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     expect(screen.getByRole("radio", { name: "My coding agent (acts as you)" })).toBeChecked();
   });
@@ -1665,6 +1674,7 @@ describe("the token form", () => {
     const minted = vi.fn();
     const closed = vi.fn();
     render(<QuickConnect onMinted={minted} onClose={closed} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     await create();
     expect(minted).toHaveBeenCalledTimes(1);
@@ -1678,11 +1688,171 @@ describe("the token form", () => {
   it("in a checklist step, takes focus into its form and is closed by its Cancel", async () => {
     const onClose = vi.fn();
     render(<QuickConnect onMinted={() => {}} onClose={onClose} />);
-    const form = await screen.findByRole("region", { name: "New token" }, WAIT);
+    const form = await screen.findByRole("region", { name: "Agent access" }, WAIT);
     // Its title, not the Cancel that comes first; inside the step's h3 it is an h4.
-    const title = within(form).getByRole("heading", { name: "New token", level: 4 });
+    const title = within(form).getByRole("heading", { name: "Agent access", level: 4 });
     await waitFor(() => expect(title).toHaveFocus(), WAIT);
     await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  const openGuide = async () => {
+    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    return screen.findByRole("button", { name: "Check tools and create token" }, WAIT);
+  };
+  const readTools = ["loom_memory_get", "loom_search"];
+  const listing = (names: string[]) => ({ result: { tools: names.map((name) => ({ name })) } });
+  const setupToken = (save = false) =>
+    created({
+      namespaces: ["ns-a"],
+      roles: [],
+      ns_roles: { "ns-a": save ? "writer" : "viewer" },
+      reads_everything: false,
+      saves_to: "ns-a",
+      personal: true,
+      live_accounts: false,
+      mcp_url: window.location.origin + "/mcp",
+    });
+
+  it("connects one viewer without inheriting an earlier client, toolset or live account access", async () => {
+    localStorage.setItem(TOOLSET_KEY, "coding+context");
+    vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+    vi.mocked(createToken).mockResolvedValueOnce(setupToken());
+    const button = await openGuide();
+    expect(screen.getByRole("radio", { name: "Read only" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "Client default" })).toBeNull();
+    expect(await axeViolations(screen.getByRole("region", { name: "Agent access" }))).toEqual([]);
+    await userEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
+    expect(post).toHaveBeenCalledWith(
+      "/mcp?toolset=recall&schema_profile=compact&connect=notes",
+      expect.objectContaining({ method: "tools/list" }),
+      expect.anything(),
+    );
+    expect(createToken).toHaveBeenCalledWith({
+      personal: true,
+      live_accounts: false,
+      ttl_days: 90,
+      namespaces: [{ namespace: "ns-a", role: "viewer" }],
+    });
+    const command = within(dialog).getByText(/^\(read -rs LOOM_CLAUDE_SETUP_TOKEN .*claude mcp add/);
+    expect(command).toHaveTextContent("toolset=recall");
+    expect(command).not.toHaveTextContent("LOOM_TEAM_MCP_TOKEN");
+    expect(dialog.textContent).not.toContain("mcpServers");
+    expect(dialog.textContent).not.toContain("plugin install");
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("uses the checked origin even when the public address differs and the server cannot confirm the home", async () => {
+    vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+    vi.mocked(createToken).mockResolvedValueOnce({
+      ...setupToken(),
+      mcp_url: "https://public.example/mcp",
+      saves_to: null,
+    });
+    await userEvent.click(await openGuide());
+    const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
+    expect(dialog).toHaveTextContent("could not confirm the default space");
+    expect(dialog).toHaveTextContent(window.location.origin + "/mcp");
+    expect(dialog.textContent).not.toContain("public.example");
+  });
+
+  it("updates the Settings badge after a guided token's first call", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const token: TokenEntry = {
+      ...setupToken(),
+      saves_to: "ns-a",
+      yours: true,
+      ttl_days: 90,
+      created_by: "me",
+      revoked_at: null,
+      revoked_by: "",
+    };
+    try {
+      vi.mocked(listTokens).mockResolvedValueOnce([]).mockResolvedValue([token]);
+      vi.mocked(createToken).mockResolvedValueOnce(setupToken());
+      vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("button", { name: "Connect an agent" }, WAIT));
+      await userEvent.click(await screen.findByRole("button", { name: "Check tools and create token" }, WAIT));
+      await userEvent.click(await screen.findByRole("button", { name: "Done" }, WAIT));
+      expect(await screen.findByText("Waiting…", undefined, WAIT)).toBeInTheDocument();
+      vi.mocked(listTokens).mockResolvedValue([{ ...token, last_used_at: new Date().toISOString() }]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(await screen.findByText("Connected", undefined, WAIT)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(listTokens).mockResolvedValue([]);
+    }
+  });
+
+  it("a change of team resets saving and a viewer cannot request it", async () => {
+    await openGuide();
+    await userEvent.click(screen.getByRole("radio", { name: "Read and save" }));
+    await pickOption(/^Team memory$/, /^ns-c$/);
+    expect(screen.queryByRole("radio", { name: "Read and save" })).toBeNull();
+    await pickOption(/^Team memory$/, /^ns-a$/);
+    expect(screen.getByRole("radio", { name: "Read only" })).toBeChecked();
+  });
+
+  it("a server that substitutes its default listing gets no new token", async () => {
+    vi.mocked(post).mockResolvedValueOnce(listing([...readTools, "loom_op"]));
+    await userEvent.click(await openGuide());
+    await waitFor(() => expect(toastError).toHaveBeenCalled(), WAIT);
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
+  it("withholds the setup when the issued token reaches more than requested", async () => {
+    vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+    vi.mocked(createToken).mockResolvedValueOnce(created());
+    await userEvent.click(await openGuide());
+    const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
+    expect(dialog).toHaveTextContent(/Revoke token-/);
+    expect(dialog.textContent).not.toContain("tok-1");
+  });
+
+  it("a Codex writer gets only the selected team and a read-only repository", async () => {
+    const names = [
+      ...readTools,
+      "loom_memory_set",
+      "loom_memory_update",
+      "loom_code_search",
+      "loom_code_read",
+      "loom_code_symbol",
+      "loom_code_grep",
+      "loom_code_callers",
+      "loom_code_impact",
+    ];
+    vi.mocked(post).mockResolvedValueOnce(listing(names));
+    vi.mocked(createToken).mockResolvedValueOnce({
+      ...setupToken(true),
+      namespaces: ["ns-a", "code-x"],
+      ns_roles: { "ns-a": "writer", "code-x": "viewer" },
+    });
+    const button = await openGuide();
+    await pickOption(/^Agent$/, /^Codex$/);
+    await pickOption(/^Repository$/, /code-x/);
+    await userEvent.click(screen.getByRole("radio", { name: "Read and save" }));
+    await userEvent.click(button);
+    const dialog = await screen.findByRole("dialog", { name: "Connect your agent" }, WAIT);
+    expect(createToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        saves_to: "ns-a",
+        namespaces: [
+          { namespace: "ns-a", role: "writer" },
+          { namespace: "code-x", role: "viewer" },
+        ],
+        include_bound_trackers: false,
+      }),
+    );
+    expect(dialog).toHaveTextContent("codex mcp add");
+    expect(dialog).toHaveTextContent("[mcp_servers.loom.tools.loom_code_read]");
+    expect(dialog).not.toHaveTextContent("loom_code_rename_plan");
+    expect(dialog).toHaveTextContent("toolset=recall&schema_profile=compact&connect=project-save");
+    const command = within(dialog).getByText(/^read -rs .*codex mcp add/);
+    expect(command).not.toHaveTextContent("tok-1");
+    expect(command).toHaveTextContent("--bearer-token-env-var LOOM_TEAM_MCP_TOKEN");
   });
 });

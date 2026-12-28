@@ -5,13 +5,17 @@ A live registration whose operation fails its probe three passes in a row reads 
 on its catalogue card, after the third pass and not before, while another org's
 registration of the same namespace and name keeps its state, and a passing probe gives
 it back; the document sources' probe pass sends nothing to a live target. A document
-source whose sync turn met its upstream API turned off is probed, and the probe records
-its outcome on that source's sync state alone, which the pass's candidate read and the
-sync state read give back; once the API is on again a passing probe releases the source
-with a sync request, and the next sync pass gives it its turn."""
+source whose sync turn met its upstream API turned off reads not syncing, with the admin
+action, in the org's list of every source and its namespace's list, its namespace webhook
+is sent one signed `ok > upstream_disabled`, and it is probed; the probe records its
+outcome on that source's sync state alone, which the pass's candidate read and the sync
+state read give back; once the API is on again a passing probe releases the source with
+a sync request and sends `upstream_disabled > ok`, and the next sync pass gives it its
+turn."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import timedelta
@@ -33,6 +37,13 @@ from tests.integration._sources import CONFIG, put_source
 from tests.integration.test_live_probes import NAME, NS, _aged, _failures, _pass, _probe_only
 from tests.integration.test_live_probes import _ready as _approved_source
 from tests.integration.test_live_registration_ready import _OPS
+from tests.integration.test_memory_webhooks import (  # noqa: F401 — fixture reuse
+    SECRET,
+    Receiver,
+    _deliver_until,
+    _verify,
+    receiver,
+)
 
 DOCS_NS = "team-probes"
 DOCS = "design-decks"
@@ -176,19 +187,43 @@ def _registered(ch: Any, org: str) -> str:
     return source_id
 
 
+async def _listed(served: Any, bearer: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`op`'s answer, in a task of its own, so the request's caller stays out of the
+    test's context."""
+    r = await asyncio.create_task(post(served, bearer, op, body))
+    assert r.status_code == 200, (op, r.text[:800])
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
 async def test_disabled_source_cleared_by_probe(
-    store: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    store: Any,
+    served: Any,
+    receiver: Receiver,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a turn that meets the API turned off does not hold the source, a probe's
-    record is not written where the pass's candidate read and the sync state read find it,
-    lands on another org's source of the same namespace and name, or a passing probe
-    leaves the source unreleased, so the next sync pass gives it no turn."""
+    """Fails when a turn that meets the API turned off does not hold the source, the
+    org's list of every source or the namespace's list does not read the hold with its
+    admin action on its next call, a probe's record is not written where the pass's
+    candidate read and the sync state read find it, lands on another org's source of the
+    same namespace and name, or a passing probe leaves the source unreleased, so the next
+    sync pass gives it no turn; or when the hold and the release do not each deliver one
+    signed state notice to the namespace's webhook, or another write sends one."""
     from server.clients import gdrive
+    from server.core import instances
     from server.core.ch import own_write_reads
     from server.core.datetimes import utc_now
+    from server.core.webhook_secrets import webhook_secret_org_prefix
+    from server.knowledge.api.models_source_health import SourceListOrgOutput
+    from server.knowledge.api.models_sources import KnowledgeSourceListOutput
     from server.knowledge.app import scheduled_probes, source_sync
     from server.knowledge.domain.source_probe_state import PROBED_STATUSES
+    from server.knowledge.domain.sources import DISABLED_ACTION
     from server.knowledge.store import sources
+    from server.memory.app import webhooks
+    from server.memory.workers import webhook_deliver
 
     org, other = unique_org("probes"), unique_org("probes")
     source_id, other_id = _registered(ch_client, org), _registered(ch_client, other)
@@ -208,6 +243,29 @@ async def test_disabled_source_cleared_by_probe(
     clock = [at]
     monkeypatch.setattr(scheduled_probes, "utc_now", lambda: clock[0])
     keys = {(org, DOCS_NS, DOCS): source_id, (other, DOCS_NS, DOCS): other_id}
+    org_admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin"], subject="oa@example.com"
+    )
+
+    async def every_replica_current(ch: Any, migration: int) -> bool | None:
+        return True  # this process sends no heartbeat
+
+    # The namespace's webhook for source notices, which this process's writes announce to.
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    ref = webhook_secret_org_prefix(org) + "PROBES"
+    hook = {"url": receiver.url, "secret_ref": ref, "events": ["source.state_changed"]}
+    await _listed(served, org_admin, "webhook.register", {"org": org, "namespace": DOCS_NS, **hook})
+    webhooks.forget_registry()
+
+    async def notices(n: int) -> list[tuple[str, str]]:
+        """The notices the namespace's webhook was sent, once it holds `n`, each signed
+        and naming the source."""
+        await _deliver_until(receiver, DOCS_NS, n, org=org, ref=ref)
+        for headers, body in receiver.requests:
+            _verify(headers, body)
+        events = receiver.events()
+        assert {e["source_id"] for e in events} == {source_id}, events
+        return [(e["previous_state"], e["state"]) for e in events]
 
     async def detail() -> dict[str, Any]:
         stored = await sources.read_states(org, DOCS_NS, {DOCS: source_id})
@@ -220,6 +278,18 @@ async def test_disabled_source_cleared_by_probe(
             off = await detail()
             assert off["status"] == "upstream_disabled", off
             assert off["disabled"]["reason"] == "accessnotconfigured"
+            assert await notices(1) == [("ok", "upstream_disabled")]
+            # Health -> Sources and Library -> Sources read the hold on their next call.
+            listed = await _listed(served, org_admin, "knowledge.source.list_org", {"org": org})
+            [row] = SourceListOrgOutput.model_validate(listed).sources
+            assert (row.status, row.state) == ("upstream_disabled", "not_syncing"), row
+            assert row.disabled is not None and row.disabled.action == DISABLED_ACTION
+            listed = await _listed(
+                served, org_admin, "knowledge.source.list", {"org": org, "namespace": DOCS_NS}
+            )
+            [entry] = KnowledgeSourceListOutput.model_validate(listed).sources
+            assert (entry.source_id, entry.sync.status) == (source_id, "upstream_disabled")
+            assert entry.sync.disabled == row.disabled, entry.sync
             # The probe meets it still off: recorded on this source's state alone.
             result = await scheduled_probes.run_once()
             read = await sources.read_probe_states(keys, PROBED_STATUSES)
@@ -255,9 +325,12 @@ async def test_disabled_source_cleared_by_probe(
             assert (result.probed, result.failed) == (1, 0), result.errors
             stamp = released["requested_at"]
             passed = {"status": "ok", "at": clock[0].isoformat(), "failures": 0, "reason": ""}
-            # The status cleared, `disabled` gone, and a plain sync request recorded.
+            # The status cleared, `disabled` gone, a plain sync request recorded, and the
+            # release's notice sent.
+            assert await notices(2) == [("ok", "upstream_disabled"), ("upstream_disabled", "ok")]
+            assert released["notified"]["state"] == "ok"
             assert stamp and released == {
-                **{k: v for k, v in off.items() if k != "disabled"},
+                **{k: v for k, v in off.items() if k not in ("disabled", "notified")},
                 "status": "",
                 "error": "",
                 "probe": passed,
@@ -266,6 +339,7 @@ async def test_disabled_source_cleared_by_probe(
                 "request_idle_at": "",
                 "retry_classes": [],
                 "retry_for": stamp,
+                "notified": released["notified"],
             }
             assert left == {}
             # The next sync pass gives the released source its turn, which ends ok.
@@ -274,5 +348,7 @@ async def test_disabled_source_cleared_by_probe(
             turned = await detail()
             assert len(drive.sent) > sent
             assert (turned["status"], turned["probe"]) == ("ok", passed), turned
+            await webhook_deliver.deliver_once(env={ref: SECRET}, org=org, namespace=DOCS_NS)
+            assert len(receiver.requests) == 2
     finally:
         await drive.client.aclose()

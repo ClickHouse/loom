@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ClickHouseFloor,
@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   adminSettingsHistory: vi.fn(),
   adminSettingSet: vi.fn(),
   adminSettingReset: vi.fn(),
+  getOpsHealth: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
@@ -117,6 +118,18 @@ describe("DeploymentSettings", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows the capacity class above the settings, from the ops.health check", async () => {
+    useStore.setState({ identity: { org: "acme", namespace: "team-a", agent: "loom-ui" } } as never);
+    api.getOpsHealth.mockResolvedValue({ checks: [], overall: "ok" });
+    render(<DeploymentSettings />);
+    const section = await screen.findByRole("region", { name: "Capacity class" });
+    expect(await within(section).findByText("Not reported by this server.")).toBeTruthy();
+    expect(section.compareDocumentPosition(screen.getByRole("table", { name: "Settings" }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    useStore.setState({ identity: null } as never);
+  });
+
   it("alerts when the ClickHouse version is below the floor", async () => {
     api.adminSettingsList.mockResolvedValue(
       listAnswer(ROWS, { version: "26.8.12.3", floor: "26.8.66.20", admitted: false }),
@@ -191,6 +204,43 @@ describe("DeploymentSettings", () => {
     expect(screen.getByText("0.2 (undo: reset) → 0.35")).toBeTruthy();
     // A setting read at startup offers no change.
     expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
+  });
+
+  // Fails when a link to one setting opens on the changed settings alone, so a setting at
+  // its default is not on the page, or the search or Changed only is lost on reload.
+  it("opens on the setting a link names, changed or not, and keeps the search and Changed only in the address", async () => {
+    const address = () => new URLSearchParams(window.location.search);
+    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode&all=1");
+    try {
+      render(<DeploymentSettings />);
+      expect(await screen.findByText("memory_search_default_mode")).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Filter settings" })).toHaveValue("memory_search_default_mode");
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).not.toBeChecked();
+      expect(screen.queryByText("ch_host")).toBeNull();
+      fireEvent.change(screen.getByRole("textbox", { name: "Filter settings" }), { target: { value: "ch_" } });
+      expect(address().get("q")).toBe("ch_");
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBeNull();
+
+      // A search of one's own keeps Changed only as it was set.
+      cleanup();
+      window.history.replaceState(null, "", "/admin/settings?q=memory");
+      render(<DeploymentSettings />);
+      expect(await screen.findAllByText("memory_ask_recency_weight")).toHaveLength(2);
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).toBeChecked();
+      expect(screen.queryByText("memory_search_default_mode")).toBeNull();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBe("1");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("labels restart settings before a change and links to repository settings", async () => {
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("Restart required")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Repositories" })).toHaveAttribute("href", "/repositories");
   });
 
   it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {

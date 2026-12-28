@@ -58,11 +58,19 @@ def test_every_statement_runs_and_names_its_line(ch: Any) -> None:
     assert not [n for n, (_s, text) in lines.items() if "could not read" in text], lines
 
 
-def test_a_rollback_at_or_above_the_labelled_blocks_release_checks_nothing_else(
+def test_a_rollback_at_or_above_the_labelled_blocks_release_skips_its_checks(
     ch: Any,
 ) -> None:
-    assert set(_lines(LABELLED_BLOCKS_MIGRATION)) == {"rollback_target"}
-    assert set(_lines(WRITE_LABELS_MIGRATION)) == {"rollback_target", "rollback_labelled_blocks"}
+    # What later releases check is asked of any target below them.
+    at_blocks = set(_lines(LABELLED_BLOCKS_MIGRATION))
+    assert "rollback_target" in at_blocks
+    assert not at_blocks & {
+        "rollback_bot_writers",
+        "rollback_registered_writers",
+        "rollback_label_state",
+        "rollback_labelled_blocks",
+    }
+    assert set(_lines(WRITE_LABELS_MIGRATION)) == at_blocks | {"rollback_labelled_blocks"}
     above = _lines(instances.schema_version() + 1)
     assert above["rollback_target"][0] == FAIL
 
@@ -196,4 +204,4 @@ def test_a_working_memory_block_in_a_shadow_fails_a_rollback_below_its_release(c
         ],
     )
     status, text = _lines(WRITE_LABELS_MIGRATION)["rollback_labelled_blocks"]
-    assert status == FAIL and (f"{org}/c/bot/notes" in text or "more" in text)
+    assert status == FAIL and (f"{org}/c/bot/-/-/-/notes" in text or "more" in text)
