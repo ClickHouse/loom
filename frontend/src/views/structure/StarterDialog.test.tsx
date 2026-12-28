@@ -285,7 +285,7 @@ describe("StarterDialog", () => {
     expect(planOntology).toHaveBeenLastCalledWith(scope, { starter: "customer@1", status: "accepted" });
     expect(screen.getByRole("radio", { name: /^Customer/ })).toHaveFocus();
     await userEvent.click(retry);
-    await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same")).toHaveFocus());
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same.")).toHaveFocus());
     const pending = screen.getByRole("radio", { name: PENDING });
     await userEvent.click(pending);
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
@@ -437,7 +437,7 @@ describe("StarterDialog", () => {
     const { onClose } = show();
     await pick(/^Engineering/);
     await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
-    await waitFor(() => expect(screen.getByText("Add 1 · Refused 1 · 0 same")).toHaveFocus());
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 1 · 0 same.")).toHaveFocus());
     const refused = screen.getByRole("checkbox", { name: "Add incident" });
     expect(refused).not.toBeChecked();
     expect(refused).toBeDisabled();
@@ -522,7 +522,7 @@ describe("StarterDialog", () => {
       .mockResolvedValue(plan([row("account", "add")], { version: "customer@1" }));
     show();
     await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
-    const retrying = "Too many vocabulary checks in billing right now; trying again in 3 s";
+    const retrying = "Too many vocabulary checks in billing right now; trying again in 3 s.";
     expect(await screen.findByText(retrying)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: /^Customer/ }));
     await screen.findByRole("checkbox", { name: "Add account" });

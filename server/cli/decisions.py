@@ -244,7 +244,7 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
         if dx.too_short(pr.title, stripped, settings.code_pr_decisions_min_chars):
             held = await pr_decision_reads.heads(ch, args.org, args.namespace, [pr.number])
             # As the worker does: read anyway once read-back read an earlier text of the PR.
-            if not pr_decision_reads.tried(held.get(pr.number, ())):
+            if not pr_decision_reads.tried(held.get(pr.number, ()), repo_id_of_entry(cfg)):
                 print(
                     f"{pr_citation(repo, pr.number)}: too short ({len(stripped)} characters); "
                     "read-back calls no model"

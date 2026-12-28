@@ -2120,4 +2120,4 @@ are N's (rule 537); placement, folding, the `email` and `issue` origins and the 
 judgment version by version wait for every live server to keep one record per mined
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
 none, and N accepts it with the decision's class alone, a pull request's as `external`
-(rule 1006).
+(rule 1011).

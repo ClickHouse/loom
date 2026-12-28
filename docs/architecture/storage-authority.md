@@ -194,18 +194,21 @@ An older writer can still reproduce the unchecked expiry race during that transi
 ## Atomic episodic appends
 
 `memory.append_batch` appends 1–1,000 episodic occurrences under one identity tuple.
-Every key must be distinct and absent, including from tombstoned heads. Equal values
-remain separate rows. The handler requires the Postgres authority before memory or
-provider mutation, then reuses bulk row preparation, blacklist checks, sensitivity,
-provenance and policy admission. It runs no embedding, identity deduplication, entity
-resolution or semantic supersession. Any refused entry aborts the entire batch.
+Every key must be distinct and absent under the target and its derived shadow,
+including from tombstoned heads. Equal values remain separate rows. A batch drawn from
+per-item reads takes one outcome and is stored whole in the derived shadow, kept or
+labelled ([outcomes](labels.md#outcomes)). The handler requires the Postgres authority
+before memory or provider mutation, then reuses bulk row preparation, blacklist checks,
+sensitivity, provenance and policy admission. It runs no embedding, identity
+deduplication, entity resolution or semantic supersession. Any refused entry aborts the
+entire batch.
 
-The commit checks absence again under the authority's head locks, and again whenever
-another commit lands in the namespace before its write. Heads, revision rows, hash-only
-audit rows, delivery obligations and the bound idempotency result commit together. A
-competing writer that creates one key refuses the complete append. Ordinary
-`memory.bulk_set` keeps its per-entry verdicts and identity deduplication; its partial
-selection is unsuitable for native history.
+The commit checks absence again, under both names, under the authority's head locks,
+and again whenever another commit lands in either namespace before its write. Heads,
+revision rows, hash-only audit rows, delivery obligations and the bound idempotency
+result commit together. A competing writer that creates one key refuses the complete
+append. Ordinary `memory.bulk_set` keeps its per-entry verdicts and identity
+deduplication; its partial selection is unsuitable for native history.
 
 Publication follows the commit. `PUBLICATION_PENDING` means the batch is committed and its
 remaining delivery belongs to the publication lanes. A replay of that request's idempotency

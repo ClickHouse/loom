@@ -357,6 +357,71 @@ async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it
     assert await closing.catch_up(CFG, world, full) == 0 and world.reads == ["generation"]
 
 
+async def test_a_renamed_entry_derives_from_what_its_remote_states(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger's rows may be of the repository the entry is named after: PR 1 is the
+    remote's too, 2 is not, 3 is another change there, 4 has no stored text. An edit of PR 1 that
+    keeps its closing line keeps its link when a rules change derives it again."""
+    cfg = SimpleNamespace(**{**vars(CFG), "repo": "Original/Widgets"})
+    world.rows = {
+        n: ledger_row(n, text) for n, text in ((1, "Fixes #11"), (2, "Fixes #12"), (3, "Fixes #13"))
+    } | {4: ledger_row(4)}
+    fetched: list[int] = []
+    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33", 4: "Fixes #44"}, fetched)
+
+    def closed() -> dict[int, list[str]]:
+        return {o.item.revision - 100: _closes(o) for batch in world.batches for o in batch}
+
+    assert await closing.catch_up(cfg, world, None) == 0 and world.batches == []
+    assert await closing.catch_up(cfg, world, refetch) == 4
+    assert sorted(fetched) == [1, 2, 3, 4]
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
+    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 4
+
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "changed")
+    monkeypatch.setattr(pr_links, "record_digests", lambda **_: {"rules": "changed"})
+    world.batches.clear()
+    edited = _rereads(
+        {1: "Fixes #11\n\nAdditional notes.", 2: None, 3: "Fixes #33", 4: "Fixes #44"}
+    )
+    assert await closing.catch_up(cfg, world, edited) == 4
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
+
+
+async def test_an_unchanged_ledger_is_derived_again_for_another_remote(world: World) -> None:
+    """A complete pass for the repository the entry is named after does not stand for the
+    one its remote names later, nor that one's for a third."""
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    assert await closing.catch_up(CFG, world, _rereads({3: "Fixes #13"})) == 1
+    assert await closing.catch_up(CFG, world, _rereads({})) == 0
+    for remote, n in (("Fork/Widgets", 33), ("Other/Widgets", 34)):
+        cfg = SimpleNamespace(**{**vars(CFG), "remote_repo": remote})
+        world.repository = remote
+        world.batches.clear()
+        assert await closing.catch_up(cfg, world, _rereads({3: f"Fixes #{n}"})) == 1
+        ((stated,),) = world.batches
+        assert _closes(stated) == [pr_links.issue_address(remote, n)]
+        assert await closing.catch_up(cfg, world, _rereads({})) == 0
+
+
+async def test_a_fork_only_pr_closes_nothing_after_switching_back_to_the_original(
+    world: World,
+) -> None:
+    fork = SimpleNamespace(**{**vars(CFG), "remote_repo": "Fork/Widgets"})
+    assert not await closing.has_remote_history(CFG, world)
+    await closing.note_remote(fork, world)
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    verify = await closing.has_remote_history(CFG, world)
+    assert verify
+    assert await closing.catch_up(CFG, world, None, verify_remote=verify) == 0
+    fetched: list[int] = []
+    refetch = _rereads({3: None}, fetched)
+    assert await closing.catch_up(CFG, world, refetch, verify_remote=verify) == 1
+    ((stated,),) = world.batches
+    assert fetched == [3] and _closes(stated) == []
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})

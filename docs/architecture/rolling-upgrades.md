@@ -22718,12 +22718,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      into any other target for every reader of it, where N keeps it for that person unless
      every reader is admitted. N-1 extracts a `memory.set_from_messages` call drawn from
      per-item reads as any other, queued when it asks, and stores its facts for every
-     reader of the target, and it appends such a `memory.append_batch`, which N refuses
-     422 `per_item_append`; N extracts such a capture in the request and settles each
-     fact. A queued capture, which holds no token, is replayed by either build with every
-     fact stored for every reader of the target; N writes a fact whose key holds a version
-     in the derived shadow on its own, which supersedes that version, where N-1 leaves the
-     version live beside it. N links the evidence of a fact it stores apart under the derived shadow
+     reader of the target; N extracts such a capture in the request and settles each
+     fact. N-1 appends such a `memory.append_batch` for every reader of the target, or
+     refuses it whole with 422 `per_item_append` where it reads an append's per-item
+     reads, a reason N does not answer; N stores the whole batch in the target's derived
+     shadow, kept or labelled, and answers each written row's outcome. N-1's append
+     checks its keys in the target alone, so under a key N appended in the shadow it can
+     append a second version in the target. A queued capture, which holds no token, is
+     replayed by either build with every fact stored for every reader of the target; N
+     writes a fact whose key holds a version in the derived shadow on its own, which
+     supersedes that version, where N-1 leaves the version live beside it. N links the evidence of a fact it stores apart under the derived shadow
      the fact is stored in, and N-1's `memory.evidence` reads a row's links under its
      target alone, so it shows no evidence for such a fact until the upgrade completes.
      N records a failed link of such a fact as `memory_belief_sources_apart`, which N-1
@@ -24344,7 +24348,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_revision.py`, `tests/unit/test_decision_retirement.py` and
      `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
      not check this rule. An accept also joins the class its proposal stores (rule
-     1006).
+     1011).
 983. **Under the Postgres authority a record head stores the label its version was
      published with, and its close publishes that label** (Postgres migration
      `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of
@@ -25052,8 +25056,108 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
       gate does not check this rule.
 
-1006. **An accepted revision stores the class of the statement that proposed it**
-      (migration `500_decision_proposal_class.sql`, one column with a default; no wire
+1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
+      (the source worker only, no migration; no wire field added or removed): worker N
+      reads a live profile that names a `credential` block in place of `service_records`
+      and `bearer_audience`, and sends its `service` operations with the token it mints
+      from the block; it also reads a block of kind `github_app`, in a live profile or a
+      service profile. A worker one release behind refuses to start on a live profile
+      that names the block, as on any key it does not know, and refuses a block of that
+      kind in any profile. So the operator mounts such a profile only once every worker
+      replica that serves it runs N, and replaces it with a profile that names service
+      records before rolling a worker back. Loom approves a profile by its digest alone
+      and reads none of it, so a server of either build serves it unchanged, and nothing
+      is stored. `source_worker/tests/test_live_profiles.py`,
+      `source_worker/tests/test_live_op_route.py` and
+      `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1007. **A live profile's `service_headers`** (the source worker only, no migration; no
+      wire field added or removed): worker N reads a live profile that names
+      `service_headers` in place of `service_records`, and sends its `service` operations
+      with the token of each header's `bearer` record in that header and no
+      `Authorization` header. A worker one release behind refuses to start on a live
+      profile that names the key, as on any key it does not know. So the operator mounts
+      such a profile only once every worker replica that serves it runs N, and unmounts it
+      before rolling a worker back. Loom approves a profile by its digest alone and reads
+      none of it, so a server of either build serves it unchanged, and nothing is stored:
+      the records are the operator's service records, which N reads as N-1 does.
+      `source_worker/tests/test_live_profiles.py`,
+      `source_worker/tests/test_live_op_route.py` and
+      `source_worker/tests/test_upstream_http.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1008. **A `memory.pin` that restates the live value keeps the row's source trace, class
+      and resource id** (no migration; no stored shape changes; no wire field added or
+      removed). For each of `source_trace`, `source_class` and `source_resource_id` that
+      a `memory.pin` of the value its key already serves does not name, N stores what the
+      version the request is served holds: the trace as a new version of the row carries
+      it, one only the server writes included (`copy_rule:`, `correction:`,
+      `live.proven:`), and the class as it is stored. N-1 stores what the request says:
+      no trace, the class the request's trace implies or else `asserted`, and no resource
+      id. Both are rows each build writes for other requests and reads, so nothing waits
+      for the fleet. While both builds serve, the same pin keeps the three on the replica
+      that runs N and resets them on the one that runs N-1. A version N-1 reset stays
+      reset: a later pin on N keeps what that version stores. A reader of a kept trace on
+      N-1 (a copy rule's evaluation, the offer of proven queries, a user erasure's
+      proven-query step, the resume read of a correction's accept) reads a pinned version
+      as it reads a `memory.update` that keeps the text, which keeps the trace on both
+      builds. A client sends the same request to both: it leaves out a trace only the
+      server writes, which either build refuses with 422, and may send back the resource
+      id and a class a request may declare, which either build stores as sent.
+      `memory.set`, a pin of another value and `memory.unpin` are the same on both
+      builds, and under the Postgres authority the commit stores the row N builds.
+      **Rollback**: N-1 resets the three on its next pin of a row and reads the versions
+      N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
+      the mixed-version gate does not check this rule.
+
+1009. **A tracker binding on Loom's store reads link tables**
+      (`500_tracker_link_tables_gate.sql`, no statement;
+      `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
+      table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on
+      `tracker.source.add` and `tracker.source.set_mapping`). N-1's spec takes no unknown
+      key, so it reads a stored spec that holds a link table as one that does not parse,
+      and serves nothing of the binding: its tracker reads answer `tracker_unavailable`.
+      So N stores such a spec, by an add, a switch to Loom's store or a spec change, only
+      once `machines.require_fleet` says every live process runs migration 500 (503
+      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no
+      N-1 process is live when the first one exists. N leaves both fields out of the
+      stored text of a table that does not set them, so a spec with no link table is
+      stored as N-1 stores it, with the same digest, and N-1 reads it. N-1 refuses a
+      request that sends either field or either source with 422 `VALIDATION_FAILED`.
+      Rollback: a binding whose spec holds a link table serves nothing on N-1, so set a
+      spec without one with `tracker.source.set_mapping` on N before rolling back
+      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+      `tests/unit/test_tracker_source_add.py` checks N's gate and
+      `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
+      not check this rule.
+
+1010. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+      no setting, no wire field added or removed). N reads a shadow's method from the
+      `method/<class>/derived` row under its target, which only a set of N writes, for
+      documents and conversations alone, and ranks the shadow's rows by it, or with no row
+      by the scan that ranks them, whatever the target's method: a document search scans
+      a shadow's chunks at full precision where its method is `exact` or the request asks
+      for brute force, and a conversation search reads its statement at full precision
+      where the target's or the shadow's method is `exact`. N-1 reads no such row and
+      scans a shadow at the precision its target is scanned at, so the two builds can rank
+      one shadow at different precisions while both run; each serves the same rows, which
+      the label predicate admits. N-1 answers `invalid_scope` to a set of the scope. Its
+      `knowledge.vector_search_status` lists every documents and conversations scope that
+      holds a `method` row, so once N wrote one, N-1 lists a `derived` row too and reports
+      it by its own reading of the slot: a stored `default` as the class default, which
+      can be `hnsw`, and a stored scan as that scan. The difference is in that answer
+      alone: N-1 neither searches nor builds by the row, which names a scan or `default`.
+      Memory's scope takes no set, so N writes no memory row of it. A set of it waits, as
+      a write of any scoped slot does, for every live process to run
+      `METHOD_SLOTS_MIGRATION` (rule 480). A rollback needs no step: the older build's
+      searches and builds ignore the row, and its status lists it as N-1's does.
+      `tests/unit/test_vector_search_derived_scope.py` checks N's side, and that a
+      `derived` row lists the scope after the whole namespace, as N-1 lists it; the
+      mixed-version gate does not check this rule.
+
+1011. **An accepted revision stores the class of the statement that proposed it**
+      (migration `501_decision_proposal_class.sql`, one column with a default; no wire
       field added or removed). N stores, on each proposal it writes to
       `loom.decision_proposals`, the class its mined statement declares (`source_class`:
       `derived`, `external` or `imported`), and N's accept writes the proposed record as

@@ -402,3 +402,34 @@ once: past it, a request refused with 429 is retried within `LOOM_EMBEDDING_RETR
 and the provider's retry share (`LOOM_UPSTREAM_RETRY_BUDGET_RATIO`), and a call that still
 fails is split down to its stubs, each failed stub spending one of its five embedding
 attempts.
+
+## Size a content warehouse's services
+
+A cell with content shards keeps its documents in ClickHouse Cloud warehouses apart from its
+own service, a few shards to a warehouse ([content
+shards](../architecture/content-shards.md)). Each warehouse serves its shards in two roles,
+and the cell's content directory records each warehouse's endpoints for both ([warehouse
+services](../architecture/content-directory.md#warehouse-services)):
+
+| Service                               | Mode       | Takes                                                                                               | Size                                                                                                                                                     |
+| ------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Writer, the warehouse's first service | Read-write | Every insert, merge, masking pass, compaction, mutation and schema change of the warehouse's shards | Two replicas, each able to take the busiest hour's inserts alone, and the two together the busiest hour's inserts, merges, masking passes and compaction |
+| Search                                | Read-only  | Every search statement                                                                              | Replicas scaled to the measured search CPU                                                                                                               |
+
+The writer runs two replicas so that replacing or upgrading one never stops its warehouse's
+writes. With one replica lost, writes continue, and merges, masking passes and compaction
+run slower until it returns. Inserts take little of the writer's CPU; the erasure compaction
+and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
+of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
+
+The search service merges nothing. A merge writes its output through the merging service's
+cache, and on the search service it would evict the parts its searches keep warm. A
+read-only service loads a new part when a query first reads it, so the first searches after
+a write read the new part from object storage. Searches scale by the search service's
+replicas; while the whole service is down, the warehouse's searches fail, and none goes to
+the writer.
+
+A small deployment, or a self-managed shard on one server, may run one service in both
+roles: the content directory names its one endpoint as the writer and the search service,
+and its merges share that service's cache with its searches. A ClickHouse-only deployment
+has no content shards.
