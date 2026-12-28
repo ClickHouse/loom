@@ -19,6 +19,7 @@ from server.identity.api.models import (
     DecisionCategoriesField,
     DownRankFactorField,
     FacetPersonGroupingField,
+    MineUploadsField,
     PreferredNamespacesField,
     RecallPerItemField,
 )
@@ -186,11 +187,11 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by), the categories its mined decisions take, its default answer set, its
-    attribution opt-out list, whether reads may group by its person facets and its label
-    settings, a change of the list, the default label or the bots it works for previewed
-    then confirmed, and its limits on the per-item content agents, bots, tokens and CLI
-    logins are served from it."""
+    hits by), the categories its mined decisions take, whether decisions are mined from its
+    uploads, its default answer set, its attribution opt-out list, whether reads may group
+    by its person facets and its label settings, a change of the list, the default label or
+    the bots it works for previewed then confirmed, and its limits on the per-item content
+    agents, bots, tokens and CLI logins are served from it."""
 
     org: str
     namespace: str
@@ -198,6 +199,7 @@ class CollectionSettingsSetInput(BaseModel):
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
     decision_categories: DecisionCategoriesField = None
+    mine_uploads: MineUploadsField = None
     assistant_default_namespaces: AnswerDefaultsField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
@@ -232,6 +234,9 @@ class CollectionSettingsSetOutput(BaseModel):
     decision_categories: list[str] = Field(
         default_factory=list,
         description="The stored decision categories; [] mines into the defaults.",
+    )
+    mine_uploads: bool = Field(
+        default=False, description="Whether decisions are mined from its uploads, as stored."
     )
     attribution_preview: AttributionPreviewField = None
     label_person_writes: bool | None = Field(
@@ -339,6 +344,8 @@ class _CollectionEntry(BaseModel):
     # The categories its mined decisions take; [] when it stores none, which mines into
     # the defaults; null when its registry row was not read.
     decision_categories: list[str] | None = None
+    # Whether decisions are mined from its uploads; null when its registry row was not read.
+    mine_uploads: bool | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)

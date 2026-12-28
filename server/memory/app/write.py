@@ -385,6 +385,11 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
     if out.noop:
         raise disclosure.already_stated(input.namespace, out.merged_into_key)
     await disclosure.record(subject, out._row)
+    if revising is not None and revising.kept:
+        from server.memory.app import publish_requests
+
+        # The write published its person's kept row: the requests to publish it here close.
+        await publish_requests.close_on_disclosure(input.org, out.memory_id, input.namespace)
     return out
 
 

@@ -417,6 +417,8 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
+    # A bool: whether decisions are mined from the copies, stored in the source's controls.
+    "mine_decisions",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}

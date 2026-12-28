@@ -11,6 +11,11 @@ row's `mine_decisions`; an assigned source's is `mine_decisions` in its controls
 mining options, since every assignment rewrites its registration row's options: absent
 reads off.
 
+A namespace whose `mine_uploads` is on also mines its uploads: the documents no source
+wrote (no `source:` tag) and no other writer of its own documents (`SOURCE_ACTORS`), as one
+source of the namespace that no registry row holds (`uploads_source`), with the
+deployment's quiet period and daily budget.
+
 The `decision_mining` worker mines a source's documents newest said time first. A thread
 (a chat, an issue or an email thread) waits the source's quiet period after its last
 message, so a conversation still going is mined once it settles; a machine-authored
@@ -26,10 +31,12 @@ never dropped.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+from server.core.errors import BadConfigError
 from server.core.ifc import machine_authored as machine_author
 from server.knowledge.domain import rolling, slack
 from server.knowledge.domain.kinds import github, linear
@@ -38,9 +45,11 @@ from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import (
     CHAT_KIND,
     NAMESPACE_ACCESS,
+    SOURCE_ACTORS,
     KnowledgeSource,
     is_assigned,
     served,
+    source_tags,
 )
 from server.memory.domain import lineage
 
@@ -53,6 +62,17 @@ DECISION_MINING_MIGRATION: Final = 488
 # source's mining options only once every live process runs it, since an older one mines
 # with no budget or selection (schemas/migrations/490_decision_mining_spend.sql).
 MINING_SPEND_MIGRATION: Final = 490
+# The migration that adds `loom.namespaces.mine_uploads`: a write that sets the switch
+# waits for every live process to run it, since an older build's registry write resets
+# the column (schemas/migrations/491_namespace_mine_uploads.sql).
+MINE_UPLOADS_MIGRATION: Final = 491
+# The kind and the name of a namespace's uploads as the source they are mined as. No
+# registered source holds the name: a source's name is lower-case letters, digits, `-`
+# and `_`.
+UPLOADS_KIND: Final = "uploads"
+UPLOADS_NAME: Final = "(uploads)"
+# The UUID namespace of each namespace's uploads id (`uploads_source_id`).
+_UPLOADS_IDS: Final = uuid.UUID("20804667-b385-4559-a31c-235a3a2a5825")
 # The origins whose documents are threads that wait the quiet period.
 THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
@@ -62,8 +82,8 @@ NOT_SHOWN_TO_ALL: Final = (
     "Decisions are mined only from a source shown to every reader of its namespace."
 )
 ROLLING_NOT_MINED: Final = (
-    "mine_decisions: a rolling Drive source's copies are derived again within its "
-    "rolling_days window and a decision would outlive them, so its documents are not mined"
+    "A rolling Drive source's copies are derived again within its rolling_days window and "
+    "a decision would outlive them, so its documents are not mined."
 )
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
@@ -102,6 +122,14 @@ def refusal(src: KnowledgeSource) -> str:
     return NOT_SHOWN_TO_ALL
 
 
+def refuse(why: str, mine_decisions: bool | None, options_sent: bool = False) -> None:
+    """Refuse mining turned on, or mining options sent (`options_sent`), for a source
+    whose documents are never mined (`why`, `refusal`'s sentence; '' when they may be):
+    BAD_CONFIG with that sentence, its reason the field sent."""
+    if why and (mine_decisions or options_sent):
+        raise BadConfigError(why, reason="mine_decisions" if mine_decisions else "mining")
+
+
 def eligible(src: KnowledgeSource) -> bool:
     """Whether `src` may mine: an active source `refusal` does not refuse."""
     return src.active and not refusal(src)
@@ -132,6 +160,55 @@ def served_mines(src: KnowledgeSource) -> bool:
     return mines(src, "")
 
 
+def uploads_source_id(org: str, namespace: str) -> str:
+    """The id a namespace's uploads are mined under: the same in every process and pass,
+    and never a registered source's (those are random)."""
+    return str(uuid.uuid5(_UPLOADS_IDS, f"{org}\n{namespace}"))
+
+
+def uploads_source(org: str, namespace: str) -> KnowledgeSource:
+    """A namespace's uploads as the source the worker mines them as, for its lease, its
+    mining rows, its spend and its ledger rows. It is never stored, so no registry row,
+    controls row or sync state names it, and no source check admits it (`served`,
+    `is_assigned` and `eligible` are false): the namespace's `mine_uploads` is its switch."""
+    return KnowledgeSource(
+        org=org,
+        namespace=namespace,
+        name=UPLOADS_NAME,
+        kind=UPLOADS_KIND,
+        source_id=uploads_source_id(org, namespace),
+        credential_mode=UPLOADS_KIND,
+        mine_decisions=False,
+    )
+
+
+def is_uploads_source(src: KnowledgeSource) -> bool:
+    """Whether `src` is a namespace's uploads (`uploads_source`): no registered source's
+    name holds a parenthesis."""
+    return src.name == UPLOADS_NAME
+
+
+def may_be_uploads_id(source_id: str) -> bool:
+    """Whether `source_id` may be a namespace's uploads id (`uploads_source_id`), which
+    only computing it for that namespace tells: a registered source's id is random."""
+    try:
+        return uuid.UUID(source_id).version == 5
+    except ValueError:
+        return False
+
+
+def is_upload(tags: Iterable[str], actor: str) -> bool:
+    """Whether a document with `tags` whose newest row `actor` wrote is an upload: no
+    source wrote it, so none of its tags is a `source:` tag, and no other writer of its own
+    documents did (`SOURCE_ACTORS`)."""
+    return actor not in SOURCE_ACTORS and not source_tags(list(tags))
+
+
+def uploads_label(namespace: str) -> str:
+    """The name a summary shows for a namespace's uploads as a source."""
+    return f"Uploaded files in {namespace}"
+
+
 def origin_of_doc(md: Mapping[str, Any]) -> str:
     """Where a document's words were said (`lineage.origin_of`, every origin told apart):
     `meeting`, `chat`, `email`, `issue` or `document`."""
@@ -157,9 +234,13 @@ def mined_revision(head: Mapping[str, Any]) -> str:
     """The revision a document is mined at: its source revision, with the hash of its text
     when its metadata records one (`text_sha256`: a page store's page and a folder's
     native document), since such a copy can be written again at the same revision with
-    other text."""
+    other text. An upload that records neither is mined at the hash of its title and text
+    (`content_sha256`), since a rechunk, a reindex or the same text sent again stores it at
+    a new revision; a row stored without that hash, at its revision."""
     text = str(head.get("text_sha256") or "")
     revision = str(head.get("source_revision") or "")
+    if not (text or revision) and is_upload(head.get("tags") or (), str(head.get("actor") or "")):
+        return str(head.get("content_sha256") or int(head.get("revision") or 0))
     return f"{revision}@{text}" if text else revision
 
 

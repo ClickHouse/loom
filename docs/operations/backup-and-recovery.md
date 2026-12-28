@@ -1096,6 +1096,12 @@ says; then:
    the restore predates them ([storage
    layout](../architecture/storage-layout.md#deliveries)); the dry run counts the heads it
    would send, those sent at their version included, and the records it would close.
+   After a ClickHouse restore, `--apply` also deletes the record relabel's row of
+   `loom.mode_step_passes` (`record_heads_labelled`) unless its walk passed before the
+   point less the write margin, so the `record_relabel` worker walks every head again: the
+   restore took back the versions the walk sent again after that, and nothing else sends
+   them ([labels](../architecture/labels.md#every-rewrite-carries-them)). The dry run
+   says when it would.
    After a Postgres restore, `--apply` also stores in the label removal summary each
    removal entry a ClickHouse row carries, since ClickHouse keeps the rows published after
    the point and a row whose entry the restored summary lacks would be read by every

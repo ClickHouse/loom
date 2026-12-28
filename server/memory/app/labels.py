@@ -97,6 +97,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.hashing import hash_text
 from server.core.label_scope import (
     PERSON_ENTRY_PREFIX,
     ItemRef,
@@ -198,6 +199,15 @@ DERIVED_FROM_MIRROR_TEXT: Final = (
 UNCARRIED_ITEMS_TEXT: Final = (
     "This write draws on restricted items, each read through its own access list, which it "
     "cannot carry; nothing was stored."
+)
+# Decision text drawn from per-item reads (`refuse_drawn_from_items`): a decision and its
+# review records are served across its namespace and carry no item.
+DECISION_FROM_ITEMS_TEXT: Final = (
+    "This text draws on restricted documents this writer read, each served through its own "
+    "access list, and a decision and its reviews are served across its namespace; nothing "
+    "was written. Save it with memory.set, which serves it only to readers those documents "
+    "admit, or send it from a run that read none once this writer's reads of them have left "
+    "labels_token_run_window_s."
 )
 LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
@@ -782,6 +792,10 @@ _ROUTE_CHANGES: Final[Mapping[Route, str]] = {
     "isolates_contexts": "isolates_contexts=true",
     "label_person_writes": "label_person_writes=true",
 }
+# The routes a dashboard link answers: the memories of the row's namespace.
+_DASHBOARD_ROUTES: Final[frozenset[Route]] = frozenset(
+    {"publish_in_dashboard", "request_publication"}
+)
 
 
 # The marks every live replica must run before a row whose label carries items is stored:
@@ -877,13 +891,35 @@ async def resolve_outcome(
     before `per_item_ready`. The target's readers are read and checked against every
     item's list only when nothing above the readers' row settles it
     (`rules.needs_readers`)."""
+    await _require_recorded(ctx, ev)
+    items = {*(e.item for e in ev.entries), *ev.cited, *(revising.items if revising else ())}
+    return await _resolve(ctx, items, _write_person(ctx, ev, revising), requested, revising)
+
+
+async def _require_recorded(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
+    """503 `derivation_pending` while per-item reads a write may draw on are not all
+    recorded (`resolve_outcome`)."""
     if ev.incomplete or ev.mirror_without_items:
         raise DerivationPendingError(RUN_ITEMS_LOST_TEXT, run_incomplete=True)
     if ev.identity_incomplete or ev.token_unrecorded:
         held_s = await _identity_held_s(ctx, ev)
         raise DerivationPendingError(IDENTITY_ITEMS_LOST_TEXT, held_s=held_s)
-    items = {*(e.item for e in ev.entries), *ev.cited, *(revising.items if revising else ())}
-    return await _resolve(ctx, items, _write_person(ctx, ev, revising), requested, revising)
+
+
+async def refuse_drawn_from_items(ctx: WriteContext) -> None:
+    """Refuse a decision's or a review's text, served across its namespace with no item,
+    when per-item reads attribute it (`_write_evidence`): 422 `derived_from_mirror`,
+    counted as a refused write drawn from a mirror. 503 `derivation_pending` while those
+    reads are not all recorded (`_require_recorded`); `_write_evidence`'s own refusals pass
+    through. Nothing with no writer."""
+    found = await _write_evidence(ctx)
+    if found is None:
+        return
+    await _require_recorded(ctx, found)
+    if not found.entries:
+        return
+    metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
+    raise DerivedFromMirrorError(DECISION_FROM_ITEMS_TEXT, namespaces=())
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:
@@ -1080,7 +1116,8 @@ async def _caller_admitted(org: str, items: Sequence[ItemRef]) -> bool:
 async def _routes(ctx: WriteContext, out: Resolved) -> tuple[Route, ...]:
     """The ways forward the answer offers: for a labelled write with no person, the admin
     routes (`isolates_contexts` for a bot without the flag, `label_person_writes`); for a
-    kept write of a token that reads as its creator, `publish_in_dashboard`."""
+    kept write of a token that reads as its creator, `publish_in_dashboard`, and
+    `request_publication` when someone could publish it (`_publishers`)."""
     p = ctx.principal
     if out.outcome == "labelled" and not out.person:
         routes: list[Route] = []
@@ -1089,8 +1126,28 @@ async def _routes(ctx: WriteContext, out: Resolved) -> tuple[Route, ...]:
         routes.append("label_person_writes")
         return tuple(routes)
     if out.outcome == "kept" and ctx.auth is not None and ctx.auth.reads_as_creator:
+        if await _publishers(ctx, out.items):
+            return ("publish_in_dashboard", "request_publication")
         return ("publish_in_dashboard",)
     return ()
+
+
+async def _publishers(ctx: WriteContext, items: Sequence[ItemRef]) -> bool:
+    """Whether anyone could publish a row kept in `ctx`'s target with `items` to that
+    target, so its person may ask them from the memory's drawer
+    (`publish_requests.holders_for`, over the items and the target; the request itself
+    also checks the label's other namespace entries). Never for a row kept in a personal
+    collection, which has no target of its own. A read that fails offers no route."""
+    from server.auth import sharing
+    from server.memory.app import publish_requests
+
+    if sharing.is_personal(ctx.target):
+        return False
+    try:
+        return bool(await publish_requests.holders_for(ctx.org, (), items, ctx.target))
+    except Exception as e:  # noqa: BLE001 — a way forward that cannot be read is not offered
+        log.info("publication route unread: %s", error_summary(e))
+        return False
 
 
 async def _settled_label(ctx: WriteContext, label: LabelSet, resolved: Resolved) -> LabelSet:
@@ -1246,11 +1303,16 @@ async def _joined(
     return Line(label.item_set_id, _line_holder(ctx, resolved), label)
 
 
-async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
-    """`line_label`'s outcome of the write itself, with no stored line."""
+async def _write_evidence(ctx: WriteContext) -> rules.ItemEvidence | None:
+    """The per-item reads that attribute a write that computes no label of its own (a
+    line, a decision): its run's and its token run's (`item_evidence`); None with no
+    writer. 503 `derivation_pending` when the reads could not be read,
+    `rollout_incomplete` for a write its run labels that read a mirror before every live
+    replica records item entries, and 422 `label_too_wide` (cause `reads`) for a level of
+    item reads too large to read whole."""
     p = ctx.principal
     if p is None:
-        return NO_LINE
+        return None
     try:
         (read, own_run), token = await asyncio.gather(
             _once(
@@ -1265,13 +1327,22 @@ async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> L
         found = await item_evidence(ctx, read, token)
         if not found.recorded and (token.mirror_reads or (own_run and read.mirror_reads)):
             # Until every live replica records item entries a mirror read may have none: a
-            # line its run labels waits for them, as a memory write does (`rules.compute`).
+            # write its run labels waits for them, as a memory write does (`rules.compute`).
             if p.rule == "bot" or await _labels_person_writes(ctx):
                 raise machines.rollout_refusal()
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.truncated:
         raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+    return found
+
+
+async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
+    """`line_label`'s outcome of the write itself, with no stored line."""
+    found = await _write_evidence(ctx)
+    if found is None:
+        return NO_LINE
+    p = cast(Principal, ctx.principal)
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     if resolved.outcome == "none":
         return NO_LINE
@@ -1576,11 +1647,10 @@ def per_item_fields(label: LabelSet | None) -> dict[str, Any]:
 
 
 def _way(route: Route, resolved: Resolved) -> WayForward:
-    if route == "publish_in_dashboard":
+    if route in _DASHBOARD_ROUTES:
+        # The memories of the row's namespace, whose drawer publishes or asks for it.
         home = resolved.kept_in[0] if resolved.kept_in is not None else ""
-        return WayForward(
-            route="publish_in_dashboard", link=f"/memories?{urlencode({'namespace': home})}"
-        )
+        return WayForward(route=route, link=f"/memories?{urlencode({'namespace': home})}")
     return WayForward(route=route, change=_ROUTE_CHANGES[route])
 
 
@@ -3049,6 +3119,8 @@ async def view_of(
             str(rules.column(row, "namespace") or ""),
             entries,
             int(rules.column(row, "label_set_id", 0) or 0),
+            str(rules.column(row, "memory_id", "") or ""),
+            hash_text(rules.column(row, "content_sha256", "")),
         )
         if disclosable
         else disclosure.NO_FACTS
@@ -3083,4 +3155,5 @@ async def view_of(
         can_disclose=facts.can_disclose,
         disclosure_target=facts.disclosure_target,
         can_share=facts.can_share,
+        can_request_publication=facts.can_request_publication,
     )

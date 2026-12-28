@@ -169,13 +169,18 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(legal_holds_boot, "write_back", no_holds)
     monkeypatch.setattr(legal_holds_boot, "record_behind", no_holds)
 
-    # Nor any record head or projection record written past the point.
+    # Nor any record head or projection record written past the point, nor a record relabel
+    # the restore took back.
     from server.memory.app import records_boot
 
     async def no_records(*a: Any, **k: Any) -> tuple[int, int]:
         return 0, 0
 
+    async def no_relabel(*a: Any, **k: Any) -> bool:
+        return False
+
     monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
+    monkeypatch.setattr(records_boot, "relabel_after_restore", no_relabel)
 
 
 @pytest.fixture(autouse=True)
@@ -483,9 +488,9 @@ def test_the_working_memory_step_deletes_in_pages_and_marks_its_last(
 def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The removal entries and the label sets go first and mark nothing, the mirrors' item
-    sets last: a copy restored between the tables holds no mark, so its replay deletes the
-    rest too."""
+    """The removal entries, the label sets and the publication requests go first and mark
+    nothing, the mirrors' item sets last: a copy restored between the tables holds no mark,
+    so its replay deletes the rest too."""
     from server.core import pg
     from server.erasure.store import consent, steps_pg
 
@@ -498,7 +503,11 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
             events.append(("commit",))
 
         async def fetchval(self, sql: str, org: str, namespace: str, limit: int) -> int:
-            tables = {"label_removals": "removals", "label_item_sets": "items"}
+            tables = {
+                "label_removals": "removals",
+                "label_item_sets": "items",
+                "publication_requests": "requests",
+            }
             table = next((t for name, t in tables.items() if f"FROM loom.{name}" in sql), "sets")
             events.append(("delete", table, namespace))
             return 1
@@ -519,12 +528,14 @@ def test_the_label_state_step_marks_once_its_label_sets_are_gone(
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
 
-    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 6
+    assert asyncio.run(steps_pg.delete_pg_label_state_by_namespace("o", ["n~derived", "n"])) == 8
     assert events == [
         ("delete", "removals", "n"), ("commit",),
         ("delete", "removals", "n~derived"), ("commit",),
         ("delete", "sets", "n"), ("commit",),
         ("delete", "sets", "n~derived"), ("commit",),
+        ("delete", "requests", "n"), ("commit",),
+        ("delete", "requests", "n~derived"), ("commit",),
         ("delete", "items", "n"), ("commit",),
         ("delete", "items", "n~derived"), ("mark",), ("commit",),
     ]  # fmt: skip
@@ -1486,10 +1497,11 @@ def test_pg_written_after_counts_a_user_s_run_reads_by_every_spelling(
 def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A user's label sets count by a person entry naming the user under any spelling, as
-    the step deletes them, so one written since under the user's address counts, its
-    capital beyond ASCII too; a spelling Postgres cannot store is left out. The rerun's
-    check reads the spellings for the step, on the count's one session."""
+    """A user's label sets and publication requests count by a person entry or a name of
+    the user under any spelling, as the step deletes them, so one written since under the
+    user's address counts, its capital beyond ASCII too; a spelling Postgres cannot store is
+    left out. The rerun's check reads the spellings for the step, on the count's one
+    session."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
@@ -1516,13 +1528,19 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     assert step <= steps_pg.SPELLING_STEPS
     spellings = ["u1@exämple.com", "u\x00"]
     count = steps_pg.pg_written_after("o", "user_id", "U1", after, step, spellings=spellings)
-    assert asyncio.run(count) == 1
+    assert asyncio.run(count) == 2
+    names = ["u1", "u1@exÄmple.com", "u1@exämple.com"]
     assert asked == [
         (steps_pg._LABEL_SET_WIDE, ("o",)),
         (
             "SELECT count(*) FROM loom.label_sets WHERE org = $1 AND "
             f"{steps_pg._LABEL_SET_OF_SPELLINGS} AND first_at > $3",
-            ("o", ["u1", "u1@exÄmple.com", "u1@exämple.com"], after),
+            ("o", names, after),
+        ),
+        (
+            "SELECT count(*) FROM loom.publication_requests WHERE org = $1 AND "
+            f"{steps_pg._REQUEST_OF_NAMES} AND opened_at > $3",
+            ("o", names, after),
         ),
     ]
     assert sessions == [{"session_class": "long"}]

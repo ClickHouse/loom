@@ -17,10 +17,11 @@ skill, a report, a working-memory block, a namespace snapshot, the evidence expo
 run manifest leave such a row out too, and their statements over the labelled table test
 `reach_removed`; under the plain filter none of those statements names a label column,
 but for the reads that select whole rows (the snapshot and the report queue), which test
-none. The reads of the rows a hypothesis's status is derived from select their removals
-under the plain filter too, and test none. A hidden version of a memory reads as absent
-where it decides: a read at a past record time, the history and the change feed never
-serve the version before it.
+none. A record whose writer's memory row takes the entry after the record was written is
+left out of the record reads too. The reads of the rows a hypothesis's status is derived
+from select their removals under the plain filter too, and test none. A hidden version of
+a memory reads as absent where it decides: a read at a past record time, the history and
+the change feed never serve the version before it.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -997,9 +998,10 @@ def _rewritten(table: str) -> Callable[[Any, str, str, str], None]:
     return seed
 
 
-def _write_record(base: str, token: str, org: str, target: str) -> None:
+def _write_record(base: str, token: str, org: str, target: str) -> str:
+    """Register the schema and write the record at `_KEY`, as `_WHO`; answer its id."""
     ok(base, token, "memory_schema.register", {"org": org, "namespace": target, **_SCHEMA})
-    ok(
+    written = ok(
         base,
         token,
         "memory.record.write",
@@ -1013,6 +1015,7 @@ def _write_record(base: str, token: str, org: str, target: str) -> None:
             "fields": {"owner": {"value": "ana"}},
         },
     )
+    return str(written["record_id"])
 
 
 @dataclass(frozen=True)
@@ -1290,6 +1293,64 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     )
     stmts = _over(ch_client, read(plain, other), frozenset({p.table}))[p.op]
     assert stmts and not _labelled_plain(stmts, whole_rows=p.whole_rows), plane
+
+
+def _record_reads(base: str, token: str, org: str, ns: str, record_id: str) -> dict[str, bool]:
+    """Whether memory.record.query, at present and at a world time after the record
+    started, and memory.record.history serve the record `record_id`."""
+    at = {"org": org, "namespace": ns}
+    query = {**at, "schema_name": _SCHEMA["name"]}
+    calls = {
+        "query": post(base, token, "memory.record.query", query),
+        "query_as_of": post(
+            base, token, "memory.record.query", {**query, "as_of": "2100-01-01T00:00:00Z"}
+        ),
+        "history": post(base, token, "memory.record.history", {**at, "record_id": record_id}),
+    }
+    for name, r in calls.items():
+        assert r.status_code == 200, (name, r.text[:300])
+    return {
+        name: any(row["record_id"] == record_id for row in r.json()["rows"])
+        for name, r in calls.items()
+    }
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_its_writers_row_takes_after_the_record_hides_the_record(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A record written over its writer's memory row at the key while the row carries no
+    entry, then a newer version of that row carrying a lapsed one. The record stores no
+    entry, yet memory.record.query, at present and at a world time, and
+    memory.record.history serve it to no reader who does not hold the removed namespace:
+    while it is its key's active record they judge it by its writer's row too. A reader
+    who holds the removed namespace reads it."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-writer"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    _removals(ch_client, org, target, removed)
+    admin = mint_test_token(org=org, namespaces=[target], roles=["admin"])
+    _set(control_plane_url, admin, org, target, _KEY)
+    record_id = _write_record(control_plane_url, admin, org, target)
+    # The entry is seeded on the written row: a row written after the seed would not carry it.
+    wait_until(
+        lambda: _written(ch_client, org, target, _KEY),
+        max_wait=60.0,
+        description="the memory's vector written",
+    )
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    every = dict.fromkeys(("query", "query_as_of", "history"), True)
+    assert _record_reads(control_plane_url, lacking, org, target, record_id) == every
+
+    _seed_version(ch_client, org, target, _KEY, _ENTRY.format(removed=removed), gone=False)
+
+    wait_until(
+        lambda: not any(_record_reads(control_plane_url, lacking, org, target, record_id).values()),
+        max_wait=_ADOPTED_S,
+        description="the record whose writer's row took the lapsed entry hidden",
+    )
+    assert _record_reads(control_plane_url, holding, org, target, record_id) == every
 
 
 # The read of the rows a hypothesis's status is derived from (`reads.kind_heads`), which

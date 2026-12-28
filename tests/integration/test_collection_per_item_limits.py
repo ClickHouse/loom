@@ -31,7 +31,9 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
+from tests.integration.fixtures.access import expected_per_item
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld, email
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
@@ -48,13 +50,6 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 
 OWNER = "source-owner"
 AGENT = "agent-reader"
-
-
-def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
-    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
-    assert len(found) <= 1, found
-    return found[0] if found else None
 
 
 async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_session() -> None:
@@ -127,40 +122,33 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await _mirrored_copy.install(
                 org, collection, secret, AccessList(owner=OWNER), embed=secret
             )
-            unclamped = {
-                "field": "include_per_item",
-                "requested": True,
-                "served": {"items": "admitted", "rows": "admitted"},
-                "setting": None,
-                "reason": "left_out",
-                "left_out": 0,
-            }
+            unclamped = expected_per_item(True, "admitted", "admitted", 0)
             clamped = {**unclamped, "setting": "recall_per_item", "reason": "clamped"}
 
             # `people` admits the person and refuses the agent, which may read nothing.
             await limit("people")
             asked = await pack(person)
             assert secret in asked["rendered"]
-            assert _per_item(asked) == unclamped
+            assert per_item_entry(asked) == unclamped
             refused = await pack(agent)
             assert secret not in refused["rendered"]
-            assert _per_item(refused) == clamped
+            assert per_item_entry(refused) == clamped
 
             # `off` refuses the person too, and counts the passage they may read.
             await limit("off")
             refused = await pack(person)
             assert secret not in refused["rendered"]
-            assert _per_item(refused) == {**clamped, "left_out": 1}
+            assert per_item_entry(refused) == {**clamped, "left_out": 1}
             # A dashboard session takes no limit, so it counts nothing.
             unlimited = await pack(dashboard)
             assert secret in unlimited["rendered"]
-            assert _per_item(unlimited) is None
+            assert per_item_entry(unlimited) is None
 
             # '' reads the deployment default, `any` unless a platform admin narrows it.
             await limit("")
             again = await pack(person)
             assert secret in again["rendered"]
-            assert _per_item(again) == unclamped
+            assert per_item_entry(again) == unclamped
     finally:
         try:
             await ch.disconnect()
@@ -317,25 +305,22 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     # Each listing names the bulk limit and counts `P` once, whichever rows carry it and
     # whether or not one of them matched.
     clamped = {
-        "field": "include_per_item",
-        "requested": True,
-        "served": {"items": "admitted", "rows": "admitted"},
+        **expected_per_item(True, "admitted", "admitted", 1),
         "setting": "bulk_per_item",
         "reason": "clamped",
-        "left_out": 1,
     }
     for order in ("recency", "score"):
         assert "pricing" not in await listed("xw", order=order)
         assert "labelled-note" in await listed("xw", order=order)
         for who in ("xw", "l"):
-            assert _per_item(await list_answer(who, order=order)) == clamped, (who, order)
+            assert per_item_entry(await list_answer(who, order=order)) == clamped, (who, order)
         for prefix in ("pricing", "no-such-key"):
             answer = await list_answer("l", order=order, prefix=prefix)
-            assert _per_item(answer) == clamped, (order, prefix)
+            assert per_item_entry(answer) == clamped, (order, prefix)
     # x's pack of the rows serves none of another writer's, and names the recall limit.
     packed = await _pack(w, "xw", STORED["pricing"], section="memories")
     assert STORED["pricing"] not in packed["rendered"]
-    assert _per_item(packed) == {**clamped, "setting": "recall_per_item"}
+    assert per_item_entry(packed) == {**clamped, "setting": "recall_per_item"}
     assert await keyed("xw") == {"labelled-note", "kept-note"}
     assert await bulk("xw") == {"labelled-note", "kept-note"}
     # The memory stack serves x's own row of the refused collection, and not another's.
@@ -417,7 +402,7 @@ async def test_a_clamped_pack_records_no_read_of_what_it_left_out(
     _limit(monkeypatch, "off")
     clamped = await _pack(w, "rw", rota)
     assert "night rota" not in clamped["rendered"]
-    entry = _per_item(clamped)
+    entry = per_item_entry(clamped)
     assert entry is not None and (entry["reason"], entry["setting"], entry["left_out"]) == (
         "clamped",
         "recall_per_item",

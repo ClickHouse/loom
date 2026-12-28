@@ -258,18 +258,20 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narr
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
     connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
-    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
-    namespace. Never raises."""
+    leaves `ch` and `pg` out, and so does the mark of a request that touched a mirror, on
+    the bound bag or on the HTTP request's owner: the two store parts go to a request that
+    reads the whole namespace and carries no mark. The mark is read before either store
+    part is built, so a build that raises there answers neither. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
     try:
-        from server.core.request_work import current
+        from server.core.request_work import current, http_mirror_marked, mirror_marked
 
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
-        if narrowed:
+        if narrowed or mirror_marked() or http_mirror_marked():
             return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6

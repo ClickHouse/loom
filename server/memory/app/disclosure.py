@@ -55,9 +55,11 @@ from typing import Any, Final
 
 from server.auth import authz, machines, namespace_labels, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.sign_in_client import is_dashboard_session
 from server.core import audit_label, governance_journal, label_scope, naming
 from server.core.datetimes import iso_utc_ms
+from server.core.error_summary import error_summary
 from server.core.errors import (
     DISCLOSURE_NO_TARGET_TEXT,
     DISCLOSURE_NOTHING_TEXT,
@@ -72,6 +74,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import ItemRef
+from server.core.logging_config import log_value
 from server.identity.app import readers
 from server.identity.domain import widening
 from server.knowledge.app import item_check
@@ -194,13 +197,19 @@ def person_session() -> bool:
     return label_rules.writer_of(run_reads.claims_of(auth)) == ("person", "person")
 
 
-async def may_disclose(org: str, items: Sequence[ItemRef], *, decision: bool = False) -> bool:
+async def may_disclose(
+    org: str, items: Sequence[ItemRef], *, decision: bool = False
+) -> bool | None:
     """The one rights check of a disclosure of `items`: for every item, the caller holds
     the declassify role on the collection its mirror mirrors (on that collection, not on
     the target), every item's list admits the caller, and the item's source allows
     disclosure. Each fact is read once per request; with `decision` (a preview or a
     confirm, `decide`), as decision statements with sequential consistency, else (a row's
-    facts) as plain reads. False for no item, and when a fact cannot be read."""
+    facts) as plain reads. False for no item; None when a read fails (the mirrors'
+    collections, the declassify role's settings and groups, the items' sources and their
+    controls), which holds no right either. The declassify reach and the item check mark
+    the request themselves and answer False for a grant they cannot verify or a list they
+    cannot read."""
     wanted = list(dict.fromkeys(items))
     if not wanted:
         return False
@@ -213,10 +222,10 @@ async def may_disclose(org: str, items: Sequence[ItemRef], *, decision: bool = F
                 return False
         if len(await namespace_labels.items_admitted(org, wanted)) != len(wanted):
             return False
+        return len(await item_check.disclosable(org, wanted, decision=decision)) == len(wanted)
     except Exception as e:  # noqa: BLE001 — a right that cannot be read is not held
-        log.warning("disclosure rights unread: %s", type(e).__name__)
-        return False
-    return len(await item_check.disclosable(org, wanted, decision=decision)) == len(wanted)
+        log.warning("disclosure rights of %s unread: %s", log_value(org), error_summary(e))
+        return None
 
 
 async def _declassifies(org: str, collection: str) -> bool:
@@ -230,9 +239,12 @@ async def _declassifies(org: str, collection: str) -> bool:
     return memo[(org, collection)]
 
 
-async def writes_target(org: str, target: str) -> bool:
-    """Whether the caller holds writer on `target`."""
-    return await authz.row_reach(org, target, Role.WRITER) is True
+async def writes_target(org: str, target: str, *, hides_answer: bool = True) -> bool:
+    """Whether the caller holds writer on `target`. A check that cannot be verified answers
+    False and marks the request the server's (`authz.row_in_scope`), so a disclosure it
+    refuses is the server's refusal; `hides_answer=False` for a row's facts, which are
+    served whole either way."""
+    return await authz.row_in_scope(org, target, Role.WRITER, hides_answer=hides_answer)
 
 
 async def _allowed(subject: Subject) -> None:
@@ -245,7 +257,11 @@ async def _allowed(subject: Subject) -> None:
         raise AuthInsufficientError(
             DISCLOSURE_SESSION_TEXT.format(target=target), reason="disclosure_not_allowed"
         )
-    if not await may_disclose(subject.org, subject.items, decision=True):
+    rights = await may_disclose(subject.org, subject.items, decision=True)
+    if rights is not True:
+        if rights is None:
+            # A right that could not be read refuses as one not held: the server's refusal.
+            note_answered_unverified()
         raise AuthInsufficientError(
             DISCLOSURE_RIGHTS_TEXT.format(target=target), reason="disclosure_not_allowed"
         )
@@ -373,12 +389,14 @@ def disclosed_label(label: label_rules.LabelSet) -> label_rules.LabelSet:
 @dataclass(frozen=True, slots=True)
 class RowFacts:
     """What a row's label view says the caller may do with the row's items: disclose them
-    to `disclosure_target` (set exactly when `can_disclose`), or share a kept row of its
-    own with the readers its items admit."""
+    to `disclosure_target` (set exactly when `can_disclose`), share a kept row of its own
+    with the readers its items admit, or ask for the publication of a kept row of its own
+    that it cannot disclose."""
 
     can_disclose: bool = False
     disclosure_target: str | None = None
     can_share: bool = False
+    can_request_publication: bool = False
 
 
 NO_FACTS: Final = RowFacts()
@@ -410,7 +428,10 @@ async def prime_row_facts(org: str, rows: Iterable[Any]) -> None:
     for row in rows:
         namespace = str(label_rules.column(row, "namespace") or "")
         label_set_id = int(label_rules.column(row, "label_set_id") or 0)
-        if _offered_target(namespace, label_rules.row_label(row)[0], label_set_id):
+        entries = label_rules.row_label(row)[0]
+        if _offered_target(namespace, entries, label_set_id) or _own_kept(
+            namespace, entries, label_set_id
+        ):
             pairs.add((namespace, label_set_id))
     if not pairs:
         return
@@ -439,35 +460,85 @@ async def _declassified(org: str, sets: Sequence[tuple[ItemRef, ...]]) -> list[I
     return sorted(wanted)
 
 
+def _own_kept(namespace: str, entries: Sequence[str], label_set_id: int) -> bool:
+    """Whether a row is kept in a shadow for the caller, with no audience person entry: one
+    its person may ask to have published."""
+    if (
+        not naming.is_shadow(namespace)
+        or not label_set_id
+        or label_scope.holds_audience_entry(entries)
+    ):
+        return False
+    person = label_rules.kept_person(entries)
+    return bool(person) and person == labels.request_person()
+
+
+async def _requested_target(
+    org: str, namespace: str, version: label_scope.Version, entries: Sequence[str]
+) -> str:
+    """The target of the newest open publication request naming the caller that lets it
+    read `version` of a kept row (`namespace_labels.requested_rows`); '' for none, and off
+    a person's dashboard session."""
+    if (
+        not version[0]
+        or not naming.is_shadow(namespace)
+        or label_scope.holds_audience_entry(entries)
+    ):
+        return ""
+    if not person_session() or not label_rules.kept_person(entries):
+        return ""
+    targets = await namespace_labels.requested_targets(org, namespace, version)
+    return targets[0] if targets else ""
+
+
 async def row_facts(
-    org: str, namespace: str, entries: Sequence[str], label_set_id: int
+    org: str,
+    namespace: str,
+    entries: Sequence[str],
+    label_set_id: int,
+    memory_id: str = "",
+    content_sha256: str = "",
 ) -> RowFacts:
     """The facts of a row stored in `namespace` under the label set `label_set_id` with the
     label `entries`, a row the caller is served, from what the request reads once (a page
     reads it for all its rows first, `prime_row_facts`): none for a row that carries no
-    item set, carries an audience person entry or has no target for the caller
-    (`own_target`), or whose target the caller does not write. `can_share`: a kept row of
-    the caller's own whose items are within `write_label_max_items`. `can_disclose`: a
-    person's dashboard session that `may_disclose` the items. Neither names an item; a fact
-    that cannot be read offers nothing."""
-    target = _offered_target(namespace, entries, label_set_id)
-    if not target:
-        return NO_FACTS
+    item set or carries an audience person entry. The target is the row's own for the
+    caller (`own_target`) when the caller writes it, else, for the kept row `memory_id`
+    with the content hash `content_sha256` (as `hash_text` gives it), that of an open
+    publication request naming the caller that lets it read this version: the row's person
+    named in their own request publishes to its target as any holder does. `can_share`: a
+    kept row of the caller's own with a target of its own, which the caller writes, whose
+    items are within `write_label_max_items`: a requested target is no share's, and a row
+    kept in a personal collection has none (sharing it is a move). `can_disclose`: a
+    person's dashboard session that writes the target and `may_disclose` the items.
+    `can_request_publication`: a kept row of the caller's own it cannot disclose. None
+    names an item; a fact that cannot be read offers nothing."""
+    offered = _offered_target(namespace, entries, label_set_id)
+    own = _own_kept(namespace, entries, label_set_id)
     try:
-        item_set, items = await labels.items_of_set(org, namespace, label_set_id)
-        if not item_set or not await writes_target(org, target):
+        writes_own = bool(offered) and await writes_target(org, offered, hides_answer=False)
+        version = (memory_id.lower(), label_set_id, content_sha256)
+        target = (
+            offered if writes_own else await _requested_target(org, namespace, version, entries)
+        )
+        if not target and not own:
             return NO_FACTS
+        item_set, items = await labels.items_of_set(org, namespace, label_set_id)
+        if not item_set:
+            return NO_FACTS
+        writes = writes_own or (
+            bool(target) and await writes_target(org, target, hides_answer=False)
+        )
     except Exception as e:  # noqa: BLE001 — a row whose facts cannot be read offers no action
         log.info("disclosure facts unread: %s", type(e).__name__)
         return NO_FACTS
-    can_share = (
-        bool(label_rules.kept_person(entries)) and len(items) <= settings.write_label_max_items
-    )
-    can_disclose = person_session() and await may_disclose(org, items)
+    can_share = writes_own and own and len(items) <= settings.write_label_max_items
+    can_disclose = writes and person_session() and await may_disclose(org, items) is True
     return RowFacts(
         can_disclose=can_disclose,
         disclosure_target=target if can_disclose else None,
         can_share=can_share,
+        can_request_publication=own and not can_disclose,
     )
 
 

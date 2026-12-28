@@ -243,6 +243,7 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(screen.queryByText(/Open the name under Fact/)).not.toBeInTheDocument();
     // The file's first draw of the panel and of the review dialog.
   }, 15_000);
 
@@ -316,6 +317,20 @@ describe("ProposalsPanel", () => {
       ),
     );
   });
+
+  it.each(["viewer", "writer", "admin"] as const)(
+    "shows how to open a proposal and who decides in a team for a %s",
+    async (role) => {
+      signIn(role);
+      await show([P]);
+      const guide = screen.getByText(/A proposal is a suggested memory/);
+      expect(guide).toHaveTextContent("Open the name under Fact to review the full text.");
+      expect(guide).toHaveTextContent(
+        "A namespace admin can accept or reject it. It stays out of searches until accepted.",
+      );
+      expect(await open()).toBeVisible();
+    },
+  );
 
   it("the key opens the review for a viewer, with both decisions unavailable and the role they need", async () => {
     signIn("viewer");
@@ -479,6 +494,7 @@ describe("ProposalsPanel", () => {
     const oldest = within(bar).getByRole("button", { name: "Oldest first" });
     expect(oldest).toHaveFocus();
     expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/Open the name under Fact/)).toBeNull();
     // No row is on screen, so the bar counts none.
     expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
 
@@ -486,6 +502,7 @@ describe("ProposalsPanel", () => {
     expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
     expect(screen.queryByText("Couldn't load proposals")).toBeNull();
     expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByText(/Open the name under Fact/)).toBeVisible();
   });
 
   it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
@@ -4143,6 +4160,9 @@ describe("the session memories waiting for the caller's review", () => {
     expect(askedMine()).toEqual([true]);
     expect(mineSwitch()).toBeChecked();
     expect(await axeViolations(screen.getByRole("group", { name: "Proposal count and selection" }))).toEqual([]);
+    const guide = screen.getByText(/A proposal is a suggested memory/);
+    expect(guide).toHaveTextContent("Choose Keep to make a session memory searchable or Drop to leave it out.");
+    expect(guide).not.toHaveTextContent("namespace admin");
     const dialog = await open(CAPTURE.memory_key);
     expect(within(dialog).getByRole("button", { name: "Drop" })).not.toHaveAttribute("aria-disabled");
     expect(within(dialog).getByRole("button", { name: "Keep" })).not.toHaveAttribute("aria-disabled");

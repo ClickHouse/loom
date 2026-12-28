@@ -518,9 +518,9 @@ reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of 
 the source holds, and **Set reaction** stays off until the source's name is typed;
 emptying the field and saving clears it at once and says that removed threads come back.
 A token without `reactions:read` gets a line under the field. When a saved change (the
-reaction, the retention, or decision mining in **Edit items**) rewrites the source's
-notice, the dialog shows the new text once under "The notice changed. Post the new text
-in …", with **Copy notice** and **Done**.
+reaction, the retention, or the switch in the **Decision mining** block of the source's
+details, under **Content**) rewrites the source's notice, the new text shows once under
+"The notice changed. Post the new text in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -852,9 +852,10 @@ boxes, the namespaces its admin reads besides the namespace or collection itself
 their namespace list and the collections they read, one shared with them through a parent
 collection, a group or everyone included, read the first time the tab is shown. They are
 grouped as Collections and Personal and working namespaces and named as the Library names
-them, with a filter above a long list. A stored member in neither list stays ticked,
-marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
-belong to or opened, so a namespace they read only through the org is marked too. For an
+them, with a filter above a long list; each group shows its ticked names and the first
+100 others, and says how many more the filter finds. A stored member in neither list stays
+ticked, marked "not in your namespaces"; an org admin's namespace list holds the namespaces
+they belong to or opened, so a namespace they read only through the org is marked too. For an
 admin who reads more than 10,000 collections the tab says only the first 10,000 are
 listed, and a stored collection past them is not marked. Once the set reaches the server's
 limit, the namespace or collection itself counted, every unticked box is unavailable under
@@ -864,10 +865,10 @@ through `namespace.register` or `collection.settings_set`; until every replica r
 release that stores it, a save is refused with the upgrade's words, and a server a release
 behind that ignores the field is said, the change kept. Where `namespace.get` served the
 set filtered to the members the caller reads, as it does to the owner completing a
-namespace's registration, who manages it without administering it, and to an admin whose
-admin check it could not read, the set is locked under "Only an admin of the namespace
-changes this set." ("Only an admin of the collection changes this set." on a
-collection's).
+namespace's registration, who manages it without administering it, to an admin whose
+admin check it could not read, and to an admin under an audience that narrows the request,
+the set is locked under "Only an admin of the namespace changes this set." ("Only an admin
+of the collection changes this set." on a collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -926,6 +927,12 @@ Governance's **Decision categories** lists, comma-separated, the categories deci
 changes** sends it. Empty, the row names the defaults it reads as, and **Use the
 defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
 admin reads the list locked, and **Use the defaults** says that only an admin changes it.
+
+Governance's **Mine uploads**, Off or On, sets whether decisions are
+[mined from the namespace's uploads](knowledge.md#mining-uploads); **Save changes** sends
+it. Its help says what is mined and that the spend counts against the deployment's daily
+mining budget and shows on Health under the uploads' name. Anyone but an admin reads it
+locked, and its help says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -2572,8 +2579,9 @@ the details' only clocks; a failed read says "Clocks could not be read" with its
 id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, the principals its bot mapping reads them as under **Bots read as**, with a
 person target, and one Loom could not check, marked as admitting nothing, its legal
-holds, its retention and the **Excluded** list), **Content** (the
-files a required regression suite holds) and **Jobs**, in **Coverage** a Slack source's
+holds, its retention and the **Excluded** list), **Content** (the source's
+[decision mining](knowledge.md#a-sources-mining-state) and the files a required
+regression suite holds) and **Jobs**, in **Coverage** a Slack source's
 channels with **Read again…** and **Remove from this source**, and in **Overview** when
 a change notification last asked for a sync, with the share of written documents those
 syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also
@@ -3643,9 +3651,10 @@ projection failures, for an org admin), **Decision mining spend** (for an org ad
 **Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
 decisions from each source cost today and over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
-try's included, whatever model calls it made), with an **All sources** row first and
-"Removed source" for a source the registry no longer names
-([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
 **Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are

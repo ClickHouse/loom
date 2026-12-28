@@ -12,8 +12,10 @@ nothing, and the turn reads it as its time spent. No try starts at or past the s
 deadline. A page read in parts goes on from the tries its earlier parts spent (`tries`),
 so the retries and the pauses bound the whole page.
 
-Every try is the caller's own call, so it draws from the turn's upstream budget as any
-call does; a budget that refuses one raises `rate_limited`, which is never stepped.
+Every try is the caller's own call, so it waits for the turn's share of its upstream
+budget as any call does (`sync_types.CallsPerStep`). The share never refuses a try: it
+holds the try until its next step, and at the turn's deadline it ends the turn, not the
+page. Only the upstream's own rate limit answers `rate_limited`, which is never stepped.
 
 The server pages its own source listings the same way (`server/clients/page_step.py`);
 the worker holds its copy, and a unit test runs both over one table of sizes and pauses.

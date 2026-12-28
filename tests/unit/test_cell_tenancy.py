@@ -1961,6 +1961,15 @@ _DISCOVERY = (
     "a flag, not an org: whether search and listing show the source's copies to every "
     "reader their access lists admit; turning it on needs a namespace admin"
 )
+_FORGE = (
+    "a kind of code host, not an org (the name only holds the letters): where the "
+    "repository's merged pull requests are read from, `forgejo`, `git` or '' for what the "
+    "remote's host says"
+)
+_ORG_READABLE = (
+    "a flag, not an org: whether every member of the entry's own org reads the index; a "
+    "platform admin's to set (repo_admin._require_reach_admin)"
+)
 # Every op input field other than `org` that names an org, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
@@ -1977,6 +1986,12 @@ ORG_FIELDS = {
     "knowledge.source.update.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
+    "code.repo.add.forge": _FORGE,
+    "code.repo.add_branch.forge": _FORGE,
+    "code.repo.update.forge": _FORGE,
+    "code.repo.add.org_readable": _ORG_READABLE,
+    "code.repo.add_branch.org_readable": _ORG_READABLE,
+    "code.repo.update.org_readable": _ORG_READABLE,
 }
 
 

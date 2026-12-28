@@ -213,7 +213,13 @@ pub struct ApiError {
 
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The methods resolve the class in effect; the fields show what the server sent.
+        // The methods resolve the class in effect; the fields show what the server sent,
+        // but a consent link, which goes to the person the call acts for alone: `unwrap`
+        // and a `main` that returns the error print this to standard error.
+        let mut detail = self.detail.clone();
+        if let Some(link) = detail.get_mut("consent_link") {
+            *link = Value::from("<redacted>");
+        }
         f.debug_struct("ApiError")
             .field("status", &self.status)
             .field("code", &self.code)
@@ -223,7 +229,7 @@ impl fmt::Debug for ApiError {
             .field("retry_after_s", &self.retry_after_s)
             .field("retry_after", &self.retry_after)
             .field("request_id", &self.request_id)
-            .field("detail", &self.detail)
+            .field("detail", &detail)
             .finish()
     }
 }
@@ -896,6 +902,11 @@ mod tests {
         assert_eq!(refused.reason(), Some("delegation_required"));
         assert_eq!(refused.consent_link(), Some(link));
         assert!(!refused.to_string().contains(link));
+        let debugged = format!("{refused:?}");
+        assert!(
+            !debugged.contains(link) && debugged.contains("<redacted>"),
+            "{debugged}"
+        );
         assert!(refused.namespaces().is_empty());
 
         let label = api(

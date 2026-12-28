@@ -94,6 +94,13 @@ ANSWER_REPORT = "answer_report"
 # a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
 # key the target and its ref the run.
 LABELLED_OUTPUT = "labelled_output"
+# The kinds of the publication requests of kept rows, listed by
+# `server.memory.app.publish_requests`: one entry a request, its target kind
+# `publication_request`, its target key the row's memory id and its ref the request. A
+# holder's open requests to the namespace (`publication_requested`), and a person's
+# declined requests of rows kept in it (`publication_declined`).
+PUBLICATION_REQUESTED = "publication_requested"
+PUBLICATION_DECLINED = "publication_declined"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -514,6 +521,29 @@ KINDS: tuple[Kind, ...] = (
             "a declared-complete run reviewed."
         ),
         settle_op="governance.declassify",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_REQUESTED,
+        reason=(
+            "A person whose memory was kept for them asks you to publish it to this "
+            "namespace, which you could. Open the memory to preview and publish it, or "
+            "decline the request."
+        ),
+        settle_op="memory.publish_decline",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_DECLINED,
+        reason=(
+            "A request to publish a memory kept for you was declined. Ask again, to the same "
+            "namespace or another, from the memory's drawer."
+        ),
+        settle_op="memory.publish_request",
         settle_role="viewer",
         row=False,
         listing_role="viewer",

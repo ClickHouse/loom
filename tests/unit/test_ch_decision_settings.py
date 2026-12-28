@@ -84,6 +84,7 @@ from server.core import (
     governance_replay,
     grant_cache,
     idempotency,
+    label_scope,
     lease_writes,
     org_admins,
     per_item_scope,
@@ -92,7 +93,7 @@ from server.core import (
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
-from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
@@ -277,7 +278,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.domain.decision_scope import scope_of
-from server.memory.domain.lineage import LineageEdge
+from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -290,6 +291,8 @@ from server.memory.store import (
     label_heads_by_keys,
     label_item_sets,
     label_sets,
+    publication_requests,
+    record_query,
     review_gate,
     withheld_writer_keys,
 )
@@ -2417,6 +2420,53 @@ _PLACING = decision_lineage_write.PlaceContext(
 )
 
 
+async def _placement_target(client: _SettingsRecorder) -> None:
+    """A placement's read of its target again under the decision's lease: the writer read
+    answers the extractor, the head read the row the search found and the record read the
+    extractor's active record, so it sends every statement, through its read of the edges."""
+    writer = dict(zip(("identity_agent", "user_id", "session_id"), EXTRACTOR_WRITER, strict=True))
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    stored = {**writer, "record_json": "{}", "created_at": at, "source_class": ""}
+    head = {**_HEAD.model_dump(), "memory_id": "m1", "memory_key": _DECISION[4]}
+    record = {
+        **stored,
+        "memory_key": _DECISION[4],
+        "rid": "00000000-0000-0000-0000-0000000000d2",
+        "valid_at": None,
+        "version": 1,
+        "proposed": False,
+    }
+    one = client.query_one
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
+        await one(sql, params, settings, **kw)
+        return stored if "FROM loom.memory_records" in sql else head
+
+    hit = decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", query_one)
+        patch.setattr(client, "query_all", _answering(client, {"AS proposed": [record]}, []))
+        assert await decision_lineage_write._reread(_PLACING, hit, ()) is not None
+
+
+async def _requests_naming(client: _SettingsRecorder) -> None:
+    """The open publication requests naming a holder, read when its count is above 0:
+    which kept versions its reads admit (`namespace_labels.open_requests_for`)."""
+
+    async def counted(org: str, subject: str) -> int:
+        return 1
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_labels, "open_request_count", counted)
+        patch.setattr(namespace_labels, "_spellings", spellings)
+        await namespace_labels.open_requests_for("acme", "h@acme.example")
+
+
 async def _reader_check(client: _SettingsRecorder) -> None:
     """A per-item write's check of a target's readers against its items' lists, past the
     evidence that does not depend on the reader: the batched read of the lists' owners
@@ -2506,6 +2556,23 @@ async def _label_sets_holding_own_rows(client: _SettingsRecorder) -> None:
     carried = [namespace_labels.ShadowSet(7, ("team#0",), 9, 1)]
     with per_item_scope.bound(own):
         await namespace_labels._holding_own_rows("acme", {"team~derived": carried})
+
+
+async def _record_writers(client: _SettingsRecorder) -> None:
+    """The writers of the active records memory.record.query and memory.record.history
+    judge by their memory rows, read for a request whose label scope leaves rows out."""
+
+    async def narrowing(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"team": ("ops#0:default_label",)})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_scope, "_loader", narrowing)
+        await record_query.hidden_records(
+            "acme",
+            "team",
+            ["00000000-0000-4000-8000-00000000000b"],
+            ch=client,  # type: ignore[arg-type]
+        )
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -3705,9 +3772,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A placement decides on its target read again under the decision's lease, and a new
     # proposal supersedes the pending ones this reads.
-    "decision placement target": lambda c: decision_lineage_write._reread(
-        _PLACING, decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD), ()
-    ),
+    "decision placement target": _placement_target,
     "pending proposals a placement supersedes": lambda c: decision_lineage_write._pending(
         "acme", _DECISION
     ),
@@ -3768,6 +3833,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which active records a record read leaves out by their writer's memory row.
+    "writers of the records a record read judges": _record_writers,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
@@ -3864,6 +3931,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
+    # The org's open publication requests by holder, which count a holder's requests, and
+    # those naming one holder, whose versions its reads admit.
+    "open publication requests by holder": lambda c: namespace_labels._load_open_requests("acme"),
+    "publication requests naming a holder": _requests_naming,
+    # A row's requests and one request by id, which decide whether a request is opened,
+    # declined, published or withdrawn.
+    "publication requests of a row": lambda c: publication_requests.of_row(
+        "acme", "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
+    ),
+    "publication request by id": lambda c: publication_requests.by_id("acme", "r1"),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.

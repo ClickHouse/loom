@@ -113,6 +113,16 @@ DecisionCategoriesField = Annotated[
         "null keeps the stored list.",
     ),
 ]
+# Whether the decision mining worker mines the namespace's uploads, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored switch.
+MineUploadsField = Annotated[
+    bool | None,
+    Field(
+        description="Whether decisions are mined from this namespace's uploads (the "
+        "documents no source wrote), within the deployment's daily mining budget; null "
+        "keeps the stored switch.",
+    ),
+]
 DownRankFactorField = Annotated[
     float | None,
     Field(
@@ -490,6 +500,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_down_rank_factor: DownRankFactorField = None
     # Written once every replica runs its migration (503 `OVERLOADED` until then).
     decision_categories: DecisionCategoriesField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    mine_uploads: MineUploadsField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -773,6 +785,8 @@ class NamespaceGetOutput(AudienceEcho):
     # The categories its mined decisions take; [] when it stores none, which mines into
     # the defaults.
     decision_categories: list[str] | None = None
+    # Whether decisions are mined from its uploads; None when not found.
+    mine_uploads: bool | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.

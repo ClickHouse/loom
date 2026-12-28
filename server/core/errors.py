@@ -452,7 +452,9 @@ class ValidationError(LoomServerError):
     person's entry while the request names another `user_id`. Nothing was written.
     A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
     `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
-    entries, which a copy does not carry.
+    entries, which a copy does not carry, and `decision.record`, `decision.outcome` and a
+    `decision.review` correction, note or reject reason for text per-item reads attribute,
+    which a decision and its reviews, stored in the namespace itself, cannot carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -518,8 +520,9 @@ class DerivationUnknownError(ValidationError):
 class DerivedFromMirrorError(ValidationError):
     """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
-    entries, which it cannot carry. A write that stores content takes such reads into its
-    per-item entries instead (`PerItemLabelOverLimitError` past the most one row carries)."""
+    entries, which it cannot carry, and decision or review text per-item reads attribute.
+    A write that stores content takes such reads into its per-item entries instead
+    (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
         super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
@@ -657,6 +660,10 @@ DISCLOSURE_NO_TARGET_TEXT: Final = (
 )
 DISCLOSURE_NOTHING_TEXT: Final = (
     "This draws on no restricted item, so there is nothing to publish: save it without disclosure."
+)
+NO_PUBLISHER_TEXT: Final = (
+    "No one can publish this to {target}: publishing needs the declassify role on the items' "
+    "collection, writer on {target}, and a place on every item's list."
 )
 DISCLOSURE_INCOMPLETE_TEXT: Final = (
     "The confirm names {n} fewer items than the preview did. Preview again and confirm with "
@@ -2477,9 +2484,9 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
-    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
-    `facet_person_grouping` or changes the default answer set, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
+    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
+    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a

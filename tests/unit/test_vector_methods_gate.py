@@ -174,17 +174,17 @@ def test_a_large_graph_with_a_verified_generation_serves_its_graph() -> None:
 
 def test_a_memory_graph_scope_reads_no_generation() -> None:
     """Memory builds no clusters for a graph and its fallback reads its exact path: a scope
-    set to `hnsw` reads generation 0, whatever the namespace-wide `generation` row an
-    earlier `ivf` method left names."""
+    set to `hnsw` whose own graph is ready reads generation 0, whatever the
+    namespace-wide `generation` row an earlier `ivf` method left names."""
     left = methods.generation_value(4, "5e7f9a01")
     values = state.SlotValues(
         {
             (NS, "method"): vi.HNSW,
-            (NS, "build"): vi.READY,
+            **{(NS, methods.slot("build", "memory", s)): vi.READY for s in ("private", "shared")},
             (NS, methods.slot("generation", "memory")): left,
         }
     )
-    for scope in ("", "private", "shared"):
+    for scope in ("private", "shared"):
         got = methods.method_from(values, NS, "memory", scope)
         assert (got.serving, got.generation) == (vi.HNSW, 0)
 

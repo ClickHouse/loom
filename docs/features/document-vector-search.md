@@ -560,9 +560,12 @@ by a set of `default` over another method
 ([automatic graph builds](#automatic-graph-builds)); any other namespace is ranked by
 the class's scan. A memory search ranks a scope with no memory `method` row by the
 memory default, and so does a write's conflict check candidate read: `exact` keeps the
-fact statement off the codes, and `hnsw` or `ivf` is ranked by the scan, since a graph
-or clusters are built only for a namespace whose memory `method` row names them
-([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+fact statement off the codes, `hnsw` is ranked by the scan, since a graph is built only
+for a memory scope whose own `method` row, or with none the namespace-wide one, says
+`hnsw`, and `ivf` is ranked by the scan unless such a row of the other scope says `ivf`:
+clusters are built only for such a namespace, and they hold both scopes' rows, so the
+scope reads them once they are ready
+([memory scopes](../architecture/vector-index-methods.md#memory-scopes)).
 A code, conversation or session-digest search, an entity boost, a tracker similarity
 read and a category search each rank a namespace with no `method` row of their class by
 the class's default, and an `hnsw` default by the class's scan, since a graph is built
@@ -580,7 +583,8 @@ A namespace whose stored method is `ivf` is read through its clusters
 one does not serve. This release ranks a namespace whose stored method it does not serve
 by the class's scan, so while a fleet runs both releases a search returns the same rows
 from either. A set to `brute_force` over such a stored method writes the class's scan.
-The documents default `ivf` is refused while a server below this release is live.
+The documents default `ivf` and the memory default `hnsw` or `ivf` are refused while a
+server below this release is live.
 
 ## Namespaces the upgrade kept on their scan
 

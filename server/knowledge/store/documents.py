@@ -3288,6 +3288,7 @@ class MiningHead(TypedDict):
     author_kind: str
     ingested_at: datetime
     gone: bool  # the newest row is a tombstone
+    content_sha256: str  # the hash of its title and text, '' on a row stored without one
     # Whether its chunks are live; False when the read did not ask.
     searchable: bool
     # From its metadata, '' when absent.
@@ -3336,7 +3337,7 @@ async def mining_heads(
     rows = await query_all_sliced(
         ch or _default_client(),
         "SELECT source_uri, version, revision, tags, actor, "
-        "toString(author_kind) AS author_kind, "
+        "toString(author_kind) AS author_kind, content_sha256, "
         f"ingested_at, superseded_at IS NOT NULL AS gone, {live} AS searchable, "
         f"{_MINING_META} FROM loom.documents FINAL WHERE org = {{org:String}} "
         "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
@@ -3352,6 +3353,7 @@ async def mining_heads(
                 "revision": int(r["revision"]),
                 "tags": [str(t) for t in r["tags"]],
                 "gone": bool(r["gone"]),
+                "content_sha256": hash_text(r["content_sha256"]),
                 "searchable": bool(r["searchable"]),
             },
         )

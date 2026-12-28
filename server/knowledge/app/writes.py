@@ -1448,9 +1448,17 @@ class CommitResult:
     anchors: AnchorOutcome
 
 
+async def chunk_embedder() -> Embedder:
+    """Refuse an incompatible width before provenance and screening read the store."""
+    embedder = get_embedder()
+    await codes_state.refuse_width("chunks", embedder.dim)
+    return embedder
+
+
 async def prepare_text(
     body: KnowledgeAddInput,
     *,
+    embedder: Embedder,
     route: TextRoute,
     stamp: dict[str, str],
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
@@ -1501,8 +1509,6 @@ async def prepare_text(
     `unfurled`: the quoted sections of `body`'s text, on it, None for none; left out, the
     prior's as the text leaves them (`unfurl.carried`)."""
     # not served: a write's prior row; the write serves no text
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
     # The head's version first: read after the document, a head another write committed
     # since would look like one that read left out (`_heads_left_out`).
     committed = await documents_repo.head_versions(body.org, body.namespace, [body.source_uri])
@@ -2616,11 +2622,8 @@ async def handle_knowledge_upsert(
     stored_original: Original | None = None,
     unfurled: unfurl.Sections | None | unfurl.Carry = unfurl.CARRY,
 ) -> KnowledgeUpsertOutput:
-    """Insert new chunks for `source_uri`; soft-supersede prior chunks.
-
-    Used when an upstream source changes after initial ingestion. Searches
-    return the new content by default; superseded chunks remain queryable
-    with explicit `include_superseded=true`.
+    """Insert new chunks for `source_uri` and supersede the previous chunks.
+    Searches return the previous chunks only with `include_superseded=true`.
 
     Dedup is warn-don't-block: a canonical sha256 over content+title and over each chunk
     surfaces `duplicate_of_uri` (a live doc under a different `source_uri` with the same doc
@@ -2710,6 +2713,7 @@ async def handle_knowledge_upsert(
     input, refused = _with_decisions(input)
     stated = "" if author and author_kind is None else author_kind  # a worker's item: none
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
+    embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
     input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
@@ -2722,6 +2726,7 @@ async def handle_knowledge_upsert(
     p = await prepare_text(
         input,
         route="knowledge.upsert",
+        embedder=embedder,
         stamp=stamp,
         commit_guard=commit_guard,
         permissions=permissions,
@@ -2808,6 +2813,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
+    embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
     input, screened = await screened_body(input)
@@ -2818,6 +2824,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     p = await prepare_text(
         input,
         route="knowledge.add",
+        embedder=embedder,
         stamp=stamp,
         links=links,
         carry_original=not screened.drop_original,
@@ -4896,6 +4903,7 @@ async def _bulk_write(
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     org, ns = input.org, input.namespace
+    embedder = await chunk_embedder()
     drafted = await _draft_links(org, ns, stamp, input.entries)
     folded = [
         e.model_copy(
@@ -4916,8 +4924,6 @@ async def _bulk_write(
         for e in input.entries
     ]
     links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
     # The heads' versions first, as a single write reads them (`prepare_text`). A source
     # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}

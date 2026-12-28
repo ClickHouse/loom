@@ -317,6 +317,14 @@ was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. I
   that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
   restates the decision and writes the edges.
 
+A decision is served to every reader of its namespace and rendered into pull requests, its review records' notes and
+reasons are served to the namespace's writers, and neither carries a per-item label. So `decision.record`,
+`decision.outcome` and a `decision.review` correction, note or reject reason sent from a run that read documents served
+through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
+`labels_token_run_window_s` of such reads, are refused 422 `derived_from_mirror` and write nothing: save the text with
+`memory.set`, which keeps or labels it for those documents' lists
+([labels](../architecture/labels.md#decisions-and-user-corrections)).
+
 The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
 An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
 outside Loom unfenced ([provenance](provenance.md#copied-text-reaching-a-model)); the decision's text is read at its key.
@@ -677,6 +685,9 @@ known, which the server sets:
 | `stated`   | A turn the call names in `evidence` states the field, or a mined conversation's quote does.                                                                                        |
 | `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
 | `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
+
+A call under the extractor's own name (`loom-decisions`), such as a body a `--dry-run` reports, stores no decision maker
+when it sends none or sends that name: the extractor stands in for no one, so the `self` basis does not apply.
 
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
@@ -2307,8 +2318,8 @@ verdict = await agent.policy.check(
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
 rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
-`memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of a namespace's or a
-session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
+`memory.redact`, `decision.review`, `memory.publish_request`, `blacklist.remove` of a namespace's pattern,
+`erasure.status` of a namespace's or a session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
 `memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
 namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
 as a missing one, and no rule is read for it. `blacklist.sweep` with a namespace's pattern names a namespace, whose

@@ -605,6 +605,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("memory.publish_request", true, false, &["org"], &[]),
+    ("memory.publish_decline", true, false, &["org"], &[]),
     (
         "memory.brief",
         true,
@@ -3221,6 +3223,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("dry_run", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
+            ("mine_uploads", ""),
             ("recall_per_item", "recall_per_item"),
             ("working_for", ""),
         ],
@@ -3329,6 +3332,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
+            ("mine_uploads", ""),
             ("writer_proposals", "writer_proposals"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
@@ -7641,6 +7645,8 @@ pub struct LabelView {
     pub disclosure_target: Option<String>,
     #[serde(default = "default_label_view_can_share")]
     pub can_share: bool,
+    #[serde(default = "default_label_view_can_request_publication")]
+    pub can_request_publication: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15281,6 +15287,8 @@ pub enum WayForwardRoute {
     LabelPersonWrites,
     #[serde(rename = "publish_in_dashboard")]
     PublishInDashboard,
+    #[serde(rename = "request_publication")]
+    RequestPublication,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40638,6 +40646,8 @@ pub struct CollectionEntry {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_entry_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_collection_entry_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
     pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
@@ -40957,6 +40967,8 @@ pub struct CollectionSettingsSetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_settings_set_output_decision_categories")]
     pub decision_categories: Vec<String>,
+    #[serde(default = "default_collection_settings_set_output_mine_uploads")]
+    pub mine_uploads: bool,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
@@ -41050,6 +41062,12 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -41138,6 +41156,7 @@ impl CollectionSettingsSetInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -41201,6 +41220,14 @@ impl CollectionSettingsSetInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -57053,6 +57080,8 @@ pub enum GovernanceLabelledListOutputView {
     ExternalContent,
     #[serde(rename = "disclosures")]
     Disclosures,
+    #[serde(rename = "requests")]
+    Requests,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57208,6 +57237,21 @@ pub struct DisclosureRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct PublicationRequestRow {
+    pub request_id: String,
+    pub memory_id: String,
+    pub title: String,
+    pub target: String,
+    pub requester: String,
+    pub opened_at: String,
+    #[serde(default = "default_publication_request_row_items")]
+    pub items: Vec<String>,
+    #[serde(default = "default_publication_request_row_keeps")]
+    pub keeps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GovernanceLabelledListOutput {
     #[serde(default = "default_governance_labelled_list_output_audience")]
     pub audience: Option<String>,
@@ -57224,6 +57268,8 @@ pub struct GovernanceLabelledListOutput {
     pub external: Vec<ExternalCount>,
     #[serde(default = "default_governance_labelled_list_output_disclosures")]
     pub disclosures: Vec<DisclosureRow>,
+    #[serde(default = "default_governance_labelled_list_output_requests")]
+    pub requests: Vec<PublicationRequestRow>,
     #[serde(default = "default_governance_labelled_list_output_next_cursor")]
     pub next_cursor: Option<String>,
 }
@@ -57245,6 +57291,8 @@ pub enum GovernanceLabelledListInputView {
     ExternalContent,
     #[serde(rename = "disclosures")]
     Disclosures,
+    #[serde(rename = "requests")]
+    Requests,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76001,6 +76049,10 @@ pub struct KnowledgeSourceAddOutput {
     pub transcription_unread: bool,
     #[serde(default = "default_knowledge_source_add_output_tier_check")]
     pub tier_check: Option<TierCheckView>,
+    #[serde(default = "default_knowledge_source_add_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_source_add_output_mining_origin")]
+    pub mining_origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78699,9 +78751,9 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub mine_decisions: Option<bool>,
+    pub mine_decisions: Option<Option<bool>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -78943,7 +78995,11 @@ impl KnowledgeSourceAddInput {
         self
     }
     pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
-        self.mine_decisions = Some(mine_decisions);
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub fn mining(mut self, mining: KnowledgeSourceMiningOptions) -> Self {
@@ -80389,6 +80445,61 @@ pub struct KnowledgeSourceDocument {
     pub item_time: String,
     #[serde(default = "default_knowledge_source_document_time_precision")]
     pub time_precision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningValue {
+    pub id: String,
+    #[serde(default = "default_knowledge_source_mining_value_name")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningSelected {
+    pub field: String,
+    pub values: Vec<KnowledgeSourceMiningValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningExcluded {
+    pub facet: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMiningView {
+    #[serde(default = "default_knowledge_source_mining_view_mine_decisions")]
+    pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_mining_view_origin")]
+    pub origin: String,
+    #[serde(default = "default_knowledge_source_mining_view_default_reason")]
+    pub default_reason: String,
+    #[serde(default = "default_knowledge_source_mining_view_select")]
+    pub select: Vec<KnowledgeSourceMiningSelected>,
+    #[serde(default = "default_knowledge_source_mining_view_exclude")]
+    pub exclude: Vec<KnowledgeSourceMiningExcluded>,
+    #[serde(default = "default_knowledge_source_mining_view_daily_budget_usd")]
+    pub daily_budget_usd: f64,
+    #[serde(default = "default_knowledge_source_mining_view_daily_budget_default")]
+    pub daily_budget_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_spent_today_usd")]
+    pub spent_today_usd: f64,
+    #[serde(default = "default_knowledge_source_mining_view_queued")]
+    pub queued: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_pending")]
+    pub pending: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_discovering")]
+    pub discovering: bool,
+    #[serde(default = "default_knowledge_source_mining_view_quiet_period_s")]
+    pub quiet_period_s: Integer,
+    #[serde(default = "default_knowledge_source_mining_view_quiet_period_default")]
+    pub quiet_period_default: bool,
+    #[serde(default = "default_knowledge_source_mining_view_not_mined")]
+    pub not_mined: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81878,6 +81989,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_mining")]
+    pub mining: Option<KnowledgeSourceMiningView>,
     #[serde(default = "default_knowledge_source_inspect_output_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_inspect_output_reads_as")]
@@ -82287,6 +82400,8 @@ pub struct KnowledgeSourceEntry {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_entry_mining")]
+    pub mining: Option<KnowledgeSourceMiningView>,
     #[serde(default = "default_knowledge_source_entry_discover_org_wide")]
     pub discover_org_wide: bool,
     #[serde(default = "default_knowledge_source_entry_repo")]
@@ -89927,6 +90042,10 @@ pub struct KnowledgeSourceWorkerAssignOutput {
     pub switch: KnowledgeSourceWorkerAssignOutputSwitch,
     #[serde(default = "default_knowledge_source_worker_assign_output_contract")]
     pub contract: Option<ContractView>,
+    #[serde(default = "default_knowledge_source_worker_assign_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_source_worker_assign_output_mining_origin")]
+    pub mining_origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90095,6 +90214,12 @@ pub struct KnowledgeSourceWorkerAssignInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -90157,6 +90282,7 @@ impl KnowledgeSourceWorkerAssignInput {
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
+            mine_decisions: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -90282,6 +90408,14 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn mailbox_credential_ack_null(mut self) -> Self {
         self.mailbox_credential_ack = Some(None);
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -90571,6 +90705,12 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -90627,6 +90767,7 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             mailboxes: None,
             mailbox_attestations: None,
             mailbox_credential_ack: None,
+            mine_decisions: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -90743,6 +90884,14 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn mailbox_credential_ack_null(mut self) -> Self {
         self.mailbox_credential_ack = Some(None);
+        self
+    }
+    pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
+        self.mine_decisions = Some(Some(mine_decisions));
+        self
+    }
+    pub fn mine_decisions_null(mut self) -> Self {
+        self.mine_decisions = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -119126,6 +119275,143 @@ impl MemoryProvenanceInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryPublishDeclineOutput {
+    pub declined: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishDeclineInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub request_id: String,
+}
+impl MemoryPublishDeclineInput {
+    pub fn new(request_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            request_id: request_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryPublishDeclineOutput>, crate::CallFailure> {
+        client.call("memory.publish_decline", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PublicationRequestViewState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "declined")]
+    Declined,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+    #[serde(rename = "gone")]
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicationRequestView {
+    pub request_id: String,
+    pub state: PublicationRequestViewState,
+    pub target: String,
+    pub opened_at: String,
+    #[serde(default = "default_publication_request_view_closed_at")]
+    pub closed_at: Option<String>,
+    #[serde(default = "default_publication_request_view_holders")]
+    pub holders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishRequestOutput {
+    #[serde(default = "default_memory_publish_request_output_found")]
+    pub found: bool,
+    #[serde(default = "default_memory_publish_request_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_memory_publish_request_output_requested")]
+    pub requested: bool,
+    #[serde(default = "default_memory_publish_request_output_holders")]
+    pub holders: Vec<String>,
+    #[serde(default = "default_memory_publish_request_output_request")]
+    pub request: Option<PublicationRequestView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryPublishRequestInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub memory_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub target: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+}
+impl MemoryPublishRequestInput {
+    pub fn new(memory_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            memory_id: memory_id.into(),
+            target: None,
+            dry_run: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn target(mut self, target: impl Into<String>) -> Self {
+        self.target = Some(Some(target.into()));
+        self
+    }
+    pub fn target_null(mut self) -> Self {
+        self.target = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryPublishRequestOutput>, crate::CallFailure> {
+        client.call("memory.publish_request", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RecallTurn {
     pub evidence_id: String,
     pub session_id: String,
@@ -130155,6 +130441,8 @@ pub struct NamespaceGetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_namespace_get_output_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_namespace_get_output_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
     pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
@@ -134381,6 +134669,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -134496,6 +134790,7 @@ impl NamespaceRegisterInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -134915,6 +135210,14 @@ impl NamespaceRegisterInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -170846,6 +171149,9 @@ fn default_label_view_disclosure_target() -> Option<String> {
 fn default_label_view_can_share() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_label_view_can_request_publication() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_get_output_label() -> Option<LabelView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177182,6 +177488,9 @@ fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
 fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_mine_uploads() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -177235,6 +177544,9 @@ fn default_collection_settings_set_output_archived_down_rank_factor() -> Option<
 }
 fn default_collection_settings_set_output_decision_categories() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_collection_settings_set_output_mine_uploads() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_attribution_preview_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -179921,6 +180233,15 @@ fn default_disclosure_row_sources() -> Vec<DisclosedSource> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_governance_labelled_list_output_disclosures() -> Vec<DisclosureRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_row_items() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_row_keeps() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_governance_labelled_list_output_requests() -> Vec<PublicationRequestRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_governance_labelled_list_output_next_cursor() -> Option<String> {
@@ -182812,6 +183133,12 @@ fn default_tier_check_view_override() -> Option<TierOverrideView> {
 fn default_knowledge_source_add_output_tier_check() -> Option<TierCheckView> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_add_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_add_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -183646,6 +183973,54 @@ fn default_knowledge_source_inspect_output_uri_prefix() -> String {
 }
 fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_mine_decisions() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_default_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_value_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mining_view_select() -> Vec<KnowledgeSourceMiningSelected> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_exclude() -> Vec<KnowledgeSourceMiningExcluded> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_daily_budget_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_view_spent_today_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_queued() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_discovering() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_mining_view_quiet_period_default() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mining_view_not_mined() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -184558,6 +184933,9 @@ fn default_knowledge_source_entry_uri_prefix() -> String {
 }
 fn default_knowledge_source_entry_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_mining() -> Option<KnowledgeSourceMiningView> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_discover_org_wide() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -185669,6 +186047,12 @@ fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWork
 }
 fn default_knowledge_source_worker_assign_output_contract() -> Option<ContractView> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_output_mining_origin() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -190124,6 +190508,27 @@ fn default_memory_provenance_output_copied_from_memory_id() -> String {
 fn default_memory_provenance_output_copied_from_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_publish_request_output_found() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_memory_publish_request_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_requested() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_publish_request_output_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_publication_request_view_closed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_publication_request_view_holders() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_publish_request_output_request() -> Option<PublicationRequestView> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_recall_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -191505,6 +191910,9 @@ fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_decision_categories() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_mine_uploads() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {

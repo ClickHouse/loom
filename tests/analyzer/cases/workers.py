@@ -809,9 +809,9 @@ def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
-    if "LIMIT 1 BY subject, relation, object, memory_key" in sql:
+    if "ORDER BY subject, relation, object, memory_key" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
-    if "LIMIT 1 BY entity_a, entity_b, memory_key" in sql:
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
         return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
@@ -853,8 +853,8 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.link_page(ch, tables, **scope, after="", limit=10)
-        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
         await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
         await store.written_rows_linking_another_value(
             ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
