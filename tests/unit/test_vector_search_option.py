@@ -2616,6 +2616,67 @@ async def test_a_memory_scope_reports_its_copy_builds_progress_and_clusters(
     assert _scope(await _status(), "memory", "private").progress == 42
 
 
+async def test_the_memory_chunks_report_their_own_copy_build_and_each_build_is_read_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With both memory scopes on `ivf`, the status reads the namespace's one copy build
+    once for both, and the memory chunks report their chunk copy's own build: its
+    progress while it clusters, then the clusters of its serving generation."""
+    world.present = frozenset({"documents", "memory"})
+    reads: list[tuple[vi.IndexSpec, tuple[str, ...]]] = []
+    read_slots = index_state.read_slots
+
+    async def counted(spec: vi.IndexSpec, slots: Any, **kw: Any) -> list[dict[str, Any]]:
+        reads.append((spec, tuple(slots)))
+        return await read_slots(spec, slots, **kw)
+
+    monkeypatch.setattr(index_state, "read_slots", counted)
+    unit = (methods.slot("build", "memory"), methods.slot("generation", "memory"))
+    chunk_build = methods.slot("build", "memory", "chunks")
+    chunk_served = methods.slot("generation", "memory", "chunks")
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 800, "rewritten": 200}
+    world.memory_slots.update(
+        {
+            (NS, _PRIVATE): vi.IVF,
+            (NS, _SHARED): vi.IVF,
+            (NS, unit[0]): vi.READY,
+            (NS, unit[1]): methods.generation_value(3, "beef"),
+            (NS, chunk_build): vi.CLUSTERING,
+        }
+    )
+    world.clustered.add((NS, unit[0]))
+    world.generation = [
+        {"slot": unit[1], "value": "", "detail": {"clusters": 812}},
+        {"slot": chunk_build, "value": vi.CLUSTERING, "detail": rewriting},
+    ]
+    answer = await _status()
+    assert [_scope(answer, "memory", s).clusters for s in ("private", "shared")] == [812, 812]
+    chunks = _scope(answer, "memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.progress, chunks.clusters) == (
+        "codes_first",
+        "clustering",
+        25,
+        None,
+    )
+    assert [s for spec, s in reads if spec in (MEMORY_INDEX, MEMORY_CHUNK_INDEX)] == [
+        unit,
+        (chunk_build, chunk_served),
+    ]
+
+    world.memory_slots.update(
+        {(NS, chunk_build): vi.READY, (NS, chunk_served): methods.generation_value(2, "cafe")}
+    )
+    world.clustered.add((NS, chunk_build))
+    world.generation.append({"slot": chunk_served, "value": "", "detail": {"clusters": 96}})
+    chunks = _scope(await _status(), "memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.progress, chunks.clusters) == (
+        "ivf",
+        "ready",
+        None,
+        96,
+    )
+
+
 async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:
     """A failed retrain leaves the generation that served: the sentence names it, and a
     namespace that served none is read as one cluster."""

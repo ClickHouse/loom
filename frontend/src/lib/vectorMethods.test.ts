@@ -116,10 +116,13 @@ describe("vector method words", () => {
   });
 
   // Fails when a row whose method follows other rows or is fixed offers a change.
-  it("set every scope from its row but the memory chunks and mirrored sources", () => {
-    expect(["", "private", "shared", "agent:a", "derived"].every(settable)).toBe(true);
-    expect(settable("chunks")).toBe(false);
-    expect(settable("mirror")).toBe(false);
+  it("set every scope from its row but the memory chunks, memory's shadow and mirrored sources", () => {
+    expect(settable("memory", "private") && settable("memory", "shared")).toBe(true);
+    expect(["", "derived"].every((s) => settable("documents", s))).toBe(true);
+    expect(["agent:a", "derived"].every((s) => settable("conversations", s))).toBe(true);
+    expect(settable("memory", "chunks")).toBe(false);
+    expect(settable("memory", "derived")).toBe(false);
+    expect(settable("documents", "mirror")).toBe(false);
   });
 
   it("word a duration in one unit, as the command line does", () => {

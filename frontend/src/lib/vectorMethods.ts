@@ -287,9 +287,13 @@ export function scopeLabel(s: { scope: string; label?: string }): string {
   return s.scope;
 }
 
-/** Whether a scope's method is set from its row: the memory chunks follow the memory
- *  scopes, and mirrored sources keep the method their access rule fixes. */
-export const settable = (scope: string): boolean => scope !== "chunks" && scope !== "mirror";
+/** The scopes no set writes, as `class/scope`, the server's read-only list: the memory
+ *  chunks follow the memory scopes, memory's derived shadow is ranked by the memory scan,
+ *  and mirrored sources keep the method their access rule fixes. */
+const READ_ONLY: ReadonlySet<string> = new Set(["memory/chunks", "memory/derived", "documents/mirror"]);
+
+/** Whether a scope's method is set from its row. */
+export const settable = (vectorClass: VectorClass, scope: string): boolean => !READ_ONLY.has(`${vectorClass}/${scope}`);
 
 /** Where a namespace's Vector search settings open, as `PageLink` takes it: a collection's
  *  in the Library over the page's namespace `home`, any other namespace's on Namespaces in

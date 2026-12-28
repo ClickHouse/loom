@@ -338,24 +338,33 @@ describe("NamespaceVectorSearchControl", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when a row whose method follows other rows or is fixed offers a change, or the
-  // mirror's namespace name shows.
-  it("offers no change on the memory chunks or the mirrored sources", async () => {
+  // Fails when a row whose method follows other rows or is fixed offers a change, a
+  // documents shadow offers none, or the mirror's namespace name shows.
+  it("offers no change on the memory chunks, memory's derived shadow or the mirrored sources", async () => {
     const follows = "Follows Private and Shared memories; set those scopes to change it.";
     const fixed = "Mirrored sources keep compressed scan in this release.";
+    const ranked = "Ranked by the memory scan, in the statement that ranks the namespace's own memories.";
+    const graphless = { hnsw: "No graph.", ivf: "No clusters." };
     await show(
       answer({
         documents: [
           scope({ source: "override" }),
-          scope({ scope: "mirror", detail: fixed, refused: { hnsw: "No graph.", ivf: "No clusters." } }),
+          scope({ scope: "derived", refused: graphless }),
+          scope({ scope: "mirror", detail: fixed, refused: graphless }),
         ],
-        memory: [scope({ scope: "chunks", detail: follows })],
+        memory: [
+          scope({ scope: "chunks", detail: follows }),
+          scope({ scope: "derived", reason: "memory_scan", detail: ranked, refused: graphless }),
+        ],
       }),
     );
     expect(within(row("Documents", "Mirrored sources")).queryByRole("button")).toBeNull();
     expect(within(row("Documents", "Mirrored sources")).getByText(fixed)).toBeInTheDocument();
     expect(within(row("Memory", "Memory chunks")).queryByRole("button")).toBeNull();
     expect(within(row("Memory", "Memory chunks")).getByText(follows)).toBeInTheDocument();
+    expect(within(row("Memory", "Derived shadow")).queryByRole("button")).toBeNull();
+    expect(within(row("Memory", "Derived shadow")).getByText(ranked)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change method: Documents, Derived shadow" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: WHOLE })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/acl-/);
   });

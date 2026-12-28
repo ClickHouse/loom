@@ -234,7 +234,7 @@ function ClassTable({
             ...(onChange
               ? [
                   {
-                    label: settable(scope.scope) ? (
+                    label: settable(cls.vector_class, scope.scope) ? (
                       <Button
                         type="secondary"
                         htmlType="button"

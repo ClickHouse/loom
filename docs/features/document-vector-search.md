@@ -310,8 +310,9 @@ every ten seconds while a copy fills or a scope waits for a build slot, builds, 
 backfills, clusters or loads, and a screen reader hears each scope whose phase changed.
 
 An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
-(not on the `chunks` memory scope or mirrored sources). The dialog lists the four methods
-with what each does, and **Class default** while the scope has a method of its own. It
+(not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
+dialog lists the four methods with what each does, and **Class default** while the scope
+has a method of its own. It
 opens on the first method the [threshold report](#threshold-reports) recommends that the
 server does not refuse now, else on the one the scope holds. Picking another method sends
 the dry run `loom knowledge vector-search set` sends without `--apply` and shows its

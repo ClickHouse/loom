@@ -805,24 +805,31 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     return out
 
 
+# The `build` and `generation` rows' details of each memory copy build a class's status
+# read, by its build scope (`methods.build_scope`), then by slot.
+_CopyBuilds = dict[str, dict[str, dict[str, Any]]]
+
+
 async def _memory_clusters(
-    org: str, namespace: str, scope: str, state: methods.MethodState
+    org: str, namespace: str, scope: str, state: methods.MethodState, builds: _CopyBuilds
 ) -> dict[str, Any]:
     """The clusters a memory scope's `ivf` serves and its build's progress while it
-    clusters, from the rows of the namespace's copy build that fills the scope's copy
+    clusters, from the rows of the copy build that fills the scope's copy
     (`methods.build_scope`), as the documents scope reports them (`_clusters`): the
     clusters its `generation` row records of the serving generation, none for a copy read
     as one cluster, and the share of the copy's rows its rewrite moved into their
-    clusters, from the `rewritten` and `rows` its `build` row records."""
+    clusters, from the `rewritten` and `rows` its `build` row records. `private` and
+    `shared` read the namespace's one build, which fills both scopes' copy, and `chunks`
+    the chunk copy's own (`build/memory/chunks`), whose rows record the same fields. Each
+    build's rows are read once into `builds`."""
     unit = methods.build_scope("memory", scope, vi.IVF)
     build = methods.slot("build", "memory", unit)
     generation = methods.slot("generation", "memory", unit)
-    rows = {
-        str(r["slot"]): r["detail"]
-        for r in await index_state.read_slots(
+    if (rows := builds.get(unit)) is None:
+        read = await index_state.read_slots(
             scope_spec("memory", scope), [build, generation], org=org, namespace=namespace
         )
-    }
+        rows = builds[unit] = {str(r["slot"]): r["detail"] for r in read}
     built = rows.get(build) or {}
     progress = None
     if state.phase == "clustering" and built.get("method") == vi.IVF:
@@ -862,11 +869,13 @@ async def _scope(
     refused: dict[str, str],
     reads: _AdminReads | None,
     threshold: ScopeThreshold | None,
+    builds: _CopyBuilds,
 ) -> ScopeStatus:
     """One scope's status, with what the threshold watch found of it (`threshold`). The
     documents whole-namespace scope (`docs` given) also reads what its index holds, and
     for an admin (`reads`) the part figures; a memory scope whose `ivf` serves or
-    clusters, its copy build's clusters and progress."""
+    clusters, its copy build's clusters and progress, from that build's rows `builds`
+    holds once a scope of the class read them (`_memory_clusters`)."""
     state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
@@ -910,7 +919,7 @@ async def _scope(
             fields.update(serving=methods.class_scan("documents"), reason=rules.REASON_DISABLED)
         facts = fields.pop("detail_facts", {})
     if cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
-        fields.update(await _memory_clusters(org, namespace, scope, state))
+        fields.update(await _memory_clusters(org, namespace, scope, state, builds))
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]
@@ -1032,6 +1041,7 @@ async def _class(
     if listed or held:
         scopes = rules.listed_scopes(cls, held)
         refused = await _refused(cls, scopes, reads, docs) if reads is not None else {}
+        builds: _CopyBuilds = {}
         for scope in scopes:
             if scope == DERIVED_SCOPE:
                 threshold = watched.get(scope)
@@ -1050,6 +1060,7 @@ async def _class(
                     refused=refused.get(scope, {}),
                     reads=reads,
                     threshold=watched.get(scope),
+                    builds=builds,
                 )
             )
     if cls == "documents" and (mirrored := await _mirror_scope(org, namespace, admin=admin)):
@@ -1105,6 +1116,7 @@ async def _derived_scope(
         refused=refused,
         reads=None,
         threshold=threshold,
+        builds={},  # a derived shadow has no copy
     )
     if admin:
         status.rows = await _read("derived shadow rows", _shadow_rows(org, namespace, cls))
@@ -1144,8 +1156,10 @@ async def _refused(
     reads `docs` place it in, then at budget 0 any graph or clusters a set queues
     (`_budget_refusal`): a set of `ivf` on a scope whose namespace's one `ivf` build
     another scope asks for queues none (`methods.Switch.namespace_copy`). A scope no set
-    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method."""
-    settable = [s for s in scopes if (cls, s) not in rules.READ_ONLY]
+    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. Nor
+    does the derived shadow, whose refusals are `_derived_scope`'s
+    (`rules.DERIVED_REFUSALS`)."""
+    settable = [s for s in scopes if s != DERIVED_SCOPE and (cls, s) not in rules.READ_ONLY]
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
