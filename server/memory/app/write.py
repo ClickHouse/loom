@@ -1307,7 +1307,10 @@ def _restating_pin(w: _SetWrite) -> bool:
     version the request is served holds: as it was written (`_SetWrite.restated`), or as
     a read serves it (`served_sha256`), which is what a caller that pins a memory it read
     sends back. On ClickHouse a read serves an object without its null members and empty
-    objects, and a whole float as an integer, so the two hashes of such a value differ."""
+    objects, and a whole float as an integer, so the two hashes of such a value differ.
+    This decides the source fields and the grade alone (`_stored_source`,
+    `_stored_support`): the rest of the write reads `_SetWrite.restated`, so a value sent
+    as a read serves it is a changed value there."""
     if w.existing is None or not getattr(w.input, "_pin_op", False):
         return False
     return w.restated or w.new_sha == served_sha256(w.existing)
