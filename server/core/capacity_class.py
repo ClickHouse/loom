@@ -322,8 +322,8 @@ def next_run(j: Judgement) -> str:
         wanted = f"a class that admits more {_and(j.blocks)}" if j.blocks else "a larger class"
         return f"{wanted}, and none is defined"
     run = (
-        f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
-        f"capacity_class to {nxt}"
+        f"the {nxt} class runs, one per memory authority, on the reference shape "
+        f"(docs/benchmarks/running.md), then set capacity_class to {nxt}"
         if j.next_built
         else f"the {nxt} class run, which is not built yet"
     )

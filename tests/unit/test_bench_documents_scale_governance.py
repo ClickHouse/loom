@@ -903,6 +903,37 @@ def test_a_window_beside_a_part_joins_the_mix_the_targets_read_and_a_stops_does_
     assert run.result["mix"] == seen
 
 
+class _Halt(Exception):
+    """Stops a part at its first mix window."""
+
+
+def test_a_stops_window_stays_out_of_the_targets_mix_and_a_labelled_phases_joins_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fed: list[tuple[str, bool]] = []
+
+    def window(_run: Any, step: str, *_a: Any, targets: bool = True) -> Any:
+        fed.append((step, targets))
+        raise _Halt
+
+    monkeypatch.setattr(gov, "mix_window", window)
+    monkeypatch.setattr(gov, "writer_token", lambda *_a, **_k: "token")
+    monkeypatch.setattr(gov, "admin_api", lambda _run: _FakeApi())
+    monkeypatch.setattr(gov, "Api", _FakeApi)
+    monkeypatch.setattr(gov, "begin_run", lambda *_a: "run-1")
+    monkeypatch.setattr(gov, "label_readers", lambda _run: {})
+    run = type("Run", (), {"base_url": "https://loom.example.com", "result": {}, "out": ""})()
+    shape = gov.parse_shape(_shape("three_zone"))
+    with pytest.raises(_Halt):
+        gov.stops(gov.Leg("failover", run), shape)  # type: ignore[arg-type]
+    with pytest.raises(_Halt):
+        gov.labelled_phase(gov.Leg("labelled", run), {}, "10%", [], {})  # type: ignore[arg-type]
+    # Reads beside a stop may miss while the component is down; the labelled readers'
+    # must keep the targets.
+    stop = "stop-" + re.sub(r"[^a-z0-9]+", "-", shape.servers[0].name.lower())
+    assert fed == [(stop, False), ("labelled-10%", True)]
+
+
 def test_the_governance_legs_erasure_windows_join_the_mix_the_targets_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1958,7 +1989,12 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
         minted[subject] = list(namespaces)
         return subject
 
-    def mix(_run: Any, step: str, *_a: Any) -> tuple[gov.Window, gov.RevokeStream]:
+    fed: list[bool] = []
+
+    def mix(
+        _run: Any, step: str, *_a: Any, targets: bool = True
+    ) -> tuple[gov.Window, gov.RevokeStream]:
+        fed.append(targets)
         got = gov.RevokeStream(holder={"rid": "t1"}, writes=1)
         got.sent["t1"] = 1
         return gov.Window(step, {}), got
@@ -1985,6 +2021,8 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
     for method in ("hnsw", "codes_first"):
         gov.revoke_part(leg, {"t1": 100}, ["t1"], method)
     assert leg.misses == []
+    # Each revoke's mix window joins the mix the knowledge and link targets read.
+    assert fed == [True, True]
     for method in ("hnsw", "codes_first"):
         # The holder holds every entry of the sample label beside the revoked input, so
         # it reads the shadows under the label predicate; the outsider lacks that input.
@@ -3049,6 +3087,19 @@ def _failover(authority: str, verdict: str = "pass") -> dict[str, Any]:
     return {"leg": {**dsc.row(verdict, "measured"), "measured": {"shape": shape}}}  # type: ignore[arg-type]
 
 
+# The admission block of an admission run short only of the other authority.
+OTHER_ADMISSION: dict[str, Any] = {
+    "class_legs_pass": True,
+    "targets": [{"key": "knowledge_p95_ms", "met": True}],
+    "run_verdict": "pass",
+    "restore_drill": {
+        "verdict": "passed",
+        "loom_version": "1.4.0",
+        "ended_at": "2026-06-02T04:41:00+00:00",
+    },
+}
+
+
 def _other_report(authority: str, verdict: str = "pass", **fields: Any) -> dict[str, Any]:
     """The report of an admission run of class 10m on build 1.4.0 against a deployment of
     `authority`, with its failover row's `verdict` and `fields` replaced."""
@@ -3058,7 +3109,7 @@ def _other_report(authority: str, verdict: str = "pass", **fields: Any) -> dict[
         "admits": True,
         "server": {"build": "abc", "version": "1.4.0"},
         "legs": {"failover": _failover(authority, verdict)},
-        "admission": {"restore_drill": {"verdict": "passed", "loom_version": "1.4.0"}},
+        "admission": OTHER_ADMISSION,
     } | fields
 
 
@@ -3073,19 +3124,37 @@ def test_a_class_is_admitted_only_once_a_failover_row_passed_on_each_authority()
         {"postgres": "pg.json", "clickhouse": "this run"}
     )
     assert proved(ours, "10m", other, "pg.json").needs == []
-    # Another class's report or a failed row proves nothing, and says why; the same
-    # authority again proves nothing new.
+    # Another class's report or a failed row proves nothing, and says why once, after the
+    # authority this run lacks.
     assert proved(ours, "100m", other, "pg.json").needs == [
-        "postgres: pg.json is a run of class 10m not 100m"
+        "postgres",
+        "pg.json is a run of class 10m not 100m",
     ]
     failed = _other_report("postgres", "fail")
     assert proved(ours, "10m", failed, "pg.json") == dsc.Authorities(
         {"clickhouse": "this run"}, "pg.json is a run with no passing failover row"
     )
+    # The same authority again proves nothing new, and says so.
     same = _other_report("clickhouse")
-    assert proved(ours, "10m", same, "ch.json") == dsc.Authorities({"clickhouse": "this run"})
-    unproved = proved({"failover": _failover("clickhouse", "fail")}, "10m", {}, "")
+    assert proved(ours, "10m", same, "ch.json").needs == [
+        "postgres",
+        "ch.json proves clickhouse as this run does",
+    ]
+    # This run's own failover failed: its authority is not blamed on the other report.
+    lost = {"failover": _failover("clickhouse", "fail")}
+    run_failed = {**OTHER_ADMISSION, "run_verdict": "fail"}
+    refused = proved(lost, "10m", _other_report("postgres", admission=run_failed), "pg.json")
+    assert refused.needs == ["clickhouse", "postgres", "pg.json is a run with run verdict fail"]
+    # A valid report proves its authority while this run's row proves none.
+    assert proved(lost, "10m", other, "pg.json").needs == ["clickhouse"]
+    unproved = proved(lost, "10m", {}, "")
     assert unproved == dsc.Authorities({}) and unproved.needs == list(dsc.AUTHORITIES)
+    # This run's drill is not the other deployment's.
+    drill = OTHER_ADMISSION["restore_drill"]
+    assert dsc.proved_authorities(ours, "10m", other, "pg.json", "1.4.0", drill).needs == [
+        "postgres",
+        "pg.json is a run with the restore drill this run read",
+    ]
 
 
 def _class_args(tmp_path: Path, *extra: str) -> list[str]:
@@ -3155,7 +3224,8 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
         f"other authority report: {other} is a run with a passing postgres failover row "
         "against build 1.4.0, which the server must serve"
     ) in capsys.readouterr().out
-    other.write_text(json.dumps(_other_report("postgres", admission={})))
+    no_drill = {**OTHER_ADMISSION, "restore_drill": None}
+    other.write_text(json.dumps(_other_report("postgres", admission=no_drill)))
     assert dsc.main(named) == 0
     assert f"other authority report: {other} is a run with no passed restore drill" in (
         capsys.readouterr().out

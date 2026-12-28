@@ -258,18 +258,41 @@ def _failover_row(authority: str) -> dsc.Row:
     return {**dsc.row("pass", "measured"), "measured": {"shape": {"authority": authority}}}
 
 
+def _other_drill(**fields: Any) -> DrillReport:
+    """A passed restore drill of the other authority's deployment, a day after `DRILL`,
+    with `fields`."""
+    times = {
+        "started_at": datetime(2026, 6, 2, 2, tzinfo=UTC),
+        "ended_at": datetime(2026, 6, 2, 4, 41, tzinfo=UTC),
+    }
+    return _drill(**(times | fields))
+
+
+def _other_admission(**fields: Any) -> dict[str, Any]:
+    """The admission block of the other authority's admission run, short only of this
+    authority: every leg of the class passed, every target met, the run passed and its
+    own drill passed; with `fields` replaced."""
+    return {
+        "class_legs_pass": True,
+        "targets": [{"key": "knowledge_p95_ms", "met": True}],
+        "run_verdict": "pass",
+        "needs": ["clickhouse"],
+        "restore_drill": dsc.drill_block(_other_drill()),
+    } | fields
+
+
 def _other_report(**fields: Any) -> dict[str, Any]:
     """The report of an admission run of class 10m against a deployment of the Postgres
     authority that this run counts: a corpus that admits, the reference shape, the build
-    `VERSION`, a passing failover row and a passed restore drill of that build; with
-    `fields` replaced."""
+    `VERSION`, a passing failover row and an admission block that holds what this run
+    holds itself to (`_other_admission`); with `fields` replaced."""
     return {
         "class": "10m",
         "shape": dsc.REFERENCE_SHAPE,
         "admits": True,
         "server": {"build": "def", "version": VERSION},
         "legs": {"failover": {"leg": _failover_row("postgres")}},
-        "admission": {"restore_drill": dsc.drill_block(DRILL)},
+        "admission": _other_admission(),
     } | fields
 
 
@@ -382,13 +405,36 @@ def test_an_admission_run_on_one_authority_or_short_of_the_extra_legs_exits_3(
         ({"shape": "small"}, "beside shape small not full"),
         ({"server": {"build": "abc", "version": "1.3.9"}}, f"against build 1.3.9 not {VERSION}"),
         ({"server": {"build": "abc", "version": "1.5.0"}}, f"against build 1.5.0 not {VERSION}"),
-        # The other deployment's recovery is timed by a drill of its own: a report of a
-        # run without --admission holds none, and one of another build timed another
-        # build's restore.
-        ({"admission": {"class_legs_pass": True}}, "with no passed restore drill"),
+        # An admission run of the failover leg alone: the labelled and governance legs
+        # never ran on that authority.
         (
-            {"admission": {"restore_drill": dsc.drill_block(_drill(loom_version="1.3.9"))}},
+            {"admission": _other_admission(class_legs_pass=False)},
+            "with legs of the class not run or not passed",
+        ),
+        (
+            {"admission": _other_admission(targets=[{"key": "a", "met": True}, {"key": "b"}])},
+            "with 1 of 2 targets not met or not measured",
+        ),
+        ({"admission": _other_admission(run_verdict="fail")}, "with run verdict fail"),
+        # The other deployment's recovery is timed by a drill of its own: one that did
+        # not pass, the drill this run read, or one of another build does not time it.
+        ({"admission": _other_admission(restore_drill=None)}, "with no passed restore drill"),
+        (
+            {"admission": _other_admission(restore_drill=dsc.drill_block(DRILL))},
+            "with the restore drill this run read",
+        ),
+        (
+            {
+                "admission": _other_admission(
+                    restore_drill=dsc.drill_block(_other_drill(loom_version="1.3.9"))
+                )
+            },
             f"with a restore drill of build 1.3.9 not {VERSION}",
+        ),
+        # A run without --admission keeps only the summary of its rows.
+        (
+            {"admission": {"class_legs_pass": True, "needs": ["clickhouse"]}},
+            "with no targets read, with run verdict None, with no passed restore drill",
         ),
         ({"class": "100m"}, "of class 100m not 10m"),
         (
@@ -407,8 +453,13 @@ def test_an_admission_run_on_one_authority_or_short_of_the_extra_legs_exits_3(
         "other-shape",
         "older-build",
         "newer-build",
+        "legs-not-passed",
+        "target-not-met",
+        "run-failed",
         "no-drill",
+        "this-runs-drill",
         "drill-of-another-build",
+        "not-an-admission-run",
         "other-class",
         "failed-failover",
         "every-refusal",
@@ -425,11 +476,15 @@ def test_an_admission_run_refuses_an_other_authority_report_short_of_what_it_hol
     other = out.with_name(OTHER_FILE)
     other.write_text(json.dumps(_other_report(**fields)))
     assert dsc.main(_admission_argv(out, tmp_path / DRILL_FILE)) == 3
-    need = f"postgres: {other} is a run {reason}"
+    # The authority this run lacks, then why the report proved it not, named once.
+    refused = f"{other} is a run {reason}"
     printed = capsys.readouterr().out.splitlines()
-    assert f"; memory authorities not proved: {need}; run verdict: pass; " in printed[-2]
+    assert (
+        f"; memory authorities not proved: postgres, {refused}; run verdict: pass; "
+        in (printed[-2])
+    )
     report = json.loads(out.read_text())
-    assert report["admission"]["needs"] == [need]
+    assert report["admission"]["needs"] == ["postgres", refused]
     assert report["admission"]["authorities"] == {"clickhouse": "this run"}
     assert report["admission"]["admissible"] is False
 
@@ -551,6 +606,7 @@ def test_the_dry_run_reads_an_admission_runs_shape_and_drill_offline(
     # Neither --leg all nor the other authority's report: ready to run, and named as what
     # keeps it from admitting its class.
     assert "cannot admit: without --leg all, failover, labelled, governance do not run" in out
+    assert "cannot admit: no --restart-command and --replicas: the cold leg's rows read " in out
     assert "cannot admit: no --other-authority-report: this run's failover row" in out
     assert dsc.main(_argv(*dry, "--shape", "fifth", corpus=LISTED.name)) == 3
     err = capsys.readouterr().err
@@ -581,9 +637,17 @@ def test_an_admission_dry_run_names_an_other_authority_report_the_run_would_refu
     out = capsys.readouterr().out
     assert f"other authority report: {refused}" in out
     assert f"cannot admit: --other-authority-report {refused}" in out
+    # The drill this dry run read counts for this deployment alone.
+    same = _other_report(admission=_other_admission(restore_drill=dsc.drill_block(DRILL)))
+    other.write_text(json.dumps(same))
+    assert dsc.main(_argv(*dry, corpus=LISTED.name)) == 0
+    assert (
+        f"cannot admit: --other-authority-report {other} is a run with the restore drill this "
+        "run read"
+    ) in capsys.readouterr().out
 
 
-def test_a_dry_run_names_a_leg_that_does_not_run_at_the_class_as_not_ready(
+def test_a_dry_run_names_an_off_class_leg_and_a_half_given_hook_as_not_ready(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     tokens = tmp_path / "tokens.json"
@@ -593,6 +657,9 @@ def test_a_dry_run_names_a_leg_that_does_not_run_at_the_class_as_not_ready(
     captured = capsys.readouterr()
     assert "class 10m: graph\n" in captured.out
     assert "not ready: not run at class 10m: ivf-vs-scan" in captured.err
+    # A restart hook the real run would refuse is not ready either.
+    assert dsc.main(_argv("--dry-run", "--tokens", str(tokens), "--replicas", "ch-1")) == 3
+    assert "not ready: --restart-command and --replicas go together" in capsys.readouterr().err
 
 
 # --- the header and the spend cap ---------------------------------------------------------

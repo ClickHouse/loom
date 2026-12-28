@@ -2083,21 +2083,23 @@ replay its `assistant.ask` answers, so the run takes a spend cap. A run that wil
 settings needs a listed corpus at its own width, and one for admission the report of a
 passed restore drill ([below](#a-class-runs-restore-drill)). A run that admits its class
 runs every leg with `--leg all`, the failover, labelled and governance legs and their
-flags included ([below](#class-run-failover-labelled-and-governance-legs)), and names
-with `--other-authority-report` the report of the admission run of the same class
-against a deployment of the other memory authority ([failover leg](#failover-leg)):
+flags included ([below](#class-run-failover-labelled-and-governance-legs)), and the
+`cold` leg with its [restart hook](#restart-hook), and names with
+`--other-authority-report` the report of the admission run of the same class against a
+deployment of the other memory authority ([failover leg](#failover-leg)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
     --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
     --spend-cap-usd <cap> --admission --drill-report drill.json --leg all \
     --shape-file shape.json --plan-rates earlier-class-report.json \
-    --other-authority-report other-authority.json
+    --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb> --other-authority-report other-authority.json
 ```
 
-Without `--leg all` the run measures every leg but those three, and without
-`--other-authority-report` its failover row proves one memory authority: either way it
-admits no class.
+Without `--leg all` the run measures every leg but those three, without the hook the
+`cold` rows are withheld, and without `--other-authority-report` its failover row proves
+one memory authority: in each case it admits no class.
 
 Point it at a ClickHouse the run may load, and at a server from source that reads that
 ClickHouse, with auth on, the corpus's embedding model and background workers on
@@ -2258,15 +2260,15 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
 
 Add `--dry-run` to the same command to check it first. It sends no request, prints the
 legs in the order they run, the corpus admission and each precondition it can read
-offline (the legs asked run at the class, the tokens file, the server URL, the shape
-file, the earlier reports, the ops each extra leg needs, and with `--admission` the shape
-and the drill report, all but the drill's build), and exits 0 when each holds, else 3. A
-governance leg without `--plan-rates`, or with a report that holds no rates, exits 3.
-With `--admission` it also prints a `cannot admit:` line for each thing that keeps the
-run from admitting its class whatever it measures: a leg of the class it would not run,
-no `--other-authority-report`, or one the run would refuse, whose build it compares with
-the drill's. These leave the exit status alone, since the first of a class's two runs
-has no other report.
+offline (the legs asked run at the class, the restart hook's flags, the tokens file, the
+server URL, the shape file, the earlier reports, the ops each extra leg needs, and with
+`--admission` the shape and the drill report, all but the drill's build), and exits 0
+when each holds, else 3. A governance leg without `--plan-rates`, or with a report that
+holds no rates, exits 3. With `--admission` it also prints a `cannot admit:` line for
+each thing that keeps the run from admitting its class whatever it measures: a leg of
+the class it would not run, no restart hook, no `--other-authority-report`, or one the
+run would refuse, whose build it compares with the drill's. These leave the exit status
+alone, since the first of a class's two runs has no other report.
 
 Every row the legs write is in the bench org. Every setting a leg changes is set back
 with `expected` when the leg ends, so a crashed run leaves at most one stale override,
@@ -2319,12 +2321,15 @@ both actions.
   second with `--other-authority-report`; the first exits 3, having proved one. The
   second counts that report only when it holds what the second holds itself to: the same
   class, a corpus that admits, the reference shape, the build the second's server
-  serves, a passing failover row on the other authority, and in its `admission` block a
-  passed restore drill by that build. Its `needs` and its printed line name each of these
-  a report lacks. The drill is the other deployment's own because what it restores and
-  times depends on the authority: on a ClickHouse authority deployment it restores the
-  memory authority's own store, and on a Postgres one it restores ClickHouse alone and
-  reconciles it against a copy of the Postgres, which it does not restore.
+  serves, every leg of the class passed (`class_legs_pass`), every target met, a passing
+  run verdict, a passing failover row on the other authority, and in its `admission`
+  block a passed restore drill by that build other than the one the second read. The
+  second's `needs` and printed line name each authority not proved, then each of these
+  the report lacks, or that it proved the second's own authority. The drill is the other
+  deployment's own because what it restores and times depends on the authority: on a
+  ClickHouse authority deployment it restores the memory authority's own store, and on a
+  Postgres one it restores ClickHouse alone and reconciles it against a copy of the
+  Postgres, which it does not restore.
 - The file names at least two servers, and one outside each zone the leg stops: the first
   replica's and, on three zones, the second replica's.
 - `http` is a replica's own URL, so a read that must see what that replica holds goes to

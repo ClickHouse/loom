@@ -426,7 +426,7 @@ vectors bound. `ops.health` warns, every `10m` SLO reads `admitted` and every `1
 `not_admitted`, and `loom doctor --capacity` prints:
 
 ```text
-[WARN]  capacity_class  10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents 400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m
+[WARN]  capacity_class  10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents 400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the next class needs the 100m class runs, one per memory authority, on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m
 ```
 
 With `--check` the line is `FAIL` and the command exits 1. Past 10,000,000 vectors the
