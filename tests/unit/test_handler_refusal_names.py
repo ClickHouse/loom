@@ -1093,7 +1093,7 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
     "claim-spent": (
         None,
         lambda org: local_orgs.claimed(org, 1, b""),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
 }
 
@@ -1247,7 +1247,7 @@ _ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
         lambda org: router_orgs.claimed(
             _CELL, "credential", name=org, claim_version=1, claim_hash=b""
         ),
-        "org {org}'s owner claim is spent, expired or reissued",
+        "the owner claim of org {org} is spent, expired or reissued",
     ),
     "not-placed": (
         _NO_ROWS,

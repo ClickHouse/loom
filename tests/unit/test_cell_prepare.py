@@ -379,7 +379,7 @@ def test_a_refusal_or_a_store_failure_exits_1_and_says_why(monkeypatch, capsys) 
 
     monkeypatch.setattr(_ch, "run_connected", _run_connected)
     for raised, said in (
-        (cell_prepare.Refused("the cell's Postgres is cell 'eu-2''s"), "prepare: the cell's"),
+        (cell_prepare.Refused("the cell's Postgres belongs to cell 'eu-2'"), "prepare: the cell's"),
         (OSError("connection reset"), "stopped (OSError: connection reset); run it again"),
     ):
 
