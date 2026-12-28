@@ -4916,7 +4916,7 @@ export interface CollectionEntry {
   decision_categories?: string[] | null;
   mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[];
-  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
@@ -25315,7 +25315,7 @@ export interface NamespaceGetOutput {
   mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
-  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;

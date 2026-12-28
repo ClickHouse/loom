@@ -884,7 +884,7 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
       kind="empty"
       icon="check-in-circle"
       title="No proposals"
-      description="A fact an agent writes as proposed waits here until it is accepted or rejected."
+      description="Memories submitted for review will appear here."
     />
   );
 
@@ -892,8 +892,14 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
       <p className="m-0 mb-3 text-sm text-text-muted">
-        A proposal is a suggested memory. Accept it to include it in searches or reject it to keep it out. If it
-        disagrees with a saved memory, review both in Conflicts after accepting.
+        A proposal is a suggested memory.{" "}
+        {!error && rows?.length ? "Open the name under Fact to review the full text. " : null}
+        {own === false
+          ? "A namespace admin can accept or reject it. It stays out of searches until accepted."
+          : mine && canDecide
+            ? "Choose Keep to make a session memory searchable or Drop to leave it out."
+            : "Accepted memories can appear in searches. Rejected memories stay out."}{" "}
+        If two saved memories disagree, compare them in Conflicts.
       </p>
       <Modal
         open={review !== null}
