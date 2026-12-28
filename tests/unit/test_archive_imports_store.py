@@ -1,12 +1,14 @@
 """The statements and row builders of `loom.knowledge_source_archive_imports`
 (`server.knowledge.store.archive_imports`): every row whole, the deciding principal folded,
 each insert versioned past its own key, the reads that build a job read sequentially
-consistent with the condition cache off and never return an 'index' row, and the part hold
-the blob sweep reads binds nothing a caller sends."""
+consistent with the condition cache off and never return an 'index' row, which the leg
+writes and reads by its full key, and the part hold the blob sweep reads binds nothing a
+caller sends."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -90,7 +92,12 @@ def test_each_row_is_every_column_of_the_table() -> None:
     """FINAL serves a key's newest row whole: a column a builder leaves out lands its
     DEFAULT over the stored value."""
     schema = set(column_names("knowledge_source_archive_imports", materialized=False))
-    for row in (store.job_row(_job(), version=1), store.decision_row(_decision(), version=1)):
+    rows = (
+        store.job_row(_job(), version=1),
+        store.decision_row(_decision(), version=1),
+        store.index_row(_job(), {"channel": "C0000001"}, at=NOW, version=1),
+    )
+    for row in rows:
         assert set(row) == schema, set(row) ^ schema
 
 
@@ -201,3 +208,41 @@ def test_the_part_hold_binds_only_the_namespace_and_reads_each_job_once() -> Non
     # Every state this build knows is named, so an unknown one reads as such.
     for state in ("previewing", "running", "previewed", "done", "undone", "stalled"):
         assert f"'{state}'" in store.ARCHIVE_HELD_SQL
+
+
+def test_the_index_row_is_written_by_its_full_key_past_its_own_version() -> None:
+    client = _Client(version=9)
+    body = {"channel": "C0000001", "member": "general/2026-03-01.json", "index": {"1.0": []}}
+    asyncio.run(store.insert_index(_job(), body, at=NOW, ch=client))  # type: ignore[arg-type]
+    ((sql, params, _sent),) = client.reads
+    assert sql.startswith("SELECT greatest(") and "index" in params.values()
+    ((table, (row,), settings),) = client.inserts
+    assert table == store.TABLE and settings == {"async_insert": 0}
+    assert (row["row_kind"], row["job_id"], row["version"]) == ("index", JOB, 9)
+    assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
+    assert row["created_at"] == row["changed_at"] == NOW
+    assert json.loads(row["checkpoint"]) == body
+
+
+def test_the_index_row_is_read_by_its_full_key_sequentially_consistent() -> None:
+    client = _Client([{"checkpoint": '{"channel":"C0000001","member":"","index":{}}'}])
+    got = asyncio.run(store.index_of("acme", "eng", "eng-chat", JOB, ch=client))  # type: ignore[arg-type]
+    assert got == {"channel": "C0000001", "member": "", "index": {}}
+    ((sql, params, sent),) = client.reads
+    assert f"FROM {store.TABLE} FINAL PREWHERE" in sql and "row_kind = 'index'" in sql
+    assert params == {"org": "acme", "ns": "eng", "src": "eng-chat", "job": JOB}
+    assert sent["select_sequential_consistency"] == 1
+    assert sent["use_query_condition_cache"] == 0
+    assert asyncio.run(store.index_of("acme", "eng", "eng-chat", JOB, ch=_Client())) is None  # type: ignore[arg-type]
+
+
+def test_a_cancel_is_read_from_its_row_alone_sequentially_consistent() -> None:
+    client = _Client([{"found": 1}])
+    assert asyncio.run(store.cancel_requested("acme", "eng", "eng-chat", JOB, ch=client))  # type: ignore[arg-type]
+    ((sql, params, sent),) = client.reads
+    assert f"FROM {store.TABLE} PREWHERE" in sql and "row_kind = 'cancel'" in sql
+    assert "LIMIT 1" in sql and "counts" not in sql
+    assert params == {"org": "acme", "ns": "eng", "src": "eng-chat", "job": JOB}
+    assert sent["select_sequential_consistency"] == 1
+    assert sent["use_query_condition_cache"] == 0
+    assert not asyncio.run(store.cancel_requested("acme", "eng", "eng-chat", JOB, ch=_Client()))  # type: ignore[arg-type]

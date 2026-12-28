@@ -78,10 +78,19 @@ async def refresh(plan: ReadPlan, document: CheckedDocument) -> CheckedDocument 
 
 
 async def get(
-    plan: ReadPlan, namespace: str, source_uri: str, *, copy: tuple[str, str] | None = None
+    plan: ReadPlan,
+    namespace: str,
+    source_uri: str,
+    *,
+    copy: tuple[str, str] | None = None,
+    serves: bool = True,
 ) -> CheckedDocument | None:
     """Admit metadata before text, then retain only an unchanged, freshly admitted copy.
-    `copy`, a (mirror, source URI) pair, reads that copy alone."""
+    `copy`, a (mirror, source URI) pair, reads that copy alone. Once read, before the
+    caller's own checks, the copy is noted as a served item (`request_work.note_served_item`)
+    and its mirror as a namespace the reply serves from (`request_work.note_served`), since
+    the answer names only the original; with `serves` False, for a caller that only checks
+    the copy (a write's label, a report's target), neither is."""
     # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)
@@ -125,6 +134,9 @@ async def get(
                 if plan.failed or plan.unread:
                     return None
                 if refreshed is not None:
+                    if serves:
+                        request_work.note_served(row.namespace)
+                        request_work.note_served_item(row.namespace, row.source_uri)
                     return refreshed
         except Exception:  # noqa: BLE001 — conditional content or permission failure invalidates all copies
             plan.failed = True

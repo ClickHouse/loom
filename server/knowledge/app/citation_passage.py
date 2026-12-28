@@ -4,7 +4,8 @@
 `citations.recheck_pointers` does, and answers each with the text around its quote. The
 passage is cut from the text the check compared, so it exists only beside a `found`
 verdict of the same read, and no document is read twice. A reader who cannot read a
-document gets its verdict and no text. Nothing is stored.
+document gets its verdict and no text. `masked` masks each passage for the reader,
+as a fetch of the document would. Nothing is stored.
 """
 
 from __future__ import annotations
@@ -12,8 +13,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from server.core.field_classes import Cut, MaskedText
 from server.knowledge.api.models_citations import CitationAnswer
-from server.knowledge.app import citations
+from server.knowledge.app import citations, field_masking
 from server.knowledge.domain import citation_pointer
 
 
@@ -52,3 +54,32 @@ async def passages(
         *(Passage(a, a._passage, a._quote_spans) for a in answers),
         *(Passage(_OVER_BUDGET, "", []) for _ in range(left)),
     ]
+
+
+async def masked(
+    org: str, checks: Sequence[Sequence[Passage]], *, written: bool
+) -> list[list[Passage]]:
+    """`checks` with each passage masked for the current principal under the document row
+    it was cut from (`field_masking.masked_texts`, `written` as it takes it), its quote
+    spans moved into the masked text. A passage is cut out of the document's text on both
+    sides, so a value it begins or ends inside is masked too."""
+    texts = [(at, c.passage) for own in checks for c in own if (at := _cut_from(c)) is not None]
+    served = iter(
+        await field_masking.masked_texts(org, texts, "corrections", cut=Cut.BOTH, written=written)
+    )
+    return [
+        [_moved(c, next(served)) if _cut_from(c) is not None else c for c in own] for own in checks
+    ]
+
+
+def _cut_from(check: Passage) -> tuple[str, str] | None:
+    """Where the document row a check's passage was cut from is stored; None with no
+    passage."""
+    return check.answer._stored_at if check.passage else None
+
+
+def _moved(check: Passage, text: MaskedText) -> Passage:
+    if not text.cuts:
+        return check
+    spans = [[text.at(start), text.at(end, end=True)] for start, end in check.quote_spans]
+    return check._replace(passage=text.text, quote_spans=spans)

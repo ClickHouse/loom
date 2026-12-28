@@ -13,6 +13,9 @@ import {
   EXCLUDED_HEADING,
   EXCLUSIONS_UNREADABLE_LINE,
   exclusionsUnreadable,
+  groupEvidenceLine,
+  NO_IDENTITY_SOURCE_LINE,
+  noIdentitySource,
   NONE_EXCLUDED,
   OPEN_THE_RULE,
   OPEN_THE_SETTING,
@@ -24,7 +27,8 @@ import {
   retentionSummary,
   ruleCountLine,
   ruleLabel,
-  takesControls,
+  takesRetention,
+  windowLine,
   type AccessRuleWords,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
@@ -34,17 +38,21 @@ import { cascadeLine } from "../../lib/deletedDocuments";
 import { waitingDeletions } from "../../lib/legalHolds";
 import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../lib/sourceRules";
 import { useStore } from "../../lib/state";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
+import { DisclosureSetting } from "./DisclosureSetting";
 import { ExplainAccess } from "./ExplainAccess";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
+import { TierSetting } from "./TierSetting";
 
-/** A served source's retention, read-only: what keeps or deletes its copies, the deletions
- *  that wait, what removals did to the decisions mined from them, and the way to change it. */
+/** A served source's retention, read-only: what keeps or deletes its copies, an assigned
+ *  source's first-run window, the deletions that wait, what removals did to the decisions
+ *  mined from them, and the way to change it. */
 function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onEdit: () => void }) {
   const pending = detail.pending_changes ?? [];
   const summary = retentionSummary(detail);
+  const firstRun = windowLine(detail);
   const effective = effectiveRetentionLine(detail.effective_retention);
   const cascade = cascadeLine(detail.cascade);
   return (
@@ -52,6 +60,7 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
       <SectionHeading label={PRIVACY_WORDS.title} level={4} />
       <div className="space-y-1 text-sm">
         {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
+        {firstRun && <p>{firstRun}</p>}
         {effective && <p className="text-text-muted">{effective}</p>}
         {pending.map((c) => (
           <p key={c.id}>{pendingChangeLine(c, detail.kind)}</p>
@@ -70,12 +79,15 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * may change its exclusion list: the legal holds that name it, who reads its copies, the
  * principals its bot mapping reads them as, its retention with the way to change it, and
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
- * Slack source has, then how its documents were retired when the server answers it. Where
- * the source keeps an exclusion list, an excluded document is let back in through
- * `letInButton`. The place's administrator, and a platform administrator, ask there why a
- * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
- * the age past which a per-item source's copies are rechecked with the source before they
- * are shown (`RecheckAge`).
+ * Slack source has, then how its documents were retired when the server answers it. A
+ * namespace admin sets who may publish rows drawn from a mirrored source's items
+ * (`DisclosureSetting`). Where the source keeps an exclusion list, an excluded document is
+ * let back in through `letInButton`. The place's administrator, and a platform
+ * administrator, ask there why a person can or cannot read an item (`ExplainAccess`). The
+ * place's administrator sets there the age past which a per-item source's copies are
+ * rechecked with the source before they are shown (`RecheckAge`), and the source's
+ * environment tier with the override a namespace admin recorded, whose reason the server
+ * shows them alone (`TierSetting`).
  */
 export function Access({
   org,
@@ -92,6 +104,7 @@ export function Access({
   onOpenRule,
   onOpenOptout,
   onRecheckSaved,
+  onTierSaved,
 }: {
   org: string;
   namespace: string;
@@ -113,6 +126,8 @@ export function Access({
   onOpenOptout: () => void;
   /** The server stored a new recheck age: its seconds. */
   onRecheckSaved: (seconds: number) => void;
+  /** The server stored a new tier. */
+  onTierSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -189,15 +204,48 @@ export function Access({
             ))}
           </MetaRow>
         )}
+        {detail.group_evidence && (
+          <MetaRow label="Group evidence">
+            <div>{groupEvidenceLine(detail.group_evidence)}</div>
+            {noIdentitySource(detail.group_evidence, caller.admin) && (
+              <div className="text-text-muted">{NO_IDENTITY_SOURCE_LINE}</div>
+            )}
+            {detail.group_evidence.identity_source && (
+              <div className="text-text-muted">
+                {detail.group_evidence.identity_read_at ? (
+                  <>
+                    Last complete directory read <ListTime time={detail.group_evidence.identity_read_at} />
+                  </>
+                ) : (
+                  "No complete directory read since the identity source was designated."
+                )}
+              </div>
+            )}
+          </MetaRow>
+        )}
       </MetaList>
       {caller.admin && recheck != null && (
         <RecheckAge org={org} namespace={namespace} name={detail.name} seconds={recheck} onSaved={onRecheckSaved} />
       )}
+      {caller.admin && (
+        <TierSetting
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          tier={detail.tier ?? ""}
+          check={detail.tier_check}
+          onSaved={onTierSaved}
+        />
+      )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
-      {takesControls(detail) ? (
+      {takesRetention(detail) ? (
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
       ) : (
         cascade && <p className="text-sm text-text-muted">{cascade}</p>
+      )}
+      {/* A namespace admin's: who may publish rows drawn from a mirrored source's items. */}
+      {caller.admin && detail.access === "mirrored" && detail.disclosure !== undefined && (
+        <DisclosureSetting org={org} namespace={namespace} name={detail.name} value={detail.disclosure} />
       )}
       {exclusions && (
         <section>

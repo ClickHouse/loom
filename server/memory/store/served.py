@@ -4,7 +4,9 @@ One row per key an agent read op returned, on the newest live row of the key ins
 the reader's scope (`usage.newest_key_ids`); the SummingMergeTree folds them into one
 row per (memory, agent, day). Apart from `loom.memory_usage_events`, whose recall credits
 rank: no retrieval ranks on this table and the usage fold never reads it. The namespace
-worklist orders the rows that wait for a decision by it (`by_key_sql`).
+worklist orders the rows that wait for a decision by it (`by_key_sql`). A read of the
+table counts the rows of the memory heads the request's label condition admits, after
+FINAL.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ _BY_AGENT_SQL = """
       AND namespace = {ns:String}
       AND memory_id IN (
           SELECT memory_id FROM loom.memory FINAL
-          WHERE org = {org:String} AND namespace = {ns:String}
+          WHERE org = {org:String} AND /*label*/
             AND memory_key = {key:String} AND tombstoned_at IS NULL{scope}
       )
     GROUP BY agent
@@ -96,6 +98,7 @@ async def served_by_agent(
     since = naive_utc_now().date() - timedelta(days=30)
     params: dict[str, Any] = {"org": org, "ns": namespace, "key": memory_key, "since": since}
     sql = _BY_AGENT_SQL.replace("{scope}", scope_and(scope, params))
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
     return await ch.query_all(sql, params=params)
 
 

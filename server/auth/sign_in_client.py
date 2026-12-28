@@ -5,7 +5,9 @@ The dashboard mints its tokens in three places: the identity provider's sign-in
 sign-up. Each writes the claim `cl` with the one value `dashboard`, and no other mint
 writes it: a CLI login, a service token, an agent's token and every token minted from
 another token carry none. A token without it is no dashboard session, so a token an
-earlier server minted reads as none until the person signs in again.
+earlier server minted reads as none until the person signs in again. The authorization
+page (`delegation_page._person`) mints no token and binds its person's claims under the same
+value while it answers.
 
 The claim says how a token was minted, not which program holds it: a program given a
 dashboard token, or a person's password to mint one, reads as that person's dashboard.
@@ -23,6 +25,5 @@ DASHBOARD: Final = "dashboard"
 
 
 def is_dashboard_session(auth: AuthInfo | None) -> bool:
-    """Whether `auth` is a token the dashboard's sign-in minted, used by its own person: a
-    call that acts for someone else is not."""
+    """Whether `auth` carries the dashboard sign-in's mark and acts for no one else."""
     return auth is not None and auth.sign_in_client == DASHBOARD and not auth.impersonated_by

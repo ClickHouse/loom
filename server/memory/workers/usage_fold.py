@@ -448,7 +448,7 @@ IDENTITY_STATEMENT = f"""
             SELECT org, namespace, memory_id,
                    sumIf(net, event_type = 'used_cited') AS used_cited_total,
                    sum(cancels) AS retractions,
-                   -- Only what raises the score moves its clock; any cancelled label is a
+                   -- Only what raises the score moves its clock; a cancelled `harm` is a
                    -- retraction all the same.
                    maxIf(newest, net > 0 AND event_type IN ('used', 'used_cited', 'evidence'))
                        AS last_credited
@@ -464,8 +464,9 @@ IDENTITY_STATEMENT = f"""
                        max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
-                -- Recalls, most of the events, are neither a credit nor a compensation.
-                PREWHERE event_type != 'recall'
+                -- Only the kinds that rank: a recall, most of the events, is no credit, and
+                -- cancelling a label that ranks nothing (`likely_used`) is no retraction.
+                PREWHERE event_type IN ('used', 'used_cited', 'evidence', 'harm')
                 WHERE {_FOLD_SCOPE} AND {USAGE_WINDOW}
                 -- A credit time a compensation or a put-back names (a row other than a
                 -- label) nets on its own, so a cancelled label adds no time, and counts

@@ -95,6 +95,32 @@ def test_a_chat_address_names_its_channel_and_any_other_none(uri: str, key: str)
     assert item_key_of(uri) == key
 
 
+ISSUE = "linear://acme/issue/0b5f6c1e-3a4d-4c2b-9f1e-2d3c4b5a6f70"
+
+
+@pytest.mark.parametrize(
+    ("uri", "container", "key"),
+    [
+        (ISSUE, "t1", "team:t1"),
+        (ISSUE + "#s_1", "t1", "team:t1"),  # a copy's mirrored form
+        (ISSUE, "", ""),
+        ("linear://acme/project/0b5f6c1e-3a4d-4c2b-9f1e-2d3c4b5a6f70", "projects", ""),
+        (FILE, "docs", ""),  # a container another kind's field rules stamp
+    ],
+)
+def test_a_tracker_issue_names_its_team_by_its_container(
+    uri: str, container: str, key: str
+) -> None:
+    assert item_key_of(uri, container) == key
+
+
+def test_a_team_item_s_tags_reach_its_issues() -> None:
+    wanted = card_tags.Wanted(item_tags={"team:t1": ("oncall",)})
+    tags = card_tags.managed(wanted, uri=ISSUE, metadata={"source_container": "t1"})
+    assert "oncall" in tags
+    assert "oncall" not in card_tags.managed(wanted, uri=ISSUE, metadata={})
+
+
 def test_a_facet_value_is_lower_case_with_no_space_or_comma_and_bounded() -> None:
     assert card_tags.facet_value("On Call, EU") == "oncalleu"
     assert len(card_tags.facet_value("x" * 300)) == TAG_VALUE_MAX

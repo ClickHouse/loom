@@ -72,6 +72,7 @@ class _World:
         self.fleet = True
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.erasure: str | None = None
+        self.rederiving: set[Any] = set()  # keys whose remaining sources state them again
         world = self
 
         async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
@@ -116,6 +117,9 @@ class _World:
         async def reaching(org: str, ns: str, actor: str, **kw: Any) -> Any:
             return world.erasure
 
+        async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            return {k: {"r1"} for k in keys if k in world.rederiving}
+
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
             return {i: world.heads[i] for i in ids if i in world.heads}
@@ -129,6 +133,7 @@ class _World:
         monkeypatch.setattr(dr.audit, "emit", emit)
         monkeypatch.setattr(dr, "_erasure_reaching", reaching)
         monkeypatch.setattr(dr, "_ready_until", 0.0)
+        monkeypatch.setattr(dr.decision_rederivations, "pending_of", pending_of)
 
     def add(
         self, action: str, actor: str, sec: float, *, sha: str = SHA, **over: Any
@@ -276,13 +281,16 @@ async def test_content_edited_during_the_wait_is_refused_before_a_record(
 async def test_a_process_check_never_displaces_a_person(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    alice = world.add("confirm", "human:alice", 1)
-    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=alice.at)
+    world.add("confirm", "human:alice", 1)
+    again = (T0 + timedelta(seconds=5)).replace(tzinfo=None)  # alice's repeat: no record
+    attested = _decision(verified_by="human:alice", verified_sha256=SHA, verified_at=again)
     ch = _wire(monkeypatch, attested)
     set_current_auth(_token("ci-bot", sa=True))
-    await _verify()
+    out = await _verify()
     assert world.actions()[-1] == ("process_checked", "process:ci-bot", "memory.verify")
-    assert _written(ch)["verified_by"] == "human:alice"
+    row = _written(ch)
+    assert (row["verified_by"], row["verified_at"]) == ("human:alice", again)
+    assert out.attestation_kept and row["confirmed_at"] is not None
 
 
 async def test_a_revoke_clears_what_stands(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -628,8 +636,8 @@ def _writes(monkeypatch: pytest.MonkeyPatch, *fail: Exception) -> list[dict[str,
     writes: list[dict[str, Any]] = []
     failures = list(fail)
 
-    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str) -> int:
-        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha})
+    async def write(row: MemoryRow, *, actor: str, verified_at: Any, sha: str, via: str) -> int:
+        writes.append({"actor": actor, "verified_at": verified_at, "sha": sha, "via": via})
         if failures:
             raise failures.pop(0)
         return int(row.version) + 1
@@ -659,6 +667,7 @@ async def test_a_disagreeing_attestation_is_rewritten_and_audited(
             "actor": "human:alice",
             "verified_at": alice.at.replace(microsecond=0, tzinfo=None),
             "sha": SHA,
+            "via": "",
         }
     ]
     ((name, kw),) = world.audits

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import names_param
 from server.settings import settings
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 from server.transport.mcp_identity import (
@@ -315,7 +316,8 @@ async def test_loom_search_uses_grant_namespace_and_fans_profile_across_membersh
     }
     assert captured["memory_input"].namespace == "team-grant"
     assert captured["memory_input"].namespace_scope == "all_mine"
-    assert captured["profile_params"]["ns"] == ["team-grant", "personal-token"]
+    # The profile leg locates keys in both memberships, bound as the label scope's names.
+    assert captured["profile_params"][names_param()] == ["personal-token", "team-grant"]
     profile_hits = resp["result"]["structuredContent"]["profile"]["results"]
     assert {h["namespace"] for h in profile_hits} == {"team-grant", "personal-token"}
 

@@ -1,7 +1,7 @@
 """Follow a repository's code-memory links from the commit they were last checked at to
 its indexed head. The links are a subject of the follow engine (`MEMORY_LINKS`,
 `server.code.app.anchor_follow`), which decides moves, renames, edits, removals and
-parse failures; this pass adds pending names, re-hashes and policies."""
+parse failures; this pass adds pending names, re-hashes, changed callees and policies."""
 
 from __future__ import annotations
 
@@ -25,9 +25,9 @@ from server.code.domain.index.repos import derived_once, repo_for_namespace
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
+from server.memory.app import code_link_deps, code_link_reads
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
-from server.memory.app import code_link_reads
 from server.memory.app import code_link_rehash as rehash
 from server.memory.app import code_links as links
 from server.memory.app.code_link_reads import SERVED, memory_inputs
@@ -133,6 +133,7 @@ async def _recheck_repository(
         await anchor_follow.catch_up(
             MEMORY_LINKS, org, cns, head, files, result, batch=int(settings.memory_code_links_batch)
         )
+        await code_link_deps.follow_dependencies(org, cns, head, files, result)
     result.wide_ranges += files.wide_ranges
     result.since_walks += files.since_walks
     result.since_capped += files.since_capped
@@ -537,6 +538,8 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
         # a correction holds only for a changed method its class did not carry: the
         # method's text cannot show what changed around it
         corrected = link.state == "changed" and not link.carried
+        # found again: no pass followed what its code calls while it was lost
+        back = link.state in code_change.LOCATED and a["state"] not in code_change.LOCATED
         rows.append(
             store.link_row(
                 a,
@@ -560,6 +563,7 @@ async def _write_moves(moves: Sequence[Move[LinkRow]], head: str) -> None:
                 **anchor_follow.baseline_moved(a, link, head),
                 suggestion=a["suggestion"] if corrected else "",
                 judged_hash=a["judged_hash"] if corrected else "",
+                deps_checked_commit="" if back else a["deps_checked_commit"],
                 # due for the judge (never a file link: `revise` judges definitions), or
                 # for its memory's text to be brought up to where the link now is: a
                 # `moved` link, and a definition's that lands elsewhere with its text

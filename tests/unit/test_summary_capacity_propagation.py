@@ -86,7 +86,11 @@ async def test_question_widening_preserves_typed_refusal(
         search_input=_input(),
         question="question",
         ranked=[],
-        settings=SimpleNamespace(memory_ask_entity_follow_max=2, memory_ask_entity_follow_top_k=6),
+        settings=SimpleNamespace(
+            memory_ask_entity_follow_max=2,
+            memory_ask_entity_follow_top_k=6,
+        ),
+        held_out=True,
     )
     if isinstance(failure, VectorInputTooLargeError):
         with pytest.raises(VectorInputTooLargeError) as raised:
@@ -192,7 +196,7 @@ async def test_repository_search_preserves_typed_refusal(
             await repo_decisions.search_repo_decisions(_input(), "repository")
         assert raised.value is failure
     else:
-        assert await repo_decisions.search_repo_decisions(_input(), "repository") is None
+        assert await repo_decisions.search_repo_decisions(_input(), "repository") == "dropped"
 
 
 async def test_section_gather_preserves_typed_refusal(

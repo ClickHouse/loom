@@ -178,7 +178,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(catalog, "index_lines", index_lines)
     monkeypatch.setattr(catalog_section.source_store, "inactive_namespaces", inactive_namespaces)
-    monkeypatch.setattr(catalog_section.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(catalog_section.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(catalog_section.leases, "cluster_lease", cluster_lease)
     monkeypatch.setattr(catalog_section, "get_embedder", lambda: w.embedder)
     # A process that did not probe at boot, as the workers child, with the configured

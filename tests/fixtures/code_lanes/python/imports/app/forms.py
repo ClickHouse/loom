@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 def render(raw):
     decode(raw)  # bound through the star import  # noqa: F405
-    fast_helper()  # either branch's definition
+    fast_helper()  # no edge: a star import above, and two bindings
     return raw
 
 

@@ -25,13 +25,11 @@ async def run_pass() -> PassResult:
         else:
             log_pass_errors(logger, WORKER, result.errors)
         rec.outcome = outcome(result)
-    if result.held is None:
-        # A pass a dependency held stopped before the extraction leg: the last count stands.
-        metrics.set_mining_held(
-            notice=result.mining_held_notice, no_entry=result.mining_held_no_entry
-        )
+    if result.tier_held is not None:
+        metrics.set_tier_held(result.tier_held)
     if pg.enabled():
         await _read_slack_follow()
+        await _read_unshare()
     return result
 
 
@@ -49,6 +47,20 @@ async def _read_slack_follow() -> None:
         logger.warning("slack follow times unread: %s", e)
         return
     otel_probes.hold_slack_follow([_follow_times(d) for d in details])
+
+
+async def _read_unshare() -> None:
+    """When each active page store source passes its unshare bound, for
+    `loom.knowledge.unshare_pass_overdue_seconds`, read from Postgres as the Slack follow
+    times are (`_read_slack_follow`)."""
+    from server.observability import otel_probes
+
+    try:
+        dues = await sources.unshare_due_bys(limit=otel_probes.UNSHARE_LIMIT)
+    except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
+        logger.warning("unshare times unread: %s", e)
+        return
+    otel_probes.hold_unshare(dues)
 
 
 def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:
@@ -78,12 +90,6 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "unconverted": result.unconverted,
         "skipped": result.skipped,
         "failed": result.failed,
-        "extracted": result.extracted,
-        "flagged_pinned": result.flagged_pinned,
-        "unextracted": result.unextracted,
-        "extract_deferred": result.extract_deferred,
-        "mining_held_notice": result.mining_held_notice,
-        "mining_held_no_entry": result.mining_held_no_entry,
         "cut": result.cut,
         "cut_reason": result.cut_reason,
         "held": held.get("dependency", ""),

@@ -1351,7 +1351,8 @@ async def test_a_stream_or_a_request_refuses_an_authorization_header_in_any_lett
 async def test_a_stream_sends_its_own_headers_over_a_callers_of_the_same_name() -> None:
     """Fails when a header a stream is given replaces, in any letter case or named in
     bytes, one the transport sends itself (the credential, the SDK's identity, `Accept`,
-    the request id) or goes beside it, or when a header of another name is not sent."""
+    the request id) or goes beside it, names an audience to a route that takes none, or
+    when a header of another name is not sent."""
     sent: list[httpx.Request] = []
     t = _recording(sent)
     given = {
@@ -1361,6 +1362,7 @@ async def test_a_stream_sends_its_own_headers_over_a_callers_of_the_same_name() 
         b"accept": "made-up/type",
         "X-Request-Id": "made-up-id",
         "X-Loom-Audience": "group:ops",
+        "X-Team": "made-up-team",
     }
     await _in_stream_headers(t, given)
     await t.close()
@@ -1375,7 +1377,8 @@ async def test_a_stream_sends_its_own_headers_over_a_callers_of_the_same_name() 
     ]
     [request_id] = headers.get_list("X-Request-Id")
     assert re.fullmatch(r"[0-9a-f-]{36}", request_id)
-    assert headers.get_list("X-Loom-Audience") == ["group:ops"]
+    assert "X-Loom-Audience" not in headers
+    assert headers.get_list("X-Team") == ["made-up-team"]
 
 
 async def test_a_request_sends_its_own_headers_over_a_callers_of_the_same_name() -> None:

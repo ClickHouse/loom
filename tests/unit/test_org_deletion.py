@@ -216,9 +216,15 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
         assert len(conn.sent) == 1, batch.table
 
 
-async def test_the_content_keys_batch_counts_a_key_delete_when_it_deleted_keys() -> None:
-    """A decision purge's next call then rewrites the key partition (`key_rewrite`)."""
-    from server.core import key_rewrite
+async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -> None:
+    """The batches of keys under the org's wraps, the content keys' and the content shards',
+    mark the org, as every transaction that deletes keys does, and run before the retirement
+    row's, so no key row outlives its wrap; the retirement row's batch, whose delete deletes
+    the org's wraps, and the answer keys' batch count a delete on their table of keys, so
+    the `key_tables_rewrite` worker drops the org's rows from those tables' files. A batch
+    that deleted nothing does neither."""
+    from server.core import content_keys
+    from server.erasure.store import key_tables
 
     class Conn:
         def __init__(self, n: int) -> None:
@@ -232,19 +238,28 @@ async def test_the_content_keys_batch_counts_a_key_delete_when_it_deleted_keys()
         async def execute(self, sql: str, *args: Any) -> None:
             self.sent.append((sql, args))
 
-    (keys,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.content_keys"]
-    deleted, none = Conn(2), Conn(0)
-    await org_scope.delete_pg_batch(deleted, "acme", keys, None, 100)
-    await org_scope.delete_pg_batch(none, "acme", keys, None, 100)
-    assert deleted.sent[1:] == [(key_rewrite._COUNT_DELETE, ("acme",))]
-    assert len(none.sent) == 1
-    # The answer keys' batch counts on the table of answer keys, which the deletion rewrites.
-    (answer_keys,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == key_rewrite.ANSWER_KEYS]
-    deleted, none = Conn(1), Conn(0)
-    await org_scope.delete_pg_batch(deleted, "acme", answer_keys, None, 100)
-    await org_scope.delete_pg_batch(none, "acme", answer_keys, None, 100)
-    assert deleted.sent[1:] == [(key_rewrite._COUNT_ANSWER_KEY_DELETE, ())]
-    assert len(none.sent) == 1
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            self.sent.append((sql, args))
+            return 1
+
+    batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
+    order = list(batches)
+    under_wraps = ["loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)]
+    for name in under_wraps:
+        assert order.index(name) < order.index("loom.content_key_retirements"), name
+    assert order.index("loom.content_key_retirements") < order.index(key_tables.WRAPS)
+    expected = {
+        **{name: (content_keys._MARK, ("acme", [])) for name in under_wraps},
+        key_tables.WRAPS: (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),
+        key_tables.ANSWER_KEYS: (key_tables._COUNT_DELETE, (key_tables.ANSWER_KEYS,)),
+        "loom.content_key_retirements": (key_tables._COUNT_DELETE, (key_tables.WRAPS,)),
+    }
+    for name, sent in expected.items():
+        deleted, none = Conn(2), Conn(0)
+        await org_scope.delete_pg_batch(deleted, "acme", batches[name], None, 100)
+        await org_scope.delete_pg_batch(none, "acme", batches[name], None, 100)
+        assert deleted.sent[1:] == ([sent] if sent else []), name
+        assert len(none.sent) == 1, name
 
 
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:
@@ -606,6 +621,7 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
     monkeypatch.setattr(org_scope, "object_residue", _no_objects)
     monkeypatch.setattr(org_scope, "delete_objects", _none)
     monkeypatch.setattr(org_delete, "drop_instance_transfers", _none)
+    monkeypatch.setattr(org_delete, "delete_check_cursors_by_org", _none)
     monkeypatch.setattr(org_delete.backends, "all_backends", lambda: [])
 
     async def _mark(org: str) -> dict[str, Any]:
@@ -915,7 +931,11 @@ async def test_an_org_the_pre_copy_may_still_hold_is_not_closed_and_ends_stuck(
     else:
         doing = "removing org 'acme' from" if step == "delete" else "counting org 'acme' in"
         why = f"{doing} the pre-copy failed: LOOM_PG_DSN does not"
-        fix = "fix what keeps this worker from the `loom authority migrate` pre-copy first (most often LOOM_PG_DSN unset"
+        fix = (
+            "fix what keeps this worker from the `loom authority migrate` pre-copy first "
+            "(most often LOOM_PG_DSN unset or naming another Postgres, or an unfinished "
+            "`--abort`), then `loom org erase` runs it again"
+        )
     assert why in caplog.text
     assert f"is stuck after 3 rounds (RuntimeError); {fix}" in caplog.text
     assert store.closed == []
@@ -1143,33 +1163,6 @@ async def test_a_failed_delete_counts_as_a_round_until_the_org_is_stuck(
     assert "loom.chunks keeps failing: Code: 241" in record.cursor["failed"]
     assert "clear that delete first" in caplog.text  # erase alone would go stuck again
     assert chs.deletes == [("loom.chunks", ["acme"])]  # later passes found it failing
-
-
-async def test_under_postgres_the_erase_rewrites_the_key_tables_after_the_batches(
-    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The org's content keys and answer keys went in its batches: its key partition and the
-    table of answer keys are rewritten, so no copy of them stays in a file."""
-    from server.core import key_rewrite
-
-    rewritten: list[str] = []
-
-    async def partition(org: str) -> None:
-        rewritten.append(f"partition of {org}")
-
-    async def answer_keys() -> None:
-        rewritten.append("answer keys")
-
-    async def no_outbox(org: str) -> int:
-        return 0
-
-    monkeypatch.setattr(org_scope, "outbox_pending", no_outbox)
-    monkeypatch.setattr(org_delete.pg, "enabled", lambda: True)
-    monkeypatch.setattr(key_rewrite, "rewrite", partition)
-    monkeypatch.setattr(key_rewrite, "rewrite_answer_keys", answer_keys)
-    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step="erase")
-    assert await org_delete._erase_one(record) and record.step == "delete"
-    assert rewritten == ["partition of acme", "answer keys"]
 
 
 async def test_on_a_cell_the_erase_waits_for_a_pending_audit_row_but_not_a_parked_one(

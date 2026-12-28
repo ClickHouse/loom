@@ -39,6 +39,9 @@ STORED: dict[str, Any] = {
     "captured_conflict_policy": "resolver_update",
     "captured_conflict_confidence": 0.99,
     "user_corrections": False,
+    "facet_person_grouping": "deny",
+    "decision_categories": ["billing", "data platform"],
+    "mine_uploads": True,
 }
 FRESH: dict[str, Any] = {
     "description": "",
@@ -60,6 +63,9 @@ FRESH: dict[str, Any] = {
     "default_conflict_policy": "auto_reinforce",
     "captured_conflict_policy": "manual_review",
     "captured_conflict_confidence": 0.98,
+    "facet_person_grouping": "allow",
+    "decision_categories": [],
+    "mine_uploads": False,
 }
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 

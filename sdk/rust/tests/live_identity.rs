@@ -48,7 +48,8 @@ async fn seed(namespace: &str) -> (Client, Client) {
                         .agent("forged")
                         .user_id("forged")
                         .session_id("forged")
-                        .run_id("forged"),
+                        .run_id("forged")
+                        .wait_for_verdict(true), // the search below reads it
                 )
                 .await
                 .unwrap();
@@ -188,10 +189,11 @@ async fn memory_targets_and_filters_select_stored_rows() {
 #[ignore = "requires the authenticated integration server and disposable tenant tokens"]
 async fn namespace_targets_and_org_rollups_reach_both_namespaces() {
     let bound = client("scope-bound", "bound", "bound-user", "bound-session");
+    let admin_subject = std::env::var("LOOM_RUST_LIVE_ADMIN_SUBJECT").unwrap();
     for namespace in ["scope-bound", "scope-target"] {
         bound
             .namespace_register(
-                NamespaceRegisterInput::new("sdk@example.test")
+                NamespaceRegisterInput::new(admin_subject.as_str())
                     .namespace(namespace)
                     .description(format!("description-{namespace}")),
             )
@@ -204,6 +206,10 @@ async fn namespace_targets_and_org_rollups_reach_both_namespaces() {
         .await
         .unwrap();
     assert_eq!(result.data.namespace, "scope-target");
+    assert_eq!(
+        result.data.owner_email.as_deref(),
+        Some(admin_subject.as_str())
+    );
     assert_eq!(
         result.data.description.as_deref(),
         Some("description-scope-target")

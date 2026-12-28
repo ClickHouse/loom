@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Final, Literal, Protocol
 
-from server.core.caller_regex import compile_caller_regex
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.errors import ValidationError
 from server.core.ttl_cache import memo
 from server.live.domain import spec
@@ -638,19 +638,43 @@ def render_template(template: str, params: Mapping[str, Any], types: Mapping[str
 # ---- matchers on answered series
 
 
-@memo(maxsize=256)
-def _compiled(pattern: str) -> Any:
+# The memory RE2 keeps for one matcher's pattern, its DFA cache included: a pattern whose
+# program passes it is refused, as one RE2 cannot read is.
+# not a setting: a bound on what one process holds for the matchers of every source
+PATTERN_MAX_MEM: Final = 1 << 20
+
+
+def _compile(pattern: str) -> Any:
     """A matcher's regular expression as Prometheus 3 compiles it: RE2, with `.`
     matching a newline (anchored as `^(?s:…)$`). Prometheus 2 anchors `^(?:…)$`, so
-    against it a `!~` matcher may withhold a series whose value holds a line break."""
-    return compile_caller_regex(pattern, dot_nl=True, match_only=True)
+    against it a `!~` matcher may withhold a series whose value holds a line break.
+    Raises ValidationError for a pattern RE2 refuses, one past `PATTERN_MAX_MEM`
+    included."""
+    return compile_caller_regex(pattern, dot_nl=True, match_only=True, max_mem=PATTERN_MAX_MEM)
+
+
+@memo(maxsize=256)
+def _compiled(pattern: str) -> Any:
+    """The compiled pattern of a matcher a series is held against. Process-wide and
+    holding tenants' patterns, so bounded twice: 256 entries, each at most
+    `PATTERN_MAX_MEM`."""
+    return _compile(pattern)
 
 
 def regex_error(pattern: str) -> str | None:
-    """Why RE2 refuses `pattern` (`compile_caller_regex`'s words); None when it
-    compiles."""
+    """Why `pattern` is refused: the bound and the remedy for one past `PATTERN_MAX_MEM`,
+    else RE2's reason (`compile_caller_regex`'s words); None when it compiles. A
+    request's body is validated before its caller's role is checked, so the pattern is
+    compiled outside the memo and kept nowhere: the process holds only what a series is
+    held against."""
     try:
-        _compiled(pattern)
+        _compile(pattern)
+    except PatternTooLargeError:
+        mib = PATTERN_MAX_MEM >> 20
+        return (
+            f"compiles past RE2's memory bound of {mib} MiB; shorten the pattern or a "
+            "counted repeat in it"
+        )
     except ValidationError as e:
         return e.message
     return None
@@ -659,7 +683,8 @@ def regex_error(pattern: str) -> str | None:
 def matches(labels: Mapping[str, str], m: MatcherLike) -> bool | None:
     """Whether a series' `labels` satisfy `m`; None when the label is absent, as after an
     aggregation dropped it. `=~` and `!~` match the whole value, as PromQL anchors its
-    regular expressions."""
+    regular expressions. Raises ValidationError for a pattern `_compile` refuses: a
+    matcher that cannot be evaluated passes no value."""
     if m.label not in labels:
         return None
     value = labels[m.label]

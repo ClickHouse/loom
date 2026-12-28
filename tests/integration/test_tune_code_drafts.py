@@ -74,6 +74,7 @@ async def indexed(
     from server.code.app.index import repo_registry
     from server.code.domain.index.remote import repo_tag
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
+    from server.core import instances
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -112,7 +113,7 @@ async def indexed(
     monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
     # This process is no replica of a fleet: the rollout gate is the unit tests'.
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     head = repo.commit(dict(FILES))
     await index_commit(ORG, cfg.namespace, repo, head, list(FILES))
     yield _Indexed(cfg.namespace, name, repo_tag(remote).removeprefix("repo:"))
@@ -186,6 +187,8 @@ async def test_the_domain_types_draft_entity_types_with_refs_that_register(
         "name": "ledger",
         "description": "The books a payment is posted to.",
         "code_refs": [f"{indexed.rid}:app/ledger.py#app.ledger::Ledger"],
+        # Either write is refused once the namespace stores an entry of this kind and name.
+        "if_match_sha256": "absent",
     }
     assert ledger.apply.args == {**args, "status": "accepted"}
     assert ledger.reject is not None and ledger.reject.args == {**args, "status": "tombstoned"}

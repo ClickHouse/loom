@@ -6,8 +6,8 @@ caller and that audience may read, echoes the audience, records it on the ledger
 the read receipts, and answers a namespace the audience does not read as one the caller
 cannot read. The org is `_audience_world`'s: the caller `ana` reads the collections K,
 S, P and J and the memory namespaces M and N; the group `g` reads K, everyone reads P,
-the group `h` reads J, `bob`, of both groups, reads M too, and no one but ana reads S and
-N.
+the group `h` reads J, `bob` reads K, J and M by grants of his own, and no one but ana
+reads S and N.
 """
 
 from __future__ import annotations
@@ -29,15 +29,15 @@ from tests.integration._audience_world import (
     without_request_id,
 )
 from tests.integration._eventually import wait_until
+from tests.integration._resources import auth_on_sync
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture
@@ -65,11 +65,11 @@ def _served(world: World, answer: httpx.Response) -> set[str]:
 def test_a_group_audience_is_served_what_both_the_caller_and_the_group_read(
     world: World,
 ) -> None:
-    """The group reads K, and P through everyone; S it does not read, and J only `h`
-    reads, though every member of `g` is in `h`. The search's leg stays searched and
-    counts the documents of S and J it withheld, so the answer is not complete; its
-    summary states no such count, and its coverage names no collection the audience does
-    not read."""
+    """The group reads K, and P through everyone; S it does not read, and of the two
+    groups only `h` holds a grant on J, though every member of `g` is in `h`. The search's
+    leg stays searched and counts the documents of S and J it withheld, so the answer is
+    not complete; its summary states no such count, and its coverage names no collection
+    the audience does not read."""
     alone = _search(world)
     assert _served(world, alone) == {world.k, world.s, world.p, world.j}, "the control"
     assert "audience" not in alone.json()
@@ -224,6 +224,31 @@ def test_the_rows_of_one_user_never_reach_an_audience(world: World) -> None:
     assert world.user_word in mine.text, "the control"
 
 
+def test_a_recall_for_an_audience_holds_no_turn_of_a_session_only_its_writers_read(
+    world: World,
+) -> None:
+    """M does not record conversations, so bob, who reads M, reads there only the sessions
+    he wrote. ana keeps a turn of a session of her own in M, stored for no one user, and
+    her recall finds it. Read for `user:bob`, the same recall holds no turn and counts
+    none."""
+    word = f"zqaud{uuid.uuid4().hex[:10]}"
+    session = f"standup-{word}"
+    # The turn holds no word of `PHRASE`, so a fact extracted from it ranks below M's
+    # memories in the searches the other cases make.
+    said = {"role": "user", "content": f"The standup {word} moved to Tuesday"}
+    kept = {"namespace": world.m, "agent": "a", "session_id": session, "messages": [said]}
+    world.ok("memory.set_from_messages", kept)
+    asked = {"namespace": world.m, "agent": "*", "query": word}
+
+    def recalled() -> list[str]:
+        return [turn["session_id"] for turn in world.ok("memory.recall", asked)["turns"]]
+
+    wait_until(lambda: recalled() == [session], description="ana recalls her own turn")
+    answer = world.ok("memory.recall", asked, audience=f"user:{OTHER}")
+    assert answer["audience"] == f"user:{OTHER}"
+    assert (answer["turns"], answer["total_matched"]) == ([], 0)
+
+
 @pytest.mark.parametrize(
     ("op", "extra"),
     [
@@ -271,22 +296,24 @@ def test_the_answer_the_ledger_and_the_receipts_record_the_audience(
     wait_until(receipted, description=f"the receipts of {op} name its audience")
 
 
-def test_the_assistant_refuses_an_audience(world: World) -> None:
+def test_the_assistant_reads_only_what_its_audience_reads(world: World) -> None:
     answer = world.post(
         "assistant.ask",
-        {"namespace": world.k, "question": PHRASE},
+        {"namespace": world.k, "question": PHRASE, "namespaces": [world.s]},
         audience=f"group:{world.group}",
     )
     detail = answer.json().get("detail") or {}
     if detail.get("reason") == "not_configured":
         pytest.skip("the assistant is off on this server")
-    assert answer.status_code == 403, answer.text[:300]
-    assert detail["code"] == "AUTH_INSUFFICIENT"
-    assert detail["reason"] == "assistant_audience_unsupported"
-    assert detail.get("retryable") is not True
+    assert answer.status_code == 200, answer.text[:300]
+    body = answer.json()
+    # ana reads S and the group does not: S is left out and counted, never named.
+    assert body["namespaces_read"] == [world.k]
+    assert body["namespaces_unread_count"] == 1
+    assert body["audience"] == f"group:{world.group}"
 
 
 def test_the_capabilities_report_the_audience(world: World) -> None:
     caps = world.ok("ops.capabilities", {})
     assert caps["audience"] == "enforced"
-    assert caps["assistant_audience"] == "unsupported"
+    assert caps["assistant_audience"] == "enforced"

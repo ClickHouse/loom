@@ -216,7 +216,6 @@ def strict(control_plane_url: str) -> Iterator[str]:
         yield url
 
 
-@pytest.mark.lite_zero_server_uuid  # starts a second Loom server
 def test_independent_review_turns_writes_into_proposals(
     machine: Machine, mint_test_token: Callable[..., str], strict: str
 ) -> None:

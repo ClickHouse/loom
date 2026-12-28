@@ -27,7 +27,7 @@ from server.memory.app import after_write
 from server.memory.app import verify as mv
 from server.memory.app.code_state import CodeStateOut
 from server.memory.domain import trust
-from server.memory.domain.code_change import STALE, STATE_RANK
+from server.memory.domain.code_change import STALE, STATE_RANK, DependencyChange
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -37,6 +37,12 @@ _NOW = datetime(2026, 9, 11, 12, 0, 0)
 
 def _sha(value: Any) -> str:
     return sha256_value_json(json.dumps(value, default=str))
+
+
+# The review rule of the namespace `_row` writes to, read and off. An admission whose
+# `rules` do not name the namespace refuses a row the whole namespace is served, a
+# person's too.
+RULE_OFF = {("o", "ns"): ""}
 
 
 def _row(**over: Any) -> MemoryRow:
@@ -122,7 +128,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
         # asks for none.
         return None if not kw.get("include_expired", True) and past_expiry(row) else row
 
-    async def _holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
+    async def _holders(org: str, memory_id: str, *, strong: bool, **_: Any) -> list[str]:
         assert strong  # an attestation acts on the holder it finds
         return [row.namespace] if row is not None and memory_id == row.memory_id else []
 
@@ -395,6 +401,50 @@ async def test_revoke_clears_and_is_idempotent(monkeypatch: pytest.MonkeyPatch) 
     assert out.found and out.changed is False and ch.inserted == []
 
 
+@pytest.mark.parametrize("by_id", [True, False], ids=["by_id", "by_key"])
+async def test_a_revoke_with_nothing_to_revoke_names_the_row_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    """Fails when a revoke of a row with no attestation, which writes nothing, leaves the
+    row it read unnoted: the call's audit row, which names the row by id or by key, is
+    then listed to every reader of the namespace, though the row carries a removal. The
+    row is read through the store's own reads."""
+    from server.core import request_work
+    from server.memory import store as memory_repo
+    from server.memory.store import reads
+    from server.observability.audit import audit_row, input_subject
+
+    removal = "finance#0:default_label"
+    row = _row(reach_removed=[removal])
+    ch = _wire(monkeypatch, row)
+
+    async def found(*_: Any, **__: Any) -> MemoryRow:
+        return row
+
+    monkeypatch.setattr(memory_repo, "get_by_id", reads.get_by_id)
+    monkeypatch.setattr(memory_repo, "get_by_key", reads.get_by_key)
+    monkeypatch.setattr(reads, "_row_by_id", found)
+    monkeypatch.setattr(reads, "_get_by_key", found)
+    set_current_auth(_token("alice"))
+    address = (
+        {"memory_id": row.memory_id}
+        if by_id
+        else {"namespace": "ns", "agent": "claude-code", "memory_key": "deploy_window"}
+    )
+    body = MemoryVerifyInput(org="o", revoke=True, **address)
+    with request_work.bind(request_work.RequestWork()):
+        out = await mv.handle_memory_verify(body)
+        stored = audit_row("memory.verify", "o", "ns", "alice", input_subject(body))
+    assert out.found and out.changed is False and ch.inserted == []
+    label = {
+        "namespace": "ns",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert json.loads(stored["subject"])["row_labels"] == [label]
+
+
 # ---------------- an agent passes on "still true" ----------------
 
 
@@ -486,30 +536,38 @@ async def test_a_projection_keeps_the_confirmation_while_somebody_stands_behind_
     ch = _wire(monkeypatch, row)
     _record_mirrors(monkeypatch)
     at = _NOW if actor else None
-    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha)
+    await mv.write_attestation(row, actor=actor, verified_at=at, sha=sha, via="")
     ((_, (new,)),) = ch.inserted
     assert (new["verified_by"], new["confirmed_at"]) == (actor, at)
 
 
+_CHANGED_CALLEE = DependencyChange(path="a.py", symbol="a::f", changed_since="c" * 40)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
-@pytest.mark.parametrize("state", ["", *STATE_RANK])
+@pytest.mark.parametrize(
+    ("state", "deps"),
+    [*((s, []) for s in ("", *STATE_RANK)), ("fresh", [_CHANGED_CALLEE])],
+    ids=["no-link", *STATE_RANK, "dependency"],
+)
 async def test_the_answer_says_whether_a_code_mark_stood(
-    monkeypatch: pytest.MonkeyPatch, state: str, revoke: bool
+    monkeypatch: pytest.MonkeyPatch, state: str, deps: list[DependencyChange], revoke: bool
 ) -> None:
     row = _by_a_person()
     _wire(monkeypatch, row)
 
     async def page_states(org: str, rows: list[MemoryRow], **_: Any) -> dict[str, Any]:
         assert rows == [row]
-        return {row.memory_id: CodeStateOut(state, "", ())} if state else {}
+        return {row.memory_id: CodeStateOut(state, "", (), deps, 0)} if state else {}
 
     monkeypatch.setattr(mv.code_state, "page_states", page_states)
     set_current_auth(_token("alice"))
     out = await mv.handle_memory_verify(
         MemoryVerifyInput(org="o", memory_id=row.memory_id, revoke=revoke)
     )
-    assert out.changed and out.marks_cleared is (state in STALE and not revoke)
+    marked = state in STALE or bool(deps)
+    assert out.changed and out.marks_cleared is (marked and not revoke)
 
 
 # ---------------- the hash the caller read ----------------

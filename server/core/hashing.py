@@ -1,10 +1,12 @@
 """Canonical SHA-256 helpers for memory value hashes.
 
-- `sha256_value`: the hash of a Python value.
+- `sha256_value`: the hash of a Python value, over its `canonical_json` text.
 - `sha256_value_json`: the hash of an already-serialized JSON string.
 - `StringRuns`: `sha256_value` of runs of one list of strings, for the refusal check.
 - `served_content_sha256`: the hash memory.get serves for a decoded value, which every
   read, write precondition and citation compares.
+- `served_row_value`: the value a stored row serves under the store that holds live memory,
+  so the hash of a row and the hash of the memory read from it are one.
 
 They agree byte-for-byte: `if_match_sha256` and `content_sha256` are compared on the
 wire, and the canonical form (`sort_keys=True`, compact separators) lives here so no
@@ -38,11 +40,15 @@ def sha256_b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
 
 
+def canonical_json(value: Any) -> str:
+    """`json.dumps(value, sort_keys=True, compact)`: the text `sha256_value` hashes, for a
+    caller that also needs its length or compares it."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
 def sha256_value(value: Any) -> str:
-    """Hash of `json.dumps(value, sort_keys=True, compact)`."""
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-    ).hexdigest()
+    """Hash of `canonical_json(value)`."""
+    return sha256_text(canonical_json(value))
 
 
 class StringRuns:
@@ -83,8 +89,18 @@ def served_content_sha256(value: Any) -> str:
 
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
-    """The value the row serves, as `SERVED_VALUE` of `memory.store.sql` reads it, never a
-    display excerpt or stored hash. `value` is the stored text or the served projection. A
+    """The value the row serves, never a display excerpt or stored hash. Under Postgres a
+    head serves its stored text, whatever its JSON column holds: a row restored from a
+    snapshot made on ClickHouse, or reinstated from the history there, holds the object as
+    that column renders it. On ClickHouse it is `clickhouse_row_value`."""
+    from server.core import pg  # here: what pg imports reads this module
+
+    return clickhouse_row_value({"value": row.get("value")} if pg.enabled() else row)
+
+
+def clickhouse_row_value(row: Mapping[str, Any]) -> Any:
+    """The value a ClickHouse read serves for the row, as `SERVED_VALUE` of
+    `memory.store.sql` reads it. `value` is the stored text or the served projection. A
     row built for a new value, whose column is its text, reads as the value sent."""
     encoded = row.get("value_json") or "{}"
     text = row.get("value")
@@ -231,7 +247,9 @@ def valid_unicode(text: str) -> bool:
 
 def as_valid_unicode(text: str) -> str:
     """`text` with each lone surrogate (JSON can hold one; UTF-8 cannot) as `?`, so
-    `valid_unicode` holds of it."""
+    `valid_unicode` holds of it: the same object when it holds none."""
+    if text.isascii() or valid_unicode(text):
+        return text
     return text.encode("utf-8", "replace").decode("utf-8")
 
 

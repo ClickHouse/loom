@@ -22,11 +22,13 @@ Queries and their parameters appear in the API's own query log, as any client's 
 
 ## Register the source
 
-Loom connects over HTTPS on port 443 by default; plain HTTP is accepted only to a
-loopback address. The host is vetted as for any live source (`LOOM_LIVE_PRIVATE_HOSTS`,
-`outbound_hosts_mode`), and each request goes to the vetted address with the registered
-host as its `Host` header and TLS server name. Loom never follows a redirect, which could
-carry the credential to another host.
+Loom connects over HTTPS on port 443 by default; plain HTTP is accepted only to
+loopback addresses, at the checks and at every later request: while the host of a source
+registered with `secure: false` resolves to another address, its calls read
+`unavailable: registration_refused` and a check fails item 2. The host is vetted as for
+any live source (`LOOM_LIVE_PRIVATE_HOSTS`, `outbound_hosts_mode`), and each request goes
+to the vetted address with the registered host as its `Host` header and TLS server name.
+Loom never follows a redirect, which could carry the credential to another host.
 
 ```bash
 loom live source add --namespace team --name metrics --engine promql \
@@ -38,13 +40,13 @@ loom live source add --namespace team --name metrics --engine promql \
 
 The `promql` options:
 
-| Option              | Default  | What it does                                                                                                                                                                                              |
-| ------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path_prefix`       | none     | The path before `/api/v1`, such as `/prometheus`.                                                                                                                                                         |
-| `auth`              | `bearer` | `bearer`: the credential is a token. `basic`: `login` and the credential as its password. `none`: no credential, and the source's `credential_mode` is `none`.                                            |
-| `tenant_header`     | none     | A header every request sends, such as `X-Scope-OrgID`. Headers Loom sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, `traceparent` and the like) are refused.                                    |
-| `tenant_value`      | none     | The tenant header's value, printable ASCII with no space at either end; required with `tenant_header`.                                                                                                    |
-| `enforced_matchers` | none     | Up to 16 matchers, each `label`, `op` (`=`, `!=`, `=~` or `!~`) and `value`. A regular expression is RE2, matched whole, with `.` matching a newline, as Prometheus 3 compiles it. `__name__` is refused. |
+| Option              | Default  | What it does                                                                                                                                                                                                                                                                                                                                           |
+| ------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `path_prefix`       | none     | The path before `/api/v1`, such as `/prometheus`.                                                                                                                                                                                                                                                                                                      |
+| `auth`              | `bearer` | `bearer`: the credential is a token. `basic`: `login` and the credential as its password. `none`: no credential, and the source's `credential_mode` is `none`.                                                                                                                                                                                         |
+| `tenant_header`     | none     | A header every request sends, such as `X-Scope-OrgID`. Headers Loom sets itself (`Host`, `Authorization`, `Accept`, `Cookie`, `traceparent` and the like) are refused.                                                                                                                                                                                 |
+| `tenant_value`      | none     | The tenant header's value, printable ASCII with no space at either end; required with `tenant_header`.                                                                                                                                                                                                                                                 |
+| `enforced_matchers` | none     | Up to 16 matchers, each `label`, `op` (`=`, `!=`, `=~` or `!~`) and `value`. A regular expression is RE2, matched whole, with `.` matching a newline, as Prometheus 3 compiles it. One that compiles past RE2's memory bound of 1 MiB, such as a long repeat of a Unicode class, is refused: shorten the pattern or the repeat. `__name__` is refused. |
 
 The mode follows `auth`: a `credential_mode` that differs from it is refused. A PromQL
 source reads no tables, so `objects`, `attested_objects`, `required_filters`,
@@ -81,7 +83,7 @@ refuses with "Use a step of at least 236 s, or a range of at most 45 h." Under t
 | Item                     | What must hold                                                                                                                                                       |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1 `host`                 | The host resolves to an address Loom may reach.                                                                                                                      |
-| 2 `tls`                  | `secure` is true unless the address is loopback.                                                                                                                     |
+| 2 `tls`                  | `secure` is true unless every address the host resolves to is loopback.                                                                                              |
 | 3 `promql_login`         | `/api/v1/status/buildinfo` answers under the credential and the tenant header; it names the version.                                                                 |
 | 4 `promql_query_api`     | `vector(1)` answers one sample.                                                                                                                                      |
 | 5 `promql_tenant_header` | The tenant header, when set, has a value.                                                                                                                            |

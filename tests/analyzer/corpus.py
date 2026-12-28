@@ -25,10 +25,11 @@ vector or a namespace name does not make a new shape), and
                         `SYSTEM …`, `OPTIMIZE` and VALUES inserts are listed
                         as unchecked.
 
-CLI (from the repo root, LOOM_CH_* pointing at a migrated ClickHouse):
+CLI (from the repo root; only `--check` needs LOOM_CH_* pointing at a migrated
+ClickHouse):
 
     python -m tests.analyzer.corpus --report              # coverage table
-    python -m tests.analyzer.corpus --write               # rewrite shapes.txt
+    LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # rewrite shapes.txt
     python -m tests.analyzer.corpus --check [--import capture.jsonl ...]
 
 `LOOM_CH_CAPTURE_STATEMENTS=<path>` on a server appends one JSON line per
@@ -55,15 +56,13 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from clickhouse_connect.driver.external import ExternalData
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.core.ch_statement_text import (  # noqa: E402
-    _DIGEST_LITERALS,
-    _DIGEST_WS,
-    statement_digest,
-)
+from server.core.ch_statement_text import masked_statement, statement_digest  # noqa: E402
 
 SHAPES_PATH = Path(__file__).with_name("shapes.txt")
 HEAD_CHARS = 200
@@ -129,7 +128,8 @@ class Rendered:
     combo: dict[str, Any]
     sql: str
     params: dict[str, Any]
-    kind: str  # query_all | query_one | execute | command
+    kind: str  # query_all | query_one | execute | command | raw_bytes
+    external_data: ExternalData | None = None
 
 
 @dataclasses.dataclass
@@ -140,6 +140,7 @@ class Shape:
     params: dict[str, Any]
     cases: set[str] = dataclasses.field(default_factory=set)
     modules: set[str] = dataclasses.field(default_factory=set)
+    external_data: ExternalData | None = None
 
 
 class _Row(dict[str, Any]):
@@ -152,17 +153,19 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
-        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
         self._rows = rows
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
@@ -170,17 +173,17 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
-        external_data: Any = None,
+        external_data: ExternalData | None = None,
     ) -> list[dict[str, Any]]:
         p = dict(params or {})
-        self.calls.append(("query_all", sql, p))
+        self.calls.append(("query_all", sql, p, external_data))
         return self._answer(sql, p)
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         p = dict(params or {})
-        self.calls.append(("query_one", sql, p))
+        self.calls.append(("query_one", sql, p, None))
         rows = self._answer(sql, p)
         return rows[0] if rows else None
 
@@ -190,15 +193,24 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
-        external_data: Any = None,
+        external_data: ExternalData | None = None,
         dedup: bool = True,
     ) -> None:
-        # The real client's keywords: its settings, external data and deduplication token
-        # change no statement.
-        self.calls.append(("execute", sql, dict(params or {})))
+        self.calls.append(("execute", sql, dict(params or {}), external_data))
 
     async def command(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        self.calls.append(("command", sql, dict(params or {})))
+        self.calls.append(("command", sql, dict(params or {}), None))
+
+    async def raw_bytes(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+    ) -> bytes:
+        # An empty response: a RowBinary reader reads it as no row.
+        self.calls.append(("raw_bytes", sql, dict(params or {}), None))
+        return b""
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
         self.inserts.append((table, len(rows)))
@@ -351,8 +363,10 @@ async def run_case(case: Case) -> CaseRun:
                 errors.append(message)
                 if is_drive_defect(exc):
                     defects.append(message)
-        for kind, sql, params in ch.calls:
-            rendered.append(Rendered(case.name, case.module, combo, sql, params, kind))
+        for kind, sql, params, external_data in ch.calls:
+            rendered.append(
+                Rendered(case.name, case.module, combo, sql, params, kind, external_data)
+            )
     return CaseRun(case, rendered, errors, defects)
 
 
@@ -405,8 +419,7 @@ def shape_of(sql: str) -> str:
 
 
 def masked_head(sql: str) -> str:
-    flat = _DIGEST_WS.sub(" ", str(sql or "")).strip()
-    return _DIGEST_LITERALS.sub("?", flat)[:HEAD_CHARS].rstrip()
+    return masked_statement(sql)[:HEAD_CHARS].rstrip()
 
 
 def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
@@ -416,7 +429,9 @@ def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:
             s = shape_of(r.sql)
             entry = shapes.get(s)
             if entry is None:
-                entry = shapes[s] = Shape(s, masked_head(r.sql), r.sql, r.params)
+                entry = shapes[s] = Shape(
+                    s, masked_head(r.sql), r.sql, r.params, external_data=r.external_data
+                )
             entry.cases.add(r.case)
             entry.modules.add(r.module)
     return shapes
@@ -503,7 +518,7 @@ def shapes_text(heads: dict[str, str]) -> str:
     lines = [
         "# Statement shapes the analyzer corpus renders.",
         "# <shape12>\\t<first 200 chars, literals masked>; sorted. Regenerate with",
-        "#   python -m tests.analyzer.corpus --write",
+        "#   LOOM_ENV_FILE= python -m tests.analyzer.corpus --write",
         "# and review the diff: a new line is a new statement shape.",
     ]
     lines += [f"{s}\t{heads[s]}" for s in sorted(heads)]
@@ -724,7 +739,9 @@ def check(shapes: dict[str, Shape], client: Any) -> list[Verdict]:
         t0 = time.perf_counter()
         try:
             # Keep an explicit stream FORMAT; query() appends a second FORMAT Native.
-            client.raw_query(f"EXPLAIN QUERY TREE {stmt}", parameters=params)
+            client.raw_query(
+                f"EXPLAIN QUERY TREE {stmt}", parameters=params, external_data=entry.external_data
+            )
             out.append(Verdict(s, cls, True, ms=(time.perf_counter() - t0) * 1000))
         except Exception as exc:  # noqa: BLE001 — the message is the finding
             out.append(Verdict(s, cls, False, str(exc)[:400], (time.perf_counter() - t0) * 1000))

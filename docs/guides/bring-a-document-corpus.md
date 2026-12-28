@@ -159,11 +159,11 @@ qualification turns can never have a new digest approved. To move to a new diges
    A claim that lists only the new digest is answered `none`.
 2. A namespace administrator asks for the qualification with `knowledge.source.sync_now`,
    `qualify: true` and the new `profile_digest`.
-3. On the claim whose `source.qualify.revision` is true, which names the new digest as
-   `source.profile_digest`, the service lists nothing and puts no document but the
-   access probe `source.qualify.canary` names on a mirrored source: its `document_id`,
-   with an `access` list that names the canary's `member` in `emails` and its `group`
-   in `groups`, and `checked_at` as on any mirrored put
+3. On the claim whose `source` carries the new digest as `profile_digest` and a
+   `qualify` with `revision: true`, the service lists nothing and puts no document but
+   the access probe that `qualify` names as `canary` on a mirrored source: its
+   `document_id`, with an `access` list that names the canary's `member` in `emails`
+   and its `group` in `groups`, and `checked_at` as on any mirrored put
    ([the leak probe](../architecture/source-contract.md#the-leak-probe)). A put of any
    other `document_id` is refused with 422 `revision_turn`. Its last commit says `done`
    and carries a `qualification` report of the new digest at `stage: live`, each
@@ -229,11 +229,12 @@ a source assigned with `--access mirrored`, each put also carries `access`: the
 ```
 
 The copy is then read only by the readers its list admits, while `checked_at` is within
-the source's `permission_lag_bound_s`. A group admits nobody: a source synced by worker
-turns reads no group's members (`groups_not_expanded`), so name each reader by email or
-domain. A put without `access` on a mirrored source answers `access_missing` and stores
-nothing, and a put with it on any other source is refused with 422
-([access lists on worker uploads](../architecture/access-lists.md)).
+the source's `permission_lag_bound_s`. A group admits nobody (`groups_not_expanded`)
+unless the source is assigned with `identity_stream` and its worker reads users and
+groups ([identity stream](../architecture/access-lists.md#identity-stream)), so
+otherwise name each reader by email or domain. A put without `access` on a mirrored
+source answers `access_missing` and stores nothing, and a put with it on any other source
+is refused with 422 ([access lists on worker uploads](../architecture/access-lists.md)).
 
 **List what Loom holds.** `knowledge.source.worker.stored` answers a page of the
 source's copies, each one's `document_id`, `revision`, `content_sha256`, whether it
@@ -244,8 +245,9 @@ revision Loom does not hold or whose copy is not searchable, and on a mirrored s
 also one whose `access_checked_at` is older than half the claim's
 `permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
 document is put again with its list read anew. Without `document_ids` it pages every
-copy (send each answer's `next` back as `after` until it is empty), which a full turn
-does once to find the copies its listing no longer named.
+copy (send each answer's `next` back as `after` until it is empty, as a page may hold
+no item), which a full turn does once to find the copies its listing no longer named. An
+email thread written in parts is one item, its first part's.
 Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
 40 calls refilled at one every two seconds by default.
 
@@ -277,9 +279,9 @@ Removals ride a commit's `observations`. `gone` (the upstream deleted the docume
 `denied` (the service's account can no longer read it) are accepted in any turn.
 `absent` (the listing did not contain it) is accepted only in a turn whose claim
 answered `full: true`, of a `listed` source, from a commit that says
-`listing: complete` with `counts.listed` above zero and no `error`. It is evidence only
-when this turn read the listing from its start: a turn that resumed a full listing
-from a checkpoint names only part of it, so it sends no `absent` and no
+`listing: complete` with the `listed` of its `counts` above zero and no `error`. It is
+evidence only when this turn read the listing from its start: a turn that resumed a
+full listing from a checkpoint names only part of it, so it sends no `absent` and no
 `absence_checked`. An `absent` from such a turn would name every copy the earlier turns
 listed, and its `absence_checked` would clear a held retirement. At the end of a full
 listing read whole in the turn, the service names each copy the listing did not
@@ -313,9 +315,9 @@ end of the last turn without an error, and `removed`
 ([turns](../features/knowledge.md#turns)).
 
 The Python SDK has a typed method for each operation
-(`agent.client.knowledge.source_worker_claim`, `source_worker_put`, …), and so does the
-Go SDK (`client.Knowledge.SourceWorkerClaim`, `SourceWorkerPut`, …). To run no turns of
-your own, write the reader as a class of `loom-source-sync`, which runs them
+(`agent.client.knowledge.source_worker_claim(...)`, `.source_worker_put(...)`, …), and
+so does the Go SDK (`client.Knowledge.SourceWorkerClaim`, `SourceWorkerPut`, …). To run
+no turns of your own, write the reader as a class of `loom-source-sync`, which runs them
 ([a document worker as a service](document-worker-as-a-service.md#1-write-a-profile-and-print-its-digest)).
 
 ## Keep what callers stored
@@ -478,8 +480,8 @@ word and an exact text, whole or not.
 
 On `assistant`, `loom_search` reads only the connection's default namespace
 ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). On every toolset
-but `assistant`, an agent reaches the other fields through `loom_op`, which takes the
-operation and its arguments:
+except `assistant` and `recall`, an agent can pass other fields through `loom_op`
+with the operation and its arguments.
 
 ```json
 {
@@ -496,7 +498,8 @@ operation and its arguments:
 }
 ```
 
-**Counts by tag and month.** `insights.query` answers a count in SQL over the tables
+**Counts by tag and month.** This example requires `LOOM_CH_ANALYSIS_ENABLED=true`.
+`insights.query` counts rows in the tables
 `insights.catalog` lists, held to the token's org and namespace
 ([the analysis op](../architecture/assistant.md#the-analysis-op)). Its `documents` table
 has one row for each live document, with `tags` and `dated_at`:
@@ -535,7 +538,7 @@ out of the script's next batch: a reload touches only the addresses a batch name
 
 **A held retirement.** A listing that comes back short, as after a filter changed at
 the source, would retire every copy it no longer names. Loom holds that retirement when
-it is more than a tenth of a source of 20 copies or more: every copy is still served,
+it is more than a tenth of a source of 20 documents or more: every copy is still served,
 and `loom knowledge source list` prints the count on standard error, with the command
 that accepts the loss:
 

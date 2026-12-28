@@ -46,8 +46,8 @@ from server.tracker.domain.item_ids import (
 
 MAPPING_VERSION = 1
 
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
-_TABLE_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}(\.[A-Za-z_][A-Za-z0-9_]{0,127})?$")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+_TABLE_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}(\.[A-Za-z_][A-Za-z0-9_]{0,127})?")
 _FAMILIES = ("String", "UInt", "Int", "Float", "DateTime", "UUID", "JSON")
 _REPLACING = ("Replacing", "Collapsing", "VersionedCollapsing", "Aggregating", "Summing")
 
@@ -61,7 +61,7 @@ class MappingError(ValueError):
 
 
 def quote_ident(name: str) -> str:
-    if not _IDENT.match(name):
+    if not _IDENT.fullmatch(name):
         raise MappingError(f"{name!r} is not a column name")
     return f"`{name}`"
 
@@ -205,7 +205,7 @@ class TableMap:
     final: bool = False  # read with FINAL (a Replacing/Collapsing engine)
 
     def ref(self, database: str) -> str:
-        if not _TABLE_REF.match(self.source):
+        if not _TABLE_REF.fullmatch(self.source):
             raise MappingError(f"{self.source!r} is not a table name")
         db, _, table = self.source.rpartition(".")
         return f"{quote_ident(db or database)}.{quote_ident(table)}"

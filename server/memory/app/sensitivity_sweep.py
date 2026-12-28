@@ -60,6 +60,7 @@ from server.memory.app.projection_failures import (
     facts_owed_payload,
     record_projection_failure,
 )
+from server.memory.domain import protection
 from server.memory.domain.sensitivity import (
     ASSIGNMENT_KEYS,
     ASSIGNMENT_WORDS,
@@ -727,7 +728,11 @@ async def _commit_relabel(
                 answer.mark_committed()
                 on_commit()
 
-            await memory_repo.insert_versions_over_heads([row], [head], ch=ch, on_commit=committed)
+            # A secret leaves search whoever stands behind the memory.
+            with protection.exempt("sensitivity"):
+                await memory_repo.insert_versions_over_heads(
+                    [row], [head], ch=ch, on_commit=committed
+                )
     except pg_memory.AdmissionContendedError:
         return False
     return True
@@ -780,9 +785,10 @@ async def apply(candidates: list[SweepCandidate], *, ch: _CHClient | None = None
                         fence, ch=ch, bare=True
                     )
                     await fence_high(fence, ch=ch)
-                # Announced once in, so one that fails or is cancelled after is too.
-                announce = partial(relabelled.append, ("memory.revised", memory_change(c, version)))
                 row = _relabel_row(head, c.level, version, now)
+                # Announced once in, so one that fails or is cancelled after is too.
+                change = memory_change(c, version) | {"tags": row["tags"]}
+                announce = partial(relabelled.append, ("memory.revised", change))
                 owed = await _owe_facts(c, key, version, ch=ch) if c.level == HIGH else ""
                 if not await _commit_relabel(row, head, fence, ch=ch, on_commit=announce):
                     if owed:

@@ -15,10 +15,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 from server.operations.reply_shape import ReplyResume
 
 # Matches the SDK constant.
@@ -32,8 +33,9 @@ DEFAULT_CHAR_LIMIT = 8192
 class ProfileSetInput(_Identity):
     # The section's name (its memory key), e.g. `persona`; setting it again replaces its text.
     label: str
-    # The section's whole new text.
-    value: str
+    # The section's whole new text. Written as a `memory.set` value is, so the ledger row
+    # keeps only its length.
+    value: Annotated[str, LEDGER_WITHHELD]
     # The section's size cap, measured on the JSON-encoded value; a longer value is a 422.
     char_limit: int = DEFAULT_CHAR_LIMIT
     # Where the section came from; the prefixes memory.set refuses, which only the server
@@ -55,19 +57,21 @@ class ProfileSetInput(_Identity):
 class ProfileAppendInput(_Identity):
     # The section to append to; a missing section is created with the default size cap.
     label: str
-    # Text added at the end of the section.
-    addition: str
-    # Put between the existing text and `addition`; unused when the section is new.
-    separator: str = "\n"
+    # Text added at the end of the section. The ledger row keeps only its length.
+    addition: Annotated[str, LEDGER_WITHHELD]
+    # Put between the existing text and `addition`; unused when the section is new. It is
+    # written into the section too, so the ledger row keeps only its length.
+    separator: Annotated[str, LEDGER_WITHHELD] = "\n"
 
 
 class ProfileReplaceInput(_Identity):
     # The section to edit; a missing section is a 404.
     label: str
-    # Text to find; every occurrence is replaced, and absent text is a 422.
-    old: str
+    # Text to find; every occurrence is replaced, and absent text is a 422. The ledger row
+    # keeps only its length, and the length of `new`.
+    old: Annotated[str, LEDGER_WITHHELD]
     # Replacement text; empty deletes the occurrences of `old`.
-    new: str
+    new: Annotated[str, LEDGER_WITHHELD]
 
 
 class ProfileRenderInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
@@ -101,6 +105,10 @@ class ProfileRenderOutput(AudienceEcho):
     total_chars: int
     # The rendered sections' labels, in render order.
     labels: list[str] = []
+    # Request options served differently from how they were asked: the `include_per_item`
+    # entry, with how many per-item documents the sections the render left out carry and
+    # the caller's own sections with per-item entries it served.
+    applied: list[Applied] = Field(default_factory=list)
 
 
 class ProfileMutationOutput(BaseModel):

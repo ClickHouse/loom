@@ -463,18 +463,107 @@ def test_the_list_says_whether_private_channels_may_be_added(
 
     monkeypatch.setattr(source_controls, "is_admin", is_admin)
 
-    def flag() -> bool:
+    def flag() -> tuple[bool, bool]:
         out = asyncio.run(
             app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
         )
-        return out.slack_private_channels
+        return out.slack_private_channels, out.slack_private_channel_members
 
-    assert flag() is True
+    assert flag() == (True, True)
     flagged["admin"] = False
-    assert flag() is False
+    assert flag() == (False, False)
     flagged["admin"] = True
+    # Member access is offered where an add of it passes: mirrored sources on.
+    monkeypatch.setattr(app.settings, "knowledge_mirrored_sources_enabled", False)
+    assert flag() == (True, False)
+    monkeypatch.setattr(app.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(app.settings), "auth_actually_required", lambda self: False)
+    assert flag() == (True, False)
     monkeypatch.setattr(app.settings, "knowledge_slack_private_channels_enabled", False)
-    assert flag() is False
+    assert flag() == (False, False)
+
+
+def test_the_transport_refreshes_mirror_readiness_that_the_list_and_an_add_follow(
+    world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transport stops refreshing mirror readiness before a handler runs, or a
+    reader of the switch serves while readiness is not green: with the switch on and the
+    fleet mark red, the list offers no member access and a members add is refused naming
+    why; once the mark holds and the kept answer expires, the next call over the transport
+    refreshes it, and the list's synchronous check serves again."""
+    import types
+
+    from server.auth.jwt import mint_token
+    from server.core import grant_cache
+    from server.knowledge.app import mirror_readiness, source_controls
+    from server.operations.base import Role, grant_rank
+    from server.transport import mcp_call
+    from tests.unit.test_knowledge_source_slack import _refusal
+    from tests.unit.test_mcp_loom_op import _call, _client
+    from tests.unit.test_slack_private_options import _private_add
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={NS: grant_rank("admin")})
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role:
+        return Role.ADMIN
+
+    async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": ORG, "namespace": NS, "agent": "a"}
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return True
+
+    fleet = {"mark": False}
+
+    def check(name: str) -> mirror_readiness.Check:
+        async def _check() -> bool:
+            return fleet["mark"] if name == "fleet_mark" else True
+
+        return _check
+
+    now = {"t": 1000.0}
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    monkeypatch.setattr(
+        mirror_readiness,
+        "_registered",
+        {n: mirror_readiness.Prerequisite(n, n, check(n)) for n in mirror_readiness.REQUIRED},
+    )
+    monkeypatch.setattr(mirror_readiness, "time", types.SimpleNamespace(monotonic=lambda: now["t"]))
+    monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
+    monkeypatch.setattr(mirror_readiness, "_evaluating", None)
+    token = mint_token(
+        subject="human:admin@example.com",
+        org=ORG,
+        namespaces=[NS],
+        roles=[],
+        ns_roles={NS: "admin"},
+        ttl_seconds=300,
+    )
+    client = _client(monkeypatch, authed=True)
+
+    def members_offered() -> bool:
+        r = client.post(
+            "/mcp",
+            json=_call("knowledge.source.list", {}),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        body = r.json()["result"]
+        assert not body.get("isError"), body
+        return bool(body["structuredContent"].get("slack_private_channel_members", False))
+
+    assert members_offered() is False
+    refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
+    assert refused["reason"] == "mirrored_sources_off"
+    assert mirror_readiness.why_off() in refused["message"]
+    fleet["mark"] = True
+    assert members_offered() is False  # the kept answer stands until it expires
+    now["t"] += mirror_readiness.MIRROR_READINESS_TTL_S
+    assert members_offered() is True
+    _added(world, MEMBERS)
 
 
 def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(

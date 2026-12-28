@@ -335,6 +335,74 @@ func TestErrorsCarryTheServersClass(t *testing.T) {
 	}
 }
 
+// TestARefusalsDetailHoldsTheNextCall reads the next of a refused change to a protected
+// memory and sends it as it stands.
+func TestARefusalsDetailHoldsTheNextCall(t *testing.T) {
+	const detail = `{"code":"LOCKED","message":"only a person changes this memory","category":"input","retryable":false,` +
+		`"reason":"memory_protected","next":{"op":"memory.suggest_change","arguments":{"org":"acme","namespace":"support",` +
+		`"memory_id":"m-1","action":"text","if_version":"42","value":"Deploys run on Friday."}}}`
+	srv, rec := fakeServer(t, 423, `{"detail": `+detail+`}`, nil)
+	client := newClient(srv)
+
+	_, err := client.Set(context.Background(), "deploy_window", "Deploys run on Friday.", nil)
+
+	var e *Error
+	if !errors.As(err, &e) || e.Code != "LOCKED" {
+		t.Fatalf("err = %v, want LOCKED", err)
+	}
+	if got := string(e.Detail()); got != detail {
+		t.Fatalf("Detail() = %s, want %s", got, detail)
+	}
+	if want := "memory.set: HTTP 423 LOCKED: only a person changes this memory"; e.Error() != want {
+		t.Errorf("Error() = %q, want %q", e.Error(), want)
+	}
+	e.Detail()[0] = 'x'
+	if got := string(e.Detail()); got != detail {
+		t.Errorf("a caller's write to one Detail() changed the next: %s", got)
+	}
+	// An Error stays comparable: a caller may compare one or key a map by it.
+	if other := *e; other != *e || !map[Error]bool{*e: true}[other] {
+		t.Error("an Error with a detail is not equal to its copy")
+	}
+
+	var refusal struct {
+		Next *struct {
+			Op        string                   `json:"op"`
+			Arguments MemorySuggestChangeInput `json:"arguments"`
+		} `json:"next"`
+	}
+	if err := json.Unmarshal(e.Detail(), &refusal); err != nil || refusal.Next == nil {
+		t.Fatalf("next = %v, err = %v", refusal.Next, err)
+	}
+	rec.body = nil // the recorder decodes each request into the map of the one before
+	// The fake server refuses this call too: what it was sent is the point.
+	_, _ = client.Memory.SuggestChange(context.Background(), WithInput(refusal.Next.Arguments))
+	if rec.path != "/v1/"+refusal.Next.Op {
+		t.Errorf("path = %q, want the op of next", rec.path)
+	}
+	assertBody(t, rec, map[string]any{"org": "acme", "namespace": "support", "agent": "assistant",
+		"memory_id": "m-1", "action": "text", "if_version": "42", "value": "Deploys run on Friday."})
+}
+
+func TestAnErrorWithNoDetailObjectHasANilDetail(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":     "",
+		"not JSON":  "<html>bad gateway</html>",
+		"no detail": `{"code":"LOCKED","message":"at the top level"}`,
+		"string":    `{"detail":"Not Found"}`,
+		"list":      `{"detail":[{"loc":["body"]}]}`,
+		"null":      `{"detail":null}`,
+	} {
+		if got := errorFromResponse("memory.set", 423, []byte(body), "id", "").Detail(); got != nil {
+			t.Errorf("%s: Detail() = %s, want nil", name, got)
+		}
+	}
+	redirect := errorFromResponse("memory.set", 307, []byte(`{"detail":{"next":{}}}`), "id", "")
+	if got := redirect.Detail(); got != nil {
+		t.Errorf("redirect: Detail() = %s, want nil", got)
+	}
+}
+
 func TestAnErrorWithoutAClassIsClassedByStatus(t *testing.T) {
 	cases := []struct {
 		status    int

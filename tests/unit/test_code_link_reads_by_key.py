@@ -113,7 +113,7 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
         "k-a",
         "k-c",
     ]
-    states = await code_links.link_states("o", "n", ids, ch=ch)
+    states = await code_links.link_states("o", ["n"], ids, ch=ch)
     assert sorted(r["mid"] for r in states) == [ID["a"], ID["c"]]
     idents = [("n", "a", "-", "-", f"k-{n}") for n in "abc"] + [("other", "a", "-", "-", "k-d")]
     got = await code_links.live_links("o", idents, ch=ch)
@@ -124,12 +124,12 @@ async def test_a_memorys_links_are_read_as_their_newest_versions_have_them() -> 
 async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> None:
     reads: list[str] = []
     await code_links.for_memories("o", [ID["a"]], ch=_Recording(reads))
-    await code_links.link_states("o", "n", [ID["a"]], ch=_Recording(reads))
+    await code_links.link_states("o", ["n"], [ID["a"]], ch=_Recording(reads))
     await code_links.live_links("o", [("n", "a", "-", "-", "k-a")], ch=_Recording(reads))
     by_key = f"({code_links._KEY}) IN (SELECT {code_links._KEY} FROM loom.memory_code_links WHERE"
     assert [sql.split(by_key)[1].strip() for sql in reads] == [
         "org = {org:String} AND memory_id IN {ids:Array(UUID)})",
-        "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)})",
+        "org = {org:String} AND namespace IN {ns:Array(String)} AND memory_id IN {ids:Array(UUID)})",
         "org = {org:String} AND memory_key IN {mks:Array(String)}) AND (namespace, agent, "
         "user_id, session_id, memory_key) IN {ids:Array(Tuple(String, String, String, String, "
         "String))}",
@@ -241,11 +241,12 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
     assert ["scope_sid" in p for _, p in recorded.reads] == [False, False, True]
 
 
-# What a head read for a hit's code state answers: the identity, the id and what the
-# links and a person's hold are judged by.
+# What a head read for a hit's code state answers: the identity, the id, what its links
+# and a person's hold are judged by, and its clear times (`code_change.clear_times`).
 _SERVED_HEAD = {
     "namespace", "agent", "user_id", "session_id", "memory_key", "mid", "tags", "files", "sha",
-    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256",
+    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256", "verified_at",
+    "confirmed_at",
 }  # fmt: skip
 
 

@@ -1290,6 +1290,7 @@ def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_orig
             {
                 steps_pg._REPORT_DRAFTS: [],
                 steps_pg._PERSON_PAGE: [],
+                steps_pg._LABEL_SET_WIDE: [],
                 # A namespace's thread heads are counted under its thread lock.
                 "SELECT DISTINCT hashtextextended": [{"k": 1}],
             }
@@ -1330,6 +1331,7 @@ def test_the_steps_session_plans_the_condition_with_its_list_and_a_census_is_sen
             {
                 steps_pg._REPORT_DRAFTS: [],
                 steps_pg._PERSON_PAGE: [],
+                steps_pg._LABEL_SET_WIDE: [],
                 "SELECT DISTINCT hashtextextended": [{"k": 1}],
             }
         )

@@ -10,8 +10,9 @@ import { axeViolations } from "../../test/axe";
 
 // Users → Bots lists each bot of the reader's view with its ceiling, the server's words for
 // its flags and its use, and opens a detail with what it acts as, its audience groups, key,
-// quota, what it reads as and delegations. Only a platform admin disables a bot, sets a quota,
-// sees the registration command or counts the items of what a bot reads as.
+// quota, what it reads as and delegations (a public client's client ID URL as text, never
+// requested). Only a platform admin disables a bot, sets a quota, sees the registration
+// command or counts the items of what a bot reads as.
 
 const api = vi.hoisted(() => ({ adminListBots: vi.fn(), adminDisableBot: vi.fn(), previewBotReadsAs: vi.fn() }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
@@ -166,6 +167,18 @@ describe("Bots rows", () => {
     expect(rowOf("b2").getAllByRole("cell")[2]).toHaveTextContent("–");
   });
 
+  it("shows a read-only bot's companion writer and derivation flags in the server's words", async () => {
+    const flags = { ...bot().flags!, read_only: true, companion_writer: "writer", declares_derivation: true };
+    api.adminListBots.mockResolvedValue(
+      page([bot({ label: "read-only, writes through writer, declares derivation", flags })]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(rowOf("b1").getAllByRole("cell")[2]).toHaveTextContent(
+      "read-only, writes through writer, declares derivation",
+    );
+  });
+
   it("words the use within the reader's view, an unread ledger and an answer without a window", async () => {
     api.adminListBots.mockResolvedValueOnce(page([bot({ use: { requests: 2, cost_usd: 0.5 } })]));
     const { unmount } = render(<Bots />);
@@ -253,6 +266,29 @@ describe("Bots detail", () => {
     expect(field(await openDetail("b3"), "Key")).toHaveTextContent("No key");
   });
 
+  it("marks a public client, reads No key and shows its client ID URL as text it never requests", async () => {
+    const url = "https://app.example.com/client.json";
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    api.adminListBots.mockResolvedValue(
+      page([bot({ key: false, public_client: true, client_id_url: url }), bot({ name: "b2" })]),
+    );
+    render(<Bots />);
+    await screen.findByRole("table", { name: "Bots" });
+    expect(rowOf("b1").getByText("Public client")).toBeInTheDocument();
+    expect(rowOf("b2").queryByText("Public client")).toBeNull();
+    const region = await openDetail("b1");
+    expect(field(region, "Key")).toHaveTextContent("No key");
+    const shown = field(region, "Client ID URL");
+    expect(shown).toHaveTextContent(url);
+    expect(within(shown).queryByRole("link")).toBeNull();
+    // Beside the URL in its row: an absolutely placed button would leave the row.
+    expect(within(shown).getByRole("button", { name: "Copy the client ID URL of b1" })).not.toHaveClass("absolute");
+    expect(within(await openDetail("b2")).queryByText("Client ID URL", { selector: "dt" })).toBeNull();
+    const requested = fetchSpy.mock.calls.map(([input]) => String(input instanceof Request ? input.url : input));
+    expect(requested.filter((u) => u.includes("app.example.com"))).toEqual([]);
+    fetchSpy.mockRestore();
+  });
+
   it("reads attribution for a row without flags, and offers no change to it", async () => {
     api.adminListBots.mockResolvedValue(page([bot({ flags: undefined })]));
     render(<Bots />);
@@ -338,7 +374,7 @@ describe("Bots detail", () => {
       page([bot({ reads_as: [{ label: "support", sources: [{ namespace: "team", name: "handbook" }] }] })]),
     );
     api.previewBotReadsAs.mockRejectedValueOnce(
-      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down" }),
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down", requestId: "req-c1" }),
     );
     api.previewBotReadsAs.mockResolvedValue({
       reads_as: [
@@ -352,7 +388,10 @@ describe("Bots detail", () => {
     render(<Bots />);
     const reads = field(await openDetail(), "Reads as");
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
-    expect(await within(reads).findByRole("alert")).toHaveTextContent("Couldn't count what b1 reads as");
+    // The line's own lead-in, then the server's words and the request id: no second lead-in.
+    expect((await within(reads).findByRole("alert")).textContent).toBe(
+      "Couldn't count what b1 reads as: down. Request id req-c1.",
+    );
     // A server a release behind, or one that cannot count, still shows what maps the labels.
     expect(reads).toHaveTextContent("support: team/handbook");
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
@@ -470,6 +509,27 @@ describe("Bots delegations", () => {
     const plain = await openDetail();
     expect(within(plain).queryByText("Group consent", { selector: "dt" })).toBeNull();
     expect(delegations.listGroupConsents).not.toHaveBeenCalled();
+  });
+
+  // Fails when the failed read's line carries a second lead-in or no request id, or Retry
+  // does not read the list again.
+  it("words a failed read of the delegations after its own lead-in, and reads again on Retry", async () => {
+    api.adminListBots.mockResolvedValue(page([bot()]));
+    delegations.listDelegations
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down", requestId: "req-d1" }),
+      )
+      .mockResolvedValue(delegationPage([consent("ada@example.com")]));
+    render(<Bots />);
+    const region = await openDetail();
+    const alert = await within(region).findByRole("alert");
+    expect(within(alert).getByText(/^Couldn't load the delegations:/).textContent).toBe(
+      "Couldn't load the delegations: down. Request id req-d1.",
+    );
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(region).findByText("ada@example.com")).toBeInTheDocument();
+    expect(within(region).queryByRole("alert")).toBeNull();
+    expect(delegations.listDelegations).toHaveBeenCalledTimes(2);
   });
 
   it("says when the bot holds no delegation", async () => {

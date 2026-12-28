@@ -1,16 +1,17 @@
 """`live.query`: a reader's calls to the approved operations of live sources."""
 
 from server.live.api.models import LiveQueryInput, LiveQueryOutput
-from server.live.app.query import handle_live_query
+from server.live.app.read_receipts import receipted_live_query
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import ReplyShape
 
 live_query = Operation(
     name="live.query",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=LiveQueryInput,
     output_model=LiveQueryOutput,
-    handler=handle_live_query,
+    handler=receipted_live_query,
     idempotent=True,
     required_role=Role.VIEWER,
     # Each call names its namespace, which the handler authorizes, and a page read by its

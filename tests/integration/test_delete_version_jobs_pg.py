@@ -26,6 +26,7 @@ from server.memory.workers import pg_retention_sweep
 from server.settings import settings
 from server.workers import pass_context
 from tests.integration._pg_database import own_database
+from tests.integration._review_rule import rules_off
 
 pytestmark = pytest.mark.asyncio
 
@@ -106,11 +107,13 @@ def _row(key: str, value: str) -> dict[str, Any]:
 
 async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: str) -> None:
     kept = _check(memory_key="kept")
+    row = _row("kept", "the deploy window is friday")
     await pg_memory.commit_versions(
-        [_row("kept", "the deploy window is friday")],
+        [row],
         [{}],
         writer="human:test",
-        rules={},
+        rules=rules_off([row]),
+        protection=frozenset(),
         caused=[pg_delete_checks.job(kept)],
     )
     (job,) = await _jobs()
@@ -130,7 +133,8 @@ async def test_a_commit_inserts_its_job_and_a_refused_commit_leaves_none(dsn: st
             [refused],
             [{}],
             writer="human:test",
-            rules={},
+            rules=rules_off([refused]),
+            protection=frozenset(),
             admission=pg_memory.Admission(recheck=moved),
             caused=[pg_delete_checks.job(_check(memory_key="refused"))],
         )
@@ -148,7 +152,13 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
     delete's."""
     texts = {"copy": "the harbour pilot boards at the outer buoy", "plain": "the ferry is late"}
     live = {key: _row(key, text) for key, text in texts.items()}
-    await pg_memory.commit_versions(list(live.values()), [{}, {}], writer="human:test", rules={})
+    await pg_memory.commit_versions(
+        list(live.values()),
+        [{}, {}],
+        writer="human:test",
+        rules=rules_off(live.values()),
+        protection=frozenset(),
+    )
 
     async def remove(key: str, *, refuse: bool) -> dict[str, Any]:
         gone = {**live[key], "version": rows.next_version(), "tombstoned_at": datetime.now(UTC)}
@@ -162,7 +172,8 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
             [gone],
             [{}],
             writer="human:test",
-            rules={},
+            rules=rules_off([gone]),
+            protection=frozenset(),
             refuse_values=refuse,
             caused=[pg_delete_checks.job(check)],
         )
@@ -173,8 +184,13 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
 
     withdrawn = await remove("copy", refuse=False)
     assert await refusals() == 0
+    again = _row("copy-again", texts["copy"])
     await pg_memory.commit_versions(
-        [_row("copy-again", texts["copy"])], [{}], writer="human:test", rules={}
+        [again],
+        [{}],
+        writer="human:test",
+        rules=rules_off([again]),
+        protection=frozenset(),
     )
     copy = ("o", "ns", "a", "u1", "-", "copy")
     found = await pg_delete_checks.find_open(
@@ -184,9 +200,14 @@ async def test_a_withdrawals_commit_records_no_refusal_and_its_job_holds_the_cho
 
     deleted = await remove("plain", refuse=True)
     assert await refusals() > 0
+    again = _row("plain-again", texts["plain"])
     with pytest.raises(ValidationError) as refused:
         await pg_memory.commit_versions(
-            [_row("plain-again", texts["plain"])], [{}], writer="human:test", rules={}
+            [again],
+            [{}],
+            writer="human:test",
+            rules=rules_off([again]),
+            protection=frozenset(),
         )
     assert refused.value.extra["reason"] == "forgotten"
     plain = ("o", "ns", "a", "u1", "-", "plain")

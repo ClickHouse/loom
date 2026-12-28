@@ -452,7 +452,7 @@ async def test_a_hold_defers_the_purge_of_its_copy_until_its_release(
     assert [r.source_uri for r in removed] == [held]
     with governance_journal.not_journalled("knowledge.document_purge"):
         batch = await document_removals.purge_batch(org, ns, removed, "p_release")
-        counts = await purge_worker._record_run([batch], "p_release")
+        counts = await purge_worker._record(batch, "p_release")
     assert counts["purged"] == 1
     assert not api.live(held)
     await _nothing_left(ch_client, org, ns, [held, free])

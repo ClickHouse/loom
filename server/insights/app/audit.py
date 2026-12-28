@@ -4,7 +4,7 @@ audit trace other domains read (`audit_rows_for_request`)."""
 from __future__ import annotations
 
 import base64
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -12,27 +12,37 @@ from typing import Any
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
+from server.core import audit_label
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app.copy_rule_audit import readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
 
-async def audit_rows_for_request(request_id: str, *, limit: int = 100) -> list[audit_repo.AuditRow]:
-    """Every audit event tagged with `request_id`, oldest first (at most `limit`)."""
-    return await audit_repo.list_by_request_id(request_id, limit=limit)
+async def audit_rows_for_request(
+    org: str, namespace: str, request_id: str, *, limit: int = 100
+) -> list[audit_repo.AuditRow]:
+    """The audit events of request `request_id` in `namespace` of `org`, oldest first:
+    those of the first `limit` the caller's label scope admits, as `audit.list` lists
+    them (`audit_label.served`). The caller names the namespace it already reads: the id
+    alone names no tenant."""
+    rows = await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
+    shown = await audit_label.served(org, [r.subject for r in rows])
+    return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
 # A page cursor comes in two formats. The previous build reads only the first,
@@ -81,9 +91,11 @@ async def namespace_events(
     since: datetime | None,
     cursor: str | None,
     limit: int,
+    reasons: Sequence[str] = (),
 ) -> list[AuditListRow]:
     """Up to `limit` of one namespace's `event_type` rows, newest first, after `cursor`
-    (one `record_cursor` or `audit.list` issued). The caller authorizes the namespace."""
+    (one `record_cursor` or `audit.list` issued), with `reasons` only those whose subject
+    states one of them. The caller authorizes the namespace."""
     page = await audit_repo.list_page(
         org,
         scope_where=" AND namespace = {ns:String}",
@@ -91,6 +103,7 @@ async def namespace_events(
         event_type=event_type,
         since=since,
         before=_decode_page_cursor(cursor) if cursor else None,
+        reasons=reasons,
         limit=limit,
     )
     return [AuditListRow(**r.model_dump()) for r in page]
@@ -212,24 +225,51 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
-    """`page` as `audit.list` answers the caller: a copy's source name, and a copy rule
-    run's source counts, go only to a caller who reads that source, and a repository group
-    edit's members, or a trunk access change's branches, only to one `code.repos` lists
-    them to."""
+    """`page` as `audit.list` answers the caller: a row that names a labelled row only
+    when the caller's label scope admits its label (`audit_label.served`), a copy's source
+    name, and a copy rule run's source counts, only to a caller who reads that source, the
+    namespaces of a changed default label, the namespace at the other end of a document
+    move, the namespaces a declassification dropped, the namespace a restored snapshot
+    was taken from and the namespace of a forked procedure's original only to one who
+    reads them, the namespaces an account's, a token's or a consent's row lists as held
+    only as the caller's read of the whole org shows them, beside the namespace the row
+    is filed under, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to."""
+    shown = await audit_label.served(org, [r.subject for r in page])
+    page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_sources(org, events, op="audit.list")
+    readable = await readable_names(
+        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+    )
     listed = await listed_namespaces(org, events)
-    return [
+    # The admins a label settings change names, only to an admin of the row's namespace.
+    admin_of = await administered_namespaces(
+        org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
+    )
+    rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
                 "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
+                    r.event_type,
+                    r.subject,
+                    org=org,
+                    # The row's own namespace is one its reader reads (`held_names_shown`).
+                    readable_names=readable | {r.namespace},
+                    listed_namespaces=listed,
+                    names_admins=r.namespace in admin_of,
                 ),
             }
         )
         for r in page
     ]
+    # `row_hash` covers the stored subject, so a row whose subject leaves a name, a count
+    # or an error's text out answers none. The labels alone (`audit_label.without_labels`)
+    # name what the row's reader holds, and a row answered without them keeps its hash.
+    for stored, row in zip(page, rows, strict=True):
+        if row.subject != audit_label.without_labels(stored.subject):
+            row.row_hash = ""
+    return rows
 
 
 async def org_wide_pages(
@@ -344,8 +384,14 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
         await gate_row("audit.list")
-        scope_where = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+        # The org layer's vocabulary rows beside the namespace's own: the namespace
+        # inherits the org's terms, so their history is part of its own.
+        inherited = ""
+        if input.namespace != "-":
+            inherited = audit_repo.ORG_ONTOLOGY_MATCH
+            params["org_ontology_events"] = list(audit_repo.ORG_ONTOLOGY_EVENTS)
+        scope_where = f" AND (namespace = {{ns:String}}{inherited})"
         if input.mirror_purges:
             held = await _mirrors_of(input.org, input.namespace)
         if held:
@@ -353,17 +399,17 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             # of (org, mirror, event_type).
             scope_where = (
                 " AND (namespace = {ns:String} OR (namespace IN {mirrors:Array(String)}"
-                " AND event_type = {mirror_event:String}))"
+                f" AND event_type = {{mirror_event:String}}){inherited})"
             )
             params.update(mirrors=held, mirror_event=PURGED)
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`)
             # but those naming a namespace an org-wide read leaves out, as the org scope below.
-            from server.auth.context import org_wide_hidden_names, readable_collections
+            from server.auth.context import org_wide_read_hidden, readable_collections
 
             term, bound = erasure_rows_shown(
                 input.org,
-                await org_wide_hidden_names(input.org),
+                await org_wide_read_hidden(input.org),
                 await readable_collections(input.org),
             )
             scope_where += term
@@ -387,6 +433,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_params=params,
         event_type=input.event_type,
         actors=input.actor,
+        resolver_memory_ids=input.resolver_memory_ids,
         since=input.since,
         until=input.until,
         document=document,
@@ -403,7 +450,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     rows = await _caller_rows(input.org, page)
     if input.namespace and held:
         _under_namespace(rows, held, input.namespace)
-    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
+    # Paged by the rows read: a page whose rows the caller is served none of still has a
+    # next one.
+    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if page and has_more else None
     # A page that may hold a mirror's rows says which they are whatever the projection.
     always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
     project_rows(rows, AuditListRow, input.fields, always=always)

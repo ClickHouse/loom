@@ -39,6 +39,10 @@ the handler (`read_envelope.bind_budget`) and fits the reply after its post-hand
 A read op that declares no shape is cut in its largest top-level list, or its longest
 top-level text when that is larger, as measured on the reply (`DEFAULT_SHAPE`).
 
+Under any kind, what an answer holds beside the op's rows for its caller alone
+(`ReplyShape.spare`: a search's private notes, a code answer's lessons) is left out of the
+fit and put back after it, as far as the budget has room for it.
+
 A shape that resumes by `OFFSET` continues a cut by replaying the call: its `cut.next`
 is the call with the `ReplyResume` fields (`read_envelope.offset_next`), which name the
 positions earlier pages served (the characters of the lead or text, then the items), the
@@ -84,11 +88,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import accumulate
 from typing import Any, Final, NamedTuple
 
 from pydantic import BaseModel
@@ -118,12 +124,13 @@ from server.core.read_envelope import (
     with_clamp,
     with_values,
 )
-from server.memory.app import procedure, search_pages
+from server.memory.app import private_notes, procedure, search_pages
 from server.memory.app.loom_search import parked
 from server.memory.domain import prompt_fence
 from server.observability import degradations, metrics
 from server.operations.base import Operation
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
@@ -261,11 +268,21 @@ def connection_chars() -> int | None:
     return _CONNECTION.get()
 
 
-def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) -> ReplyBudget:
+def reply_budget(
+    requested: int | None,
+    connection: int | None,
+    *,
+    mcp: bool,
+    sent_form: Callable[[Any], Any] | None = None,
+    sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> ReplyBudget:
     """The lowest of the call's `reply_chars`, the connection's and, over MCP, the live
     `mcp_reply_max_chars`, read per call. A tie names the call, then the connection. With no
     bound at all (HTTP without `reply_chars`) there is no budget. Over MCP the budget says
-    the reply is sent fenced (`ReplyBudget.fences_copied_text`)."""
+    the reply is sent fenced (`ReplyBudget.fences_copied_text`) with the coverage sentence
+    on a line of its own (`ReplyBudget.writes_coverage_line`), and holds how the reply
+    writes an answer before it sends it and what it adds from the request (`sent_form`,
+    `sent_adds`, `ReplyBudget.as_sent`)."""
     ceiling = settings.mcp_reply_max_chars if mcp else None
     named: tuple[tuple[int | None, BoundBy], ...] = (
         (requested, "call"),
@@ -277,7 +294,15 @@ def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) ->
         return ReplyBudget()
     chars, bound_by = min(bounds, key=lambda bound: bound[0])
     clamped = requested if requested is not None and chars < requested else None
-    return ReplyBudget(chars, bound_by, clamped, fences_copied_text=mcp)
+    return ReplyBudget(
+        chars,
+        bound_by,
+        clamped,
+        fences_copied_text=mcp,
+        writes_coverage_line=mcp,
+        sent_form=sent_form,
+        sent_adds=sent_adds,
+    )
 
 
 def shape_of(op: Operation) -> ReplyShape | None:
@@ -288,11 +313,6 @@ def shape_of(op: Operation) -> ReplyShape | None:
     return DEFAULT_SHAPE if op.read_only else None
 
 
-# The shape of a read op that declares none: an `items` shape with no paths, which a fit
-# resolves on the reply (`_measured_shape`) to the reply's largest top-level list, or its
-# longest top-level text when that is larger, continued by replaying the call. A declared
-# `items` shape names its paths.
-DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
 # The top-level fields a default cut never shortens: the envelope's, the notes the
 # transport adds and an answer's own continuation.
 _NOT_CUT: Final = frozenset({*Envelope.model_fields, "degraded", "did_you_mean", "next"})
@@ -342,8 +362,8 @@ class Measure:
     says the measure writes non-ASCII text as escapes (MCP's `units.reply_chars`) rather
     than as itself (HTTP's compact JSON), which sets the length of an item and a text.
     `fenced` says the reply's structured content is sent fenced (MCP to a client whose
-    model reads it, `lean_results.fence_structured`), so an item is measured fenced as
-    `whole` measures the reply."""
+    model reads it, `lean_results.fence_structured`), so a list's item is measured fenced
+    as `whole` measures it in the reply (`entries`)."""
 
     whole: Callable[[dict[str, Any]], int]
     ascii: bool
@@ -355,11 +375,11 @@ class Measure:
     fenced: bool = False
 
     def item(self, value: Any) -> int:
-        """`value` as one more entry of a list: its JSON and a separator, with the text of
-        an item that names an untrusted class fenced when `fenced`
-        (`prompt_fence.fence_untrusted`). A fence is as long under any nonce. An entry
-        whose class its container names is measured unfenced: the fit's last check is
-        `whole`, which fences it."""
+        """`value` measured alone: its JSON and a separator, fenced when `fenced` as a value
+        held under no key (`prompt_fence.fence_untrusted`). It measures what is no item of
+        a fitted list: a call's arguments, a field with its name, a list whole. A fence is
+        as long under any nonce. An item of a list is measured by `entries`, under the
+        list's key."""
         if self.fenced:
             value, _ = prompt_fence.fence_untrusted(value, prompt_fence.new_nonce())
         return self._sent(value)
@@ -367,20 +387,25 @@ class Measure:
     def entries(self, path: str, items: list[Any]) -> list[int]:
         """Each of `items`, the list at `path`, as one more entry of it as it is sent
         (`form`), the first with what the list sends once while it keeps an item. When
-        `fenced`, a table's rows are fenced with its columns and constants, as the items
-        they stand for (`prompt_fence.fence_untrusted`), and each part measured apart."""
-        if self.form is None:
-            return [self.item(item) for item in items]
-        head, forms = self.form(path, items)
-        measure = self.item
-        if self.fenced and head is not None:
-            table, _ = prompt_fence.fence_untrusted(
-                {**head, "rows": forms}, prompt_fence.new_nonce()
-            )
-            head, forms, measure = {key: table[key] for key in head}, table["rows"], self._sent
-        sizes = [measure(sent) for sent in forms]
+        `fenced`, the list is fenced once, as the reply holds it
+        (`prompt_fence.fence_untrusted`): under its own key, the last of `path`, by which
+        the fence reads the fields of its records, or, for a table, its rows with its
+        columns and constants, as the items they stand for, each part measured apart. An
+        item then measures what `whole` counts for it, except one that takes its class
+        from a record above the list, which is measured unfenced: the fit's last check is
+        `whole`, which fences it."""
+        head, forms = (None, items) if self.form is None else self.form(path, items)
+        if self.fenced:
+            nonce = prompt_fence.new_nonce()
+            if head is None:
+                key = path.rpartition(".")[2]
+                forms = prompt_fence.fence_untrusted({key: forms}, nonce)[0][key]
+            else:
+                table, _ = prompt_fence.fence_untrusted({**head, "rows": forms}, nonce)
+                head, forms = {name: table[name] for name in head}, table["rows"]
+        sizes = [self._sent(sent) for sent in forms]
         if sizes and head is not None:
-            sizes[0] += measure(head)
+            sizes[0] += self._sent(head)
         return sizes
 
     def entry(self, path: str, item: Any) -> int:
@@ -472,6 +497,7 @@ class _Fit:
     park: ParkFn | None
     render: Callable[[NextCall], dict[str, Any] | None]
     park_live: ParkFn | None = None
+    park_template: NextCall | None = None
     # The text field the answer's op paged (`_paged_text`), where the answer's own
     # `cut.next` reads on from; None for an answer no op paged.
     paged: str | None = None
@@ -517,7 +543,7 @@ class _Fit:
             min_reply_chars=size + MIN_MARGIN_CHARS,
             bound_by=self.bound_by,
             chars=self.chars,
-            narrow=self.shape.narrow,
+            narrow=self.shape.narrow_for(self.payload),
             hints=NARROW_HINTS,
         )
 
@@ -539,6 +565,12 @@ class _Fit:
         if rendered is not None:
             merged["next"] = rendered
             payload = without(payload, self.shape.replaced_by_next)
+        # The ranked tail is deferred while the reply serves its earlier decisions.
+        # Measure the skeleton and every candidate with the same cuts the reader gets.
+        if self.op == "search.query" and parked.defer_ranked_cut(
+            self.result, payload, rendered is not None
+        ):
+            payload = without(payload, ["memory.cut"])
         rendered_live = self.render(next_live) if next_live is not None else None
         if rendered_live is not None:
             merged["next_live"] = rendered_live
@@ -613,6 +645,8 @@ class _Fit:
             return None
         if self.park is None and self.offset is not None:
             return self.replay_from(REPLY_OFFSET_MAX, REPLY_OFFSET_MAX)
+        if self.park_template is not None:
+            return self.park_template
         name, value = _PLACEHOLDER_ARGS.get(self.op, _PLACEHOLDER_ARG)
         return NextCall(op=self.op, arguments={**self.args, name: value})
 
@@ -644,6 +678,15 @@ class _Fit:
         return parked.live_next(self.args, _PLACEHOLDER_ARG[1], live_count)
 
 
+async def _has_more_items(park: ParkFn | None, result: Any) -> bool:
+    """A page already knows its next offset. Asking its parker can write the skipped positions."""
+    if park is None:
+        return False
+    if (page := getattr(result, "_parked_page", None)) is not None:
+        return page[2] is not None
+    return await park([], 0) is not None
+
+
 async def fit_reply(
     payload: dict[str, Any],
     budget: ReplyBudget,
@@ -658,6 +701,7 @@ async def fit_reply(
     resume_at: ResumeAt | None = None,
     park_live: ParkFn | None = None,
     pin: PinFn | None = None,
+    park_template: NextCall | None = None,
 ) -> Fitted:
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
@@ -685,8 +729,7 @@ async def fit_reply(
     if budget.chars is None:
         return _served(payload, shape, offset)
     size = measure.whole(payload)
-    # Given nothing dropped, a parker names the rest of an answer that holds part of a list.
-    if size <= budget.chars and (park is None or await park([], 0) is None):
+    if size <= budget.chars and not await _has_more_items(park, result):
         return _served(payload, shape, offset)
     paged = _paged_text(payload, shape)
     if offset is None:
@@ -719,6 +762,7 @@ async def fit_reply(
         offset=offset,
         plain=plain,
         park_live=park_live,
+        park_template=park_template,
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
@@ -757,7 +801,7 @@ async def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
             return fit
         shed = lean
         if fit.measure.whole(lean) <= fit.chars:
-            if fit.park is None or await fit.park([], 0) is None:
+            if not await _has_more_items(fit.park, fit.result):
                 return _served(lean, fit.shape, fit.offset)
             break
     return dataclasses.replace(fit, payload=shed, arguments=fit.args)
@@ -1124,10 +1168,11 @@ def _riding_sizes(fit: _Fit, lists: list[tuple[str, list[Any]]]) -> dict[int, in
     paired_lists = _paired_lists(fit.payload, fit.shape)
     end = 0
     for path, items in lists:
-        for of, _, held in paired_lists:
+        for of, paired_list, held in paired_lists:
             if of == path:
-                for i, entry in enumerate(held[: len(items)], start=end):
-                    sizes[i] = sizes.get(i, 0) + fit.measure.item(entry)
+                riding = fit.measure.entries(paired_list, held[: len(items)])
+                for i, size in enumerate(riding, start=end):
+                    sizes[i] = sizes.get(i, 0) + size
         end += len(items)
         fields = [(f, value_at(fit.payload, f)) for f in derived_of(fit.shape, (path,))]
         size = sum(fit.measure.item({f: v}) for f, v in fields if v is not None)
@@ -1435,8 +1480,10 @@ async def fit_answer(
         request_work.note_reply(budget.chars)
     factory, live_factory = PARKERS.get(op.name), LIVE_PARKERS.get(op.name)
     pinner = PINNERS.get(op.name)
+    spare = {path: value for path in shape.spare if (value := value_at(payload, path))}
+    own = without(payload, list(spare)) if spare else payload
     fitted = await fit_reply(
-        payload,
+        own,
         budget,
         op=op.name,
         args=lambda: input_obj.model_dump(mode="json", exclude_unset=True),
@@ -1448,18 +1495,91 @@ async def fit_answer(
         resume_at=at,
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
+        park_template=parked.search_page_template(input_obj, result)
+        if op.name == "search.query"
+        else None,
     )
-    # The items the reply carried any of, which the ledger row counts (`out_served_n`).
-    request_work.narrow_reply_carried(op.name, fitted.carried)
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
+    carried, filed = fitted.carried, cut
+    if private_notes.team_part(result) is not result:
+        cut_by = resolved_shape(own, shape, measure)
+        carried, filed = _team_counts(fitted, own, cut_by, getattr(input_obj, "namespace", ""))
+    if spare:
+        fitted = _with_spare(fitted, spare, shape, op.name, budget.chars, measure)
+    # The items the reply carried any of, which the ledger row counts (`out_served_n`).
+    request_work.narrow_reply_carried(op.name, carried)
     if cut is not None and budget.chars is not None:
-        ledger = ledger_cut(cut, live=fitted.live_dropped, live_handle=fitted.live_handle)
+        ledger = ledger_cut(filed, live=fitted.live_dropped, live_handle=fitted.live_handle)
         request_work.note_reply(budget.chars, ledger)
         if fitted.cut is None or fitted.cut.dropped or fitted.cut.clipped:
             metrics.record_reply_cut(
                 shape.kind if op.reply_shape is not None else "default", cut.reason
             )
     return fitted
+
+
+def _with_spare(
+    fitted: Fitted,
+    spare: dict[str, Any],
+    shape: ReplyShape,
+    op: str,
+    chars: int | None,
+    measure: Measure,
+) -> Fitted:
+    """`fitted`, an answer fitted without its `spare` parts, with those parts put back: all
+    of them, or, where `chars` has no room, the first items of the shape's `spare` list that
+    fit and the fields about it, saying that some are missing: in its `spare_left_out`
+    count, else in `degraded`. A budget with no room for that either gets `fitted` as it is:
+    nothing of the answer's own gives way."""
+    whole = with_values(fitted.payload, spare)
+    if chars is None or measure.whole(whole) <= chars:
+        return dataclasses.replace(fitted, payload=whole)
+    path, left_out = shape.spare[0], shape.spare_left_out
+    items = spare.get(path, [])
+    about = {field: value for field, value in spare.items() if field != path}
+
+    def holding(n: int) -> dict[str, Any]:
+        held = {**about, path: items[:n]} if n else {**about}
+        if left_out:
+            held[left_out] = int(about.get(left_out) or 0) + len(items) - n
+            return with_values(fitted.payload, held)
+        return degradations.noted(with_values(fitted.payload, held), op, "private_notes_unread")
+
+    n, payload = 0, fitted.payload
+    if (room := chars - measure.whole(holding(0))) >= 0:
+        n = bisect_right(list(accumulate(measure.entries(path, items))), room)
+        while measure.whole(payload := holding(n)) > chars:
+            n -= 1
+    kept = {**fitted.kept, path: (0, n, len(items))}
+    return dataclasses.replace(fitted, payload=payload, kept=kept)
+
+
+def _team_counts(
+    fitted: Fitted, payload: dict[str, Any], shape: ReplyShape, namespace: str
+) -> tuple[dict[str, tuple[int, int, int]], Cut | None]:
+    """`fitted`'s spans (`Fitted.carried`) and cut for a ledger row filed in `namespace`:
+    they count the team's rows of `payload`, the answer fitted, and no private note ranked
+    among them. No cut when it left out or clipped none of the team's. A cut of a text
+    (`ranges`, a memory.for_file block) is filed as it was made: the text holds the notes'
+    lines too."""
+
+    def count(rows: Sequence[Any]) -> int:
+        return len(private_notes.team_rows(rows, namespace))
+
+    carried = {}
+    for path, (first, end, _) in fitted.carried.items():
+        rows = value_at(payload, path)
+        carried[path] = count(rows[:first]), count(rows[:end]), count(rows)
+    cut = fitted.cut
+    if cut is None or shape.kind == "ranges" or not (cut.dropped or cut.clipped):
+        return carried, cut
+    dropped = count(fitted.dropped[-cut.dropped :]) if cut.dropped else 0
+    # A clipped item is the one item its reply holds.
+    held = [row for _, rows in lists_at(fitted.payload, shape.paths) for row in rows]
+    clipped = cut.clipped if count(held) else None
+    if not (dropped or clipped):
+        return carried, None
+    return carried, cut.model_copy(update={"dropped": dropped, "clipped": clipped})
 
 
 def resume_point(input_obj: BaseModel) -> ResumeAt | None:

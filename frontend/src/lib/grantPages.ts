@@ -6,11 +6,13 @@ const GRANTS_PAGES = 20;
 /** The most grants read on one namespace. */
 export const GRANTS_READ = GRANTS_PAGE * GRANTS_PAGES;
 
-/** The grants on one namespace. `cut`: more pages followed than were read. */
+/** The grants on one namespace. `cut`: more pages followed than were read. `defined`: the
+ *  field classes a grant may list. */
 export interface GrantsAt {
   namespace: string;
   rows: GrantEntry[];
   cut?: boolean;
+  defined?: string[];
 }
 
 /** Every grant on `namespace` (`grants.list`, newest first), page by page, up to
@@ -18,11 +20,13 @@ export interface GrantsAt {
 export async function allGrants(id: { org: string; namespace: string }, signal?: AbortSignal): Promise<GrantsAt> {
   const rows: GrantEntry[] = [];
   let cursor: string | null = null;
+  let defined: string[] | undefined;
   for (let page = 0; page < GRANTS_PAGES; page++) {
     const r = await listGrants(id, { limit: GRANTS_PAGE, cursor, signal });
     rows.push(...r.rows);
+    defined ??= r.defined_field_classes;
     cursor = r.next_cursor ?? null;
-    if (!cursor) return { namespace: id.namespace, rows };
+    if (!cursor) return { namespace: id.namespace, rows, defined };
   }
-  return { namespace: id.namespace, rows, cut: true };
+  return { namespace: id.namespace, rows, cut: true, defined };
 }

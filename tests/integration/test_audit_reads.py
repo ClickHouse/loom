@@ -40,7 +40,13 @@ from tests.integration._eventually import (  # noqa: E402
     eventually,
     wait_until,
 )
-from tests.integration._resources import grant_rows, register_rows, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    SYNCHRONOUS_INSERTS,
+    ch_client_from_env,
+    grant_rows,
+    register_rows,
+    unique_org,
+)
 
 ORG = unique_org("audit-reads")
 OTHER_ORG = unique_org("audit-reads-other")
@@ -59,6 +65,7 @@ _COLUMNS = [
     "source_id",
     "leg",
     "credential_mode",
+    "run_id",
 ]
 
 
@@ -83,12 +90,24 @@ def _receipt(namespace: str, n: int, *, org: str = ORG, **values: Any) -> dict[s
         "source_id": "",
         "leg": "indexed",
         "credential_mode": "",
+        "run_id": "",
         **values,
     }
 
 
 def _insert(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
     ch.insert(table, [[row[c] for c in _COLUMNS] for row in rows], column_names=_COLUMNS)
+
+
+def _seed(table: str, rows: list[dict[str, Any]]) -> None:
+    """`rows` into `table` through a client of its own, closed once they are written, for
+    a fixture made once for the module: `ch_client` lives for one test, so such a fixture
+    cannot ask for it. It inserts as `ch_client` does."""
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
+    try:
+        _insert(client, table, rows)
+    finally:
+        client.close()
 
 
 def _admin(namespace: str) -> str:
@@ -169,19 +188,19 @@ def _keys(response: httpx.Response) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def shape(ch_client: Any) -> dict[str, str]:
+def shape() -> dict[str, str]:
     """Two namespaces of the org with three ordinary receipts each, and three private
     receipts of a mirror leg, all read by one reader no other case names."""
     n1, n2 = _ns("n1"), _ns("n2")
     reader = f"shape-{uuid.uuid4().hex[:6]}@example.com"
     ordinary = [_receipt(ns, i, actor=reader) for ns in (n1, n2) for i in range(3)]
-    _insert(ch_client, "loom.read_receipts", ordinary)
+    _seed("loom.read_receipts", ordinary)
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
     private = [
         _receipt(mirror, 10 + i, operation="knowledge.get", leg="live", actor=reader)
         for i in range(3)
     ]
-    _insert(ch_client, "loom.read_receipts_private", private)
+    _seed("loom.read_receipts_private", private)
     return {"n1": n1, "n2": n2, "reader": reader}
 
 
@@ -266,6 +285,9 @@ def test_each_filter_returns_exactly_the_rows_it_matches(
         _receipt(ns, 4, source_id="src-1", kind="document", item_key="https://example.com/a"),
         _receipt(ns, 5, request_id="req-shared"),
         _receipt(ns, 6, request_id="req-shared"),
+        _receipt(ns, 7, run_id="run-1"),
+        _receipt(ns, 8, run_id="run-1"),
+        _receipt(ns, 9, run_id="run-2"),
     ]
     _insert(ch_client, "loom.read_receipts", rows)
     token = _admin(ns)
@@ -284,6 +306,7 @@ def test_each_filter_returns_exactly_the_rows_it_matches(
         "https://example.com/a"
     ]
     assert keys(request_id="req-shared") == ["k5", "k6"]
+    assert keys(run="run-1") == ["k7", "k8"]
     # A window that holds none of them.
     now = datetime.now(UTC)
     earlier = {"since": (now - timedelta(hours=3)).isoformat()}
@@ -311,10 +334,10 @@ def test_a_person_filter_matches_the_person_by_subject_and_by_email(
         "updated_at": now,
     }
 
-    async def seed() -> None:
+    async def register() -> None:
         await register_rows(get_client(), [account])
 
-    _in_process.run(seed)
+    _in_process.run(register)
     rows = [
         _receipt(ns, 0, actor=subject),
         _receipt(ns, 1, person=email),
@@ -396,7 +419,7 @@ class Restricted:
 
 
 @pytest.fixture(scope="module")
-def restricted(ch_client: Any) -> Restricted:
+def restricted() -> Restricted:
     org = unique_org("audit-reads-restricted")
     r1, plain = _ns("r1"), _ns("plain")
     admin, org_admin = "r1-admin@example.com", "org-admin@example.com"
@@ -430,21 +453,17 @@ def restricted(ch_client: Any) -> Restricted:
         for subject, role in ((admin, "admin"), (org_admin, "viewer"))
     ]
 
-    async def seed() -> None:
+    async def register() -> None:
         # Before any request names the org, so no snapshot of it lacks the restriction.
         await register_rows(get_client(), namespaces)
         await grant_rows(get_client(), grants)
 
-    _in_process.run(seed)
-    _insert(
-        ch_client,
-        "loom.read_receipts",
-        [_receipt(ns, i, org=org) for ns in (r1, plain) for i in range(3)],
-    )
+    _in_process.run(register)
+    _seed("loom.read_receipts", [_receipt(ns, i, org=org) for ns in (r1, plain) for i in range(3)])
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
     # A marked request's receipt under the restricted namespace, and a mirror leg's.
     private = [_receipt(r1, 10, org=org, leg="live"), _receipt(mirror, 11, org=org, leg="live")]
-    _insert(ch_client, "loom.read_receipts_private", private)
+    _seed("loom.read_receipts_private", private)
     return Restricted(
         org=org,
         restricted=r1,
@@ -569,13 +588,13 @@ def test_a_person_filter_returns_only_the_rows_of_the_callers_view(
 
 
 @pytest.fixture(scope="module")
-def walked(ch_client: Any) -> dict[str, str]:
+def walked() -> dict[str, str]:
     """A person with 120 receipts in one namespace: 40 as the reader, 40 as the person
     read for and 40 in the audience, and the namespace's admin."""
     person, ns = f"walk-{uuid.uuid4().hex[:6]}@example.com", _ns("walk")
     values = ({"actor": person}, {"person": person}, {"audience": [f"user:{person}"]})
     rows = [_receipt(ns, i, **values[i % 3]) for i in range(120)]
-    _insert(ch_client, "loom.read_receipts", rows + [_receipt(ns, 200 + i) for i in range(5)])
+    _seed("loom.read_receipts", rows + [_receipt(ns, 200 + i) for i in range(5)])
     return {"person": person, "ns": ns, "token": _admin(ns), "subject": f"admin-{ns}"}
 
 
@@ -653,7 +672,6 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
     source and the credential mode of an indexed copy, under `mirror` with no version and
     no hash. The handlers run here as the transport runs them, on a server that requires
     auth, which is where a copy is served."""
-    from server.auth import machines
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import instances, request_work
@@ -674,7 +692,7 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
     # This process sends no heartbeat: every replica reads as at the receipt tables'
     # migration, so receipts are written and `audit.reads` serves.
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     ns, person, rid = _ns("bot"), "pat@example.com", f"ar-bot-{uuid.uuid4().hex[:12]}"
     # A trusted bot acting for a person, as `gateway.effective_auth` makes its token.

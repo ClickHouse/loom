@@ -13,13 +13,14 @@ import functools
 import heapq
 import logging
 import time
-from contextlib import nullcontext, suppress
+from collections.abc import Collection
+from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import fanout, reach, sharing
 from server.auth.context import current_auth
 from server.auth.fanout import AudienceCut, Split
-from server.core import cut_deadline, ifc, request_work, scan_slots
+from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import utc_now
@@ -60,16 +61,21 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    citation_prior,
     coverage_tally,
     discussion_hits,
     document_rules,
+    facet_reads,
+    field_masking,
     hit_copies,
     hit_documents,
     hit_evidence,
     hit_marks,
     hit_priors,
+    item_labels,
     lexical_leg,
     lifecycle,
+    link_filters,
     links_expand,
     links_read,
     live_search,
@@ -81,6 +87,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.coverage_sources import Sources, SourcesUnread, beside
+from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import (
@@ -91,17 +98,16 @@ from server.knowledge.app.source_access import (
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
-from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
-from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.docset import DocSetFilter
+from server.knowledge.domain.date_range import created_kinds, date_filters, date_range
+from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
-from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.search_cursor import PageEdge, Position
-from server.knowledge.domain.search_match import check_every_token
+from server.knowledge.domain.search_match import check_every_token, joined_tokens
 from server.knowledge.domain.search_order import (
     UNSCORED_SOURCE,
     RecentClamp,
@@ -128,9 +134,19 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Coroutine,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     from server.embedding import Embedder
+    from server.knowledge.api.models_facets import FacetCondition
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
     from server.knowledge.app.search_legs import Fusion, LegPools
     from server.knowledge.app.source_ranking import RankedHit
@@ -194,6 +210,8 @@ class _SearchRenderer:
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
     # The pages the search's lexical legs returned, recorded the same way.
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
+    # The namespaces of the search: `rows` lists each one it read, hits or none.
+    namespaces: Sequence[str] = ()
     # Whether a render that answers nothing records a miss (`_missed`).
     gaps: bool = True
     # The literal leg's terms the search ran (`literal_terms_for`); () for none.
@@ -296,6 +314,8 @@ class _SearchRenderer:
                 namespace=self.input.namespace,
                 query=self.input.query,
             )
+        # Last before the answer is built: no record taken from it holds a hidden value.
+        await field_masking.mask_search_hits(self.input.org, top)
         output = KnowledgeSearchOutput(
             results=top,
             code_note=mark_notes.once_per_reply(top),
@@ -320,8 +340,12 @@ class _SearchRenderer:
             ],
             dedupe_collapsed=hit_copies.folds(top),
         )
+        output._vector = self.vector.vector_legs()
         output._lexical = self.lexical.lexical_path()
+        output._tier = self.vector.tier()
         output._literal = self._literal_outcome()
+        reached = {ns for ns, _ in rows}
+        output._unreached = tuple(ns for ns in self.namespaces if ns not in reached)
         output._archived_trimmed = archived
         output._no_created_at = no_created_at
         output._rerank = self.clamp.rerank if self.clamp is not None else leg
@@ -513,7 +537,9 @@ async def dressed_hits(
     publication check of a page of mirrored copies, is rechecked once the reads end.
     `recheck` (`recheck_permissions`) then rechecks the caller's access to the first that
     many per-item hits of the page in served order live (`permission_recheck.recheck_page`),
-    so a render a stale proof discards asks no source."""
+    so a render a stale proof discards asks no source. With `documents` and `fields`
+    naming `facets`, each hit also gets its item's facet values (`fill_hit_facets`), and
+    with `documents` each served hit its information-flow label (`item_labels`)."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
@@ -526,19 +552,21 @@ async def dressed_hits(
             whole=input.contains_whole,
             terms=query_words(input),
         )
-        # The reads go to the stored addresses: a hit `fill` drops is not applied.
+        # The reads go to the stored addresses: a hit `fill` drops is not applied. Facets
+        # are read only when `fields` names them.
         page = asyncio.gather(
             _documented(input, top) if filled is None else _discussed(input, top, filled),
             hit_marks.read(input.org, top, op="knowledge.search"),
             hit_marks.reader_rules(input.org, top, op="knowledge.search"),
+            facet_reads.fill_hit_facets(input.org, top if "facets" in (input.fields or ()) else []),
         )
         if read_lifecycles:
             # The page's archives, read beside its other reads.
-            (found, marked, rules), lmap = await asyncio.gather(
+            (found, marked, rules, _), lmap = await asyncio.gather(
                 page, lifecycle.read(input.org, top, reach_of(input.org))
             )
         else:
-            found, marked, rules = await page
+            found, marked, rules, _ = await page
     elif recheck:
         found = await permission_recheck.rows_to_recheck(
             input.org, top, n=recheck, auth=current_auth()
@@ -573,6 +601,7 @@ async def dressed_hits(
             lifecycle.label(top, lmap)
         hit_evidence.fill(top, found, lmap)
         hit_evidence.snip(top)
+        await item_labels.label_hits(input.org, top)
     return top
 
 
@@ -582,6 +611,7 @@ def knowledge_leg(
     *,
     sources_unread: bool,
     hits: int | None = None,
+    tier: str | None = None,
 ) -> LegCoverage:
     """The documents leg of an answer, once its every read ended: partly searched when
     the namespace limit left the readable `unread` names out (`fanout_limit`, which
@@ -589,14 +619,16 @@ def knowledge_leg(
     `lexical_capped`) or when its source states could not be read (`sources_unread`),
     the first that holds; else searched. It names how the keyword ranking scored
     (`lexical`, of the searches merged into the answer the one that read least:
-    `lexical_leg.first_path`); its caller names what the literal passes did once the
-    answer is final (`literal_coverage`)."""
+    `lexical_leg.first_path`) and whether its vector reads were warm or cold (`tier`,
+    `leg_work.colder` of those searches); its caller names what the literal passes
+    did once the answer is final (`literal_coverage`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
     if leg.state == "searched" and lexical == "capped":
         leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
     elif leg.state == "searched" and sources_unread:
         leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
     leg.lexical = lexical
+    leg.tier = tier
     return leg
 
 
@@ -654,24 +686,30 @@ def _covered(
     expanded: LegCoverage | None,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`) and the leg of its hits' linked items
-    when it has one (`links_expand`), the sources of the namespaces it read, the copies
-    its reads left out for their state and the chunks they left out for the audience
-    (`coverage_tally`), and the notes its producers added to the output, naming only the
-    hits it serves. The documents leg reads partly searched for the audience only when
-    part of what the audience cost it went uncounted: its reads count every namespace the
-    audience cut from its scope, and the mirrored copies it cost them, which no count
-    covers, mark the tally (`note_audience_mirrors`)."""
+    read ended: its documents leg (`knowledge_leg`) with how its vector leg ranked each
+    namespace (`vector_index_read.Report.vector_legs`) and the leg of its hits' linked
+    items when it has one (`links_expand`), the facet counts' leg when they left readable
+    items out or could not be read, the sources of the namespaces it read, the copies its
+    reads left out for their state and the chunks they left out for the audience
+    (`coverage_tally`), the namespaces the request withheld for their default label,
+    counted apart from any copy (`reach.withheld_counts`), and the notes its producers
+    added to the output, naming only the hits it serves. The documents leg reads partly
+    searched for the audience only when part of what the audience cost it went uncounted:
+    its reads count every namespace the audience cut from its scope, and the mirrored
+    copies it cost them, which no count covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
-        sources_unread=output._sources_unread,
+        # A mirror check the facet counts lost drops the hits' mirrored copies too.
+        sources_unread=output._sources_unread or output._facet_mirrors_unread,
         hits=len(output.results),
+        tier=output._tier,
     )
     leg.literal = literal_coverage(
         output._literal, output.results[0].matched_by if output.results else ()
     )
     leg.rerank = output._rerank
+    leg.vector = output._vector or None
     live = output.live.results if output.live is not None else []
     counts: tuple[tuple[TrimmedReason, int], ...] = (
         ("archived", output._archived_trimmed),
@@ -681,10 +719,12 @@ def _covered(
     legs = [audience_marked(leg, coverage_tally.audience_uncounted())]
     if expanded is not None:
         legs.append(expanded)
-    return present_coverage(
+    if output._facet_leg is not None:
+        legs.append(output._facet_leg)
+    coverage = present_coverage(
         legs,
         sources=output._sources,
-        withheld=coverage_tally.withheld(),
+        withheld=coverage_tally.withheld() | reach.withheld_counts(),
         trimmed=trimmed or None,
         empty=not output.results and not live,
         view=input.coverage,
@@ -693,6 +733,9 @@ def _covered(
         ),
         narrowed=reach.narrowed(),
     )
+    if output.facet_counts is not None:
+        coverage.facet_counts_scope = "filters"
+    return coverage
 
 
 def _sourced(output: KnowledgeSearchOutput, sources: Sources | None) -> KnowledgeSearchOutput:
@@ -735,6 +778,11 @@ class CheckedSearch:
     # The coverage sources of the namespaces searched, when the caller read them beside
     # the search (`checked_knowledge_search`).
     sources: Sources | None = None
+    # What the request's facet counts answered, which a render without the mirrored
+    # hits keeps only while they hold no mirrored copy (`Counted.without_mirrors`), and
+    # the request's resolved facet conditions.
+    counted: facet_reads.Counted = facet_reads.Counted()
+    facets: facet_reads.FacetAsk = facet_reads.FacetAsk()
     # The served render's notes; the ordinary fallback swaps in its own.
     held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
     # The rewrite leg as the search resolved it, which a wider page reuses
@@ -772,6 +820,8 @@ class CheckedSearch:
                 self.output, self._noted = await _attempt(
                     self._renderer.render(self._ordinary, self._ordinary_dropped)
                 )
+                self.counted = self.counted.without_mirrors()
+                _set_counts(self.output, self.counted, self.facets)
             except BaseException:
                 self._failed = True
                 self.discard()  # nothing of it is served; the caller names the failure
@@ -807,6 +857,12 @@ class CheckedSearch:
                 return self._served()
 
 
+def _selects_nothing(sources: SourceSelection | None, namespaces: Sequence[str]) -> bool:
+    """Whether the source filter's selection `sources` leaves no document to read in
+    `namespaces`: no source selected, or none in a namespace the search reads."""
+    return sources is not None and not (sources.homes and namespaces)
+
+
 @dataclasses.dataclass(frozen=True)
 class SearchRequest:
     input: KnowledgeSearchInput
@@ -839,11 +895,24 @@ class SearchRequest:
     # answer that counts reads them in its ranked statements to count their chunks, and
     # serves none (`HybridSearchQuery.audience_withheld`).
     audience_cut: AudienceCut = AudienceCut()
+    # The request's facet conditions, which every leg filters by, and the fields its
+    # counts read (`facet_reads.resolve`).
+    facets: facet_reads.FacetAsk = facet_reads.FacetAsk()
 
     def selects_nothing(self) -> bool:
-        """Whether the source filter leaves no document to read: no source selected, or
-        none in a namespace the search reads."""
-        return self.sources is not None and not (self.sources.homes and self.namespaces)
+        """Whether the source filter leaves no document to read (`_selects_nothing`)."""
+        return _selects_nothing(self.sources, self.namespaces)
+
+    def kind_keys(self) -> tuple[str, ...]:
+        """The keys `<kind>:<term>` of the source filter's key kinds and the query's terms
+        (`kind_keys_of`), one of which every leg keeps a chunk by; () without a key
+        kind."""
+        return kind_keys_of(self.input.query, self.sources)
+
+    def docset(self) -> DocSetFilter:
+        """The document-set filter every leg of the search reads: the request's literal
+        filter and its facet conditions (`docset_of`)."""
+        return docset_of(self.input, self.facets.filters)
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -904,6 +973,8 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     if input.known_as_of is not None:
         from server.knowledge.app import past_time
 
+        refuse_past_facets(input.facets, input.facet_counts)
+
         past = await past_time.search_past(input)
         if input.lifecycle != "include":
             # The archives are today's: a read at another time ranks and labels by none.
@@ -957,11 +1028,22 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
     # After the glossary's passages, and outside the tally: the linked items move no hit,
-    # and the copies their reads leave out count nowhere in the answer.
+    # and the copies their reads leave out count nowhere in the answer. A read of mirrored
+    # items reads their links and their credits as private work.
     with private_work() if request_work.mirror_marked() else nullcontext():
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
+        if input.citation_prior > 0:
+            # After every step that drops hits, so the prior reorders only the served ones,
+            # and before the coverage names the rechecks by their served places.
+            ranked = await citation_prior.apply_to_models(
+                input.org,
+                output.results,
+                input.citation_prior,
+                machine_authored=input.machine_authored,
+            )
+            output = output.model_copy(update={"results": ranked})
     # The coverage reads the search's own tally again.
     with coverage_tally.collect(tally):
         coverage = _covered(input, output, expanded)
@@ -1152,8 +1234,13 @@ async def resolve_search(
     input: KnowledgeSearchInput, *, scope: SearchScope | None = None
 ) -> SearchRequest:
     """The request `input` searches with: its checks run, its namespaces resolved under
-    the caller's reach (`scope`, resolved here when not given), and under `order:
-    "recent"` the options a search by date serves otherwise (`search_order.clamp_recent`)."""
+    the caller's reach (`scope`, resolved here when not given), its link filters and its
+    facet conditions and counted fields compiled over it unless a caller compiled them
+    (`compile_links`, `compile_facets`), and under `order: "recent"` the options a search
+    by date serves otherwise (`search_order.clamp_recent`). The link filters compile
+    after every refusal and onto `input` too, so a later pass that copies it (the
+    glossary's) compiles them no second time."""
+    given = input
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     if input.cursor is not None:
         search_cursor.check_order(input.order)
@@ -1178,6 +1265,11 @@ async def resolve_search(
         after = search_cursor.decode(input.cursor, _cursor_digest(input))
     if scope is None:
         scope = await resolve_scope(input)
+    if input._links is None:
+        await compile_links(input, scope=scope)
+        given._links = input._links
+    if input._facets is None:
+        await compile_facets(input, scope=scope)
     return SearchRequest(
         input,
         scope.namespaces,
@@ -1186,7 +1278,20 @@ async def resolve_search(
         sources=scope.sources,
         clamp=clamp,
         audience_cut=scope.audience_cut,
+        facets=input._facets,
     )
+
+
+def refuse_past_facets(
+    facets: Mapping[str, FacetCondition] | None, facet_counts: Sequence[str] | None
+) -> None:
+    """Refuse facets or facet counts at another time, before any read: the facet rows hold
+    the values items carry now."""
+    if facets or facet_counts:
+        raise ValidationError(
+            "facets and facet_counts read current facets; leave out known_as_of",
+            reason="facet_past_time",
+        )
 
 
 def query_words(input: KnowledgeSearchInput) -> list[str]:
@@ -1199,19 +1304,41 @@ def query_words(input: KnowledgeSearchInput) -> list[str]:
     return knowledge_bm25.tokenize(input.query)
 
 
+# The refusal of a key kind in `kinds` beside a query with no term to look up.
+KEY_KIND_NEEDS_QUERY = (
+    "a key kind in kinds matches the query's terms against exact keys; add a term to the "
+    "query or leave the key kind out"
+)
+
+
+def kind_keys_of(query: str, selection: SourceSelection | None) -> tuple[str, ...]:
+    """The keys `<kind>:<term>` of `query`'s terms under the key kinds of `selection`
+    (`exact_keys.kind_keys`), one of which every leg keeps a chunk by; () without a key
+    kind. Key kinds beside a query with no term are refused (`key_kind_needs_query`), by
+    a search and by a document set alike."""
+    key_kinds = selection.key_kinds if selection is not None else ()
+    keys = tuple(exact_keys.kind_keys(query, key_kinds))
+    if key_kinds and not keys:
+        raise ValidationError(KEY_KIND_NEEDS_QUERY, reason="key_kind_needs_query", field="kinds")
+    return keys
+
+
 async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> SearchScope:
     """The namespaces a search of `input` reads under the caller's reach, and the readable
     ones its namespace limit left unread. `sources` and `kinds` select sources among those
     of all of them (`source_filter.resolve`, which refuses a name it does not find unless
     `refuse` is off), and narrow the namespaces to the selected sources' before the limit
     applies, so a selected source past it is read in place of a namespace that holds
-    none. The selection then keeps the sources of the namespaces read alone."""
+    none. The selection then keeps the sources of the namespaces read alone. A key kind
+    among `kinds` with no term in the query is refused (`key_kind_needs_query`): it
+    keeps the chunks that hold the query's terms as its keys."""
     input = _scoped_for_caller(input)
     (namespaces, skipped), cut = await _search_scope(input)
     readable = [*namespaces, *skipped]
     selection = await source_filter.resolve(
         input.org, readable, sources=input.sources, kinds=input.kinds, refuse=refuse
     )
+    kind_keys_of(input.query, selection)  # refuses a key kind beside a query with no term
     if selection is not None:
         # The limit is what was read: every readable namespace when none was left unread.
         limit = len(namespaces)
@@ -1222,6 +1349,54 @@ async def resolve_scope(input: KnowledgeSearchInput, *, refuse: bool = True) -> 
         # count what it cut there.
         cut = AudienceCut(uncounted=bool(cut.names) or cut.uncounted)
     return SearchScope(tuple(namespaces), tuple(skipped), selection, cut)
+
+
+def link_filtered(input: KnowledgeSearchInput) -> bool:
+    """Whether `input` sends a link filter."""
+    return input.linked_to is not None or input.not_linked is not None
+
+
+def faceted(input: KnowledgeSearchInput) -> bool:
+    """Whether `input` sends a facet condition or a field to count."""
+    return bool(input.facets or input.facet_counts)
+
+
+async def compile_facets(
+    input: KnowledgeSearchInput, *, scope: SearchScope, counts: bool = True
+) -> None:
+    """Resolve `input`'s facet conditions and, with `counts`, its counted fields against
+    the fields the sources of `scope` declare, those its source filter selected when it
+    sent one (`facet_reads.resolve`), onto it (`input._facets`), so a caller refuses them
+    before any section reads and the search resolves them no second time. A source
+    filter that selects nothing reads nothing, so no facet field is compared with what
+    the sources declare: each asked field counts empty."""
+    input._facets = await facet_reads.resolve(
+        input.org,
+        scope.namespaces,
+        input.facets,
+        input.facet_counts if counts else None,
+        input.facet_values,
+        sources=None if scope.sources is None else scope.sources.named(),
+        selects_nothing=_selects_nothing(scope.sources, scope.namespaces),
+    )
+
+
+async def compile_links(
+    input: KnowledgeSearchInput,
+    *,
+    scope: SearchScope | None = None,
+    among: Collection[tuple[str, str]] | None = None,
+) -> None:
+    """Compile `input`'s link filters over the documents its search reads (`scope`,
+    resolved here when not given) onto it (`input._links`), so a caller refuses a filter
+    before any section reads and the search compiles it no second time. With `among`, the
+    documents a later page serves again, `not_linked` reads theirs alone
+    (`link_filters.compile_link_filters`)."""
+    if scope is None:
+        scope = await resolve_scope(input)
+    input._links = await link_filters.compile_link_filters(
+        input, scope.namespaces, scope.sources, among=among
+    )
 
 
 def _scoped_for_caller(input: KnowledgeSearchInput) -> KnowledgeSearchInput:
@@ -1290,19 +1465,34 @@ async def checked_knowledge_search(
 
 
 async def run_checked_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
+    # Under a plan prepared to count, the search counts what the request's per-item scope
+    # leaves out, none when it reads no left-out source, so the answer carries the scope's
+    # entry (`applied_entry`), with no number when the search does not finish
+    # (`ReadPlan.counting`).
+    with _reading(request, plan), plan.counting():
+        return await _run_search(request, plan)
+
+
+@contextmanager
+def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
+    """The scope of `request`'s reads under its source access `plan`, refused for a plan
+    of another org: private when the plan reads mirrors, and counted on the org's scan
+    slots for the ops that search documents without the knowledge.search op
+    (loom_search, memory.ask, source passages)."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    # The search's reads count on the org's scan slots for the ops that search documents
-    # without the knowledge.search op (loom_search, memory.ask, source passages). Under a
-    # plan prepared to count, the search counts what the request's per-item scope leaves
-    # out, none when it reads no left-out source, so the answer carries the scope's entry
-    # (`applied_entry`), with no number when the search does not finish (`ReadPlan.counting`).
-    with (
-        private_work() if plan.marked else nullcontext(),
-        scan_slots.counting(plan.org),
-        plan.counting(),
-    ):
-        return await _run_search(request, plan)
+    follow_link_plans(request.input, plan)
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
+        yield
+
+
+def follow_link_plans(input: KnowledgeSearchInput, plan: ReadPlan) -> None:
+    """Continue under `plan` the plans `input`'s link filters read mirrored copies
+    under (`ReadPlan.follow`), before the first read of a search that takes their terms.
+    Nothing for an input with no compiled terms, or whose terms carry no plan."""
+    links: LinkFilterTerms | None = input._links
+    if links is not None and links.plans:
+        plan.follow(links.plans)
 
 
 async def embed_query(embedder: Embedder, query: str) -> list[float]:
@@ -1332,6 +1522,61 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
 
 
 async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
+    embedder = get_embedder()
+    docset = request.docset()
+    # The counts read the filters alone, so they run while the query is embedded and
+    # ranked, in this context's private scope and scan slots.
+    counting = _counting(request, plan, embedder.model_name, docset)
+    try:
+        checked_search = await _ranked_search(request, plan, embedder, docset)
+    except BaseException:
+        await facet_reads.stop_counts(counting)  # a failed search leaves no count running
+        raise
+    counted = await facet_reads.joined(counting, plan)
+    # A render that lost its mirrored hits serves no count of a mirrored copy.
+    checked_search.counted = counted.without_mirrors() if checked_search.lost else counted
+    checked_search.facets = request.facets
+    _set_counts(checked_search.output, checked_search.counted, checked_search.facets)
+    return checked_search
+
+
+def _counting(
+    request: SearchRequest, plan: ReadPlan, model: str, docset: DocSetFilter
+) -> asyncio.Task[facet_reads.CountsRead] | None:
+    """`request`'s facet counts as a task over its filters alone (`count_query`): the
+    document-set filter `docset` and the source filter among them, counting chunks of the
+    embedding `model`; None when nothing is counted."""
+    if not request.facets.count_fields:
+        return None
+    query = count_query(request, model, docset)
+    return asyncio.create_task(
+        facet_reads.counts(query, request.facets, plan), name="knowledge.search.facet_counts"
+    )
+
+
+async def counted_alone(request: SearchRequest, plan: ReadPlan) -> facet_reads.Counted:
+    """`request`'s facet counts read with no search, under its source access `plan`:
+    those a page of a listing answers when it reads no document past its cursor."""
+    with _reading(request, plan):
+        counting = _counting(request, plan, get_embedder().model_name, request.docset())
+        return await facet_reads.joined(counting, plan)
+
+
+def _set_counts(
+    output: KnowledgeSearchOutput, counted: facet_reads.Counted, facets: facet_reads.FacetAsk
+) -> None:
+    """Sets on `output` the request's facet counts, the leg that says what they left out,
+    its `facet_values` served at the ceiling and the facet conditions it was filtered by."""
+    output.facet_counts = counted.counts
+    output._facet_leg = counted.leg
+    output._facet_mirrors_unread = counted.mirrors_unread
+    output._facet_filters = facets.filters
+    output.applied = [*output.applied, *facets.applied]
+
+
+async def _ranked_search(
+    request: SearchRequest, plan: ReadPlan, embedder: Embedder, docset: DocSetFilter
+) -> CheckedSearch:
     from server.knowledge.app.search_legs import read_fusion
     from server.knowledge.app.source_search_passes import SearchPasses
 
@@ -1339,7 +1584,6 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     namespaces, skipped = list(request.namespaces), list(request.skipped)
     nothing = request.selects_nothing()
     checked = SearchPasses(plan) if plan.marked and not nothing else None
-    embedder = get_embedder()
     # A search ordered by date embeds nothing and takes no reranker, the deployment's
     # default included: its statement reads no vector and its page is in date order. A
     # source filter that selects nothing reads nothing at all.
@@ -1379,7 +1623,9 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
         fusion=fusion,
         preferred=preferred,
         source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
         audience_cut=request.audience_cut,
+        docset=docset,
     )
     proofs: SearchProofs | None = None
     # What the audience withheld is counted once its passes end, against the page they
@@ -1405,7 +1651,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
     if lexical.lexical_path() == "capped":
         # Once a request: its passes record their pages in one report, and the other
         # searches of its answer (a repository's, a wider one) count nothing more.
-        lexical_leg.count_lexical_capped()
+        leg_work.count_lexical_capped()
     if checked is not None and recent:
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
@@ -1422,6 +1668,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
         dropped.ordinary,
         vector,
         lexical,
+        namespaces=() if nothing else namespaces,
         gaps=request.gaps,
         literals=literals,
         clamp=request.clamp,
@@ -1509,6 +1756,9 @@ _HARD_FILTERS = (
     "contains",
     "sources",
     "kinds",
+    "linked_to",
+    "not_linked",
+    "facets",
 )
 
 # The filters a live source cannot honour. `namespaces` is not one: it is how a request
@@ -1522,14 +1772,17 @@ def _narrows(input: KnowledgeSearchInput, name: str) -> bool:
     identity field."""
     if name == "contains":
         return input.contains is not None
+    if name == "facets":
+        return bool(input.facets)  # an empty mapping keeps every item
     return gaps_app.filtered(input, (name,))
 
 
-def docset_of(input: KnowledgeSearchInput) -> DocSetFilter:
-    """The document-set filter the request names, which every leg applies. The
+def docset_of(input: KnowledgeSearchInput, facets: tuple[FacetPredicate, ...] = ()) -> DocSetFilter:
+    """The document-set filter the request names, which every leg applies: its literal
+    filter and the facet conditions `facets` (`facet_reads.resolve`). The
     whole-identifier flag without a literal has no effect, so it is dropped."""
     whole = input.contains_whole and input.contains is not None
-    return DocSetFilter(contains=input.contains, contains_whole=whole)
+    return DocSetFilter(contains=input.contains, contains_whole=whole, facets=facets)
 
 
 def _missed(
@@ -1665,18 +1918,25 @@ def _rerank_pool(endpoint: str) -> int:
     return top
 
 
-@functools.cache
 def index_head_max() -> int:
     """The largest reranker head whose search keeps its vector leg on the index path: the
     candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`) stay within the index's ceiling.
-    Constants alone decide it, so it is counted once."""
+    search with no other field asks for, `page_rows`, at `vector_hnsw_rescore_multiplier`
+    per row) stay within `vector_index_candidate_ceiling`. Both settings are live, so it
+    is counted once for each pair of their values."""
+    return _index_head_max(
+        settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
+    )
+
+
+@functools.cache
+def _index_head_max(per_row: float, ceiling: int) -> int:
     from server.knowledge.app.search_legs import fused_rows
 
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")
     head = 0
     # The candidates grow with the head, so the first head past the ceiling ends the count.
-    while vi.candidate_count(fused_rows(page_rows(asked, head + 1))) <= vi.CANDIDATE_CEILING:
+    while vi.candidate_count(fused_rows(page_rows(asked, head + 1)), per_row) <= ceiling:
         head += 1
     return head
 
@@ -1802,22 +2062,23 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     exact += ("rewrite",) if input.rewrite != "off" else ()
     # The kinds an unset date compares by creation: a listing whose dated arm differs never
     # pages on the same cursor.
-    by_creation = _created_kinds(input)
+    by_creation = created_kinds(input)
+    links = {
+        name: sent.model_dump(mode="json")
+        for name in ("linked_to", "not_linked")
+        if (sent := getattr(input, name)) is not None
+    }
+    # As JSON, since a range condition is a model; a value set is digested as a set.
+    facets = input.model_dump(mode="json", include={"facets"}) if _narrows(input, "facets") else {}
     return filters_digest(
         {
             "tokens": query_words(input),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
             **({"created_kinds": list(by_creation)} if by_creation else {}),
+            **links,
+            **facets,
         }
     )
-
-
-def _created_kinds(input: KnowledgeSearchInput) -> tuple[str, ...]:
-    """The kinds whose documents an unset `date` compares by their creation, when a bound
-    is set; () otherwise."""
-    if input.date is not None or (input.since is None and input.until is None):
-        return ()
-    return created_date_kinds()
 
 
 def _position(hit: _SearchHit) -> Position:
@@ -2011,15 +2272,16 @@ def scoped_query(
     query_vec: list[float],
     top_k: int,
     words: list[str],
+    docset: DocSetFilter | None = None,
     **legs: Any,
 ) -> HybridSearchQuery:
     """The query a search of `input` over `namespaces` reads with: its scope and every
-    filter it asks for, `words` being the query's words (`query_words`), and the legs'
-    inputs `legs`, a source filter's homes among them (`source_homes`)."""
+    filter it asks for, `words` being the query's words (`query_words`) and `docset` its
+    document-set filter (`SearchRequest.docset`; None takes its literal filter alone,
+    `docset_of`), and the legs' inputs `legs`, a source filter's homes among them
+    (`source_homes`)."""
     from server.knowledge.app.search import HybridSearchQuery
 
-    window = date_range(input.since, input.until)
-    created = input.date == "created"
     return HybridSearchQuery(
         org=input.org,
         namespaces=tuple(namespaces),
@@ -2030,9 +2292,7 @@ def scoped_query(
         tags_every=input.tags_every,
         exclude_tags=list(input.exclude_tags),
         since_seconds=input.since_seconds,
-        dated=None if created else window,
-        created=window if created else None,
-        created_kinds=_created_kinds(input),
+        **date_filters(input),
         # A search ordered by date with neither a word nor a literal lists every document
         # its filters keep.
         list_all=input.order == "recent" and not words and input.contains is None,
@@ -2041,12 +2301,49 @@ def scoped_query(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        every_token=words if input.match == "all" else [],
-        docset=docset_of(input),
+        **every_word(input, words),
+        docset=docset_of(input) if docset is None else docset,
+        **_link_docs(input),
         brute_force=input.brute_force,
         include_hidden=input.include_hidden,
         **legs,
     )
+
+
+def count_query(request: SearchRequest, model: str, docset: DocSetFilter) -> HybridSearchQuery:
+    """The query whose chunks are the count set of `request`'s facet counts: its scope and
+    every filter, `docset` among them, and no ranking input (`scoped_query`). It holds no
+    namespace when the source filter selects nothing, so the counts count nothing."""
+    input = request.input
+    return scoped_query(
+        input,
+        () if request.selects_nothing() else request.namespaces,
+        model=model,
+        query_vec=[],
+        top_k=1,
+        words=query_words(input),
+        docset=docset,
+        source_homes=request.sources.homes if request.sources is not None else (),
+        kind_keys=request.kind_keys(),
+    )
+
+
+def every_word(input: KnowledgeSearchInput, words: list[str]) -> dict[str, Any]:
+    """The filter of `match: "all"` on the query's words `words`, as the legs take it:
+    every word, and those the query writes in a run of a script written without spaces
+    (`joined_tokens`); none under `match: "any"`."""
+    if input.match != "all":
+        return {}
+    return {"every_token": words, "every_joined": joined_tokens(input.query, words)}
+
+
+def _link_docs(input: KnowledgeSearchInput) -> dict[str, Any]:
+    """The documents `input`'s compiled link filters keep and leave out, as the legs
+    take them. A filter sent and not compiled reads nothing rather than unfiltered."""
+    links: LinkFilterTerms | None = input._links
+    if links is None:
+        return {"linked_docs": ()} if link_filtered(input) else {}
+    return {"linked_docs": links.linked, "unlinked_docs": links.unlinked}
 
 
 def _namespaces_search(
@@ -2065,6 +2362,8 @@ def _namespaces_search(
     fusion: Fusion,
     preferred: Sequence[str] = (),
     source_homes: tuple[tuple[str, str], ...] = (),
+    kind_keys: tuple[str, ...] = (),
+    docset: DocSetFilter | None = None,
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
     """A search over several namespaces in the requested mode, one statement per leg
     whatever their number: the vector leg alone (semantic), the lexical leg alone
@@ -2078,22 +2377,26 @@ def _namespaces_search(
     the preferences the search serves (`preferred`, `page_rows`). A search ordered by
     date reads after the position `after`, the one its cursor names, and records in
     `dropped` where its order statement stopped. `source_homes` keeps the documents of
-    the sources a source filter selected. With `left_out`, a plan whose sources the
+    the sources a source filter selected, and `kind_keys` the chunks that hold one of
+    the keys of its key kinds (`SearchRequest.kind_keys`), which the exact-key leg ranks
+    ahead of the query's own keys. With `left_out`, a plan whose sources the
     request's per-item scope leaves out, each search counts the copies of theirs a pass
     over its legs would have served (`source_search.count_left_out`). Under an open
     tally its ranked statements count the chunks of the namespaces of `audience_cut` that
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
-    not read mark the tally (`AudienceCut.uncounted`)."""
+    not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
+    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    `docset`: the request's document-set filter, its facet conditions among them
+    (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
     from server.knowledge.app.source_ranking import ordinary_families
-    from server.knowledge.domain.exact_keys import query_keys
 
     words = query_words(input)
     tokens = words if input.search_mode != "semantic" else []
     # The exact-key leg runs in hybrid mode, fused with the other two.
-    keys = query_keys(input.query) if input.search_mode == "hybrid" else []
+    keys = exact_keys.leg_keys(input.query, kind_keys) if input.search_mode == "hybrid" else []
 
     page_k = page_rows(input, pool, preferred=preferred)
     recent = input.order == "recent"
@@ -2108,6 +2411,7 @@ def _namespaces_search(
             query_vec=query_vec,
             top_k=top_k,
             words=words,
+            docset=docset,
             literals=literals,
             tokens=tokens,
             keys=keys,
@@ -2115,7 +2419,9 @@ def _namespaces_search(
             recent=recent,
             after=after if recent else None,
             source_homes=source_homes,
+            kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
+            counts_labels=coverage_tally.counting() and reach.narrowed(),
         )
         return await collect(
             base,
@@ -2143,10 +2449,13 @@ def _namespaces_search(
             hits = await _unanswered(input.org, captured[0], hits)
             cut_at = captured[0].cut_at
             dropped.ordinary = dropped.served = PageEdge(more=cut_at is not None, resume=cut_at)
+        if left_out is None and checked is None:
+            return _grouped(hits, namespaces)
+        legs = captured[0]
+        # The count and the served pass share one read of the serving heads.
+        serving, fallback = await legs.serving(hits)
         if left_out is not None:
-            legs = captured[0]
             # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-            serving, _ = await legs.serving(hits)
             await source_search.count_left_out(
                 left_out,
                 legs.query,
@@ -2154,8 +2463,6 @@ def _namespaces_search(
                 ordinary=ordinary_families(serving),
             )
         if checked is not None:
-            legs = captured[0]
-            serving, fallback = await legs.serving(hits)
             dropped.count += len(hits) - len(fallback)
             hits = fallback
             await checked.collect(
@@ -2166,12 +2473,22 @@ def _namespaces_search(
                 top_k=page_k,
                 fusion=legs.fusion,
             )
-        by_ns: dict[str, list[ChunkHit]] = {}
-        for hit in hits:
-            by_ns.setdefault(hit.namespace, []).append(hit)
-        return list(by_ns.items())
+        return _grouped(hits, namespaces)
 
     return _search
+
+
+def _grouped(
+    hits: Iterable[ChunkHit], namespaces: Iterable[str]
+) -> list[tuple[str, list[ChunkHit]]]:
+    """`hits` per namespace, in their order, then each of `namespaces`, those they were
+    read from, that has none."""
+    by_ns: dict[str, list[ChunkHit]] = {}
+    for hit in hits:
+        by_ns.setdefault(hit.namespace, []).append(hit)
+    for ns in namespaces:
+        by_ns.setdefault(ns, [])
+    return list(by_ns.items())
 
 
 async def _search_marked(
@@ -2206,11 +2523,12 @@ async def _search_marked(
             first = [(item.chunk.namespace, [item.chunk]) for item in passes[0]]
             if best_similarity(first, not_noise()) >= PRIVATE_HIT_THRESHOLD:
                 passes = passes[:1]
-        by_ns: dict[str, list[ChunkHit]] = {}
-        for pool in passes:
-            for item in pool:
-                by_ns.setdefault(item.chunk.namespace, []).append(item.chunk)
-        return list(by_ns.items()), sum(counts[: len(passes)]), len(passes)
+        used = len(passes)
+        rows = _grouped(
+            (item.chunk for pool in passes for item in pool),
+            (ns for names in possible[:used] for ns in names),
+        )
+        return rows, sum(counts[:used]), used
 
     finished = await checked.finish()
     final, dropped.count, used = selected(finished)
@@ -2274,8 +2592,19 @@ def _as_search_hits(
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
-            # The revision this search read, for a receipt of a hit the answer keeps.
-            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
+            # The revision this search read, for a receipt of a hit the answer keeps, under
+            # the namespace that stores it with its label (a shadow row records its set);
+            # a copy renamed to its original is the item its mirror row stores. Noted
+            # before the page is cut: the record may hold a copy the reply leaves out.
+            note_document(
+                h.namespace or ns,
+                h.source_uri,
+                revision=h.revision,
+                doc_version=h.doc_version,
+                label_set_id=h.label_set_id,
+                reach_removed=h.reach_removed,
+                stored_at=h.stored_at,
+            )
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))
             if noting:

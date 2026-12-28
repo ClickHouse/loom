@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "transport": "mcp",
+  "scope": "scope-0001",
+  "clock": "2026-03-05T12:00:00+00:00",
+  "expect": {
+    "ids": ["doc-0001", "doc-0002", "doc-0003", "doc-0004"],
+    "edited": "doc-0002",
+    "unchanged": ["doc-0001"],
+    "future_item": "doc-0004"
+  }
+}

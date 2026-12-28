@@ -31,6 +31,7 @@ def test_the_ladder_counts_what_the_calls_show(
     org, ns = unique_org("evidence"), "evidence"
     ident = {"org": org, "namespace": ns, "agent": AGENT}
     fact = {**ident, "memory_key": "pref/report", "value": "Reports go out on Fridays"}
+    fact["wait_for_verdict"] = True  # the restated save reads the first one's search document
     with httpx.Client(base_url=control_plane_url, timeout=60.0) as c:
         # A retried write with the same idempotency key is answered from the first one:
         # one call stored a row, the replay none.
@@ -110,12 +111,14 @@ def test_the_ladder_counts_what_the_calls_show(
         # An outcome label is a second way to report reliance (on another fact, by id); a
         # label on a key that holds no row lands nowhere and is not counted.
         day = {**ident, "memory_key": "pref/day", "value": "Standups are at nine"}
+        day["wait_for_verdict"] = True  # indexed_write below counts its vector
         day_id = _call(c, "memory.set", day)["memory_id"]
         used = {**ident, "memory_id": day_id, "outcome": "used"}
         assert _call(c, "memory.outcome", used)["recorded"] is True
         # By key, on a third fact: the label names the row writer's agent, so the ledger
         # records it under the writer, whoever gave it; it is not counted.
         tz = {**ident, "memory_key": "pref/tz", "value": "The team works in UTC"}
+        tz["wait_for_verdict"] = True  # as for pref/day
         _call(c, "memory.set", tz)
         by_key = {**ident, "memory_key": "pref/tz", "outcome": "positive"}
         assert _call(c, "memory.outcome", by_key)["recorded"] is True

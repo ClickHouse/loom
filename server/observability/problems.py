@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.core import pg, secrets_at_rest
 from server.core.ch_errors import error_code
@@ -105,12 +105,16 @@ class HealthState:
     # booted without a label.
     instance_label: str | None = None
     # How this process differs from the deployment's published configuration
-    # (`deployment_config.drift()`); None = not a server process.
+    # (`deployment_config.drift()`): the embedding endpoint's values only in a platform
+    # admin's `/v1/health`; None = not a server process.
     config_drift: tuple[str, ...] | None = None
     # OTel metrics tables without the `mapValues(Attributes)`
     # skip index the erasure leg needs; `None` = not probed (doctor shell,
     # ClickHouse down, leg off).
     otel_metrics_unindexed: tuple[str, ...] | None = None
+    # How loom.run_reads is stored (`run_reads.Shape`: postgres, shared, single, quorum,
+    # two_replicas); None = not probed (doctor shell, ClickHouse down).
+    run_reads_shape: str | None = None
     # Seconds since this process read loom.revoked_tokens (inf = never);
     # None = not a server process.
     revocation_age_s: float | None = None
@@ -148,9 +152,17 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why the online answer judge grades nothing while its sample rate is above 0
+    # (`answer_judge.readiness()`): '' when it is ready or off.
+    answer_judge_unready: str = ""
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
+    # Whether the `sql_surface_unprovisioned` message carries that reason, which can name
+    # the Postgres host, database and role, a ClickHouse replica's host and the host
+    # LOOM_CH_ANALYST_HOST names: a platform admin's `/v1/health` alone. Anyone else reads
+    # that the views admit no row.
+    sql_surface_cause_shown: bool = False
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -164,8 +176,9 @@ class HealthState:
     # (`rmt_carry.pinned_overdue()`): None = not a server process.
     carry_pinned: tuple[Mapping[str, Any], ...] | None = None
     # Why the dashboard's stored model configuration is not applied: a server's
-    # (`provider_runtime.refused_configuration()`), or `loom doctor`'s own gateway check
-    # of the saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
+    # (`provider_runtime.refused_configuration()`, naming the host it found off the gateway
+    # only in a platform admin's `/v1/health`), or `loom doctor`'s own gateway check of the
+    # saved configuration (`provider_runtime.gateway_refusal`); '' otherwise.
     refused_configuration: str = ""
     # The code-index tiers failing past the warn threshold, one row per entry and
     # tier (`server.code.app.index.tier_health.problem_rows`): org, namespace, tier,
@@ -201,9 +214,12 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
-    # Rows of this process's fail-open audit writes that raised, by event type
+    # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Trace roots this process exported in the last hour that no entry point or registered
+    # origin opened (`roots.orphan_roots_last_hour()`); None = no trace census here.
+    trace_orphans: int | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
     # last hour, with the worse of the two: `plain_http` or `keyless`
     # (`endpoint_posture.observed()`). Empty before boot.
@@ -223,14 +239,14 @@ class HealthState:
     # outbound host check or, with outbound_hosts_implicit false, one that still lists the
     # endpoint settings' hosts (`server.observability.egress.egress_state`).
     egress_pending: bool = False
-    # Why this process's erasures and purges cannot rewrite a table of keys under the
-    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
-    pg_repack_unusable: str = ""
     # Why the stored outbound_hosts_mode override is not in force in this process
     # (`settings_overrides.ignored`); None = it is in force, or none is stored.
     egress_mode_ignored: str | None = None
     # The security canary's newest round (`CanaryHealth`); None = not read here.
     security_canary: CanaryHealth | None = None
+    # Why this process's outbound screen last could not run, within the last 15 minutes
+    # (`server.knowledge.app.outbound_screen.recent_unavailable`); '' = it could.
+    outbound_screen_unavailable: str = ""
     # Whether the security canary's problems are listed: a platform admin's `/v1/health`.
     # `/v1/health` answers anonymous callers, and that a refusal does not hold, or that the
     # canary does not run, tells an attacker when to try, so anyone else reads none of them.
@@ -541,6 +557,13 @@ def _embedder_problems(settings: Any, state: HealthState) -> list[Problem]:
     return out
 
 
+def _has_llm_key(provider: str, state: HealthState) -> bool:
+    """Whether calls to `provider` can be made: it needs no key, one is saved or in the
+    environment, or a workload token stands in. A key saved empty is no key."""
+    env = _llm_key_env(provider)
+    return not env or state.saved_keys.get(provider, bool(state.env.get(env))) or _keyless()
+
+
 def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
     provider = str(settings.llm_provider)
     if provider == "none":
@@ -556,8 +579,8 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
                 "with OPENAI_API_KEY (or anthropic with ANTHROPIC_API_KEY) and LOOM_LLM_MODEL.",
             )
         ]
-    key_env = _llm_key_env(provider)
-    if key_env and not (state.saved_keys.get(provider, bool(state.env.get(key_env))) or _keyless()):
+    if not _has_llm_key(provider, state):
+        key_env = _llm_key_env(provider)
         # Say how the provider was chosen — an inferred openai
         # with no key is the case worth naming.
         how = (
@@ -576,6 +599,18 @@ def _llm_problems(settings: Any, state: HealthState) -> list[Problem]:
             )
         ]
     return []
+
+
+def _job_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """The jobs that do not run for want of a model key, and a conflict resolver left off.
+    None while the graded settings may not be the ones served: a saved configuration sets
+    some of these models itself."""
+    if state.models_served is not True:
+        return []
+    from server.llm.job_models import job_problems
+
+    found = job_problems(settings, lambda provider: _has_llm_key(provider, state))
+    return [Problem(j.code, j.severity, j.message, j.fix) for j in found]
 
 
 # The `sealing_root` problem's fixes, while the key manager has not unwrapped the root and
@@ -1110,6 +1145,31 @@ def _otel_problems(settings: Any, state: HealthState) -> list[Problem]:
     ]
 
 
+# A run's record of the namespaces it read, on two ClickHouse replicas: its waited insert
+# needs both, so one replica down refuses the reads of every bot that can write, and every
+# run.begin whose run is recorded, a person's too, since its begin row is that insert.
+RUN_READS_TWO_REPLICAS: Final = (
+    "two ClickHouse replicas: while one is down, reads of bots that can write are refused, "
+    "and so is run.begin for persons and those bots (run_label_unavailable). Configure the "
+    "Postgres authority, or add a third replica in a third zone."
+)
+
+
+def _run_reads_problems(state: HealthState) -> list[Problem]:
+    """loom.run_reads on two replicas, where a majority quorum is both."""
+    if state.run_reads_shape != "two_replicas":
+        return []
+    return [
+        Problem(
+            "run_reads_durability",
+            "warn",
+            RUN_READS_TWO_REPLICAS,
+            "LOOM_PG_DSN (the Postgres authority) or a third ClickHouse replica",
+            source="runtime",
+        )
+    ]
+
+
 def _drift_problems(settings: Any, state: HealthState) -> list[Problem]:
     """A process whose token keys or MUST_MATCH settings differ from the
     deployment's: it is not ready, so the load balancer sends it nothing."""
@@ -1354,11 +1414,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
-            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
+            "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
+            "shows (a paused service, a network that drops packets); a DatabaseError whose "
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]
@@ -1850,10 +1912,10 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
 
 
 def _audit_problems(st: HealthState) -> list[Problem]:
-    """One `audit_writes_dropped` warning while this process counts a fail-open audit
-    write that raised: the total and the event types with the most rows, which the server
-    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
-    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    """One `audit_writes_dropped` warning while this process counts an audit row it could
+    not write (`audit.stats`): the total and the event types with the most rows, which the
+    server names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: every
+    caller was answered, and an `error` would fail every health gate over a past loss."""
     dropped = st.audit_dropped or {}
     total = sum(dropped.values())
     if not total:
@@ -1866,11 +1928,41 @@ def _audit_problems(st: HealthState) -> list[Problem]:
             "audit_writes_dropped",
             "warn",
             f"This process could not write {total} {noun} since it started ({types}): each "
-            "operation succeeded and its row may be missing from the audit log.",
+            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            "write that failed with 503 (memory.set.audit) stored its memory and is counted "
+            "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
-            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
-            "rows that failed after ClickHouse queued them, which this count leaves out. "
-            "The count returns to 0 when the process restarts.",
+            "event type and the error, and for the `memory.set: audit receipt was not "
+            "acknowledged` lines of the memory writes that failed with 503. Read "
+            "ClickHouse's system.asynchronous_insert_log for rows that failed after "
+            "ClickHouse queued them, which this count leaves out. The count returns to 0 "
+            "when the process restarts.",
+            source="runtime",
+        )
+    ]
+
+
+def _trace_problems(st: HealthState) -> list[Problem]:
+    """One `trace_orphans` warning while this process exported trace roots, in the last
+    hour, that no entry point or registered origin opened. A `warn`: every request was
+    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    n = st.trace_orphans or 0
+    if n <= 0:
+        return []
+    noun = "trace root" if n == 1 else "trace roots"
+    return [
+        Problem(
+            "trace_orphans",
+            "warn",
+            f"This process exported {n} {noun} in the last hour that no request, worker "
+            "pass or registered origin opened: their spans show apart from the work that "
+            "caused them.",
+            "Find them in the trace store your exporter writes to (otel_exporter: the "
+            "ClickHouse otel_traces table or the OTLP endpoint), by the span attribute "
+            "`loom.trace.orphan` = true; the span name and instrumentation scope name the "
+            "code that opened them, which needs a root or to run untraced. The count is "
+            "this process's; LoomTraceOrphans fires on it above the chart's "
+            "traceOrphansThreshold and clears an hour after the last one.",
             source="runtime",
         )
     ]
@@ -1969,29 +2061,6 @@ def _egress_problems(settings: Any, st: HealthState) -> list[Problem]:
     return problems
 
 
-def _pg_repack_problems(st: HealthState) -> list[Problem]:
-    """An `error` while this process cannot rewrite a table of keys under the Postgres
-    authority: an org's content key partition, which its erasures and its decision and
-    document purges rewrite, and `loom.answer_keys`, which a user, namespace or org erasure
-    rewrites. Each of them fails at that step while the table holds deleted keys, which stay
-    readable in its dead rows."""
-    if not st.pg_repack_unusable:
-        return []
-    return [
-        Problem(
-            "pg_repack_unusable",
-            "error",
-            "Erasures and decision and document purges fail at the rewrite of a table of "
-            "content keys or answer keys that holds deleted keys until pg_repack can run: "
-            f"{st.pg_repack_unusable}.",
-            "Put the pg_repack client of the version of the database's extension on this "
-            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
-            "the extension (docs/operations/postgres.md), and restart the process.",
-            source="runtime",
-        )
-    ]
-
-
 def _canary_failed_text(c: CanaryHealth) -> str:
     """The failed and the not-run checks in two sentences, each only when its list is not
     empty: a check that did not run fails the round, but is never called failed. The
@@ -2059,6 +2128,41 @@ def _security_canary_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+# What clears each reason the outbound screen could not run
+# (`server.knowledge.app.outbound_screen.Reason`).
+_OUTBOUND_SCREEN_FIX: Final[Mapping[str, str]] = {
+    "load": "Check that ClickHouse answers: each screen reads the org's terms from it.",
+    "over_limit": "Remove terms until the org's list fits outbound_screen_terms_max "
+    "(`loom guardrails screen-terms set --file`), or raise the setting.",
+    "timeout": "Check that ClickHouse and the classifier's provider answer, or raise "
+    "outbound_screen_timeout_ms.",
+    "classifier": "Check outbound_screen_classifier_model and its provider's API key, or "
+    "clear the setting.",
+    "llm_disabled": "Clear outbound_screen_classifier_model, or choose an LLM in Settings → "
+    "Models & keys or set LOOM_LLM_PROVIDER: LOOM_LLM_PROVIDER=none runs no classifier.",
+    "too_long": "Raise outbound_screen_max_chars, or lower assistant_max_output_chars: the "
+    "screen reads an answer with its citations, coverage and charts.",
+}
+
+
+def _outbound_screen_problems(st: HealthState) -> list[Problem]:
+    """`outbound_screen_unavailable` while a screen of this process could not run in the
+    last 15 minutes, with what clears its reason: the answers it held were withheld, never
+    sent unscreened."""
+    if not (reason := st.outbound_screen_unavailable):
+        return []
+    return [
+        Problem(
+            "outbound_screen_unavailable",
+            "warn",
+            f"The outbound screen could not run ({reason}); answers for shared audiences are "
+            "withheld while it cannot.",
+            _OUTBOUND_SCREEN_FIX.get(reason, "See docs/operations/monitoring.md."),
+            source="outbound_screen",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -2067,16 +2171,75 @@ NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
-    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    cannot, its views admit no row (docs/reference/sql-surface.md). The reason can name the
+    Postgres host, database and role, a ClickHouse replica's host and the host
+    LOOM_CH_ANALYST_HOST names, so only the answers `sql_surface_cause_shown` allows carry
+    it; `loom migrate` names it to the operator."""
     if not state.sql_surface_closed:
+        return []
+    message = "The SQL surface's views admit no row."
+    fix = (
+        "Run `loom migrate`, which opens the views or names why it cannot; `loom doctor` "
+        "checks each replica."
+    )
+    if state.sql_surface_cause_shown:
+        message = f"The SQL surface's views admit no row: {state.sql_surface_closed}"
+        fix = (
+            "Act on the cause above, then run `loom migrate`, which opens the views or names "
+            "why it cannot; `loom doctor` checks each replica."
+        )
+    return [Problem("sql_surface_unprovisioned", "warn", message, fix, source="runtime")]
+
+
+# Each reason the online answer judge is not ready, in words, and what clears it. The
+# calibration fixes name the docs section first: a chart or image install has no `bench/`
+# until its operator takes a source checkout, which that section says.
+_JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
+    "no_model": "no judge model is set",
+    "no_key": "the judge model's provider has no API key",
+    "same_family": "the judge model is of the assistant model's family",
+    "no_calibration": "it has no calibration snapshot",
+    "calibration_mismatch": "its calibration snapshot is for another judge",
+    "calibration_failing": "its calibration snapshot fails the trust thresholds",
+}
+_JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
+    "no_model": "Set a judge model of another family than the assistant's with `loom settings "
+    "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
+    "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
+    "answer_judge_model to a model whose provider key is set.",
+    "same_family": "Set a judge model of another family than the assistant's with `loom "
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is of "
+    "the anthropic family, one whose name starts with gpt, o1, o3, o4 or chatgpt is of the "
+    "openai family, and any other model is of the provider it runs on.",
+    "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
+    "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
+    "online-judge, write its snapshot with --mode snapshot, and set "
+    "answer_judge_calibration to it; or set answer_judge_sample_rate to 0.",
+    "calibration_mismatch": "Follow docs/architecture/assistant.md#calibrate-the-judge for "
+    "the fingerprint /v1/health shows under answer_judge, and set answer_judge_calibration "
+    "to its snapshot.",
+    "calibration_failing": "Follow docs/architecture/assistant.md#calibrate-the-judge with "
+    "more labels or another judge model, or set answer_judge_sample_rate to 0.",
+}
+
+
+def _answer_judge_problems(settings: Any, state: HealthState) -> list[Problem]:
+    """An online answer judge that is on but grades nothing, named in words."""
+    del settings
+    reason = state.answer_judge_unready
+    if not reason:
         return []
     return [
         Problem(
-            "sql_surface_unprovisioned",
+            "answer_judge_unready",
             "warn",
-            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
-            "Act on the cause above, then run `loom migrate`, which opens the views or names "
-            "why it cannot; `loom doctor` checks each replica.",
+            f"The online answer judge judges nothing: {_JUDGE_WHY.get(reason, 'it is not ready')}.",
+            _JUDGE_FIX.get(reason, "See docs/architecture/assistant.md#online-answer-judge."),
+            # Readiness is read at run time: the assistant's model and the key, not the
+            # settings alone.
             source="runtime",
         )
     ]
@@ -2089,6 +2252,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
     problems = (
         _embedder_problems(settings, st)
         + _llm_problems(settings, st)
+        + _job_problems(settings, st)
         + _runtime_problems(st)
         + _auth_problems(settings)
         + _sealing_problems(st)
@@ -2097,6 +2261,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _keyring_problems(st)
         + _deployment_problems(settings, st)
         + _otel_problems(settings, st)
+        + _run_reads_problems(st)
         + _drift_problems(settings, st)
         + _sandbox_problems(settings, st)
         + _ingest_trigger_problems(settings, st)
@@ -2104,6 +2269,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _answer_judge_problems(settings, st)
         + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
@@ -2115,11 +2281,12 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _trace_problems(st)
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)
-        + _pg_repack_problems(st)
         + _security_canary_problems(st)
+        + _outbound_screen_problems(st)
     )
     # A failed ping leads, since what needs ClickHouse fails behind it; within a severity,
     # the deployment's own problems first.

@@ -111,11 +111,15 @@ async def test_failed_receipt_reports_committed_memory_and_retry_recovers(
     async with _client(control_plane_url, token) as client:
         await _seed(client, connected, org, kind)
         original = _receipt_unavailable(monkeypatch)
+        # The count is the process's: a row an earlier case lost stays out of this one.
+        monkeypatch.setattr(audit, "_dropped", {})
         with pytest.raises(BackendUnavailableError) as error:
             await handle_memory_set(inp)
         assert error.value.status_code == 503
         assert error.value.extra["operation"] == "memory.set.audit"
         assert error.value.extra["outcome_unknown"]
+        # The handler ran in this process, which counts the receipt it could not write.
+        assert audit.stats() == {"dropped": 1, "by_event_type": {"memory.set": 1}}
         current = await client.post("/v1/memory.get", json=identity)
         assert current.status_code == 200, current.text
         assert current.json()["found"] and current.json()["value"] == value
@@ -135,11 +139,16 @@ async def test_failed_receipt_reports_committed_memory_and_retry_recovers(
                 )
                 == []
             )
-        params = {"org": org, "sha": sha256_value(value)}
+        # A `high` write's receipt keeps no hash of its value; the seed's carries its own.
+        params = {"org": org} if high else {"org": org, "sha": sha256_value(value)}
+        receipt = (
+            "NOT JSONHas(subject,'content_sha256')"
+            if high
+            else "JSONExtractString(subject,'content_sha256')={sha:String}"
+        )
         count_sql = (
             "SELECT count() AS n FROM loom.audit_log WHERE org={org:String} "
-            "AND namespace='facts' AND event_type='memory.set' "
-            "AND JSONExtractString(subject,'content_sha256')={sha:String}"
+            f"AND namespace='facts' AND event_type='memory.set' AND {receipt}"
         )
         assert (await connected.query_one(count_sql, params=params))["n"] == 0
         monkeypatch.setattr(audit, "emit_strict", original)

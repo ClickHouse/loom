@@ -7,29 +7,39 @@ runs one answer per turn however many replicas ask, and tells a second asker whe
 that answer is still running or completed. It carries the turn's request id, so Loom's
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
-it asks.
+it asks, `members_in` whether a conversation's members all belong to a group, and
+`feedback` records a person's label of an answer acting for them. The client keeps when
+Loom last refused a request for want of room, and `no_room_within` tells the status
+command whether that was lately.
 """
 
 from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import loom
 from loom.assistant import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
+    AssistantCompletion,
+    AssistantHistoryUsed,
+    AssistantNotChecked,
     AssistantProgress,
     AssistantStep,
     AssistantTextRetry,
+    ChartDropped,
 )
 from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
+from loom_chat_app.admission import Refused
 from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig, ConfigError
 
 AGENT_NAME = "chat-app"
@@ -38,6 +48,11 @@ AGENT_NAME = "chat-app"
 UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 # Seconds an OVERLOADED answer waits when Loom names no wait.
 OVERLOADED_WAIT_S = 5.0
+# The codes of a request Loom refused for want of room.
+_NO_ROOM = frozenset({"OVERLOADED", "RATE_LIMITED"})
+# What a person Loom refuses to act for reads, revoked or deprovisioned: the app's own
+# sentence, as for a person the platform deactivated.
+SUBJECT_REFUSED = Refused("revoked", "refused", "subject_refused")
 
 
 @dataclass(frozen=True)
@@ -47,6 +62,16 @@ class Asker:
     kind: Literal["app", "person", "automation", "unmapped"]
     subject: str = ""  # person: the verified email, case-folded
     platform_user: str = ""  # unmapped: the platform user id
+
+    @property
+    def on_behalf_of(self) -> str | None:
+        """Whom a request acts for: a person's subject; None when the app asks as itself."""
+        return self.subject if self.kind == "person" else None
+
+    @property
+    def unmapped_person(self) -> str:
+        """The platform user a request names for an unmapped person; "" for any other."""
+        return self.platform_user if self.kind == "unmapped" else ""
 
 
 @dataclass(frozen=True)
@@ -65,6 +90,40 @@ class AnswerResult:
     run_id: str
     outcome: str
     citations: tuple[AssistantCitation, ...]
+    # What the answer echoed: the audience it was read for ('' for none) and the
+    # namespaces it read (empty when Loom named none).
+    audience: str = ""
+    namespaces_read: tuple[str, ...] = ()
+    # The coverage of its searches: what they left out, by reason; None without one.
+    coverage: Mapping[str, Any] | None = None
+    # What Loom did with the history to fit its budget; None from a server that does
+    # not fit it.
+    history_used: AssistantHistoryUsed | None = None
+    # How far the answer rests on what Loom holds: supported, unsupported, unchecked or
+    # none, for an answer that found nothing.
+    support: str = "unchecked"
+    # One entry per distinct search the answer ran, as its sources and filters read.
+    searched: tuple[str, ...] = ()
+    # Whether it stopped early as a budget ran out, and the calls refused after that.
+    wrapped_up: bool = False
+    not_checked: tuple[AssistantNotChecked, ...] = ()
+    # Its time and cost; None when the stream carried no completion.
+    completion: AssistantCompletion | None = None
+    # The charts it declared over its own query results, in order, and those Loom left
+    # out, each with why.
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
+    # Whether its run takes a label: None when the completion does not say, as from a
+    # Loom that predates labels, never read as False; and how long a label's note may be.
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
+    # Why Loom's outbound screen held the answer back from the audience: block or
+    # unavailable; '' when it did not.
+    screen_withheld: str = ""
+    # The change history of each decision it cites two or more versions of, as Loom sent
+    # it: each with its `versions`, every version naming the 1-based number of the citation
+    # it rests on and the line to show; empty from a Loom that sends none.
+    decision_history: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -80,25 +139,19 @@ class TextRetry:
 
 
 @dataclass(frozen=True)
-class Chart:
-    """One chart of the answer, just before `Final`."""
-
-    chart: Mapping[str, Any]
-
-
-@dataclass(frozen=True)
 class Final:
     """The whole answer, after the stream ended: the only input a post is built from."""
 
     answer: AnswerResult
 
 
-LoomEvent = Step | TextRetry | Chart | Final
+LoomEvent = Step | TextRetry | Final
 
 
 class LoomFailure(Exception):
     """Loom refused or failed the question. `reason`, `next_step` and `outcome` are
-    Loom's own fields ('' from a server that sends none)."""
+    Loom's own fields ('' from a server that sends none); `detail` is the error's whole
+    detail, `{}` for a failure no answer carried."""
 
     def __init__(
         self,
@@ -112,6 +165,7 @@ class LoomFailure(Exception):
         run_id: str = "",
         retryable: bool = False,
         retry_after_s: float | None = None,
+        detail: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -123,6 +177,12 @@ class LoomFailure(Exception):
         self.run_id = run_id
         self.retryable = retryable
         self.retry_after_s = retry_after_s  # the wait Loom asked for, when it named one
+        self.detail: Mapping[str, Any] = detail or {}
+
+    @property
+    def subject_refused(self) -> bool:
+        """Whether Loom refused to act for the person (`SUBJECT_REFUSED`)."""
+        return self.code == "AUTH_INSUFFICIENT" and self.reason == "subject_refused"
 
     @classmethod
     def of(cls, e: LoomError, request_id: str) -> LoomFailure:
@@ -147,6 +207,7 @@ class LoomFailure(Exception):
             # settles `failed` at once, as after a 401, and never `dead`.
             retryable=e.retryable or (e.status == 0 and e.category == "dependency"),
             retry_after_s=_wait(e),
+            detail=detail,
         )
 
     @classmethod
@@ -219,11 +280,9 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
         # Loom ran nothing: asking again within the turn's wait costs nothing.
         wait = max(OVERLOADED_WAIT_S if f.retry_after_s is None else f.retry_after_s, 1.0)
         return Requeue(wait, bounded(f.reason) or "overloaded")
-    if f.code == "AUTH_INSUFFICIENT" and f.reason == "subject_refused":
-        # Loom refused to act for the person: the app's own sentence, as for a person
-        # the platform deactivated.
-        vars = {"help": inventory.help_text(help_pointer)}
-        return PostNote("revoked", vars, "refused", "subject_refused")
+    if f.subject_refused:
+        refused, vars = SUBJECT_REFUSED, {"help": inventory.help_text(help_pointer)}
+        return PostNote(refused.entry, vars, refused.outcome, refused.reason)
     if f.next_step:
         vars = {
             "next_step": f.next_step,
@@ -237,8 +296,14 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
 
 
 class LoomClient:
-    def __init__(self, app: ChatAppConfig) -> None:
+    def __init__(
+        self, app: ChatAppConfig, *, monotonic: Callable[[], float] = time.monotonic
+    ) -> None:
         self._cfg = cfg = app.loom
+        self._monotonic = monotonic
+        # When Loom last refused a request of this process for want of room, by
+        # `monotonic`, which a step of the wall clock never moves; None before.
+        self._no_room_at: float | None = None
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
@@ -334,11 +399,12 @@ class LoomClient:
         """The events of the answer to `req`: a `Step` at each progress event, a
         `TextRetry` when the answer writes its text again, then `Final` once the stream
         ended. Text pieces never surface: nothing is posted before the answer is whole
-        and its citations are checked. A cancelled caller closes the stream, and Loom
-        then releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
+        and its citations are checked, so the answer asks for the correction turn, whose
+        voided text is never shown. A cancelled caller closes the stream, and Loom then
+        releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
         login's agent is built, and refused, when the client is."""
         asker = req.asker
-        unmapped = {UNMAPPED_HEADER: asker.platform_user} if asker.kind == "unmapped" else {}
+        unmapped = {UNMAPPED_HEADER: asker.unmapped_person} if asker.unmapped_person else {}
         try:
             async with self._agent_now(req.request_id) as agent:
                 async for event in agent.assistant.stream(
@@ -347,9 +413,10 @@ class LoomClient:
                     namespace=self._cfg.namespace,
                     turn_key=req.turn_key,
                     request_id=req.request_id,
-                    on_behalf_of=asker.subject if asker.kind == "person" else None,
+                    on_behalf_of=asker.on_behalf_of,
                     extra_headers=unmapped,
                     progress=True,
+                    citation_retry=True,
                     **req.options,
                 ):
                     if isinstance(event, AssistantProgress):
@@ -359,7 +426,19 @@ class LoomClient:
                     elif isinstance(event, AssistantAnswer):
                         yield Final(_result(event))
         except LoomError as e:
-            raise LoomFailure.of(e, req.request_id) from e
+            raise self._failure(e, req.request_id) from e
+
+    def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
+        """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
+        if e.code in _NO_ROOM:
+            self._no_room_at = self._monotonic()
+        return LoomFailure.of(e, request_id)
+
+    def no_room_within(self, seconds: float) -> bool:
+        """Whether Loom refused a request of this process for want of room in the last
+        `seconds`, measured on the clock that kept the refusal's time."""
+        at = self._no_room_at
+        return at is not None and self._monotonic() - at <= seconds
 
     async def whoami(
         self, *, on_behalf_of: str | None, request_id: str, ceiling_access: bool = False
@@ -375,7 +454,7 @@ class LoomClient:
                     "GET", "/v1/whoami", params=params, headers=headers, request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
 
     async def health_ready(self, *, request_id: str) -> int:
         """The status `/v1/health/ready` answers; `LoomFailure` when Loom answered an
@@ -386,7 +465,7 @@ class LoomClient:
                     "GET", "/v1/health/ready", request_id=request_id
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return resp.status_code
 
     async def call(
@@ -396,18 +475,45 @@ class LoomClient:
         *,
         request_id: str,
         on_behalf_of: str | None = None,
+        unmapped_person: str = "",
     ) -> dict[str, Any]:
-        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named;
-        `LoomFailure` when Loom refused or could not be reached."""
+        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named,
+        else naming `unmapped_person` when given; `LoomFailure` when Loom refused or could
+        not be reached."""
         headers = {"X-Loom-On-Behalf-Of": on_behalf_of} if on_behalf_of else {}
+        if unmapped_person and not on_behalf_of:
+            headers[UNMAPPED_HEADER] = unmapped_person
         try:
             async with self._agent_now(request_id) as agent:
                 result = await agent.transport.post_with_meta(
                     f"/v1/{op}", dict(body), request_id=request_id, extra_headers=headers
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return result.data
+
+    async def feedback(
+        self, voter: str, run_id: str, label: str, *, note: str | None, request_id: str
+    ) -> None:
+        """Label the answer's run acting for `voter` (a verified email), so the label is
+        stored as theirs; `LoomFailure` when Loom refused or could not be reached."""
+        # The SDK's `AssistantClient.feedback` sends no acting-for header or request id.
+        body = {"org": self._cfg.org, "run_id": run_id, "label": label}
+        await self.call(
+            "assistant.feedback.submit",
+            body | ({"note": note} if note else {}),
+            request_id=request_id,
+            on_behalf_of=voter,
+        )
+
+    async def members_in(self, group: str, persons: Sequence[str], *, request_id: str) -> bool:
+        """Whether every one of `persons` (verified emails) is a member of `group`
+        (`group:<id>`, one the app's bot is registered for), as the app itself;
+        `LoomFailure` when Loom refused or could not be reached."""
+        found = await self.call(
+            "identity.members_in", {"group": group, "persons": list(persons)}, request_id=request_id
+        )
+        return found.get("all_members") is True and not found.get("unresolved")
 
     async def close(self) -> None:
         if self._agent is not None:
@@ -427,4 +533,24 @@ def _wait(e: LoomError) -> float | None:
 
 def _result(answer: AssistantAnswer) -> AnswerResult:
     done = answer.completion
-    return AnswerResult(answer.text, answer.run_id, done.outcome if done else "", answer.citations)
+    return AnswerResult(
+        answer.text,
+        answer.run_id,
+        done.outcome if done else "",
+        answer.citations,
+        answer.audience,
+        answer.namespaces_read,
+        answer.coverage,
+        answer.history_used,
+        answer.support,
+        answer.searched,
+        answer.wrapped_up,
+        answer.not_checked,
+        done,
+        answer.charts,
+        answer.charts_dropped,
+        done.feedback_recorded if done else None,
+        done.feedback_note_chars if done else 0,
+        answer.screen_withheld,
+        answer.decision_history,
+    )

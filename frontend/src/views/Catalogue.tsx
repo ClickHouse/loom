@@ -6,16 +6,21 @@ import { ListState } from "../components/ui/ListState";
 import { mergeCatalog } from "../lib/catalogCard";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import type { PlaceNoun } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { CatalogueCard } from "./CatalogueCard";
+import { CatalogueComposites } from "./CatalogueComposites";
 
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
-export const CATALOGUE_EMPTY_TITLE = "No source in this namespace yet";
-export const CATALOGUE_EMPTY_ADMIN = "Add one from the Sources tab, or call";
-export const CATALOGUE_EMPTY_READER = "A namespace admin adds sources with";
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
+
+/** Who the Sources tab lets add a source here: `you` when it offers this reader Add a
+ *  source, `others` when only the place's writers and admins can, and null when adding is
+ *  turned off on the deployment, the place takes no new sources, or the list has not been
+ *  read. */
+export type WhoAdds = "you" | "others" | null;
 
 type Read =
   | { kind: "loading" }
@@ -24,7 +29,8 @@ type Read =
 
 /**
  * The Library's Catalogue tab: each source's card as the server answers this caller, in
- * the server's order, then the repositories' document sets and the pushed sets. It reads
+ * the server's order, then the repositories' document sets, the pushed sets and the
+ * namespace's composite reads (`CatalogueComposites`, which reads its own list). It reads
  * when it is shown (each switch to the tab mounts it again), on Refresh, when an Edit card
  * dialog it opened closes and when a move of a card's mode advice is applied. A namespace
  * admin's read asks for the lint findings; what the cards show beyond a reader's is only
@@ -35,12 +41,20 @@ export function Catalogue({
   org,
   namespace,
   admin,
+  noun,
+  whoAdds,
+  onShowSources,
   onApplied,
   onAbsent,
 }: {
   org: string;
   namespace: string;
   admin: boolean;
+  noun: PlaceNoun;
+  /** Who adds a source, as the Sources tab answers it: what the empty tab says. */
+  whoAdds: WhoAdds;
+  /** Opens the Sources tab, where Add a source is: the empty tab's action. */
+  onShowSources: () => void;
   /** A move of a card's mode advice was applied: the source's mode changed. */
   onApplied: () => void;
   onAbsent: () => void;
@@ -75,7 +89,9 @@ export function Catalogue({
   if (read.kind === "loading") return <Loading label="Loading the catalogue" />;
   if (read.kind === "error")
     return <ListState kind="error" things="the catalogue" error={read.error} onRetry={again} />;
-  const { sources, repositorySets, pushedSets, summary, lintIgnored } = read.catalog;
+  const { repositorySets, pushedSets, summary, lintIgnored } = read.catalog;
+  // An approved composite read shows once, in the Composite reads section below.
+  const sources = read.catalog.sources.filter((c) => c.type !== "composite");
   const siblings = sources.filter((c) => c.type === "source").map((c) => c.name);
   const cards = (list: CatalogCard[], level: 3 | 4) => (
     <ul className="space-y-3">
@@ -106,11 +122,22 @@ export function Catalogue({
         </Button>
       </div>
       {empty ? (
-        <ListState kind="empty" icon="cards" title={CATALOGUE_EMPTY_TITLE}>
-          <p className="mt-2 max-w-md text-sm text-text-muted">
-            {admin ? CATALOGUE_EMPTY_ADMIN : CATALOGUE_EMPTY_READER} <code>knowledge.source.add</code>.
-          </p>
-        </ListState>
+        <ListState
+          kind="empty"
+          icon="cards"
+          // The title promises no source: a place that takes no new sources gets none.
+          title={`No source in this ${noun}`}
+          description={
+            whoAdds === "you"
+              ? "Add a source from the Sources tab."
+              : whoAdds === "others"
+                ? `The ${noun}'s writers and admins add sources.`
+                : undefined
+          }
+          // Secondary: the Library page already shows its primary Add, in the header or in
+          // the empty Library.
+          action={whoAdds === "you" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined}
+        />
       ) : (
         <>
           {sources.length > 0 && cards(sources, 3)}
@@ -140,6 +167,7 @@ export function Catalogue({
           )}
         </>
       )}
+      <CatalogueComposites org={org} namespace={namespace} admin={admin} refresh={nonce} onChanged={again} />
       {read.cut && (
         <p className="text-sm text-text-muted">
           {CATALOGUE_CUT} <code>loom sources catalog</code>.

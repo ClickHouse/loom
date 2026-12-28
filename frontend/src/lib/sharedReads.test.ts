@@ -150,13 +150,18 @@ describe("sharedReviewWork", () => {
       }),
     );
     try {
-      const id = { org: "acme", namespace: "team" };
+      const id = { org: "acme", namespace: "team", agent: "assistant", user_id: "author" };
       await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
       invalidateReviewWork();
       await Promise.all([sharedReviewWork(id), sharedReviewWork(id)]);
       invalidateShared("review_work:");
       await sharedReviewWork(id);
-      expect(bodies.map((b) => b.fresh ?? false)).toEqual([false, true, false]);
+      expect(bodies.map((b) => b.fresh)).toEqual([undefined, true, undefined]);
+      for (const body of bodies) {
+        expect(body).toMatchObject({ org: "acme", namespace: "team" });
+        expect(body).not.toHaveProperty("agent");
+        expect(body).not.toHaveProperty("user_id");
+      }
     } finally {
       vi.unstubAllGlobals();
     }

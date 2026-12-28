@@ -28,7 +28,11 @@ or operator tool reads or writes what they remove:
   directories names it. The tools under `scripts/`, `bench/` and `dev/` run
   against the production service, and a read of a dropped table there fails
   only when someone next runs the tool. The Postgres migrations
-  (`schemas/pg_migrations/`) drop a table under the same rule.
+  (`schemas/pg_migrations/`) drop a table under the same rule, a table an
+  `ALTER TABLE ... RENAME TO` moved out of the way of a new table of its name,
+  which the same migration creates, among the ones created. Nothing checks that
+  the new table serves the build before it, so such a migration passes only by
+  name in REVIEWED_REMAKES.
 
 A dropped skip index or projection costs the old colour an optimisation, not
 a column, but a setting that names it (`ignore_data_skipping_indices`, an
@@ -71,6 +75,10 @@ DROPPED_TABLE = re.compile(r"\bDROP\s+TABLE\s+IF\s+EXISTS\s+loom\.(\w+)\s*;", re
 CREATED_TABLE = re.compile(
     r"\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.IGNORECASE
 )
+# A Postgres table renamed (old name, new name): the new name holds the rows it held.
+RENAMED_TABLE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?loom\.(\w+)\s+RENAME\s+TO\s+(\w+)", re.IGNORECASE
+)
 
 
 DROPPED_INDEX = re.compile(
@@ -107,6 +115,12 @@ REVIEWED_REPLACES = {
     "181_oauth_signin_state_key_limit.sql": "a KeeperMap on the same Keeper path with the "
     "same columns: its keys live in Keeper, so the new table keeps every key and only its "
     "key limit changes",
+}
+# A Postgres table remade under its name, its old copy renamed and dropped, by migration
+# file, with the reason no build before the migration serves on the new table.
+REVIEWED_REMAKES = {
+    "154_content_key_wraps.sql": "loom.content_keys, its keys stored wrapped, in the first "
+    "release after 1.4, whose upgrade is a full stop (rolling-upgrades.md)",
 }
 # A column drop no release can read, by migration file, with the reason.
 REVIEWED_COLUMN_DROPS = {
@@ -147,6 +161,11 @@ def drop_violations(migrations: list[tuple[str, str]], server_src: str) -> list[
     out: list[str] = []
     for name, raw in migrations:
         sql = _without_comments(raw)
+        # A table renamed out of the way of a new one its reviewed migration creates in its
+        # place.
+        if name in REVIEWED_REMAKES:
+            remade = set(CREATED_TABLE.findall(sql))
+            tables |= {new for old, new in RENAMED_TABLE.findall(sql) if old in remade}
         for kind, dropped, created in (
             ("materialized view", DROPPED_VIEW.findall(sql), views),
             ("table", DROPPED_TABLE.findall(sql), tables),
@@ -235,6 +254,18 @@ def test_a_dropped_table_is_a_superseded_table_no_build_names() -> None:
     ]
     # The drop comes after the create in apply order, not before it.
     assert len(drop_violations([drop, _BASE], server_src="")) == 1
+    # A table a reviewed migration renamed out of the way of a new one of its name is
+    # dropped as one created; one renamed with nothing in its place, or by a migration not
+    # reviewed, is not.
+    renamed = "ALTER TABLE loom.old RENAME TO old_copy;\n"
+    remade = renamed + "CREATE TABLE loom.old (id int);\n"
+    dropped = "DROP TABLE IF EXISTS loom.old_copy;"
+    (reviewed,) = REVIEWED_REMAKES
+    assert drop_violations([_BASE, (reviewed, remade + dropped)], server_src="") == []
+    for name, sql in ((reviewed, renamed + dropped), ("003_move.sql", remade + dropped)):
+        assert drop_violations([_BASE, (name, sql)], server_src="") == [
+            f"{name} drops loom.old_copy, which no earlier migration creates as a table"
+        ]
 
 
 def test_detector_reads_statements_not_comments() -> None:

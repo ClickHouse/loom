@@ -9,6 +9,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -66,12 +67,14 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     e = SimpleNamespace()
     e.llm = _RecordingLLM("She met Samantha on 21 May 2023 [m1].")
     e.turns_block = _RAW_BLOCK
+    e.signals = {}
     e.settings = settings
 
     async def fake_search(search_input: Any) -> MemorySearchOutput:
         return MemorySearchOutput(
             results=[_hit("m1", "met Samantha at the beach"), _hit("m2", "likes hiking")],
             embedding_model="fake-embed",
+            **e.signals,
         )
 
     async def fake_over_cap(org: str, ns: str, *, user_id: str = "") -> bool:
@@ -82,7 +85,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             return []
         return [
             deep.EvidenceTurn(
-                memory_key="m1",
+                memory_keys=("m1",),
                 role="user",
                 observed_at="2023-05-21 10:00",
                 content="I met Samantha at the beach outing",
@@ -221,3 +224,138 @@ async def test_per_request_override_both_ways(env) -> None:
     env.llm.calls.clear()
     out = await _ask(depth="raw", deep_first=True)
     assert len(env.llm.synth_calls()) == 1 and out.deep_first == "single"
+
+
+# ---- the premise verdict is that of the answer served ------------------------------
+
+_PREMISE = "Premise: she met Samantha"
+_SUPPORTED = f"{_PREMISE} — supported\n\nThey met at the beach [m1]."
+_UNSUPPORTED = f"{_PREMISE} — unsupported — The memories do not record that she met Samantha."
+
+
+class _TwoAnswers(_RecordingLLM):
+    """`deep` when the prompt holds the source turns, else `excerpt`."""
+
+    def __init__(self, excerpt: str, deep: str) -> None:
+        super().__init__(excerpt)
+        self._deep = deep
+
+    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
+        reply = await super().complete(system, user, max_tokens, **kw)
+        if "beach outing" in user and _SELECTOR_MARK not in system:
+            return SimpleNamespace(text=self._deep)
+        return reply
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "deep", "depth"),
+    [
+        pytest.param(_UNSUPPORTED, _SUPPORTED, "raw", id="deep-replaces-the-first"),
+        pytest.param(_SUPPORTED, _UNSUPPORTED, "excerpt", id="deep-is-dropped"),
+    ],
+)
+async def test_the_verdict_is_that_of_the_answer_kept(
+    env, excerpt: str, deep: str, depth: str
+) -> None:
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(depth="raw", deep_first=False)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.answer, out.depth) == ("They met at the beach [m1].", depth)
+    assert out.premise_verdict == "supported"
+
+
+@pytest.mark.parametrize("verdict", ["supported", "unsupported"])
+async def test_a_deep_answer_served_after_an_excerpt_call_keeps_its_own_verdict(
+    env, verdict: str
+) -> None:
+    # Neither answer cites a memory, so the excerpt call runs and the deep answer stays.
+    uncited = f"{_PREMISE} — supported\n\nThey met at the beach."
+    excerpt, deep = (_UNSUPPORTED, uncited) if verdict == "supported" else (uncited, _UNSUPPORTED)
+    env.llm = _TwoAnswers(excerpt, deep)
+    out = await _ask(depth="raw", deep_first=True)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.deep_first, out.depth, out.premise_verdict) == ("deep_failed", "raw", verdict)
+
+
+# ---- what a later call reads beside the memories --------------------------------------
+
+_RUN_NOTES = "Goal: find the date of the beach trip"
+_PREMISE_NOTE = " Do NOT adopt the question's premise."
+_ORDER_TURNS = "[turn @ 2023-05-01] I went to the harbour concert"
+_ORDER_NOTE = " The turns are the user's own."
+_UNCITED = "They met in May."
+# The retrieval signals that send an ask to each lower tier.
+_CHEAP_SIGNALS = {
+    "retrieval_confidence": 0.9,
+    "retrieval_risk": "low",
+    "route_agreement": 0.9,
+}
+_MID_SIGNALS = {**_CHEAP_SIGNALS, "retrieval_confidence": 0.5}
+
+
+@pytest.fixture
+def tiers(env, monkeypatch) -> SimpleNamespace:
+    """`env` with a cheap and a mid client, whose answers cite nothing and so escalate."""
+    import server.llm.client as llm_client
+    import server.observability.budget as budget
+
+    env.cheap = _RecordingLLM(_UNCITED, model="cheap-model")
+    env.mid = _RecordingLLM(_UNCITED, model="mid-model")
+    clients = {"strong-model": env.llm, "cheap-model": env.cheap, "mid-model": env.mid}
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", clients.__getitem__)
+    monkeypatch.setattr(budget, "namespace_budget_ratio", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(env.settings, "memory_ask_synth_model", "strong-model")
+    monkeypatch.setattr(env.settings, "memory_ask_synth_model_cheap", "cheap-model")
+    monkeypatch.setattr(env.settings, "memory_ask_mid_model", "mid-model")
+    monkeypatch.setattr(env.settings, "memory_ask_synth_mid_routes", "uncertain")
+    return env
+
+
+@pytest.mark.parametrize(
+    ("signals", "lower", "strong"),
+    [
+        pytest.param({}, 0, 1, id="deep-alone"),
+        pytest.param(_CHEAP_SIGNALS, 1, 2, id="cheap-then-escalated-then-deep"),
+        pytest.param(_MID_SIGNALS, 2, 1, id="mid-deep-and-excerpt-then-escalated"),
+    ],
+)
+async def test_every_call_of_an_ask_reads_the_run_notes_and_the_premise_note(
+    tiers, monkeypatch, signals: dict[str, Any], lower: int, strong: int
+) -> None:
+    import server.memory.app.working_memory as working_memory
+    from server.memory.app.answer_consistency import PremiseVerdict
+    from server.memory.app.ask import pipeline
+
+    conflict = (PremiseVerdict(conflict=True, memory_key="m1"), _PREMISE_NOTE)
+    monkeypatch.setattr(working_memory, "render_run_blocks", AsyncMock(return_value=_RUN_NOTES))
+    monkeypatch.setattr(pipeline, "_check_premise", AsyncMock(return_value=conflict))
+    tiers.signals = signals
+    out = await _ask(depth="raw", run_id="run-1")
+    assert out.depth == "raw"
+    lower_calls = tiers.cheap.synth_calls() + tiers.mid.synth_calls()
+    assert (len(lower_calls), len(tiers.llm.synth_calls())) == (lower, strong)
+    for system, user in lower_calls + tiers.llm.synth_calls():
+        assert _RUN_NOTES in user
+        assert _PREMISE_NOTE in system
+    assert "beach outing" in tiers.llm.synth_calls()[-1][1]
+
+
+async def test_the_turns_of_an_ordering_question_change_only_the_first_call(
+    tiers, monkeypatch
+) -> None:
+    from server.memory.app.ask import cascade
+
+    tiers.signals = _CHEAP_SIGNALS
+    monkeypatch.setattr(cascade, "_order_window_turns", AsyncMock(return_value=("", "")))
+    await _ask(depth="raw")
+    plain = tiers.llm.synth_calls()
+    assert len(plain) == 2, "the escalated call and the deep one"
+
+    tiers.cheap.calls.clear()
+    tiers.llm.calls.clear()
+    found = AsyncMock(return_value=(_ORDER_TURNS, _ORDER_NOTE))
+    monkeypatch.setattr(cascade, "_order_window_turns", found)
+    await _ask(depth="raw")
+    [(system, user)] = tiers.cheap.synth_calls()
+    assert _ORDER_TURNS in user and _ORDER_NOTE in system
+    assert tiers.llm.synth_calls() == plain

@@ -95,12 +95,16 @@ def _home(ref: str) -> str:
     return ref.partition("/")[0]
 
 
+async def reached_names(names: Iterable[str], reach: Reach) -> frozenset[str]:
+    """The `names` that `reach` admits, each distinct one asked once and all at once."""
+    distinct = list(dict.fromkeys(names))
+    answers = await asyncio.gather(*map(reach, distinct))
+    return frozenset(name for name, ok in zip(distinct, answers, strict=True) if ok)
+
+
 async def reached(refs: Iterable[str], reach: Reach) -> frozenset[str]:
-    """The namespaces of the replacements `refs` that `reach` admits, each distinct one
-    asked once and all at once."""
-    names = list(dict.fromkeys(map(_home, refs)))
-    answers = await asyncio.gather(*map(reach, names))
-    return frozenset(name for name, ok in zip(names, answers, strict=True) if ok)
+    """The namespaces of the replacements `refs` that `reach` admits (`reached_names`)."""
+    return await reached_names(map(_home, refs), reach)
 
 
 def served_of(refs: Iterable[str], reachable: frozenset[str]) -> list[str]:
@@ -115,10 +119,10 @@ async def served_preferred(refs: Iterable[str], reach: Reach) -> list[str]:
     return served_of(refs, await reached(refs, reach))
 
 
-async def served_rows(org: str, namespaces: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """{namespace: its lifecycle as the caller is served it} of each of `namespaces` with
-    a registry row: the replacements filtered by reach, the factor as it was set."""
-    rows = await namespaces_repo.lifecycle_rows(org, namespaces)
+async def served_rows(org: str, rows: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{namespace: its lifecycle as the caller is served it} of each registry row of `rows`
+    ({namespace: its row, LIFECYCLE_COLUMNS at least}): the replacements filtered by
+    reach, the factor as it was set."""
     held = {name: stored(row) for name, row in rows.items()}
     every = (ref for h in held.values() for ref in h["preferred_namespaces"])
     reachable = await reached(every, reach_of(org))

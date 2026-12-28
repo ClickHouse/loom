@@ -18,9 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, machines, reach, unmapped_person
+from server.auth import aliases, reach, unmapped_person
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import instances, request_work
 from server.identity.domain.read_scope import pinned_user
 from server.live.domain import digests
 from server.live.domain.model import LegResult
@@ -76,16 +76,17 @@ class Case:
 def _cases() -> dict[str, Case]:
     """Each op's answer of `test_read_receipts`, whose items are Loom's own copies, read
     under the reader's grants with no upstream credential. The two ops that read a live
-    source serve a live leg beside them, and the document list names its document's
-    source."""
+    source serve a live leg beside them, `live.query` serves that leg alone, and the
+    document list names its document's source."""
     cases = {
         name: Case(input, answer, note, [(receipt[0], "", "indexed", "") for receipt in expected])
         for name, (input, answer, note, expected) in _answers().items()
     }
-    for name in ("search.query", "knowledge.search"):
+    for name in ("search.query", "knowledge.search", "live.query"):
         case = cases[name]
         case.answer._live_legs = (_LEG,)
-        cases[name] = dataclasses.replace(case, rows=case.rows + _LIVE)
+        stored = [] if name == "live.query" else case.rows
+        cases[name] = dataclasses.replace(case, rows=stored + _LIVE)
     listed = cases["knowledge.list"]
     entry = listed.answer.rows[0]
     entry._receipt = entry._receipt._replace(source_id="src-docs")
@@ -131,7 +132,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
 
 
 def _serve(

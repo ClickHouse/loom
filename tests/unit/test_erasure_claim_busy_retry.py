@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.erasure.app import saga, saga_steps
+from server.erasure.app import owner_notices, saga, saga_steps
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.workers import recovery
@@ -73,9 +73,10 @@ def _recorded(monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], li
 
 
 def _before_usage_step() -> list[str]:
-    """The namespace saga's steps ahead of the usage events step, all checkpointed."""
+    """The namespace saga's steps ahead of the usage events step, all checkpointed: the
+    capture of the owner notices, which runs first, then the plane steps up to it."""
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
-    return names[: names.index("memory_usage_events.delete")]
+    return [owner_notices.CAPTURE_STEP, *names[: names.index("memory_usage_events.delete")]]
 
 
 async def test_a_saga_that_finds_a_claim_held_resumes_without_spending_an_attempt(
@@ -447,7 +448,8 @@ async def test_a_namespace_erasure_abandoned_at_a_step_its_census_reopened_does_
     steps = tuple((name, times_out if name == owner else fn) for name, fn in NAMESPACE_STEPS)
     monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
     monkeypatch.setattr(saga.audit, "emit", _emit)
-    done = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
+    planes = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
+    done = [owner_notices.CAPTURE_STEP, *planes, owner_notices.NOTIFY_STEP]
     row = _ledger_row(attempts=4, requested_at=_now(), done=done)
     row["residue"] = json.dumps({"loom.memory": 1})
     result = recovery.RecoveryResult()

@@ -1,5 +1,5 @@
 """The `ivf` build's reads of the coded copy and the centroid table
-(`server/knowledge/store/vector_copy.py`, `server/knowledge/store/vector_centroids.py`):
+(`server/knowledge/store/vector_copy.py`, `server/core/vectors/index/vector_centroids.py`):
 vectors read off a RowBinary response (`server/core/ch_stream.py`), the rewrite's walk
 in key order, and the delete of the rows a rewrite moved. Most run their statements on
 clickhouse-local against the tables of schemas/schema.sql, and skip without it.
@@ -30,9 +30,8 @@ import numpy as np
 import pytest
 
 from server.core import ch_params, ch_stream
-from server.core.vectors.index import ivf
+from server.core.vectors.index import ivf, vector_centroids
 from server.knowledge.domain import vector_copy
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -151,7 +150,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     )
 
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, ch=kept
     )
 
     assert vectors.dtype == np.float16 and vectors.shape == (4, DIM)
@@ -170,7 +169,7 @@ async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: P
     assert vectors.shape == (2, DIM) and sorted(cids.tolist()) == [3, 4]
     # a width the rows do not hold samples none
     vectors, cids = await copy_repo.sample_vectors(
-        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, from_copy=True, ch=kept
+        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, ch=kept
     )
     assert vectors.shape == (0, 8) and cids.tolist() == []
 
@@ -379,22 +378,29 @@ async def test_the_generations_below_one_are_deleted_but_the_serving_one(tmp_pat
 
 
 async def test_a_groups_moved_rows_go_in_one_statement() -> None:
-    sent: list[tuple[str, dict[str, Any], bool]] = []
+    sent: list[tuple[str, dict[str, Any], dict[str, Any], bool]] = []
 
     class _Client:
         async def execute(
-            self, sql: str, params: dict[str, Any], *, form_params: bool = False
+            self,
+            sql: str,
+            params: dict[str, Any],
+            *,
+            settings: dict[str, Any],
+            form_params: bool = False,
         ) -> None:
-            sent.append((sql, params, form_params))
+            sent.append((sql, params, settings, form_params))
 
     keys = [(0, 0, f"doc://{'x' * 80}/{i:05d}", 0, 1) for i in range(4096)]
     assert not ch_params.fits(keys)  # more than one parameter carries
 
     await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=keys, ch=_Client())
+    await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=keys[:1], wait=True, ch=_Client())
 
-    [(sql, params, form)] = sent
+    [(sql, params, applied, form), (_, _, waited, _)] = sent
     assert form and sql.startswith("DELETE FROM loom.chunk_ivf WHERE org = {org:String}")
-    assert "lightweight_deletes_sync = 0" in sql and "<keys>" not in sql
+    assert "<keys>" not in sql
+    assert applied == {"lightweight_deletes_sync": 0} and waited == {"lightweight_deletes_sync": 2}
     assert "({tag:String} = {tag:String})" in sql
     assert params["tag"] == copy_repo.rewrite_tag(ORG, NS) != copy_repo.rewrite_tag(ORG, "other")
     bound = [k for name, v in params.items() if name.startswith("keys") for k in v]

@@ -245,7 +245,7 @@ async def _finish(monkeypatch: pytest.MonkeyPatch, store: MemoryOAuthStore) -> i
     async def nothing(*a: Any, **kw: Any) -> set[str]:
         return set()
 
-    async def families(subject: str) -> dict[str, int]:
+    async def families(subject: str, *, org: str = "") -> dict[str, int]:
         return {"logged-out": 0, "refused": 0, "live": 0, "revoked": 0}
 
     monkeypatch.setattr(revocation, "cutoffs", cutoffs)

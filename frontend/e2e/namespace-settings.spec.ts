@@ -43,6 +43,7 @@ async function serve(page: Page, op?: string): Promise<Record<string, unknown>[]
         archived_on: null,
         preferred_namespaces: [],
         archived_down_rank_factor: null,
+        facet_person_grouping: "allow",
         attribution_opt_out: [],
         created_at: "",
         updated_at: "",

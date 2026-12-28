@@ -25,7 +25,7 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import everyone, mine_only
+from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -55,8 +55,11 @@ class _FakeCH:
         evidence: list[dict[str, Any]],
         memories: list[dict[str, Any]] | None = None,
         conversations: list[dict[str, Any]] | None = None,
+        heads: list[dict[str, Any]] | None = None,
     ) -> None:
         self.links, self.evidence, self.memories = links, evidence, memories or []
+        # The key's live row a read under a `*` user or session finds (`_key_head`).
+        self.heads = heads or []
         # loom.conversations of namespace `ns`: one {thread_id, msg_id, writer?} per live
         # message, written by `w-me` unless it names another writer.
         self.conversations = conversations or []
@@ -99,6 +102,8 @@ class _FakeCH:
         if "FROM loom.memory FINAL" in sql and "memory_id IN" in sql:
             assert params is not None
             return [m for m in self.memories if m["eid"] in params["ids"]]
+        if "FROM loom.memory FINAL" in sql and "memory_key = {k:String}" in sql:
+            return self.heads
         assert "memory_evidence" in sql and params is not None
         return [e for e in self.evidence if e["eid"] in params["ids"]]
 
@@ -107,6 +112,7 @@ class _Row:
     memory_id = "mem-1"
     value = "User's dog Max is awesome at catching frisbees mid-air."
     sensitivity = ""
+    source_class = "extracted"
 
 
 @pytest.mark.asyncio
@@ -180,6 +186,7 @@ class _DerivedRow:
     memory_id = "mem-d"
     value = "User keeps two dogs, Max and Bowie."
     sensitivity = ""
+    source_class = "derived"
 
 
 @pytest.mark.asyncio
@@ -198,12 +205,14 @@ async def test_derived_links_resolve_to_the_source_memories(
                 "memory_key": "user_dog_max",
                 "value": "User has a dog named Max.",
                 "observed_at": datetime(2026, 9, 1),
+                "source_class": "imported",
             },
             {
                 "eid": "m2",
                 "memory_key": "user_dog_bowie",
                 "value": "User has a dog named Bowie.",
                 "observed_at": datetime(2026, 9, 2),
+                "source_class": "asserted",
             },
         ],
     )
@@ -221,8 +230,128 @@ async def test_derived_links_resolve_to_the_source_memories(
     # A memory is no turn: no conversation to open or to say is missing.
     assert [(it.thread_id, it.recorded) for it in out.items] == [("", None), ("", None)]
     assert out.items[0].role == "memory" and out.items[0].content.startswith("[user_dog_max] ")
+    # Each item names its source memory's copied class, and the answer the memory's, so the
+    # fence reads a copied source's text as copied whatever the derived row's class; Loom's
+    # own text names "".
+    assert [it.source_class for it in out.items] == ["imported", ""]
+    assert out.source_class == ""
     # the second read went to loom.memory for the source ids, not to the evidence table
     assert ch.calls[1]["ids"] == ["m1", "m2"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_names_no_class_is_named_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory, or a derived item's source memory, written before rows stored a class
+    names `imported`, so the fence reads its text as copied. Fails when either names ""."""
+    ch = _FakeCH(
+        links=[{"eid": "m1", "support_type": "derived_from", "char_start": 0, "char_end": 0}],
+        evidence=[],
+        memories=[
+            {
+                "eid": "m1",
+                "memory_key": "user_dog_max",
+                "value": "User has a dog named Max.",
+                "observed_at": datetime(2026, 9, 1),
+                "source_class": "",
+            }
+        ],
+    )
+
+    class _Unclassed(_DerivedRow):
+        source_class = ""
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Unclassed()
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="consolidated:dogs")
+    )
+    assert (out.source_class, [it.source_class for it in out.items]) == ("imported", ["imported"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found_by", ["key", "open user"])
+async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """Fails when the links of a row stored in its target's derived shadow, or the turns
+    they name, are read under the target alone: an extraction links a fact it stores apart
+    under the namespace the fact is in, and stores the turns of a call per-item reads
+    attribute there too, so its evidence would read as none. The target is read too, where
+    a consolidation links a summary's sources and an earlier capture stored its turns; by
+    `memory_id` and the links' ids alone either way."""
+
+    class _Apart(_Row):
+        namespace = "ns~derived"
+
+    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
+    turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
+    ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Apart() if found_by == "key" else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    user = "x" if found_by == "key" else "*"
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+    )
+    assert out.found and out.memory_id == "mem-1"
+    (links,) = [c for c in ch.calls if "mid" in c]
+    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    (turns,) = [c for c in ch.calls if "ids" in c]
+    assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
+    assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("user_id", "session_id"), [("*", "-"), ("u", "*")])
+@pytest.mark.parametrize(
+    ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]
+)
+async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_row_it_finds(
+    monkeypatch: pytest.MonkeyPatch, user_id: str, session_id: str, stored: str, named: str
+) -> None:
+    """Under a concrete agent and a `*` user or session the exact read misses and the
+    key's live row is read with the open axis (`_key_head`): the answer names that row's
+    copied class, `imported` for a row that names none. Fails when that path names no
+    class: a copied memory's value is then served unfenced."""
+    head = {
+        "mid": "mem-w",
+        "value": "Rotate the keys yearly.",
+        "sensitivity": "",
+        "memory_type": "semantic",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "source_resource_id": "",
+        "source_class": stored,
+    }
+    ch = _FakeCH(links=[], evidence=[], heads=[head])
+
+    async def missed(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            user_id=user_id,
+            session_id=session_id,
+            memory_key="ops/rotation",
+        )
+    )
+    assert (out.found, out.memory_id, out.value) == (True, "mem-w", "Rotate the keys yearly.")
+    assert out.source_class == named
 
 
 @pytest.mark.asyncio
@@ -293,6 +422,17 @@ def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
     return _FakeCH(links=[link], evidence=[row], conversations=conversations)
 
 
+def _every_session(read: list[str]) -> Callable[[str], Reach]:
+    """A reach that reads every session, and lists in `read` each namespace it was read
+    for: a read that takes no reach leaves `read` as it was."""
+
+    def reach(namespace: str) -> Reach:
+        read.append(namespace)
+        return everyone(namespace)
+
+    return reach
+
+
 async def _evidence_item(
     monkeypatch: pytest.MonkeyPatch, ch: _FakeCH, reach: Callable[[str], Reach] = everyone
 ) -> Any:
@@ -321,7 +461,8 @@ async def test_evidence_item_carries_thread_and_msg(monkeypatch: pytest.MonkeyPa
     assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "u-1", True)
     assert item.content == "Fix the flaky test in ingest."
     probe = ch.calls[-1]
-    assert probe["org"] == "o" and probe["ns"] == "ns"
+    # The namespace is bound as the request's label condition (`label_scope`).
+    assert probe["org"] == "o" and probe["ls_t0"] == "ns"
     assert probe["tids"] == ["s1"] and probe["mids"] == ["u-1"]
 
 
@@ -440,18 +581,35 @@ async def test_failed_turn_read_no_link(monkeypatch: pytest.MonkeyPatch) -> None
 async def test_narrowed_scope_no_link(
     monkeypatch: pytest.MonkeyPatch, narrowed: ReadFilters
 ) -> None:
-    # A token bounded below the namespace gets no link, and its read reads no reach and
-    # sends no probe.
+    # A token bounded below the namespace gets no link to a recorded thread every reader
+    # of the namespace opens, and its read reads no reach and sends no probe.
     from server.memory.app import evidence_reads
 
-    def no_reach(_namespace: str) -> Reach:
-        raise AssertionError("a narrowed read reads no session reach")
-
+    read: list[str] = []
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
     ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
-    item = await _evidence_item(monkeypatch, ch, no_reach)
+    item = await _evidence_item(monkeypatch, ch, _every_session(read))
     assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
-    assert not any("tids" in call for call in ch.calls)
+    assert read == [] and not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_an_audience_gets_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A read for an audience that narrows it holds the rows of no one user, a scope
+    # bounded below the namespace: the excerpt of a recorded thread every reader of the
+    # namespace opens is served with no link, and the read reads no reach and sends no
+    # probe. Read for the caller alone, the same item links its thread and its turn.
+    read: list[str] = []
+    recorded = [{"thread_id": "s1", "msg_id": "u-1"}]
+    alone = await _evidence_item(monkeypatch, _turn_ch(recorded), _every_session(read))
+    assert (alone.thread_id, alone.msg_id, alone.recorded) == ("s1", "u-1", True)
+    assert read == ["ns"]
+    ch = _turn_ch(recorded)
+    with read_for_a_group("o"):
+        item = await _evidence_item(monkeypatch, ch, _every_session(read))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    assert read == ["ns"] and not any("tids" in call for call in ch.calls)
 
 
 @pytest.mark.asyncio

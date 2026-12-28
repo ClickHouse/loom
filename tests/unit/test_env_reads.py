@@ -38,12 +38,12 @@ ALLOWED: dict[str, str] = {
     "server/code/app/index/sandbox.py": "macOS's DEVELOPER_DIR, which picks the Xcode a job "
     "runs, and the environment handed to xcode-select without it",
     "server/code/app/index/compiler_tier.py": "code_tier_env_passthrough's variables",
-    "server/tracker/app/patch_history.py": "the environment handed to git",
-    "server/core/key_rewrite.py": "the environment handed to pg_repack",
     "server/code/workers/scip_go_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_py_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_jvm_delta.py": "the PATH the build's tools are found on",
     "server/code/workers/scip_ts_delta.py": "the environment handed to the indexer",
+    "server/identity/app/deployment_status.py": "libpq's PGPORT, the port asyncpg connects to "
+    "for a Postgres URL that names none",
 }
 # The CLI runs on operators' and users' machines: client config, flag defaults and the
 # environment of the processes it starts.

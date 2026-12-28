@@ -108,7 +108,21 @@ built from it is right.
   session, topic segment) finds the evidence.
 - **`judge_calibration.py`** — the LoCoMo judge's TPR / FPR on answers of
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
-  `--judge-calibration`.
+  `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
+  against people's labels and writes the trust snapshot `--trust-snapshot`
+  reads. `--mode thresholds` chooses the claim verifier's abstention
+  thresholds on labelled answers at a recorded risk level.
+- **`claim_verifier.py`** — judges answers claim by claim: a grounding checker,
+  when the spec names one, verifies the claims it supports first, and a blind
+  verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
+  alone, each decision standing only on an excerpt of a result it read. Below
+  its threshold the verifier passes a claim to a second model family when the
+  spec names one; a claim no tier decides is undecided. `run` (paid) writes
+  the judgments, `gate` compares two arms (`--by cohort` adds each cohort's
+  gate, reporting a cohort under 30 items), `answers` writes a
+  `read_surface.py` run's answers as its input, and `toolset` prints the
+  digest a judge spec pins
+  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,
@@ -154,7 +168,12 @@ built from it is right.
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
-  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+  may call a model, and that `--judge` asks for the judged phase
+  (`baseline_judged.py`, paid): a judge grades the pooled results of both
+  systems, people grade a seeded sample of its grades, and graded nDCG@k and
+  recall@k per class go through the bench gate, with an order-swapped pairwise
+  comparison under `--pairwise`
+  ([running](../docs/benchmarks/running.md#parity-replay)).
 - **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
   asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
   delegation token for that person, with the mean overlap of the documents each pair's
@@ -165,6 +184,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse; `--op search.query` as there.
+  `--prefix-dims DIMS`, on this harness and on `knowledge_retrieval.py`, asks no server:
+  `prefix_dims.py` ranks the corpus's windows by an exact scan at the embedder's full
+  width and at its renormalised DIMS-prefix, writes both reports and judges the prefix as
+  `retrieval_gate.py --arm-field dims` does. It embeds the corpus once and keeps the
+  vectors under `bench/datasets/vectors/`.
+  `--sign-codes DIMS` reads the same vectors and runs `sign_codes.py`: whether the int8
+  vectors of record and their sign codes keep the exact scan's top 10.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (`--arm-field`, a request knob both reports
@@ -204,15 +230,26 @@ built from it is right.
   (`bench/rubrics/entailment.md`); consistency by turn index.
 - **`retrieval_recall.py`** — ranking regression gate over a corpus that
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
-  `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
-  overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  `best_cos_rank`, overall and per query kind; `--min-recall` / `--min-mrr` /
+  `--min-recall-kind` gate; `--param KEY=VALUE` overrides any `memory.search`
+  field, and `--op search.query` scores `search.query`. Request failures are
+  excluded from the ratios, never counted as misses. `served_status_fixture.py` seeds the committed
   corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
-  and every ranking arm swept against it on the paired bootstrap bound.
+  and every ranking arm swept against it on the paired bootstrap bound, overall
+  and per query kind; `--compare-runs` gates two saved sweeps, before and after
+  a setting change.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
+- **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
+  labelled noise grows to 80 percent of the rows (an undecided idea, an instruction for
+  one session, a rule of another repository, advice shown often and never used). Reads
+  `memory.search`, and what the coding plugin's prompt hook would print, by the plugin's
+  own code (`recall_body.mjs`, needs Node). Gates the facts among the first three and the
+  prompts that show another repository's rule. With 12 replaced decisions it gates the marks
+  too: on the notes they made outdated, and on no newer or confirmed one. `--small` runs in
+  CI. No model beyond the embedder ([tiers](../docs/benchmarks/methodology.md#noise-tiers)).
 - **`plane_ablation.py`** — the same questions under `execution_planes` masks:
   which retrieval planes earn their keep.
 - **`retrieval_determinism.py`** — is `memory.search` a function of its
@@ -221,6 +258,9 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`names_replaced.py`** — which notes a replaced decision marks, scored on a
+  labelled set with no server and no model
+  ([how to run it](../docs/benchmarks/running.md#names-a-replaced-decision-was-about)).
 - **`capture_precision.py`** — what a coding-session capture stores, scored
   without a judge: hand-written sessions go through the Claude Code plugin's
   own body builder (`capture_body.mjs`) to `memory.set_from_messages`
@@ -287,6 +327,15 @@ External harnesses with loom plugged in live in their own folders:
   the handoff instant, with `known_as_of` between the ingestions, and back to
   their source commits. Deterministic, no LLM. Its pure scenario is
   `temporal_adr_scenario.py`; `docs/benchmarks/running.md` has the run guide.
+- **`stale_memory.py`** — STALE: does an answer notice that a later event made
+  a fact untrue, asked three ways for two types of change, under the
+  benchmark's own judge. `--control` asks again with the old fact still true
+  and reports `doubted_valid`, the share of answers that doubt it.
+  `--answer ask|search`, `--sessions evidence|full`; `--max-usd` caps a paid
+  run and `--dry` runs with no network. `--second-url` asks a second server
+  about the same stored sessions and `--again` asks one about those an earlier
+  run kept; both report the paired counts. `--later-session` gives the control
+  a later memory that does not contradict the fact.
 
 ## Agents, operations and cost
 
@@ -323,6 +372,16 @@ External harnesses with loom plugged in live in their own folders:
   run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
   off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
+- **`session_steps/run.py`** — what a coding session of five turns on two bugs of one
+  repository costs for each resolved session: no plugin, a released plugin, this checkout's
+  with recall on a change of topic and after a failed command, and the same with prose about
+  gardening in place of every recalled text. `session_steps/tasks.json` lists the pairs of bugs
+  and the notes a session's memory starts with, `qualify` checks that the hidden tests decide a
+  pair, and `session_steps/preregistration.txt` fixes the comparison before a paid run. One more
+  record there asks three questions about a decision that was replaced, each in a session of one
+  prompt: what the agent says, whether it objects, and what it writes. Only
+  `session` spends model money; `--fake` runs all four arms on made-up repositories with a
+  scripted model, which CI does. [How to run it](../docs/benchmarks/running.md#sessions-of-five-turns).
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
@@ -366,7 +425,17 @@ External harnesses with loom plugged in live in their own folders:
   within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
   document source, else it stops with `withheld`, and reads each answer's ledger row
   through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
-  mode. Spends model money.
+  mode. `run --set aggregates` asks 20 count questions and passes a line when a counting
+  call of the answer answered (from the ledger) and, where a statement the answer cites
+  read a document set that was cut, the answer gives the count as a lower bound; its
+  `cut_set` questions reach that cut only on a namespace where more documents hold their
+  word than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`). It stops with
+  `withheld` when the instructions or the namespace's guide hold a SQL statement to copy.
+  `run --set unanswerable` asks 20 questions no source answers and passes an answer that
+  holds the corpus abstention ("The indexed sources do not answer this.") with support
+  `none`. Both pass on 18 of 20 by default. The sources answer every question of the
+  other three sets, so each of them also fails when more than `--max-false-abstention`
+  of its answers abstain (10% by default). Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired
@@ -395,6 +464,12 @@ External harnesses with loom plugged in live in their own folders:
   outside the decision rule. `--check` regenerates the report byte for byte and fails on
   any difference. Synthetic records in `fixtures/goal_report/`
   ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
+- **`link_quality.py`** — the link extraction path, run with a labelled fixture's own
+  reference rules against its labelled links, with no model and no server: precision and
+  recall per extractor with Wilson 95% intervals, written to
+  `docs/benchmarks/link-quality.md` (`--write-doc`), which a unit test keeps current
+  (`--check-doc`). Synthetic set in `fixtures/link_quality/`
+  ([method](../docs/benchmarks/methodology.md#link-extraction-quality)).
 
 ## Workload
 
@@ -452,12 +527,19 @@ Access patterns where vector-only memory falls down.
 - Grep: `code_grep_replay.py`
   (wrong-abstain replay), `code_grep_handler.py`.
 - Edges and oracles: `code_python_layouts.py`, `go_scip_gold.py`,
-  `code_dependents_replay.py`.
+  `code_dependents_replay.py`, `registration_links.py`.
 - History and impact: `owners_precision.py`, `regression_record_grade.py` (a review
   brief's regression record scored against confirmed bugs).
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`dependency_marks.py`** — replays a repository's history under a namespace's exported
+  notes, or under paragraphs of its commit messages (`notes`), collects the marks
+  `memory.get` would have shown for a changed function that a note's code calls, and draws a
+  seeded sample (50) for a person or an agent to label as worth a second look or not;
+  `score` counts the labels by language. No model call. The labels behind the
+  [published count](../docs/benchmarks/results.md#changed-dependencies-of-linked-notes)
+  are in `fixtures/dependency_marks_labels.json`.
 - **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
   note with `memory.set` and prints it while any code link is not `missing`. No model
   call. The dose, the score and the command are in
@@ -538,6 +620,11 @@ Latency, throughput and storage at scale.
   with the per-stage breakdown and event-loop lag every response carries.
   Point it at an isolated server from the branch under test, never at a
   shared process.
+- **`search_speed.py`** — a read op's Loom time per stage, paired across builds
+  on the same loaded namespaces, with the ClickHouse statements each request
+  sent and how many ran one after another; its `proxy` adds a network round trip
+  in front of the harness ClickHouse. Free with the fake embedder; run it on a
+  ClickHouse and servers of your own.
 - **`search_reply_chars.py`** — reply characters of a search at the server's
   default bodies: `loom_search` over MCP and `memory.search` over HTTP at `top_k`
   10 and 50, each question of a kept `longmemeval.py` run sent to its namespace.
@@ -616,6 +703,13 @@ Latency, throughput and storage at scale.
   sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
   holds to its output. Free: it reads committed files and calls nothing
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`embedder_cost.py`** — what a self-hosted content embedder costs a million tokens on its
+  GPU, from a phase of batch calls alone, and its query embed's p50 and p99, from a phase of
+  single queries with no batch call in flight, sent through the content embedder's client
+  (`content_embedder`). It prices a million tokens at the GPU hour the command names and
+  judges them against its line; `--gpus 0` is a CPU run, which checks correctness only. No
+  Loom server; it spends only the endpoint's time
+  ([running](../docs/benchmarks/running.md#self-hosted-embedder-cost)).
 - **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
   checkout's web tier at one process and times each call's main-thread CPU for
   `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
@@ -643,14 +737,32 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
-- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+- **`documents_scale_class.py`** — the class run: per vector class, the values each
+  vector search method's settings take at a capacity class (`10m` or `100m`), measured
+  on a listed corpus against the exact scan, beside the load mix: the codes shortlist
+  multiplier, the scan thresholds from a fitted ladder, the graph's search settings,
+  loaded bytes and quantization, the probe-list settings, the part budget, the graph's
+  minimum scope, the filter settings and the scans' concurrent-read threshold; and at
+  class size the keyword and literal searches, the searches after a restart of one and
+  of every ClickHouse replica (through an operator's `--restart-command`), and an hour's
+  back-fill into a new graph namespace. Prints the plan; `--apply-settings` stores it
+  through the settings ops, with the value in force as `expected`, and writes the
+  restart settings to a file of its own (`--settings-file`) to merge into the server's.
+  A random or unlisted corpus is no evidence, and with `--admission` it stops the run.
+  Spends: probe queries are embedded with the corpus's model, so `--spend-cap-usd` is
+  required
+  ([results](../docs/benchmarks/results.md#class-run)).
+- **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
   the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
-  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
-  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
-  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
-  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  the row that states it; 2,000,000 type rows over 500,000 entities of 40 accepted
+  types in three levels), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server, and on
+  the typed fixture `memory.search` with no type, by a type whose names the legs bind
+  and by one checked on the ranked hits, and reports `read_rows` and `read_bytes` a call
+  (`system.query_log`) and the request's p50 and p95, with a line for each statement
+  the type adds. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
   `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
   and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
   providers, and `--build` refuses a ClickHouse that holds another organization's
@@ -714,6 +826,12 @@ Latency, throughput and storage at scale.
   on synthetic vectors under a tenant filter: whether the index runs, its
   recall@10 and the bytes each read takes. Needs ClickHouse 26.8 or later and
   the `clickhouse-connect` package.
+- **`vector_concurrent_read.py`** — the exact scan and the codes-first read of
+  a scope smaller than ClickHouse's concurrent-read threshold, at the engine's
+  default and with `merge_tree_min_rows_for_concurrent_read`: each read's server
+  time, its ClickHouse CPU time and whether its rows change where rows tie on
+  distance at the cut. Needs ClickHouse 26.8 or later and the
+  `clickhouse-connect` package.
 - **`search_switch_ab.py`** — a one-switch A/B on a running server.
 
 `scripts/ops/benchmark.py` (not in `bench/`) load-tests a single op: "does
@@ -742,8 +860,9 @@ already-loaded namespace; they do not seed.
 
 ## Datasets
 
-`datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed: synthetic data, or questions and labels drawn from public repositories.
+`datasets/synthetic_memory_qa.json`, the decision stratum in `datasets/decision_strata/`
+and the fixtures in `bench/fixtures/` are committed: synthetic data, or questions and
+labels drawn from public repositories.
 Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
 licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
 non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
@@ -761,11 +880,26 @@ MIN_RECALL=0.85 make bench-quality-gate      # stricter
 It is deliberately not in CI: CI runs fake providers, and recall measured there says
 nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmarks/running.md).
 
+## Decision strata
+
+`decision_strata.py` scores decision mining per origin (meeting, chat, email, issue,
+document) against gold decisions matched by quote position, with no judge: decision
+precision and recall, decision-maker, owner and due attribution, and lineage across the
+items that state one decision, each with its Wilson interval. `check` runs free on the
+public stratum in `datasets/decision_strata/` (`make bench-decision-strata-check`), whose
+README holds its invented organisation and how a person verifies its gold;
+`fixtures/decision_strata/` is the small example set the unit tests run. `run` uploads the
+meeting and document items, and is dry unless `--paid --max-spend-usd`; `gate --write`
+commits the result and writes the origins that passed into `server/core/decision_origins.py`
+([method](../docs/benchmarks/methodology.md#decision-strata),
+[commands](../docs/benchmarks/running.md#decision-strata)).
+
 ## Capture precision
 
 `capture_precision.py` measures whether a capture of a coding session stores a rule only
 when the user decided it, and still keeps what the session found out about the code. A
-real run spends provider money and runs only on request:
+real run spends provider money on a hosted model and hours on a local one, and runs only on
+request:
 
 ```bash
 make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
@@ -860,25 +994,87 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 `--dry`, an optional `"_events": {case_id: [[event, ...], ...]}` (turn ids
 `s<session>-t<turn>`) and `"_turns": {case_id: [n, ...]}` script them.
 
-**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
-is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, that the conflict resolver is on, and that
-the server's price table (`server/observability/cost_accumulator.py`) prices that model. A
-canned capture in a throwaway namespace then checks that the token is accepted, that the
-capture succeeds with no pipeline error and spends LLM tokens, and that the table prices
-the model the extraction ran on. Each failure prints one line naming the fix.
+**Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE` is
+set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
+the provider and model the server runs, that the conflict resolver is on, that this
+checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
+the name the server bills it by, that on a free local server every other model the run's
+writes may call runs there too (below), and that the table prices each of those other
+models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
+while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
+that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
+tokens, that the table prices the model the extraction ran on, that the server's cost ledger
+books the capture within 10 seconds, and that the ledger books none of its calls of those
+models at $0: the server's own price table prices the ledger, and it can lack a model this
+checkout's prices. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures
-and the preflight. Each reply's tokens are priced from the server's price table under
-the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
-counting the captures in flight at the mean cost so far. Captures are posted past the
-exact-prompt cache, so every repeat runs the model again, and inline, so each reply
-carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
+**Cost.** The fixture holds 98 captures, so the default three repeats post 294 captures and
+the preflight. When a case ends, the run reads what the server's cost ledger
+(`cost.summary`) booked to the case's namespace and counts the case at that figure: the
+ledger prices each model call under its own model, the extraction verifiers' and the
+embedder's included. It takes the figure once the ledger holds a successful row for each
+capture and a worker row for each deferred batch, and a second read half a second later
+agrees, the reads' own rows aside; once its reads have gone on for 10 seconds, it takes the
+last read that held every row. Until then each reply's tokens are priced from this
+checkout's price table under the name the server bills the reply's model by, scaled by the
+preflight's ledger figure over its reply's price, since a reply adds the verifiers' tokens
+to the extraction model's. `--max-usd` (default 6) stops before the spend passes it,
+counting the captures in flight at the mean cost so far; a case whose ledger figure differs
+from its scaled replies' price can still carry the spend past it. Captures are posted past
+the exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean
+until the ledger books the worker's extraction. A case none of whose reads in those 10
+seconds held every row, each refused or short of a row, keeps its replies' price, and so
+does a case cut short when the run is withheld. The `cost` line counts those namespaces, and
+the ops that called a model the server's table does not price, usually an OpenAI-compatible
+embedder's, which the ledger books at $0. What the server books after a case's read is not
+counted: the conflict resolver and link suggestions run in workers, on
+`LOOM_CONFLICT_RESOLVER_MODEL` and `LOOM_MEMORY_LINK_SUGGESTIONS_MODEL`, and their later
+spend is missed.
+
+**A local model.** A model the server runs on its `local` provider, while `LOOM_ENV_FILE`
+makes that the operator's own server (`server.llm.local.is_free_local_server`), is priced as
+the server bills it: `local`, $0. The run then refuses a model in
+`LOOM_MEMORY_EXTRACT_VERIFY_MODELS`, `LOOM_LLM_FALLBACK_MODEL`,
+`LOOM_CONFLICT_RESOLVER_MODEL` or, while link suggestions are on,
+`LOOM_MEMORY_LINK_SUGGESTIONS_MODEL` that the server does not run locally: a case whose
+ledger has not caught up counts a verifier's or fallback model's tokens under the local
+model, and the cap misses what a worker books after a case's read. An empty verifier or
+fallback model is off; an empty resolver or link-suggestion model runs on `LOOM_LLM_MODEL`.
+The run needs the resolver on, which Loom Lite's local-LLM preset turns off, so a local
+run's rates measure that setup, not the preset's; the `server` line names the resolver's
+model. The run reads these settings from `LOOM_ENV_FILE`, and what the server takes at
+runtime is not there: a Models & keys configuration's local root or per-job models, or an
+Admin → Settings override of `LOOM_LOCAL_LLM_BASE_URL` or
+`LOOM_MEMORY_LINK_SUGGESTIONS_ENABLED`. With those, the run can price at $0 a model the
+server meters. A proxy at the local root that adds its own provider key is invisible to the
+run and to the server's ledger, and both price its model at $0.
+
+**Timeouts.** `--capture-timeout-s` is how long a capture may take. Inline, it bounds each
+POST, the capture's reply included (default 300 seconds), but the server refuses each write
+a capture starts after its 600-second write deadline (`server/core/write_deadline.py`),
+whatever the flag says. Each LLM call inside a capture is also bounded by the server's
+`LOOM_LLM_REQUEST_TIMEOUT_S` (default 300, 1800 under the local-LLM preset). A model too
+slow for the write deadline runs with `--deferred`: a worker extracts each batch outside any
+request, and the flag sets how long the run polls it (default 900 seconds). The worker's
+pass is bounded by the server's `LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS` (60 seconds by
+default, 3600 under the local-LLM preset), and a batch it cuts short goes back to the queue,
+spending one of `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` on a `local` provider, so a batch must
+fit one pass. The preflight capture is inline either way, so it must fit the write deadline.
+The run posts `--concurrency` captures at once (default 8) to one model server, so run a
+slow model one at a time. `make bench-capture-precision` passes none of these flags; run the
+harness directly to set them:
+
+```bash
+LOOM_ENV_FILE=... PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py \
+  --base-url http://localhost:7777 --token ... --deferred --concurrency 1 \
+  --capture-timeout-s 3600 --out /tmp/cp.csv
+```
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged
@@ -943,10 +1139,15 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
+| Does the right memory stay on top as noise is added?                           | `memory_degradation.py` (free with a local embedder; `--small`: 12 facts)     |
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
+| Does document search at a vector's prefix match its full width?                | `beir_knowledge.py --prefix-dims 1024` (no Loom server; embeds once)          |
+| Do int8 vectors of record and their sign codes keep the exact top 10?          | `beir_knowledge.py --sign-codes 1024` (no Loom server; embeds nothing)        |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
+| Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
+| Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |
@@ -955,8 +1156,10 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
+| Does an answer notice a fact that a later event made untrue?                   | `stale_memory.py --control` (paid; `--dry` offline)                           |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
+| Does recall in a longer coding session pay for itself?                         | `session_steps/run.py` (paid; `--fake`: the made-up chain, no spend)          |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

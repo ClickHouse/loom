@@ -361,6 +361,7 @@ def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
+    # `?include=workers` shows the reason without a token: the lines name no host.
     if found := deployment_config.drift():
         return "configuration differs from the deployment's: " + "; ".join(found)
     if reason := cell.gate_reason():
@@ -774,6 +775,20 @@ def current() -> WorkersLease | None:
     return _CURRENT
 
 
+def lost_workers_lease() -> bool:
+    """Whether this process no longer runs the deployment's passes under the workers'
+    lease: its lease is not fresh (a holder whose renewals lapsed, a workers child past its
+    parent's deadline), or it is a `SupervisorLease` not held, whose `fresh` has no
+    deadline outside `auto` (`on` with the cell gate shut, `off`). A gauge reader then
+    drops this process's last readings: the holder's are the ones that count. A workers
+    child never holds the lease, and runs the passes while its parent's is fresh. False
+    with no lease set. No store call."""
+    lease = current()
+    if lease is None:
+        return False
+    return not lease.fresh() or (isinstance(lease, SupervisorLease) and not lease.held)
+
+
 def leads_deployment() -> bool:
     """This process runs the deployment's workers, so the leader's duties too:
     the retention ALTERs, the tracker namespace rows, the published
@@ -826,6 +841,7 @@ __all__ = [
     "lease_config",
     "leading_term",
     "leads_deployment",
+    "lost_workers_lease",
     "newer_build",
     "read_holder",
     "row_call_timeout_s",

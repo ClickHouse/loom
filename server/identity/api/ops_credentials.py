@@ -23,5 +23,8 @@ OPERATIONS: list[Operation] = [
         row_scoped=True,
         maturity="experimental",
         idempotent=True,
+        # No stored answer: the listing is a read under the caller's access now, and the
+        # handler notes no single namespace a repeat could be checked on.
+        replays=False,
     ),
 ]

@@ -37,7 +37,12 @@ ROOT = Path(__file__).resolve().parents[2]
 _NAMED = re.compile(r"loom\.code_repos(?!\w)")
 
 SITES = {
+    # An absorb's mark of each org whose repositories its Postgres copy landed.
+    "server/cli/consolidate_pg.py::_rebuild": "pg",
     "server/cli/instance_export.py::_left_behind": "ch_only",
+    # The heads `loom reconcile` rebuilds a mirror of, keyed by table; the rebuild's
+    # statements are `pg_mirrors.rebuild`'s, which reads the head and writes the mirror.
+    "server/cli/journal_replay.py::rebuild_mirrors": "mention",
     "server/code/app/index/repo_registry.py::upsert_access": "journal",
     "server/code/app/index/retire.py::code_tables_keyed_by_namespace": "mention",
     "server/code/store/index/code_repos.py::registry_rows": "ch_only",
@@ -51,11 +56,17 @@ SITES = {
     "server/code/store/index/code_repos.py::_deactivate": "ch_only",
     "server/code/store/index/code_repos.py::decide_inheritance": "journal",
     "server/code/store/index/code_repos.py::_decide_inheritance": "ch_only",
+    "server/code/store/index/code_repos.py::change_code_repo_fields": "journal",
+    "server/code/store/index/code_repos.py::_change_fields": "ch_only",
+    # The backup groups' table lists, read for a table's group and for a group's tables.
+    "server/core/backup_groups.py::group_of": "mention",
+    "server/core/backup_groups.py::listed": "mention",
     # The governance inventories, keyed by table.
     "server/core/governance_fields.py::_settled": "mention",
     "server/core/governance_fields.py::_rules": "mention",
     "server/core/governance_fields.py::unclassified_fields": "mention",
     "server/core/governance_fields.py::_carried": "mention",
+    "server/core/governance_fields.py::_unnamed_redo": "mention",
     "server/core/governance_fields.py::_column_default": "mention",
     "server/core/governance_fields.py::_committed": "mention",
     "server/core/governance_fields.py::_rewritten": "mention",
@@ -73,6 +84,7 @@ SITES = {
     "server/core/pg_code_repos.py::_upsert_sql": "pg",
     "server/core/pg_code_repos.py::put": "pg",
     "server/core/pg_code_repos.py::change_access": "pg",
+    "server/core/pg_code_repos.py::change_fields": "pg",
     "server/core/pg_code_repos.py::decide_inheritance": "pg",
     "server/core/pg_code_repos.py::deactivate": "pg",
     "server/core/pg_code_repos.py::_copy_page": "pg",

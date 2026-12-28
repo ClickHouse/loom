@@ -11,13 +11,16 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.code.app.index import bootstrap, gitrepo, sandbox
 from server.code.app.index.output_mask import Unmasked
+from server.settings.catalog import CodeSettings
 from tests.fixtures.bpf import run_bpf
 from tests.unit.code_fixtures import ample_disk_space, git_config, repo_config
 
@@ -76,9 +79,8 @@ def test_seccomp_names_the_syscalls_the_plan_lists() -> None:
     }  # fmt: skip
 
 
-def test_bwrap_isolates_every_namespace_and_drops_capabilities(monkeypatch) -> None:
-    monkeypatch.setattr(sandbox, "_disable_userns", True)
-    argv = sandbox._bwrap_argv(["true"], scratch="/tmp/s", binds=[], fd=7)
+def test_bwrap_isolates_every_namespace_and_drops_capabilities() -> None:
+    argv = sandbox._bwrap_argv(["true"], scratch="/tmp/s", binds=[], fd=7, disable_userns=True)
     for flag in (
         "--unshare-user",
         "--unshare-pid",
@@ -248,23 +250,34 @@ def test_prlimit_sets_the_rlimits_in_front_of_bwrap_and_nproc_inside(monkeypatch
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_sandbox_cpu_seconds", 60)
-    monkeypatch.setattr(settings, "code_sandbox_memory_mb", 1)
+    monkeypatch.setattr(settings, "code_sandbox_memory_mb", 1024)
     monkeypatch.setattr(settings, "code_sandbox_max_pids", 64)
     monkeypatch.setattr(settings, "code_sandbox_max_file_mb", 2)
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
     assert sandbox._prlimit_argv() == [
         "/usr/bin/prlimit",
         "--cpu=60:60",
-        "--data=1048576:1048576",
+        "--data=1073741824:1073741824",
         "--fsize=2097152:2097152",
         "--",
     ]
     # RLIMIT_NPROC inside bwrap's user namespace: there it counts only the job's tasks.
-    argv = sandbox._bwrap_argv(["true"], scratch="/tmp/s", binds=[], fd=7)
+    argv = sandbox._bwrap_argv(["true"], scratch="/tmp/s", binds=[], fd=7, disable_userns=False)
     assert argv[-5:] == ["--", "/usr/bin/prlimit", "--nproc=64:64", "--", "true"]
 
 
 _SYSCTL_REFUSED = b"bwrap: sysctl user.max_user_namespaces = 1: Permission denied"
+
+
+def _fake_bwrap(monkeypatch: pytest.MonkeyPatch, help_text: str) -> None:
+    """An x86_64 host with bwrap and prlimit installed, whose bwrap help lists `help_text`."""
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        sandbox.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=f"  {help_text}  ..."),
+    )
 
 
 @pytest.mark.parametrize(
@@ -283,24 +296,53 @@ _SYSCTL_REFUSED = b"bwrap: sysctl user.max_user_namespaces = 1: Permission denie
 def test_the_probe_retries_without_disable_userns_when_the_sysctl_is_refused(
     monkeypatch, help_text: str, stderr: dict[bool, bytes], available: bool, tried: list[bool]
 ) -> None:
-    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(sandbox.platform, "machine", lambda: "x86_64")
-    monkeypatch.setattr(
-        sandbox.subprocess,
-        "run",
-        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=f"  {help_text}  ..."),
-    )
+    _fake_bwrap(monkeypatch, help_text)
     runs = []
 
-    def job():
-        runs.append(sandbox._disable_userns)
-        err = stderr.get(sandbox._disable_userns, b"")
+    def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
+        runs.append(disable_userns)
+        # the flag a real job reads changes only after the last probe job
+        assert sandbox._disable_userns is False
+        err = stderr.get(disable_userns, b"")
         return subprocess.CompletedProcess([], int(bool(err)), b"", err)
 
     monkeypatch.setattr(sandbox, "_probe_job", job)
     monkeypatch.setattr(sandbox, "_disable_userns", False)
     assert sandbox._probe() is available
     assert runs == tried and sandbox._disable_userns is tried[-1]
+
+
+def test_threads_asking_at_once_probe_once(monkeypatch) -> None:
+    """Callers in worker threads (asyncio.to_thread) can ask while the first probe runs:
+    the second waits for it instead of probing again."""
+    _fake_bwrap(monkeypatch, "--disable-userns")
+    monkeypatch.setattr(sandbox, "_available", None)
+    monkeypatch.setattr(sandbox, "_disable_userns", False)
+    runs: list[bool] = []
+    second = threading.Thread(target=sandbox.sandbox_available)
+
+    def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
+        runs.append(disable_userns)
+        if len(runs) == 1:
+            second.start()
+            # times out: the second thread waits on the probe lock; this gives it time to
+            # get there
+            second.join(timeout=0.5)
+        return subprocess.CompletedProcess([], 0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "_probe_job", job)
+    assert sandbox.sandbox_available() is True
+    second.join(timeout=5)
+    assert not second.is_alive()
+    assert runs == [True]
+
+
+def test_the_sandbox_memory_limit_has_a_floor() -> None:
+    """A tier job's heap is capped at three quarters of the limit: at 1024 that is 768,
+    above the JVM heap's own floor of 512. A few MiB would starve every job."""
+    assert CodeSettings(code_sandbox_memory_mb=1024).code_sandbox_memory_mb == 1024
+    with pytest.raises(ValidationError):
+        CodeSettings(code_sandbox_memory_mb=1023)
 
 
 def test_the_probe_says_no_without_prlimit(monkeypatch) -> None:
@@ -343,6 +385,27 @@ async def test_choom_starts_a_sandboxed_job_in_front_of_prlimit(monkeypatch, tmp
     assert seen[0][:6] == [*CHOOM, "/usr/bin/prlimit", "--cpu=60:60"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the sandbox is Linux-only")
+@pytest.mark.parametrize(("stderr", "flag"), [({}, True), ({True: _SYSCTL_REFUSED}, False)])
+async def test_a_job_runs_with_the_flag_the_probe_settled_on(
+    monkeypatch, tmp_path, stderr: dict[bool, bytes], flag: bool
+) -> None:
+    _fake_bwrap(monkeypatch, "--disable-userns")
+    monkeypatch.setattr(sandbox, "_available", None)
+    # starts at the other value, so only the probe can set the one the job reads
+    monkeypatch.setattr(sandbox, "_disable_userns", not flag)
+
+    def job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
+        err = stderr.get(disable_userns, b"")
+        return subprocess.CompletedProcess([], int(bool(err)), b"", err)
+
+    monkeypatch.setattr(sandbox, "_probe_job", job)
+    seen = _spawns(monkeypatch, run=False)
+    with pytest.raises(OSError, match="not started"):
+        await sandbox.run_job(["true"], env={"PATH": "/usr/bin:/bin"}, timeout_s=5, cwd=tmp_path)
+    assert ("--disable-userns" in seen[0]) is flag
+
+
 @pytest.mark.parametrize(("linux", "prefix"), [(True, CHOOM), (False, [])])
 async def test_without_the_sandbox_choom_starts_the_job_on_linux(
     monkeypatch, linux: bool, prefix: list[str]
@@ -377,7 +440,9 @@ def test_the_probe_needs_no_choom(monkeypatch) -> None:
     monkeypatch.setattr(
         sandbox.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="")
     )
-    monkeypatch.setattr(sandbox, "_probe_job", lambda: subprocess.CompletedProcess([], 0, b"", b""))
+    monkeypatch.setattr(
+        sandbox, "_probe_job", lambda _flag: subprocess.CompletedProcess([], 0, b"", b"")
+    )
     monkeypatch.setattr(sandbox, "_disable_userns", False)
     assert sandbox._probe() is True
 
@@ -1394,7 +1459,8 @@ async def test_relative_mirror_and_remote_reach_the_job_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A macOS job runs in its scratch directory: every path it is given is absolute,
-    as the paths it may read and write are."""
+    as the paths it may read and write are. The options of the fetch and of the clone
+    end before the path each reads: `--` stands directly before it."""
     jobs: list[tuple[list[str], dict[str, Any]]] = []
 
     async def run_job(argv: list[str], **kw: Any) -> sandbox.JobResult:
@@ -1407,9 +1473,12 @@ async def test_relative_mirror_and_remote_reach_the_job_absolute(
     cfg = repo_config(git_dir="clone.git", git_remote="source")
     assert await bootstrap.clone_mirror(cfg) == ""
     (fetch_argv, fetch_kw), (clone_argv, clone_kw) = jobs
+    source = str(tmp_path / "source")
     assert fetch_argv[fetch_argv.index("--git-dir") + 1] == str(tmp_path / "mirror.git")
-    assert str(tmp_path / "source") in fetch_argv and "source" not in fetch_argv
+    assert source in fetch_argv and "source" not in fetch_argv
+    assert fetch_argv[fetch_argv.index(source) - 1] == "--"
     assert fetch_kw["writable"] == [tmp_path / "mirror.git"]
-    assert str(tmp_path / "source") in clone_argv
+    assert source in clone_argv
+    assert clone_argv[clone_argv.index(source) - 1] == "--"
     assert Path(clone_argv[-1]).is_absolute() and clone_kw["writable"] == [Path(clone_argv[-1])]
     assert fetch_kw["readonly"] == clone_kw["readonly"] == [tmp_path / "source"]

@@ -724,7 +724,7 @@ _DICT_TS = (
 _CONTAINERS = {
     "a.py": ("a::Account", _ACCOUNT_PY),
     "a.ts": ("a::Account", _ACCOUNT_TS),
-    "a.go": ("root.a::Account", _ACCOUNT_GO),
+    "a.go": ("/.a::Account", _ACCOUNT_GO),
     "A.java": ("A::Account", _ACCOUNT_JAVA),
     "a.rs": ("crate::a::Account", _ACCOUNT_RS),
     "a.cpp": ("Account", _ACCOUNT_CPP),
@@ -733,7 +733,7 @@ _CONTAINERS = {
     "E.java": ("E::Color", _COLOR_JAVA),
     "e.rs": ("crate::e::Color", _COLOR_RS),
     "e.cpp": ("Color", _COLOR_CPP),
-    "i.go": ("root.a::Store", _STORE_GO),
+    "i.go": ("/.a::Store", _STORE_GO),
     "t.rs": ("crate::t::UserId", _USER_ID_RS),
     "x.ts": ("x::Dict", _DICT_TS),
 }
@@ -864,7 +864,7 @@ def test_a_container_in_two_branches_lists_the_members_of_both() -> None:
 _STORED_PRINTS = {
     "a.py": "b50b31a5ca8d414a",
     "a.ts": "0534383e8d5fe2f4",
-    "a.go": "5b5b936327de1075",
+    "a.go": "6262f3147545b562",
     "A.java": "5dc7af0fed4a6a32",
     "a.rs": "76873a648b5fdf2e",
     "a.cpp": "5bad58c9a96f6e5d",
@@ -873,7 +873,7 @@ _STORED_PRINTS = {
     "E.java": "f1a56f32c1a14b01",
     "e.rs": "81a732e9cc972e28",
     "e.cpp": "a3d935f39942c8b4",
-    "i.go": "cf1ec5bda4b4c52e",
+    "i.go": "f604a560f3778e2d",
     "t.rs": "7a8180bf8bd1133a",
     "x.ts": "bf404777a0f8b806",
 }

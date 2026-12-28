@@ -48,6 +48,7 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
+from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -227,7 +228,9 @@ P_KEPT: tuple[Kept, ...] = (
     # other cases send it, the new keys of `memory.set`'s own never.
     *_kept(("memory.set",), ["final:memory_embeddings"], _VECTORS, sent_by="some_request"),
     *_kept(("memory.promote",), ["final:shared"], _SCAN),
-    *_kept((*_DELETE, *_REDACT), ["final:memory_embeddings"], _REWRITE),
+    *_kept(_REDACT, ["final:memory_embeddings"], _REWRITE),
+    # A delete tombstones the key's vectors, one that landed above its tombstone too.
+    *_kept(_DELETE, _seq("memory.app.handlers._retire_searched", "memory_embeddings"), _REWRITE),
     # A demote's send reads the key's live shared vectors to retire them.
     *_kept(
         ("memory.demote",),
@@ -277,9 +280,7 @@ P_KEPT: tuple[Kept, ...] = (
         _VECTORS,
         sent_by="some_request",
     ),
-    *_kept(
-        _UPDATE, _seq("memory.app.update._update_conflict_check", "memory_embeddings"), _VECTORS
-    ),
+    *_kept(_UPDATE, _seq("memory.app.update.row_verdict", "memory_embeddings"), _VECTORS),
     # A request whose admission claims a delivery no lane has sent: the audit rows and
     # search documents an earlier attempt may have stored.
     *_kept(
@@ -351,6 +352,13 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
         sent_by="raced",
+    ),
+    # A decision's revision is one above the highest its record history holds, or above the
+    # number of its records when none holds one: a table only ClickHouse has.
+    *_kept(
+        (_DECISION,),
+        _seq("memory.app.decision._write_decision", "memory_record_versions"),
+        _CH_ROWS,
     ),
     *_kept(
         ("memory.bulk_set",),
@@ -441,6 +449,12 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
     ),
+    # The facet values of a document that has a derivation record, as the restored one does.
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.store.document_facets.live_facets", "document_facet_items"),
+        _CH_ROWS,
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -497,6 +511,15 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The org's field class declarations, which a process keeps until a profile apply
+    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
+    # sends the read.
+    *_kept(
+        ("knowledge.search", "knowledge.get"),
+        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
     # The operator edges of the rows a read serves, read for their upstream notes, the
@@ -517,9 +540,9 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A search's nearest memory and session-summary vectors, the code links of its hits, and
-    # the entity names it scans.
-    *_kept(("memory.search",), ["final:memory_embeddings", "final:session_summaries"], _VECTORS),
+    # A search's nearest session-summary vectors, the code links of its hits, and the entity
+    # names it scans.
+    *_kept(("memory.search",), ["final:session_summaries"], _VECTORS),
     *_kept(("memory.search",), ["final:memory_code_links"], _CH_FINAL),
     *_kept(("memory.search",), ["final:entity_summaries"], _SCAN),
     # The memories a user's correction contradicts, an events table of ClickHouse; a process
@@ -594,15 +617,28 @@ P_KEPT: tuple[Kept, ...] = (
                     "shared",
                 )
             ],
-            *_seq("core.vectors.index.state.fill_wait_seconds", "memory_vector_state"),
-            *_seq("core.vectors.index.state.pending_drops", "memory_vector_state"),
+            *[
+                target
+                for site in ("fill_wait_seconds", "pending_drops")
+                for target in _seq(
+                    f"core.vectors.index.state.{site}",
+                    "memory_vector_state",
+                    "entities_vector_state",
+                    "conversations_vector_state",
+                )
+            ],
             *_seq(
                 "erasure.store.census.table_residue",
+                "answer_feedback",
                 "corrections",
+                "decision_strata",
                 "delegation_consents",
                 "document_drafts",
                 "entity_decisions",
+                "entity_pairs",
+                "entity_records",
                 "instance_transfer_orgs",
+                "knowledge_group_members",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "learnings_queue",
@@ -631,7 +667,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory",
                 "memory_versions",
             ),
+            *_seq("erasure.store.steps_ledgers.delete_answer_feedback_by_user", "answer_feedback"),
             *_seq("erasure.store.steps_ledgers.delete_corrections_by_user", "corrections"),
+            *_seq("erasure.store.steps_ledgers.delete_decision_strata_by_user", "decision_strata"),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
                 "erasure.store.steps_ledgers.delete_knowledge_reports_by_user", "knowledge_reports"
@@ -647,6 +685,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_ledgers._delete_user_keys_with_older_owner",
                 "conversation_embeddings",
             ),
+            *_seq("erasure.store.steps_ledgers.scrub_entity_pairs_by_user", "entity_pairs"),
+            # the entity records the user's entity step finds them by, every version
+            *_seq("memory.app.entity_person_erasure.plan", "entity_records"),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
@@ -677,6 +718,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_item_links.delete_links_by_user",
                 "item_link_ends",
                 "item_links",
+                "link_target_checks",
             ),
             *_seq(
                 "erasure.store.steps_item_links.delete_whole_keys",
@@ -720,6 +762,13 @@ P_KEPT: tuple[Kept, ...] = (
                 "shared",
             ),
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
+            # the memberships that name the user, which the erasure rewrites without them
+            *_seq("knowledge.store.org_identity.naming_keys", "knowledge_group_members"),
+            # the shared proven queries the user wrote, whose versions ClickHouse keeps past
+            # the journal's horizon: Postgres's heads and journal are read beside them
+            *_seq("erasure.store.steps_proven._read", "memory", "memory_versions"),
+            # the namespaces whose coded copy of the document vectors holds the user's rows
+            *_seq("knowledge.store.vector_copy.erased_namespaces", "chunk_ivf"),
         ],
         _ERASE,
     ),
@@ -759,8 +808,8 @@ _SPELLING_SETTINGS = (
 # Scans a process caches, named by statement: whichever request first finds the cache
 # cold sends them, whatever its op, and another FINAL read of their tables is flagged.
 # They read ClickHouse's own rows, the copy of the memory rows that search and advice read
-# in both modes, or both: the org's memory vector index state (ClickHouse's, for
-# `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
+# in both modes, or both: the org's memory and vector class index states (ClickHouse's,
+# for `STATE_CACHE_SECONDS`), an agent's mentor profile (its runs and the memory copy, for
 # `mentor_ttl_seconds`) and the spellings of a search's words (the memory copy, for a
 # minute).
 CACHED_SCANS: frozenset[str] = frozenset(
@@ -797,8 +846,19 @@ CACHED_SCANS: frozenset[str] = frozenset(
         " AS episodic_blobs FROM loom.memory FINAL WHERE (org = 'o') AND (namespace = 'n')"
         " AND (agent = 'a') AND (tombstoned_at IS NULL)",
         f"SELECT * FROM ({' UNION ALL '.join([_SPELLING_WORD] * 4)}){_SPELLING_SETTINGS}",
-        "SELECT namespace, slot, value, detail, written_at FROM loom.memory_vector_state FINAL"
-        " WHERE org = 'o'",
+        *(
+            "SELECT namespace, slot, value, detail, JSONExtractString(detail, 'model') AS model,"
+            " JSONExtractUInt(detail, 'total') AS total, written_at"
+            f" FROM loom.{table} FINAL WHERE org = 'o'"
+            for table in (
+                "memory_vector_state",
+                "code_vector_state",
+                "conversations_vector_state",
+                "entities_vector_state",
+                "tracker_vector_state",
+                "other_vector_state",
+            )
+        ),
     )
 )
 

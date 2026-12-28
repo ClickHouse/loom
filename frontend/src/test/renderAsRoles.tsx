@@ -23,11 +23,18 @@ const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   is_new: false,
 });
 
-/** Who `role` is to the store: its whoami and its namespace grants. */
+/** Who `role` is to the store: its whoami and its namespace grants. An org or platform claim
+ *  is one the server admits past its grants (whoami's `reads_org`). */
 export function roleState(role: TestRole): { whoami: WhoAmI; myNamespaces: MyNamespaceEntry[] } {
   const claim = role === "org_admin" || role === "platform_admin";
   return {
-    whoami: { authenticated: true, subject: `${role}@example.com`, org: "dev", roles: claim ? [role] : ["USER"] },
+    whoami: {
+      authenticated: true,
+      subject: `${role}@example.com`,
+      org: "dev",
+      roles: claim ? [role] : ["USER"],
+      reads_org: claim,
+    },
     myNamespaces: [grant(claim ? "viewer" : role)],
   };
 }

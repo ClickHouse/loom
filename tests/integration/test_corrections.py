@@ -1789,6 +1789,7 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
     assert item["target"] == served_target and item["proposed_steps"] == []
     assert item["existing"] == {
         "value": "The plan is $10 a month.",
+        "source_class": "asserted",
         "version": int(fact["version_text"]),
         "version_text": fact["version_text"],
         "content_sha256": fact["content_sha256"],
@@ -2585,7 +2586,7 @@ async def test_a_service_accounts_plan_is_judged_where_review_is_required(
         is_service_account=True,
     )
     fact, document = await _fact(team, ann), await _handbook(team, ann)
-    await team.call(admin, "namespace.register", owner_email="owner@example.com")
+    await team.call(admin, "namespace.register", owner_email=team.name("ann"))
     require_independent_review(ch_client, team.org, team.ns)
     assert (await team.call(ann, "namespace.get"))["review_policy"] == "independent"
 

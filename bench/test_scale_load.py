@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import scale_load
+from bench._local_ch import KeptLocalCH
 from bench.scale_load import (
     _error_code,
     _key_cte,
@@ -35,7 +36,6 @@ from bench.scale_load import (
     tenant_sql,
 )
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import ddl, view
 
 
 def test_the_single_shape_puts_every_key_in_one_namespace() -> None:
@@ -942,30 +942,6 @@ def test_the_parts_publishers_insert_at_their_pace_and_skip_no_key(
     assert {int(n) for _, n in keys} == {4} and starts == list(range(0, 4 * len(keys), 4))
 
 
-class _LocalCH:
-    """A ClickHouse client over clickhouse-local whose database is kept under `path`. The
-    statements in `setup` run in the next read's process, so no merge runs between them."""
-
-    def __init__(self, path: Any) -> None:
-        self.path = path
-        setup = [
-            ddl("memory"),
-            ddl("memory_versions"),
-            view("memory_versions_mv"),
-            ddl("audit_log"),
-        ]
-        clickhouse_local.run([*clickhouse_local.EMBEDDINGS, *setup], "SELECT 1", path=path)
-        self.setup: list[str] = []
-
-    def command(self, sql: str, settings: dict[str, Any] | None = None) -> None:
-        clickhouse_local.run([sql], "SELECT 1", path=self.path)
-
-    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
-        setup, self.setup = self.setup, []
-        rows = clickhouse_local.run(setup, sql, parameters, path=self.path)
-        return _Rows([list(r.values()) for r in rows])
-
-
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse-local")
 def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
@@ -981,7 +957,7 @@ def test_the_parts_keys_are_new_keys_of_the_runs_org_in_the_single_shape(
         )
         for kind in ("memory_sql", "vector_sql")
     ]
-    ch = _LocalCH(tmp_path / "ch")
+    ch = KeptLocalCH(tmp_path / "ch")
     for sql in batch:
         ch.command(sql)
     keys = clickhouse_local.run(
@@ -1390,7 +1366,7 @@ def test_left_to_worker_counts_each_taken_over_delivery_once() -> None:
     asyncio.run(scale_load._watch_takeovers(Conn(), orgs, stop, seen, errors))
     assert seen == {("scale-fleet-t-0", "ns0", 2), ("scale-fleet-t-1", "ns0", 4)}
     sql = "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    sql += " WHERE org = ANY($1) AND lease_token > 1"
+    sql += " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
     assert asked == [(sql, orgs)] * 3 + ["closed"] and samples == []
     assert errors == []
 

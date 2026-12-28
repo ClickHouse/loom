@@ -26,7 +26,6 @@ import {
   BRIEF_NOTICE_MAX,
   SAVE_HEADERS,
   SAVE_LEASE_WAIT_MS,
-  SAVE_TIMEOUT_MS,
   briefNotice,
   runSwitchAction,
   verbatimKey,
@@ -95,7 +94,6 @@ test("a sent save answers the turn count and tags the window save:<id>", async (
     id: opts.id,
     extraTags: [`save:${opts.id}`],
     defer: false,
-    timeoutMs: SAVE_TIMEOUT_MS,
     headers: { "x-loom-hook-name": "loom-save" },
     leaseWaitMs: SAVE_LEASE_WAIT_MS,
   });
@@ -264,6 +262,7 @@ test("a verbatim save posts one memory.set with the person-said tags, the sessio
     value: TEXT,
     memory_type: "semantic",
     tags: ["source:claude-code", ...scope.tags, "work:ledger-move", "source_role:user", saveTag],
+    wait_for_verdict: true, // so a merge or a refusal is in the answer the line is read from
   });
   assert.equal(opts.token, "tok");
   assert.deepEqual(opts.headers, SAVE_HEADERS);
@@ -328,6 +327,21 @@ test("a proposed reply says it waits for review", async () => {
   assert.equal((await saveText(setOk({ status: "proposed", memory_key: "said_x" }))).person, review);
   const advised = setOk({ memory_key: "said_x", advisories: ["review_required: the namespace reviews writes"] });
   assert.equal((await saveText(advised)).person, review);
+});
+
+test("a verbatim save the server kept in the person's own memories alone says so after its key", async () => {
+  // Fails when a row the answer names as kept apart (`withheld.kept_in`) reads as shared,
+  // or when a labelled row, which names no `kept_in`, is said to be kept apart.
+  const keptIn = { namespace: "coding", user_id: "lee" };
+  const withheld = { reason: "derived_from_mirror", message: "Kept in your own scope.", kept_in: keptIn };
+  const kept = await saveText(setOk({ memory_key: "said_x", withheld }));
+  assert.equal(
+    kept.person,
+    `Loom kept: "${TEXT}" (said_x). It is in your own memories only: it drew on content not every ` +
+      "reader here may see. Not meant? Ask the agent to delete said_x.",
+  );
+  const labelled = await saveText(setOk({ memory_key: "said_x", withheld: { ...withheld, kept_in: null } }));
+  assert.equal(labelled.person, `Loom kept: "${TEXT}" (said_x). Not meant? Ask the agent to delete said_x.`);
 });
 
 test("a refused write answers its reason", async () => {

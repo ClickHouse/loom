@@ -1,12 +1,14 @@
-"""Memory webhooks: the admin ops, and the outbox rows the write paths leave.
+"""Namespace webhooks: the admin ops, and the outbox rows the write paths leave.
 
-A write path calls `announce` after its rows are in. For every webhook of the
-row's namespace that takes the event, it inserts one outbox row — ids and the
-identity tuple, never content — and the memory_webhook_deliver worker POSTs it
-later (server/memory/workers/webhook_deliver.py). No network call is made on
-the request path. A namespace with no webhook pays no outbox insert; the only
+A write path calls `announce` after its rows are in: a memory write, or a source's
+state write that moved the source into or out of a failing state
+(`server/knowledge/app/source_state_notices.py`). For every webhook of the row's
+namespace that takes the event, it inserts one outbox row — ids and the identity tuple,
+never content — and the memory_webhook_deliver worker POSTs it later
+(server/memory/workers/webhook_deliver.py). No network call is made on the request
+path. A namespace with no webhook pays no outbox insert; the only
 cost is the registry read below, once per process per refresh interval, which
-the first write after the interval waits for.
+the first write after the interval waits for, 5 seconds at most.
 
 Which namespaces have webhooks is a per-process copy of loom.memory_webhooks,
 read again every `memory_webhook_refresh_seconds`: a webhook registered on
@@ -19,7 +21,9 @@ a degradation) until a read lands.
 An event's id is derived from what it is (`event_id`), so a repeat of one
 event to one webhook shares its id. An announcement never fails the write it
 describes: the row is in, so an outbox insert that fails is logged and noted
-as a degradation, and that event is not sent.
+as a degradation, and that event is not sent. An erasure sends
+`source.erasure_notice` to one source's owner webhook (`announce_notice`), and a
+notice that is not stored raises, so the erasure step that sends it runs again.
 
 Under the Postgres authority each (event, webhook) is a job of kind `webhook` at
 its event id (`server/memory/store/pg_webhook_jobs.py`), enqueued in one transaction
@@ -36,12 +40,14 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from server.auth import machines
 from server.auth.context import current_auth
-from server.core import hosts, jobs, pg, rmt_carry
+from server.core import ch, hosts, jobs, naming, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -49,7 +55,9 @@ from server.core.logging_config import request_id_var
 from server.core.polled_copy import PolledCopy
 from server.core.webhook_secrets import webhook_secret_org_prefix, webhook_secret_ref_ok
 from server.insights.domain import security_canary as canary
+from server.knowledge.domain.assigned_source import OWNER_WEBHOOK_MIGRATION
 from server.memory.api.models_webhook import (
+    TaggedEvents,
     WebhookDeliveriesInput,
     WebhookDeliveriesOutput,
     WebhookDelivery,
@@ -62,7 +70,15 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
-from server.memory.domain.webhook_events import EventType
+from server.memory.domain.webhook_events import (
+    ERASURE_NOTICE,
+    NO_MEMORY,
+    REMOVED_REASON,
+    SOURCE_NOTICE_MIGRATION,
+    STATE_CHANGED,
+    EventType,
+    NoticeOutcome,
+)
 from server.memory.store import pg_webhook_jobs
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -72,8 +88,32 @@ from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
-# (org, namespace) → ((webhook_id, its event types), ...).
-Registry = dict[tuple[str, str], tuple[tuple[str, frozenset[str]], ...]]
+TAG_FILTER_MIGRATION = 422
+
+
+@dataclass(frozen=True, slots=True)
+class Subscription:
+    webhook_id: str
+    events: frozenset[str]
+    require_tag: str = ""
+
+    def accepts(self, event: str, change: Mapping[str, Any]) -> bool:
+        if event not in self.events:
+            return False
+        if not self.require_tag:
+            return True
+        tags = change.get("tags")
+        return isinstance(tags, (list, tuple)) and self.require_tag in tags
+
+
+def _subscription(row: Mapping[str, Any]) -> Subscription:
+    # Older servers read only events. A filtered webhook subscribes to nothing there.
+    tag = str(row["required_tag"])
+    events = row["tagged_events"] if tag else row["events"]
+    return Subscription(str(row["webhook_id"]), frozenset(events), tag)
+
+
+Registry = dict[tuple[str, str], tuple[Subscription, ...]]
 
 
 # ---------------------------------------------------------------- URL rules
@@ -108,10 +148,10 @@ async def url_refusal(url: str) -> tuple[str, str]:
 
 
 async def _read_registry() -> Registry:
-    hooks: dict[tuple[str, str], list[tuple[str, frozenset[str]]]] = {}
+    hooks: dict[tuple[str, str], list[Subscription]] = {}
     for r in await store.live_webhooks():
         key = (str(r["org"]), str(r["namespace"]))
-        hooks.setdefault(key, []).append((str(r["webhook_id"]), frozenset(r["events"])))
+        hooks.setdefault(key, []).append(_subscription(r))
     return {k: tuple(v) for k, v in hooks.items()}
 
 
@@ -142,7 +182,20 @@ async def _fresh_hooks() -> Registry:
 async def subscribers(org: str, namespace: str, event: str) -> list[str]:
     """The ids of the namespace's webhooks that take `event`."""
     hooks = await _fresh_hooks()
-    return [wid for wid, events in hooks.get((org, namespace), ()) if event in events]
+    return [hook.webhook_id for hook in hooks.get((org, namespace), ()) if event in hook.events]
+
+
+async def taking(org: str, namespace: str, event: str) -> frozenset[str]:
+    """The ids of the namespace's live webhooks that take `event`, read from the registry
+    itself, so a webhook registered on another process a moment ago counts."""
+    rows = await store.namespace_webhooks(org, namespace)
+    return frozenset(str(r["webhook_id"]) for r in rows if event in r["events"])
+
+
+async def takes(org: str, namespace: str, webhook_id: str, event: str) -> bool:
+    """Whether `webhook_id` is a live webhook of the namespace that takes `event`
+    (`taking`)."""
+    return webhook_id in await taking(org, namespace, event)
 
 
 async def namespaces_with_hooks(org: str) -> list[str]:
@@ -154,12 +207,21 @@ async def namespaces_with_hooks(org: str) -> list[str]:
 
 
 def event_id(webhook_id: str, event: str, change: Mapping[str, Any]) -> str:
-    """One id per (webhook, event, memory id, version), or per (webhook, erasure)
-    for `memory.erased`: a write path that announces the same version again
-    (a delete_version check that runs twice) repeats the id, and the receiver
-    drops the repeat."""
-    what = change.get("erasure_id") or change.get("memory_id")
-    seed = "|".join((webhook_id, event, str(what), str(change.get("version", 0))))
+    """One id per (webhook, event, memory id, version), per (webhook, erasure) for
+    `memory.erased`, per (webhook, erasure, source) for a notice, or per (webhook,
+    source, previous state, state, transition time) for a source's state change: a write
+    path that announces the same change again (a delete_version check that runs twice)
+    repeats the id, and the receiver drops the repeat."""
+    parts: tuple[str, ...]
+    if event == ERASURE_NOTICE:
+        parts = (str(change["erasure_id"]), str(change["memory_id"]))
+    elif event == STATE_CHANGED:
+        keys = ("source_id", "previous_state", "source_state", "at")
+        parts = tuple(str(change[k]) for k in keys)
+    else:
+        what = change.get("erasure_id") or change.get("memory_id")
+        parts = (str(what), str(change.get("version", 0)))
+    seed = "|".join((webhook_id, event, *parts))
     return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
 
@@ -187,6 +249,9 @@ def _outbox_row(
         "actor": actor,
         "request_id": request_id,
         "erasure_id": str(change.get("erasure_id", "")),
+        "source_id": str(change.get("source_id", "")),
+        "source_state": str(change.get("source_state", "")),
+        "previous_state": str(change.get("previous_state", "")),
         "occurred_at": now,
     }
 
@@ -209,9 +274,16 @@ async def announce(
     True when a webhook took any change (outbox rows were built),
     whether or not their insert landed. A change is a mapping with the memory's org,
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory
-    version row is one). The event's actor and request id come from the call, never
+    version row is one). A write or revision carries the new version's tags for the
+    filter only. Without them it reaches unfiltered subscriptions alone.
+    The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
-    restore carries forward. `actor` and `request_id` override them. Never raises."""
+    restore carries forward. `actor` and `request_id` override them. A source's state
+    change is a change with its source id, both states and the transition's time
+    (`webhook_events.source_change`). A change in a derived shadow (`<namespace>~derived`)
+    leaves no event: its row carries a label no receiver was checked against. Never
+    raises."""
+    changes = [(e, c) for e, c in changes if not naming.is_shadow(str(c.get("namespace", "")))]
     if not changes:
         return False
     rows: list[dict[str, Any]] = []
@@ -223,10 +295,10 @@ async def announce(
             request_id = request_id_var.get() or ""
         hooks = await _fresh_hooks()
         rows = [
-            _outbox_row(event, wid, c, actor=actor, request_id=request_id, now=now)
+            _outbox_row(event, hook.webhook_id, c, actor=actor, request_id=request_id, now=now)
             for event, c in changes
-            for wid, events in hooks.get((str(c["org"]), str(c["namespace"])), ())
-            if event in events
+            for hook in hooks.get((str(c["org"]), str(c["namespace"])), ())
+            if hook.accepts(event, c)
         ]
         if pg.enabled():
             # A run's events land within its lease, as its ClickHouse inserts do: an
@@ -252,22 +324,71 @@ async def announce_erasure(org: str, namespaces: Sequence[str] | None, erasure_i
     user_id saga answers only the org-wide view, never a receiver's token."""
     if namespaces is None:
         namespaces = await namespaces_with_hooks(org)
-    no_memory = {
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "",
-        "memory_id": "",
-        "version": 0,
-    }
     await announce(
         [
-            ("memory.erased", {"org": org, "namespace": ns, **no_memory, "erasure_id": erasure_id})
+            ("memory.erased", {"org": org, "namespace": ns, **NO_MEMORY, "erasure_id": erasure_id})
             for ns in namespaces
         ],
         actor="-",
         request_id="",
     )
+
+
+async def announce_notice(
+    org: str,
+    namespace: str,
+    webhook_id: str,
+    *,
+    source: str,
+    source_id: str,
+    documents: int,
+    erasure_id: str,
+) -> str:
+    """`source.erasure_notice` to the one webhook `webhook_id` of `namespace`: the erasure
+    reached `documents` copies of the source. Its actor and request id are blank, as
+    `memory.erased`'s. Returns the event id; raises when the event is not stored, so the
+    erasure step that sends it runs again, and a repeat shares its id."""
+    change = {
+        "org": org,
+        "namespace": namespace,
+        **NO_MEMORY,
+        "memory_key": source,
+        "memory_id": source_id,
+        "version": documents,
+        "erasure_id": erasure_id,
+    }
+    row = _outbox_row(
+        ERASURE_NOTICE, webhook_id, change, actor="-", request_id="", now=naive_utc_now()
+    )
+    if pg.enabled():
+        await jobs.enqueue_many([pg_webhook_jobs.new_job(row)])
+    else:
+        await store.insert_outbox([row])
+    return str(row["event_id"])
+
+
+# How long an event's delivery is on record: past it, an event with no end has none.
+EVENTS_KEPT = timedelta(days=store.KEEP_DAYS)
+
+
+async def notice_outcomes(events: Sequence[tuple[str, str]]) -> dict[str, NoticeOutcome]:
+    """How the delivery of each of `events`, (org, event id), ended, by event id:
+    `delivered`, `removed` (its webhook was removed) or `dead` (given up); an event still
+    open, or past `EVENTS_KEPT`, is absent. One statement."""
+    if not events:
+        return {}
+    if pg.enabled():
+        ended = await pg_webhook_jobs.ended(events)
+    else:
+        since = naive_utc_now() - EVENTS_KEPT
+        ended = await store.ended_events([eid for _org, eid in events], since=since)
+    return {eid: _outcome(status, error) for eid, (status, error) in ended.items()}
+
+
+def _outcome(status: str, error: str) -> NoticeOutcome:
+    if status == "delivered":
+        return "delivered"
+    return "removed" if error == REMOVED_REASON else "dead"
 
 
 # ---------------------------------------------------------------- the ops
@@ -286,13 +407,30 @@ def _info(row: Mapping[str, Any]) -> WebhookInfo:
         webhook_id=str(row["webhook_id"]),
         url=str(row["url"]),
         secret_ref=ref,
-        events=list(row["events"]),
+        events=list(row["tagged_events"] if row["required_tag"] else row["events"]),
+        require_tag=row["required_tag"],
         created_at=row["created_at"],
         secret_present=signed.read_secret(str(row["org"]), ref) is not None,
     )
 
 
 async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegisterOutput:
+    tag = ""
+    if isinstance(input.events, TaggedEvents):
+        # Earlier servers can replace a filtered subscription with a plain list.
+        await machines.require_fleet(ch.get_client(), TAG_FILTER_MIGRATION)
+        tag = input.events.require_tag
+        events: list[EventType] = sorted(set(input.events.types))
+    else:
+        events = sorted(set(input.events))
+    if ERASURE_NOTICE in events:
+        # An older build's webhook.list could not read the event type back.
+        await machines.require_fleet(ch.get_client(), OWNER_WEBHOOK_MIGRATION)
+    if STATE_CHANGED in events:
+        # An older build's delivery worker would send the event shaped as a memory event,
+        # and its webhook.list could not read the type back: the registration waits until
+        # every live replica runs the outbox's source columns.
+        await machines.require_fleet(ch.get_client(), SOURCE_NOTICE_MIGRATION)
     if not webhook_secret_ref_ok(input.org, input.secret_ref):
         raise ValidationError(
             "secret_ref must be "
@@ -315,7 +453,14 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
     existing = await store.namespace_webhooks(input.org, input.namespace)
     # Read, then written: two registrations of one new URL at once can both pass, and
     # make two webhooks (one more than the cap at most); webhook.remove takes either.
-    same_url = next((r for r in existing if r["url"] == input.url), None)
+    # Deliveries already queued belong to the registration that accepted the write.
+    # A different filter needs a new id so older events cannot reach it.
+    matching = [r for r in existing if r["url"] == input.url]
+    if any(r["required_tag"] != tag for r in matching):
+        raise ValidationError(
+            "This URL uses a different tag filter. Remove that webhook before changing the filter."
+        )
+    same_url = matching[0] if matching else None
     cap = settings.memory_webhook_max_per_namespace
     if same_url is None and len(existing) >= cap:
         raise ValidationError(f"a namespace holds at most {cap} webhooks; remove one first")
@@ -331,7 +476,9 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
         "webhook_id": kept["webhook_id"],
         "url": input.url,
         "secret_ref": input.secret_ref,
-        "events": sorted(set(input.events)),
+        "events": [] if tag else events,
+        "required_tag": tag,
+        "tagged_events": events if tag else [],
         "created_at": kept["created_at"],
         "is_deleted": 0,
         "version": next_version(),
@@ -376,6 +523,9 @@ async def handle_webhook_deliveries(input: WebhookDeliveriesInput) -> WebhookDel
                 memory_key=str(r["memory_key"]),
                 memory_id=str(r["memory_id"]),
                 version=int(r["memory_version"]),
+                source_id=str(r["source_id"]),
+                source_state=str(r["source_state"]),
+                previous_state=str(r["previous_state"]),
                 occurred_at=r["occurred_at"],
                 status=r["status"],
                 attempts=int(r["attempts"]),
@@ -408,6 +558,9 @@ async def _job_deliveries(input: WebhookDeliveriesInput) -> WebhookDeliveriesOut
                 memory_key=r["memory_key"],
                 memory_id=r["memory_id"],
                 version=r["memory_version"],
+                source_id=r["source_id"],
+                source_state=r["source_state"],
+                previous_state=r["previous_state"],
                 occurred_at=to_naive_utc(r["occurred_at"]),
                 status=r["status"],
                 attempts=r["attempts"],
@@ -427,11 +580,14 @@ async def webhook_tally(org: str, namespace: str) -> tuple[int, datetime | None]
 
 def register_audit_subject(inp: WebhookRegisterInput, _response: object) -> dict[str, object]:
     """`webhook.register`'s audit subject: where the namespace's events now go, as the
-    URL's scheme, host and port, with the whole URL hashed (a hook URL often carries its
-    token in the path or query) and the secret's variable name as sent."""
+    URL's scheme, host and port, with the whole URL as its length (a hook URL often carries
+    its token in the path or query) and the secret's variable name as sent."""
     parts = urlsplit(inp.url)
     return {
         **audit.input_subject(inp),
         "url_host": f"{parts.scheme}://{parts.netloc}",
         "secret_ref": inp.secret_ref,
+        # Event names are fixed. A tag can contain private text.
+        "events": inp.events.types if isinstance(inp.events, TaggedEvents) else inp.events,
+        "tag_filtered": isinstance(inp.events, TaggedEvents),
     }

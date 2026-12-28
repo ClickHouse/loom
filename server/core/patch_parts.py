@@ -281,13 +281,38 @@ async def patches_written_since(
 
 # The table a running statement updates when it is a lightweight `UPDATE`, after any
 # leading comment.
-_UPDATE_RE: Final = re.compile(
-    r"^\s*(?:/\*.*?\*/\s*|--[^\n]*\n\s*)*UPDATE\s+([`\"\w.]+)", re.IGNORECASE | re.DOTALL
-)
+_COMMENT_EDGE: Final = re.compile(r"/\*|\*/")
+_UPDATE_RE: Final = re.compile(r"UPDATE\s+([`\"\w.]+)", re.IGNORECASE)
 _PROCESSES_SQL: Final = (
     "SELECT current_database AS db, query FROM {processes}"
     " WHERE positionCaseInsensitive(query, 'UPDATE') > 0"
 )
+
+
+def _update_table(sql: str) -> str | None:
+    """Skip leading comments once, counting nested blocks as ClickHouse does."""
+    pos = 0
+    while pos < len(sql):
+        if sql[pos].isspace():
+            pos += 1
+        elif sql.startswith("--", pos):
+            end = sql.find("\n", pos + 2)
+            if end < 0:
+                return None
+            pos = end + 1
+        elif sql.startswith("/*", pos):
+            depth = 1
+            for edge in _COMMENT_EDGE.finditer(sql, pos + 2):
+                depth += 1 if edge[0] == "/*" else -1
+                if depth == 0:
+                    pos = edge.end()
+                    break
+            else:
+                return None
+        else:
+            break
+    match = _UPDATE_RE.match(sql, pos)
+    return match[1] if match else None
 
 
 async def updates_running(
@@ -300,10 +325,10 @@ async def updates_running(
     rows = await ch.query_all(*read(cluster, _PROCESSES_SQL, {}, skip_unavailable=True))
     found: set[str] = set()
     for r in rows:
-        m = _UPDATE_RE.match(str(r["query"]))
-        if m is None:
+        target = _update_table(str(r["query"]))
+        if target is None:
             continue
-        db, _, name = m[1].replace("`", "").replace('"', "").rpartition(".")
+        db, _, name = target.replace("`", "").replace('"', "").rpartition(".")
         table = wanted.get((db or str(r["db"]), name))
         if table is not None:
             found.add(table)

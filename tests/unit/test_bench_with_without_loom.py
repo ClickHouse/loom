@@ -17,6 +17,39 @@ def test_answer_files_takes_the_last_json_list():
     assert answer_files("no list here") == []
 
 
+def test_answer_files_scores_a_multiline_list_in_rank_order():
+    text = """[
+  "src/pkg/adapters.py",
+  "src/pkg/sessions.py",
+  "src/pkg/models.py"
+]"""
+    paths = answer_files(text)
+    assert paths == ["src/pkg/adapters.py", "src/pkg/sessions.py", "src/pkg/models.py"]
+    assert score({"files": paths}, ["src/pkg/adapters.py"])["hit_at_1"]
+
+
+def test_answer_files_keeps_brackets_and_escapes_in_a_fenced_final_list():
+    text = r"""Considered ["earlier.py"].
+```json
+[
+  "./routes/[id].py",
+  "docs/a]b\".md",
+  "routes/[id].py",
+  "fourth.py"
+]
+```"""
+    assert answer_files(text) == ["routes/[id].py", 'docs/a]b".md', "routes/[id].py"]
+    assert answer_files('First ["old.py"], final ["new.py"].') == ["new.py"]
+    assert answer_files('First ["old.py"].\nFinal: []') == []
+
+
+def test_answer_files_rejects_non_file_lists_and_nested_evidence():
+    assert answer_files('["a.py", null, 3]') == []
+    assert answer_files('[["a.py"]]') == []
+    assert answer_files('{"evidence": [\n  "a.py"\n]}') == []
+    assert answer_files('["a.py",]') == []
+
+
 def test_score_hit_at_1_and_3():
     row = score({"files": ["b.py", "a.py"]}, ["a.py"])
     assert row["hit_at_1"] is False and row["hit_at_3"] is True

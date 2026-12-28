@@ -35,7 +35,7 @@ def _row(namespace: str, uri: str) -> dict[str, Any]:
         "namespace": namespace,
         "source_uri": uri,
         "title": uri.upper(),
-        "source_class": "",
+        "source_class": "asserted",
         "tags": [],
         "ingested_at": AT,
         "chunk_count": 2,
@@ -167,8 +167,14 @@ async def test_fields_projection_applies_to_folder_rows(store: dict[str, Any]) -
     store["rows"] = {("team", "a.md"): _row("team", "a.md")}
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
     (row,) = out.model_dump(mode="json")["rows"]
-    # Where the text is changed rides whatever `fields` names.
-    assert row == {"namespace": "team", "source_uri": "a.md", "title": "A.MD", "text_owner": ANY}
+    # Where the text is changed, and its class, ride whatever `fields` names.
+    assert row == {
+        "namespace": "team",
+        "source_uri": "a.md",
+        "title": "A.MD",
+        "source_class": "asserted",
+        "text_owner": ANY,
+    }
     assert row["text_owner"]["kind"] == "loom"
 
 
@@ -188,7 +194,13 @@ async def test_folder_rows_carry_their_records_properties_whatever_fields_name(
     monkeypatch.setattr(document_parses, "page_parses", page_parses)
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
     assert asked == [{("team", "a.md"): ("h-a.md", 1), ("team", "b.md"): ("h-b.md", 1)}]
-    titled = {"namespace": "team", "source_uri": "a.md", "title": "A.MD", "text_owner": ANY}
+    titled = {
+        "namespace": "team",
+        "source_uri": "a.md",
+        "title": "A.MD",
+        "source_class": "asserted",
+        "text_owner": ANY,
+    }
     assert out.model_dump(mode="json")["rows"] == [
         {**titled, "properties": {"status": "draft"}},
         {**titled, "source_uri": "b.md", "title": "B.MD"},

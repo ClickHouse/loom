@@ -4,21 +4,23 @@ name: lite
 # migrations, docs and reference extractor inside) and clickhouse-loom-lite, which pins
 # it and the dependencies beneath it (lite/hatch_build.py).
 #
-# Jobs: engine (the chdb-core and Pillow releases Lite pins are on PyPI;
-# which smoke cells run) and build (the dashboard, both wheels, what the server wheel
-# must carry) -> scan (a critical CVE with a fix in the pinned set fails, as for the
-# images; the SBOM is kept) and smoke (a clean binary-only install on each supported
-# platform and Python, started through the SDK, a memory and a document through it; the
-# cell every run has then runs ci.yml's `no-network` check with the network fenced off)
-# -> publish, in release.yml: it calls this workflow at its tag, `pypi-lite` publishes
-# both wheels of a final once the release is out. Then `npm-lite` publishes the npx
-# launcher and `pypi` the Python SDK that runs that Lite.
+# Jobs: cells (whether PyPI has the Pillow release Lite pins; which smoke cells run) and
+# build (the dashboard, both wheels, what the server wheel must carry) -> scan (a critical
+# CVE with a fix in the pinned set fails, as for the images; the SBOM is kept) and smoke (a
+# clean binary-only install on each supported platform and Python, started through the
+# SDK, a memory and a document through it; the cell every run has then runs ci.yml's
+# `no-network` check with the network fenced off) -> publish, in release.yml: it calls
+# this workflow at its tag, `pypi-lite` publishes both wheels of a final once the release
+# is out. Then `npm-lite` publishes the npx launcher and `pypi` the Python SDK that runs
+# that Lite.
 #
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
 # wheel ships can break it: a pull request that touches Lite's own files runs every
 # cell, one that touches the rest of the wheel or the Python SDK runs one, and main and
-# a nightly run take every cell. While either release is missing, the smoke tests and
-# Lite publication wait. Manual source integration requires only the engine.
+# a nightly run take every cell. The Python 3.12 cells install the oldest chdb-core Lite
+# allows (lite/pyproject.toml) and the 3.13 cells the newest, so a new engine release
+# reaches the nightly run without a change here. While PyPI lacks the Pillow release Lite
+# pins, the smoke tests and Lite publication wait.
 #
 # Beside them, on a manual dispatch, integration runs tests/integration against a Lite
 # process from source.
@@ -58,11 +60,11 @@ on:
         type: boolean
         default: false
     outputs:
-      # Whether both releases are on PyPI. The result is true, false, or unknown when
-      # PyPI did not answer. On false a release publishes no Lite and does not hold the
-      # Python SDK for it; on unknown a release's engine check fails.
-      engine_published:
-        value: ${{ jobs.engine.outputs.published }}
+      # Whether PyPI has the Pillow release Lite pins: true, false, or unknown when PyPI
+      # did not answer. On false a release publishes no Lite and does not hold the Python
+      # SDK for it; on unknown a release's check fails.
+      pillow_published:
+        value: ${{ jobs.cells.outputs.published }}
   schedule:
     - cron: "41 3 * * *"
   workflow_dispatch:
@@ -81,24 +83,24 @@ env:
   UV_VERSION: "0.12.19"
 
 jobs:
-  engine:
-    name: The chDB engine Lite pins
+  cells:
+    name: Pillow on PyPI, and which smoke cells run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.cells.outputs.matrix }}
-      published: ${{ steps.engine.outputs.published }}
+      published: ${{ steps.pillow.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
-      # The smoke tests need both releases. Source integration only needs chdb-core.
-      - name: Check that PyPI has the chdb-core and Pillow releases
-        id: engine
+      # The smoke tests install Lite from wheels alone, Pillow's among them.
+      - name: Check that PyPI has the Pillow release Lite pins
+        id: pillow
         env:
-          MODE: ${{ inputs.release && '--release' || github.event_name != 'workflow_dispatch' && '--report' || '' }}
-        run: python3 scripts/gates/lite_engine.py "$MODE"
+          MODE: ${{ inputs.release && '--release' || '' }}
+        run: python3 scripts/gates/lite_pillow.py "$MODE"
       - name: Which smoke cells run
         id: cells
         env:
@@ -180,7 +182,7 @@ jobs:
           unzip -p dist/clickhouse_loom_lite-*.whl '*/METADATA' \
             | sed -n 's/^Requires-Dist: //p' | grep -v '^clickhouse-loom-server' > dist/lite-requirements.txt
           wc -l dist/lite-requirements.txt
-      # The service test runs with the server's dependencies even before Lite's engine ships.
+      # The service test runs with the server's locked dependencies, without the engine.
       - name: Pin the Windows service install to the lock and the built wheels
         shell: bash
         run: |
@@ -205,9 +207,25 @@ jobs:
         with:
           name: lite-dist
           path: dist
-      # Trivy reads a pip requirements file by that name.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      # Trivy reads a pip requirements file by that name, and only its exact pins. Lite asks
+      # for the engine at or above its floor, so the engine is named at the release an
+      # install on Linux x86_64 takes now. The wheel's metadata sorts the specifiers, so an
+      # excluded release can come before the floor: the engine's line is found by its name.
       - name: Name the pinned set as a requirements file
-        run: mkdir -p scan && cp dist/lite-requirements.txt scan/requirements.txt
+        shell: bash
+        run: |
+          mkdir -p scan
+          name='^chdb-core([<>=!~ ;]|$)'
+          engine=$(grep -E "$name" dist/lite-requirements.txt)
+          pinned=$(printf '%s\n' "$engine" | uv pip compile - --no-deps --no-header \
+            --no-annotate --quiet --python-version 3.12 --python-platform x86_64-manylinux_2_28)
+          { grep -vE "$name" dist/lite-requirements.txt; printf '%s\n' "$pinned"; } \
+            > scan/requirements.txt
+          grep '^chdb-core==' scan/requirements.txt
       - name: Fail on a critical CVE that has a fix
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -232,8 +250,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Exercise the real Startup shortcut and windowless interpreter even before
-  # the engine ships. A bad setting stops the supervisor before it opens chDB.
+  # Exercise the real Startup shortcut and windowless interpreter. A bad setting stops
+  # the supervisor before it opens chDB.
   windows-service:
     name: Windows sign-in and service logs
     needs: build
@@ -334,13 +352,14 @@ jobs:
 
   smoke:
     name: Install and run (${{ matrix.runner }}, Python ${{ matrix.python }})
-    needs: [engine, build]
-    if: ${{ needs.engine.outputs.published == 'true' }}
+    needs: [cells, build]
+    if: ${{ needs.cells.outputs.published == 'true' }}
     strategy:
       fail-fast: false
-      # The platforms every pinned package has a wheel for (docs/architecture/loom-lite.md),
-      # with Python 3.12 and 3.13; the engine job says which run.
-      matrix: ${{ fromJSON(needs.engine.outputs.matrix) }}
+      # The platforms every package Lite installs has a wheel for
+      # (docs/architecture/loom-lite.md), with Python 3.12 and 3.13; the cells job says
+      # which run.
+      matrix: ${{ fromJSON(needs.cells.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     # The cell that runs the no-network script gets 45 minutes, past that script's own
     # bounds (a start, a first index, each 10 minutes at most), so a wait that ends there
@@ -386,7 +405,9 @@ jobs:
             npx --yes --offline --package="$1" loom-lite --help
           fi
       # Wheels only, as a user's pipx or uvx install would take them: a package
-      # that needs a compiler on a platform fails here.
+      # that needs a compiler on a platform fails here. Python 3.12 takes the oldest
+      # chdb-core Lite allows and 3.13 the newest, so both ends of the range run on
+      # each platform.
       - name: Install clickhouse-loom-lite into a clean environment
         env:
           PYTHON: ${{ matrix.python }}
@@ -398,8 +419,13 @@ jobs:
             bin="$RUNNER_TEMP/lite/Scripts"
             interpreter="$bin/python.exe"
           fi
+          engine=()
+          if [ "$PYTHON" = 3.12 ]; then
+            engine=("chdb-core==$(sed -n 's/^ *"chdb-core>=\([^"]*\)".*/\1/p' lite/pyproject.toml)")
+          fi
           uv pip install --python "$interpreter" --only-binary :all: \
-            --find-links dist clickhouse-loom-lite
+            --find-links dist clickhouse-loom-lite "${engine[@]}"
+          "$interpreter" -c "import importlib.metadata as m; print('chdb-core', m.version('chdb-core'))"
           echo "$bin" >> "$GITHUB_PATH"
       - name: Manage the Windows login service through the wheel and npx
         if: runner.os == 'Windows'
@@ -473,6 +499,17 @@ jobs:
       - name: Loom Lite's log
         if: ${{ failure() }}
         run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true
+      # On Windows the script reports either instance's `WINDOWS_BOOT_EXIT` as a warning
+      # (scripts/gates/lite_smoke.py).
+      - name: Two ephemeral instances side by side
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHON: ${{ matrix.python }}
+          LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
+          LOOM_LLM_PROVIDER: fake
+        run: |
+          uv run --no-project --python "$PYTHON" --with "$GITHUB_WORKSPACE/sdk/python" \
+            python -X utf8 "$GITHUB_WORKSPACE/scripts/gates/lite_smoke.py" --pair
 
   # The integration suite against a Lite process from source, its store reached
   # through the harness's loopback ClickHouse endpoint over the same engine
@@ -480,7 +517,6 @@ jobs:
   # fail on Lite would make it red on every pull request.
   integration:
     name: pytest integration on Lite
-    needs: engine
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -492,15 +528,16 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
+      - name: Install Loom from uv.lock (dev, code extras) and the newest engine Lite takes
         run: |
           uv sync --locked --python 3.12 --extra dev --extra code
           uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
-          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      # The unit job has no chDB: the engine's own cases (kills, streams, the guard) run here.
-      - name: pytest the chDB engine's unit cases
-        run: python -m pytest -q -p no:randomly tests/unit/test_chdb.py
+      # The unit job has no chDB: the engine's own cases (kills, streams, the guard) and
+      # the harness's on the engine run here.
+      - name: pytest the chDB engine's and the Lite harness's unit cases
+        run: python -m pytest -q -p no:randomly tests/unit/test_chdb.py tests/unit/test_lite_harness.py
       - name: pytest tests/integration against Lite
         run: make test-integration-lite

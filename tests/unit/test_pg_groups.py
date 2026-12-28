@@ -159,6 +159,7 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
     assert await pg_groups.listed("acme\x00", "g1", ["user:amy"]) == []
+    assert await pg_groups.members_of(ORG, ["g\x00"]) == {}
     assert await pg_groups.children(ORG, "col-a", "\x00") == []
     assert await pg_groups.owned(ORG, "\x00") == []
     assert await pg_groups.remove_member(ORG, "g1", "\x00") == 0
@@ -186,6 +187,25 @@ async def test_group_names_read_each_display_name_in_one_statement_without_membe
     [(sql, args)] = sent
     assert args == (ORG, ["g1", "g2", "g3"]) and "NOT deleted" in sql
     assert pg_groups.MEMBERS_TABLE not in sql
+
+
+async def test_the_members_of_several_groups_are_one_statement_on_the_members_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One statement reads every group named, each id once, on the members' key and
+    joined to the live groups; an id Postgres cannot store is left out of it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [{"group_id": "finance", "members": ["user:alice", "user:cy"]}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    got = await pg_groups.members_of(ORG, ["ops", "finance", "g\x00", "ops"])
+    assert got == {"finance": ["user:alice", "user:cy"]}
+    [(sql, args)] = sent
+    assert args == (ORG, ["finance", "ops"])
+    assert "m.org = $1 AND m.group_id = ANY($2::text[]) AND NOT g.deleted" in sql
 
 
 class _Conn:

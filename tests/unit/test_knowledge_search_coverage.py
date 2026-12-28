@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core.read_envelope import ABSENCE_SENTENCE, CoverageNotes, SourceCoverage, SourceNote
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
 from server.knowledge.app import coverage_tally, knowledge_search
@@ -60,6 +61,16 @@ def test_the_namespace_limit_decides_first_then_the_sample_then_the_states() -> 
     assert (whole.state, whole.reason, whole.hits, whole.lexical) == ("searched", None, 0, None)
 
 
+def test_the_documents_leg_names_how_its_vector_reads_were_served() -> None:
+    assert knowledge_leg(None, [], sources_unread=False, tier="cold").tier == "cold"
+    assert knowledge_leg("capped", [], sources_unread=False, tier="warm").tier == "warm"
+    assert knowledge_leg(None, [], sources_unread=False).tier is None
+    output = _output()
+    output._tier = "cold"
+    [leg] = _covered(_input(), _sourced(output, []), None).legs
+    assert leg.tier == "cold"
+
+
 def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
     output = _sourced(_output("exhaustive"), [BEHIND, CURRENT])
     with coverage_tally.collect():
@@ -69,6 +80,18 @@ def test_the_answer_lists_its_sources_and_the_copies_it_withheld() -> None:
     assert full.sources == [BEHIND, CURRENT] and full.withheld == {"unverified_copy": 1}
     assert not full.complete and full.summary.endswith(ABSENCE_SENTENCE)
     assert summary.sources == [BEHIND] and summary.sources_current == 1
+
+
+def test_the_namespaces_withheld_for_their_label_are_counted_apart_from_the_copies() -> None:
+    """Fails when the namespaces the request withheld for their default label are added
+    to, or replace, a count of copies: a namespace and its copies are no one number."""
+    output = _sourced(_output("exhaustive"), [CURRENT])
+    group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+    with coverage_tally.collect(), reach.bound(group):
+        coverage_tally.add_withheld("label", [("team", "a"), ("team", "b")])
+        reach.note_withheld("col-k", "labelled_namespace")
+        cov = _covered(_input(coverage="full"), output, None)
+    assert cov.withheld == {"label": 2, "labelled_namespace": 1}
 
 
 def test_unread_states_leave_the_documents_leg_partial() -> None:

@@ -6,7 +6,7 @@
 // server lists depends on all three, so a session that talks to another
 // server, or as another principal, keeps its own file.
 //
-// Entry shape: {ts, indexed:false} | {ts, indexed:false, unreadable} |
+// Entry shape: {ts, indexed:false, missKey, unreadable?} |
 // {ts, indexed:false, unresolved:true, by, boundMs} | {ts, indexed:true, org, namespace,
 // repo, branch, defaultBranch, remoteName, prefixes, asOf, fetchedAt,
 // matchedVia, own, keyed, source, stage, searchable, coverage, status}. `unreadable` is the row of an index
@@ -23,6 +23,7 @@
 // One process asks at a time (`lookupIndexedRepo`): a session's first hook
 // and its MCP headers helper start in the same instant with nothing cached,
 // and the second takes the first's answer from the cache.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import {
@@ -567,6 +568,12 @@ export function checkoutRemotes(root, env = process.env) {
   return withinLookup(out, slug);
 }
 
+/** A miss belongs to the candidates checked, including a checkout with none.
+ *  A remote added or changed after that lookup needs an answer of its own. */
+export function missKey(remotes) {
+  return createHash("sha256").update(JSON.stringify(remotes)).digest("hex").slice(0, 16);
+}
+
 /** `candidates` as one lookup takes them, in their order: none whose `stated`
  *  is longer than LOOKUP_ENTRY_CHARS_MAX characters, and at most
  *  LOOKUP_ENTRIES_MAX. Of more, `origin`, `upstream` and the configured
@@ -827,7 +834,8 @@ export async function lookupIndexedRepo(root, opts = {}) {
 
 /** The lookup's requests, and its cache write. `timeoutMs` bounds the
  *  requests; `boundMs`, the whole lookup's bound (unset, the requests'), is
- *  what an unresolved entry keeps. */
+ *  what an unresolved entry keeps, cut to the time left until `until` (epoch
+ *  ms, when the caller's `post` gives up) as the first request is sent. */
 async function askIndexedRepo(
   root,
   remotes,
@@ -841,6 +849,7 @@ async function askIndexedRepo(
     post = postBounded,
     timeoutMs = undefined,
     boundMs = undefined,
+    until = Infinity,
     cache = true,
   } = {},
 ) {
@@ -863,6 +872,8 @@ async function askIndexedRepo(
     // minted for its creator's own subject has one set of rows, as `code.repos` reads it.
     const { sub, creator } = decodeTokenClaims(bearer);
     const delegated = Boolean(creator) && creator !== sub;
+    // Read here, after the git calls above have used up some of it.
+    const had = Math.min(boundMs ?? budget, until - Date.now());
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
     let match = candidateLookupOutcome(repos, remotes, branch, delegated, localDefaults);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
@@ -875,7 +886,7 @@ async function askIndexedRepo(
       // `by` names the hook whose lookup went unanswered: the prompt hook asks
       // again after one a session made as it started. `boundMs` is how long
       // it had: a hook with a longer bound asks again (`standsFor`).
-      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: boundMs ?? budget };
+      entry = { ts: now(), indexed: false, unresolved: true, by: consumer, boundMs: had };
     } else if (match.hit) {
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       const status = await post(
@@ -899,6 +910,7 @@ async function askIndexedRepo(
     const current = entry.unresolved ? readCache(key, now(), tmp, asked) : null;
     if (current && !current.unresolved && current.ts >= started)
       return { entry: current, status: current.status || null, remotes };
+    if (!entry.indexed && !entry.unresolved) entry.missKey = missKey(remotes);
     writeCache(key, entry, tmp, asked);
   }
   return { entry, status: entry.status || null, remotes };
@@ -917,7 +929,9 @@ export async function resolveIndexedRepo(root, opts = {}) {
   if (!key) return { ts: Date.now(), indexed: false };
   const asked = { serverUrl: opts.serverUrl, token: opts.token };
   const cached = readCache(key, (opts.now || Date.now)(), opts.tmp || os.tmpdir(), asked);
-  if (cached && standsFor(cached, opts.timeoutMs ?? resolveTimeoutMs(opts.env || process.env))) return cached;
+  if (cached && standsFor(cached, opts.timeoutMs ?? resolveTimeoutMs(opts.env || process.env))) {
+    if (!cached.missKey || cached.missKey === missKey(checkoutRemotes(root, opts.env))) return cached;
+  }
   return (await lookupIndexedRepo(root, opts)).entry;
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from server.core import audit_label
 from server.knowledge.api.models_knowledge import (
     KnowledgeDedupListInput,
     KnowledgeDedupListOutput,
@@ -12,7 +13,7 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeChunkCluster,
     _KnowledgeDocCluster,
 )
-from server.knowledge.app import copy_freshness, document_rules, source_claims
+from server.knowledge.app import copy_freshness, document_rules, field_masking, source_claims
 from server.knowledge.domain.sources import require_live_card_writer
 from server.memory.app.provenance import writer_actor
 
@@ -20,9 +21,12 @@ from server.memory.app.provenance import writer_actor
 async def handle_knowledge_dedup_list(
     input: KnowledgeDedupListInput,
 ) -> KnowledgeDedupListOutput:
-    """List cross-URI doc + optional chunk duplicate clusters."""
+    """List cross-URI doc + optional chunk duplicate clusters. Refused where a field
+    class of the namespace is hidden from the request."""
     from server.knowledge.store import chunks as knowledge_repo
 
+    # Its clusters name documents' titles, none of them masked.
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.dedup_list")
     # The copies of an assigned source nobody verified within the bound, and the
     # documents of a native source withheld past its deletion bound, are in no cluster
     # and in no count.
@@ -113,6 +117,11 @@ async def handle_knowledge_dedup_resolve(
         heads = await source_claims.heads_under_claim(
             input.org, input.namespace, {target_uri: None}
         )
+        head = heads.rows[target_uri]
+        if head is not None:
+            # The call's audit rows name a document it may read only to its label's readers;
+            # the read leaves no document out, so one it may not read is noted for none.
+            await audit_label.note_admitted(input.org, input.namespace, head)
         await document_rules.judge(
             "knowledge.dedup_resolve",
             org=input.org,

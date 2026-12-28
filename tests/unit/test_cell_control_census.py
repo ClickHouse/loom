@@ -144,7 +144,7 @@ GUARDED_WRITERS = {
 # audit rows only. Trigger setup only enables/installs guards under the migration lock.
 EXEMPT_WRITERS = {
     "server/core/cell_triggers.py": {
-        ("_create", "CREATE TRIGGER", "{qualified}"): 2,
+        ("_create", "CREATE TRIGGER", "{qualified}"): 3,
         ("ensure", "ALTER TABLE", "loom.cell_first"): 1,
         ("_table_statements", "ALTER TABLE", "loom.{_ident(table)}"): 1,
     },
@@ -201,7 +201,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1
     },
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
-    "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
+    "server/code/store/index/prefix_twin.py": {
+        ("fill_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "DELETE FROM", "{table}"): 1,
+    },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
@@ -228,8 +232,74 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
         ("_ledger", "CREATE TABLE IF NOT EXISTS", "{schema}"): 1,
+        ("_begin", "ALTER TABLE", "{schema}"): 1,
+        ("_begin", "INSERT INTO", "{schema}"): 1,
         ("_record_online", "INSERT INTO", "{schema}"): 1,
         ("_apply", "INSERT INTO", "{schema}"): 1,
+    },
+    # A content shard's merge figure, set again on each table of the shard's own database
+    # whose figure differs from the member's pool; a cell holds no content shard table.
+    "server/core/schema/content_migrate.py": {
+        ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
+    },
+    # `loom deployment move`: its staging copies and the target's partitions of the copied
+    # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
+    # `loom instance absorb` pass's); a cell refuses both commands.
+    "server/cli/move_ch.py": {
+        ("_copy_table", "ALTER TABLE", "{quoted(target.database)}"): 1,
+        ("_copy_table", "DROP TABLE IF EXISTS", "{_staged(target, staging)}"): 1,
+        ("create_staging", "DROP TABLE IF EXISTS", "{staging}"): 1,
+        ("_copy_partition", "TRUNCATE TABLE", "{staged}"): 1,
+        ("_copy_partition", "ALTER TABLE", "{quoted(target.database)}"): 2,
+        ("_copy_relaid", "TRUNCATE TABLE", "{staging}"): 1,
+        ("_copy_relaid", "ALTER TABLE", "{quoted(target.database)}"): 2,
+        ("_copy_relaid", "DROP TABLE IF EXISTS", "{staging}"): 1,
+        ("_copy_keys", "TRUNCATE TABLE", "{target}"): 1,
+    },
+    # `loom deployment move --abandon`'s delete of the records of the moves it abandons,
+    # on the deployment's own ClickHouse.
+    "server/cli/deployment_move.py": {
+        ("forget_moves", "DELETE FROM", "{move_ch.quoted(database)}"): 1
+    },
+    # Its Postgres copy: the partitions and triggers of the copied Postgres tables, on the
+    # target's own Postgres.
+    "server/cli/move_pg.py": {
+        ("_add_partitions", "CREATE TABLE", "{_qualified(name)}"): 1,
+        ("_copy_table", "ALTER TABLE", "{_qualified(table.name)}"): 2,
+        # The copied tables' user triggers, off for the TRUNCATE that empties them.
+        ("_truncate", "ALTER TABLE", "{name}"): 2,
+    },
+    # `loom instance absorb`: its staging copy of each Loom table, the attach of the orgs'
+    # rows to this deployment's table, and the delete of the rows an earlier pass attached
+    # there before a partition is copied again, of every row copied of an org the source no
+    # longer holds, or of the directory row a start gave an org the absorb claimed, the
+    # delete of the claim a refused first pass wrote in `move_partitions`, and an abandoned
+    # absorb's deletes of its units, then of its record there; a cell refuses the absorb.
+    "server/cli/consolidate_ch.py": {
+        ("_Unit.absorb", "DROP TABLE IF EXISTS", "{self._q(staging)}"): 1,
+        ("_Unit._stage_checked", "TRUNCATE TABLE", "{self._q(staging)}"): 1,
+        ("_Unit._copy", "ALTER TABLE", "{self._q(self.table.name)}"): 1,
+        ("_delete_orgs", "ALTER TABLE", "{move_ch.quoted(database)}"): 1,
+        ("forget_claim", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+        ("forget_units", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+        ("forget_absorb", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+    },
+    # An abandoned absorb's delete of its record in `deployment_moves`.
+    "server/cli/instance_absorb.py": {
+        ("_forget_move", "DELETE FROM", "{move_ch.quoted(database)}"): 1
+    },
+    # Its Postgres copy: the absorbed orgs' rows of the state this deployment's workers
+    # write, each written over this deployment's row of its key (`WORKER_STATE`), and the
+    # delete of that state for an org the source no longer holds, before any copy.
+    "server/cli/consolidate_pg.py": {
+        ("_copy_over", "INSERT INTO", "{move_pg._qualified(table.name)}"): 1,
+        ("drop_worker_state", "DELETE FROM", "{move_pg._qualified(table)}"): 1,
+    },
+    # A restore's, a deployment move's and an absorb's staging table, built from the target
+    # table's own DDL.
+    "server/core/schema/staging_tables.py": {
+        ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
+        ("staging_ddl", "CREATE TABLE", "{staging}"): 1,
     },
     # The vector index's ALTER over a fixed list of index tables, and the state rows of
     # an index spec's state table.
@@ -239,8 +309,32 @@ GENERIC_SQL_EXCLUSIONS = {
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 7,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+        ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
+    },
+    # A vector index build's fill of a graph table or its staging table (the documents'
+    # through `_from_copy`, the insert a revision's copy shares, and a revision's copy
+    # out of a derived shadow through `_from_shadow`; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables,
+    # each through its own `_fill`; a vector class's through `fill_sql`), the graph
+    # mutation of a staging partition and the swap of its parts into a graph table.
+    "server/core/vectors/index/staging.py": {
+        ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
+        ("replace_sql", "ALTER TABLE", "{spec.checked_table(table)}"): 1,
+    },
+    "server/knowledge/store/vector_index.py": {
+        ("_from_copy", "INSERT INTO", "{table}"): 1,
+        ("_from_shadow", "INSERT INTO", "{table}"): 1,
+    },
+    "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
+    # An access mirror's sets (`loom.vector_access_sets`): a sync turn's count writes again
+    # the sets whose rows changed and deletes those no copy row holds.
+    "server/knowledge/store/access_sets.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("_delete_orphans", "DELETE FROM", "{TABLE}"): 1,
     },
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
@@ -252,14 +346,18 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/pg_calibration.py": {("copy", "INSERT INTO", "{table}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("_reseal_pg_table", "UPDATE", "{table}"): 1},
+    # The reconcile's planned version of a governance table's Postgres head
+    # (`governance_fields.TABLE_KEYS`), none of them a cell control table.
+    "server/core/governance_replay.py": {("pg_update", "UPDATE", "{table}"): 1},
     # The audit keys (`loom.audit_keys`): a key's earlier versions once it is resealed or
     # blanked, and the rows the upgrade's copy carried into Postgres.
     "server/core/audit_keys.py": {
         ("_drop_older", "DELETE FROM", "{TABLE}"): 1,
         ("copy_step.clear", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The boot's seal of the rows stored plain, over the tables whose writers seal.
-    "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
+    # The boot's seal of the rows stored plain, over the tables whose writers seal, and a
+    # knowledge key rotation's seal again of a source's deliveries and published copies.
+    "server/core/content_keys.py": {("update_rows", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -308,13 +406,17 @@ GENERIC_SQL_EXCLUSIONS = {
     # share.
     "server/core/patch_parts.py": {("fold", "ALTER TABLE", "{table}"): 1},
     # A native backup's restore into a fresh database: each table of a group emptied of
-    # what the restore's own migrate wrote into it, and each table the retention settings
+    # what the restore's own migrate wrote into it, each table the retention settings
     # manage given the TTL it carried in the backup, read from a copy of its definition
-    # there that the restore created and drops.
+    # there that the restore created, and each copy dropped. A table kept without the
+    # block-number columns is first exchanged for its copy, so the drop of that copy's
+    # name removes the table the restore's own migrate created. The copy a restore reads
+    # whether a path holds a table from is dropped too (`_read_unsure`).
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
         ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
+        ("_read_unsure", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
@@ -327,16 +429,20 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A scope's rows the pre-copy replaces in its transaction (the document heads and
     # catalog rows inserted a page at a time), and an erasure's or an org deletion's removal
-    # from the copy, each over a fixed list of the copy's tables.
+    # from the copy, each over a fixed list of the copy's tables; and `--abort`'s emptying
+    # of the copy, over `ABORT_TABLES`.
     "server/cli/authority_mover.py": {
         ("_scope_insert", "INSERT INTO", "loom.{table}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
+        ("abort", "TRUNCATE", "loom.{names}"): 1,
     },
     "server/core/authority_copy.py": {
         ("_forget", "DELETE FROM", "loom.{table}"): 1,
         ("forget_summaries", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "UPDATE", "loom.{table}"): 1,
+        # The marker `--abort` deletes, a fixed ClickHouse table.
+        ("unmark", "DELETE FROM", "{MARKER}"): 1,
     },
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
     # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
@@ -350,7 +456,11 @@ GENERIC_SQL_EXCLUSIONS = {
     # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
     # loom.knowledge_reports; `_CORRECTIONS`, loom.corrections); a user erasure's principal
     # rewrite of the memory heads and journal rows naming the user (`_MEMORY_HEADS`,
-    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal).
+    # loom.memory_current; `_MEMORY_JOURNAL`, loom.memory_journal); and a namespace's, a
+    # user's or a session's run-read records or their item entries a page at a time
+    # (`_RUN_READS`, loom.run_reads; `_RUN_READ_ITEMS`, loom.run_read_items), and a person
+    # erasure's page of the rows of those two tables that name the person
+    # (`_DELETE_SPEAKER_ROWS`), by `ctid`.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -370,6 +480,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "UPDATE", "{_CORRECTIONS}"): 1,
         ("_head_page", "UPDATE", "{heads}"): 1,
         ("_rewrite_commits", "UPDATE", "{journal}"): 1,
+        ("_delete_run_rows", "DELETE FROM", "{table}"): 1,
+        ("", "DELETE FROM", "{table}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -383,20 +495,53 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_slice", "DELETE FROM", "{table}"): 2,
         # `loom.link_audit_labels`, the extractor audit samples below each floor.
         ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
+        # `loom.label_item_sets`, a whole purge's addresses in each item set it retired.
+        ("_retire_item_sets", "DELETE FROM", "{LABEL_ITEMS_TABLE}"): 1,
         # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
         ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+        # A kept page's named revisions, over the tables of `_NAMED` and the audit samples.
+        ("purge_revisions", "DELETE FROM", "{table}"): 1,
+        ("purge_revisions", "DELETE FROM", "{AUDIT_TABLE}"): 1,
     },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
+    # A retired extractor version's or a removed source's audit samples and labels
+    # (`AUDIT_TABLE`, loom.link_audit_labels), each live row written again as removed.
+    "server/knowledge/store/link_audits.py": {("_retire", "INSERT INTO", "{AUDIT_TABLE}"): 1},
+    # The link target checks whose link an erasure removed while their page was written
+    # (`TABLE`, loom.link_target_checks), by key.
+    "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
+    # removed documents deleted by namespace and address, a source's rows written again
+    # whole, queued for a spent or paused budget or pending again once its options change,
+    # by org and source, and the rows of documents another link scope asks to compare a
+    # decision again, written again whole with the key, by org and address.
+    "server/knowledge/store/decision_mining.py": {
+        ("ask_compare", "INSERT INTO", "{TABLE}"): 1,
+        ("forget", "DELETE FROM", "{TABLE}"): 1,
+        ("queue_ripe", "INSERT INTO", "{TABLE}"): 1,
+        ("reopen", "INSERT INTO", "{TABLE}"): 1,
+    },
+    # A namespace's or an org's erasure of the link target check worker's cursor and fence
+    # rows (`_CURSORS`, loom.code_index_state).
+    "server/erasure/store/steps_item_links.py": {("", "DELETE FROM", "{_CURSORS}"): 1},
     # A source removal's retraction: its derivation records marked `pending`, then
     # `retracted` (`DERIVATION_TABLE`, loom.item_derivations), and the tombstones of its
-    # items' links under its asserter prefixes and of the aliases they own (`LINK_TABLE`,
-    # loom.item_links; `ALIAS_TABLE`, loom.address_aliases).
+    # items' links under its asserter prefixes, of the aliases they own and of the facets
+    # they hold (`LINK_TABLE`, loom.item_links; `ALIAS_TABLE`, loom.address_aliases;
+    # `FACET_TABLE`, loom.document_facets). A document relabelled in place writes its
+    # derivation record again under its head's new label columns (`relabel_record`).
     "server/knowledge/store/item_links.py": {
-        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 2,
+        ("", "INSERT INTO", "{DERIVATION_TABLE}"): 3,
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
+        ("", "INSERT INTO", "{FACET_TABLE}"): 1,
+        # A decision's lineage erase (`assert_lineage_links`): every version of each lineage
+        # key the decision holds that its write does not keep (`Plan.dropped_keys`), end rows
+        # and link rows (`ENDS_TABLE`, loom.item_link_ends; `LINK_TABLE`, loom.item_links).
+        ("delete_owned_keys", "DELETE FROM", "{ENDS_TABLE}"): 1,
+        ("delete_owned_keys", "DELETE FROM", "{LINK_TABLE}"): 1,
     },
     # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
     # loom.audit_removal_markers), written before each receipt delete.
@@ -426,6 +571,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace erasure's unread samples, on `TABLE`, loom.knowledge_source_unread.
+    "server/knowledge/store/source_unread.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
     # The reconcile pass's backstop for a retired code namespace's vocabulary refs, on
     # `TABLE`, loom.ontology_code_refs.
     "server/identity/store/ontology_refs.py": {
@@ -438,14 +585,37 @@ GENERIC_SQL_EXCLUSIONS = {
         # `TABLE_INDEX`, loom.knowledge_catalog_index.
         ("purge_index_tombstones", "DELETE FROM", "{TABLE_INDEX}"): 1,
     },
+    # A retirement's re-wraps of an org's keys on `part`, the org's loom.content_keys
+    # partition: a heap page's, a key page's and one row's a delete in flight held; and on
+    # `t.table`, a table of content_keys.RETIRED_KEY_TABLES: a page's, held rows or not.
+    "server/erasure/store/key_retirement.py": {
+        ("_heap_page", "UPDATE", "{part}"): 1,
+        ("_key_page", "UPDATE", "{part}"): 1,
+        ("_rewrap_row", "UPDATE", "{part}"): 1,
+        ("_table_rewrap", "UPDATE", "{t.table}"): 1,
+    },
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
     # erasure reached after it was stored, and every record of a purged decision.
     "server/memory/store/decision_reviews.py": {
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The trigger a cut-off pg_repack left on an org's content key partition.
-    "server/core/key_rewrite.py": {("_drop_left_behind", "DROP TRIGGER", "{table}"): 1},
+    # A user erasure's entity pair scrub: each newest row written again with the user
+    # replaced as its principal. The blank of task and run lines kept for the user is an
+    # `ALTER TABLE ... UPDATE` on the task and run tables `_KEPT_LINE_TEXTS` lists;
+    # `blanks` is its column assignments, not a table.
+    "server/erasure/store/steps_ledgers.py": {
+        ("", "INSERT INTO", "{_PAIRS}"): 1,
+        ("scrub_kept_lines", "UPDATE", "{blanks}"): 1,
+    },
+    # Aged entity pair suggestions, each row's versions up to its own cut.
+    "server/memory/store/entity_pairs.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # Entity records an origin retired before the history window, each key's versions up to
+    # its own cut (`TABLE`, loom.entity_records).
+    "server/memory/store/entity_records.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The expiry sweep's page of run-read records or of their item entries
+    # (loom.run_reads, loom.run_read_items).
+    "server/memory/store/run_reads_pg.py": {("_sweep_expired_rows", "DELETE FROM", "{table}"): 1},
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {
@@ -478,6 +648,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_cleanup.py": {
         ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
         ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+    },
+    "server/insights/store/provider_copy_twin.py": {
+        ("write_copy_page", "INSERT INTO", "loom.{names.target}"): 1
     },
     "server/insights/store/provider_empty_twins.py": {
         ("empty_staged_twin", "TRUNCATE TABLE", "loom.{names.target}"): 1
@@ -565,11 +738,23 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
-    # An `ivf` build's deletes: the coded copy rows its rewrite moved (`COPY_TABLE`,
-    # loom.chunk_ivf), and the centroid generations below the serving one (`TABLE`,
-    # loom.vector_centroids).
-    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 1},
-    "server/knowledge/store/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
+    # its rewrite moved, the rows of the former cluster a split copied, the copies of a
+    # split that stopped, a derived shadow's set-0 rows its re-stamp copied into their
+    # label set, and the rows a shadow's fill or re-stamp wrote of a chunk deleted while
+    # it ran. Of whole centroid generations (`TABLE`, loom.vector_centroids): those below
+    # the serving one, and for a re-centre every other one or the one it replaced.
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 5},
+    "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
+    # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
+    # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a
+    # rewrite moved, of dead rows by key and of a namespace that left `ivf`.
+    "server/memory/store/vector_copy.py": {
+        ("", "DELETE FROM", "{CHUNK_COPY_TABLE}"): 3,
+        ("", "DELETE FROM", "{COPY_TABLE}"): 3,
+        ("", "INSERT INTO", "{CHUNK_COPY_TABLE}"): 1,
+        ("", "INSERT INTO", "{COPY_TABLE}"): 1,
+    },
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/conversations.py": {
@@ -634,12 +819,17 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
-    # The memory journal's hourly partitions, each named from its hour: the next one made,
-    # one past the horizon dropped.
-    "server/memory/store/pg_journal.py": {
-        ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
+    # The hourly partitions of the memory journal and of the published document copies,
+    # each named from its hour: the next one made and attached, one past the horizon
+    # detached and dropped.
+    "server/core/hourly_partitions.py": {
+        ("add_partition_in", "CREATE TABLE", "loom.{name}"): 1,
+        ("attach_sql", "ALTER TABLE", "loom.{table}"): 1,
+        ("detach_sql", "ALTER TABLE", "loom.{table}"): 1,
         ("_drop", "DROP TABLE", "loom.{name}"): 1,
     },
+    # A memory journal partition past the horizon that no delivery points into, dropped.
+    "server/memory/store/pg_journal.py": {("_drop", "DROP TABLE", "loom.{name}"): 1},
     # A reconcile's ClickHouse scratch table, and its bulk republication from it into the
     # memory tables.
     "server/memory/store/restore_backlog.py": {
@@ -722,6 +912,8 @@ MIGRATION_WRITERS = {
     "schemas/router_migrations/011_org_domains.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
     },
+    # A cell's `retired` state: the state check dropped and added again.
+    "schemas/router_migrations/012_cell_retired.sql": {("ALTER TABLE", "loom_router.cells"): 2},
 }
 
 

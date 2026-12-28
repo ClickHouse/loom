@@ -3,18 +3,20 @@ import { Tabs } from "@clickhouse/click-ui/Tabs";
 import {
   getNamespace,
   reregisterNamespace,
+  setWriterProposals,
   deleteNamespace,
   type DocumentRulesOut,
+  type MemoryProtection,
   type NamespaceInfo,
   type NamespaceRegisterFields,
   type RegisterResult,
 } from "../api";
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
-import { isNamespaceAdmin } from "../lib/role";
-import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { administersNamespace, canUpdateNamespace, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
-import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, loadingLine, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
@@ -22,16 +24,17 @@ import { oneOf } from "../lib/oneOf";
 import { ApiError } from "../lib/errors";
 import { refusalLine } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
+import { saveProtection } from "../lib/memoryProtection";
 import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
-import { notApplied, requireApplied } from "../lib/notApplied";
+import { notApplied, NotAppliedError, requireApplied } from "../lib/notApplied";
 import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
-import type { PolicyControlsHandle, ReviewPolicy } from "./NamespacePolicyControls";
-import { AnswersTab } from "./namespaceSettings/AnswersTab";
+import type { PolicyControlsHandle, RereadOr, ReviewPolicy, WriterProposals } from "./NamespacePolicyControls";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
 import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
+import { SettingRows } from "./namespaceSettings/SettingRows";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
 
@@ -48,21 +51,25 @@ interface Props {
   namespace: string;
   /** A repository's name ("owner/name @ branch"), which its reasons name it by. */
   label?: string;
+  /** The tab each opening starts on (a link's), or below admin the section it scrolls to;
+   *  General by default. */
+  initialTab?: SettingsTab;
 }
 
 /**
  * Namespace-level settings, on the General, Answers, Governance and Vector search tabs for
  * a caller who manages the namespace, a repository's included. Below that the dialog is one
- * pane with no tab bar: General with every field locked, then the vector search method
- * read-only. SEPARATE from MembersDialog so admins don't accidentally flip namespace-wide
- * knobs while doing per-person invitations.
+ * pane with no tab bar: General with every field locked, then the vector search methods
+ * of every class and scope, read-only. SEPARATE from MembersDialog so admins don't
+ * accidentally flip namespace-wide knobs while doing per-person invitations.
  *
  * Members dialog = "people in this namespace + their roles"
  * Settings dialog = "what is this namespace"
  *
- * Both open from Namespaces in your org's "Namespaces you manage" section.
+ * Both open from Namespaces in your org: Settings from a namespace's row menu for anyone
+ * who holds a role on it, and from `?settings=open&settings_tab=` for the page namespace.
  */
-export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, label }: Props) {
+export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, label, initialTab }: Props) {
   const whoami = useStore((s) => s.whoami);
   // A loaded row is kept with the (org, namespace) it was read for, so a row read for a
   // previous namespace is never shown under this one or used to build its save.
@@ -85,10 +92,24 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // The fields an older server answered a save without, until a later save of each is
   // applied: the dialog's warning names them all.
   const [unapplied, setUnapplied] = useState<readonly string[]>([]);
-  // The open tab: local, since the dialog is not a route; each opening starts on General.
-  const [tab, setTab] = useState<SettingsTab>("general");
+  // The open tab: local, since the dialog is not a route; each opening starts on
+  // `initialTab`, a link's, else General.
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
+  // The tabs this opening showed: Answers reads every collection the caller reads and
+  // Vector search the namespace's methods, so each mounts the first time it is shown, then
+  // stays mounted with its draft.
+  const [shown, setShown] = useState<readonly SettingsTab[]>([]);
+  if (!shown.includes(tab)) setShown([...shown, tab]);
   const headingId = useId();
   const openKey = `${key}:${open}`;
+  // Below admin the sections stack in one pane: a link's section is scrolled to, once an
+  // opening.
+  const scrolled = useRef<string | null>(null);
+  const scrollTo = (el: HTMLElement | null) => {
+    if (!el || scrolled.current === openKey) return;
+    scrolled.current = openKey;
+    el.scrollIntoView?.({ block: "start" });
+  };
 
   useAbortableEffect(
     async (signal, live) => {
@@ -97,7 +118,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       setCapEdit(null);
       setCaptureConfidenceEdit(null);
       setUnapplied([]);
-      setTab("general");
+      setTab(initialTab ?? "general");
+      setShown([]);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -112,19 +134,17 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // wants the grant even under an admin claim). Null until read, and on a failed read.
   const grants = useGrantRows(org, open);
   const rows = grants.rows;
-  // The restricted gate (`restrictedMisses`) decides both settings and Delete on a restricted
-  // row; elsewhere namespace.register's update path also admits the owner of an
-  // auto-registered row, and namespace.delete needs ADMIN on the namespace.
-  const restricted = ns?.classification === "restricted";
-  const misses = restricted ? restrictedMisses(whoami, rows, { org, namespace }) : [];
-  const canManage = restricted ? misses.length === 0 : canUpdateNamespace(whoami, rows, { org, namespace }, ns);
-  // An admin of the namespace: it deletes the namespace, and alone reads and changes its
-  // attribution opt-out list, which the owner completing the registration does not.
-  const admin = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
-
   // Repository mode: a code index shows only what applies to read-only source —
   // description, the join rule, danger zone.
   const isRepo = ns?.kind === "code";
+  const restricted = ns?.classification === "restricted";
+  // An admin of the namespace (`administersNamespace`: a restricted row by its own gate, a
+  // repository by the repository's own role): it deletes the namespace, and alone reads and
+  // changes its attribution opt-out list, which the owner completing the registration does
+  // not. The settings also open to that owner (`canUpdateNamespace`).
+  const admin = administersNamespace(whoami, rows, { org, namespace }, ns);
+  const canManage = canUpdateNamespace(whoami, rows, { org, namespace }, ns);
+
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
@@ -133,7 +153,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     holdsDirectRow(rows, namespace),
     isRepo,
     name,
-    rows?.find((r) => r.namespace === namespace)?.token_role,
+    roleOnNamespace(whoami, rows, namespace),
   );
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
@@ -144,7 +164,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const lockedReason = restricted
     ? restrictedReason(grants, whoami, { org, namespace }, { name, adminWord, what: "its settings" })
     : unread
-      ? unreadLine(grants.loading || !whoami, name)
+      ? grants.loading || !whoami
+        ? loadingLine(name, namespace)
+        : unreadLine(false, name)
       : needsAdmin;
 
   // The answer, or null for a save that failed and was said. A control that saves a field
@@ -191,17 +213,19 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     return missed;
   };
 
-  // The review rule's own save: a refusal is answered in words for the control to show
-  // beside its Select, and the row is read again either way, so the Select shows what
-  // is stored.
-  const saveReviewPolicy = async (value: ReviewPolicy): Promise<string | null> => {
+  // A rule's own save (`send` answers whether the rule is stored): a refusal is answered in
+  // words for the control to show beside its Select, and the row is read again either way,
+  // so the Select shows what is stored.
+  const saveRule = async (
+    rule: Partial<NamespaceInfo>,
+    send: (row: NamespaceInfo) => Promise<boolean>,
+  ): Promise<string | null> => {
     if (!ns) return null;
-    const savedKey = key;
     setSaving(true);
     let refused: string | null = null;
+    let stored = false;
     try {
-      await reregisterNamespace({ org, namespace }, ns, { review_policy: value });
-      toast("Settings saved", "ok");
+      stored = await send(ns);
     } catch (e) {
       // A 503 has other causes too (a store that did not answer, a busy pool): only the
       // rollout refusal is worded here.
@@ -209,15 +233,28 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         refused = ROLLOUT_UNFINISHED;
       else refused = refusalLine(e);
     }
-    // A read that fails leaves the row as it was, with the rule the server took.
-    const next = await getNamespace({ org, namespace }).catch(() =>
-      refused === null ? { ...ns, review_policy: value } : ns,
-    );
+    await rereadOr(stored ? rule : {});
     setSaving(false);
-    // The dialog moved to another namespace while this save was in flight.
-    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
     return refused;
   };
+  const saveWriterProposals = (value: WriterProposals) =>
+    saveRule({ writer_proposals: value }, async (row) => {
+      const result = await setWriterProposals({ org, namespace }, row, value);
+      const fields = ["writer_proposals"];
+      const opts = { labels: NAMESPACE_FIELD_LABELS, governance: true };
+      requireApplied("namespace.register", result, fields, opts);
+      if (result.writer_proposals !== value) throw new NotAppliedError("namespace.register", fields, opts);
+      toast("Settings saved", "ok");
+      return true;
+    });
+  const saveReviewPolicy = (value: ReviewPolicy) =>
+    saveRule({ review_policy: value }, async (row) => {
+      await reregisterNamespace({ org, namespace }, row, { review_policy: value });
+      toast("Settings saved", "ok");
+      return true;
+    });
+  const saveMemoryProtection = (value: MemoryProtection) =>
+    saveRule({ memory_protection: value }, (row) => saveProtection({ org, namespace }, row, value));
 
   // A document rule's own save, as the review rule's: the refusal's words for the control,
   // and the row read again either way. `change` builds the fields from the row read just
@@ -248,13 +285,16 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     return refused;
   };
 
-  // The namespace read again after a setting row's save; the dialog shows it unless it
-  // moved on.
+  // The namespace read again after a save; the dialog shows it unless it moved on.
   const reread = async () => {
     const savedKey = key;
     const next = await getNamespace({ org, namespace });
     if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
     return next;
+  };
+  const rereadOr: RereadOr = async (stored) => {
+    setLoaded((held) => (held?.info && held.key === key ? { key, info: { ...held.info, ...stored } } : held));
+    await reread().catch(() => undefined);
   };
 
   // A setting row's save holds the lock every save here holds: namespace.register sends
@@ -333,8 +373,22 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const subject = { kind: "namespace", org, namespace } as const;
   const tabs = tabsShown(subject, canManage);
   const stacked = readOnlySections(subject, canManage);
+  // Below admin every section shows at once, so none waits for a tab to be shown.
+  const mounted = (t: SettingsTab) => tabs.length === 0 || shown.includes(t);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
-    if (t === "answers") return <AnswersTab />;
+    if (t === "answers")
+      return mounted(t) ? (
+        <SettingRows
+          key={`answers:${openKey}`}
+          tab="answers"
+          subject={subject}
+          info={info}
+          admin={admin}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+        />
+      ) : null;
     if (t === "governance")
       return (
         <GovernanceTab
@@ -349,7 +403,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         />
       );
     if (t === "vector_search")
-      return <VectorSearchTab key={`vector:${openKey}`} org={org} namespace={namespace} repository={isRepo} />;
+      return mounted(t) ? (
+        <VectorSearchTab key={`vector:${openKey}`} org={org} namespace={namespace} readOnly={!canManage} />
+      ) : null;
     return (
       <GeneralTab
         org={org}
@@ -357,7 +413,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         ns={info}
         isRepo={isRepo}
         canManage={canManage}
-        canDelete={admin}
+        admin={admin}
         saving={saving}
         locked={locked}
         lockedReason={lockedReason}
@@ -381,10 +437,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         unapplied={unapplied}
         save={save}
         register={register}
+        saveWriterProposals={saveWriterProposals}
         saveReviewPolicy={saveReviewPolicy}
+        saveMemoryProtection={saveMemoryProtection}
         saveDocumentRules={saveDocumentRules}
         editPrefixes={editPrefixes}
         reread={reread}
+        rereadOr={rereadOr}
         hold={hold}
         onDelete={() => void onDelete()}
       />
@@ -417,8 +476,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 </TabTrigger>
               ))}
             </Tabs.TriggersList>
-            {/* Every tab stays mounted, the inactive ones hidden: a tab switch reads nothing
-                again and keeps what a tab read and its unsaved drafts. */}
+            {/* Every tab stays mounted, Answers and Vector search from the first time each is
+                shown, the inactive ones hidden: a tab switch reads nothing again and keeps what
+                a tab read and its unsaved drafts. */}
             {tabs.map((t) => (
               <Tabs.Content key={t} value={t} forceMount className="data-[state=inactive]:hidden">
                 {body(t, ns)}
@@ -429,7 +489,11 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
           // Below admin: one pane, its sections stacked, each read-only.
           <div className="space-y-6">
             {stacked.map((t) => (
-              <section key={t} aria-labelledby={`${headingId}-${t}`}>
+              <section
+                key={t}
+                aria-labelledby={`${headingId}-${t}`}
+                ref={t === initialTab && t !== "general" ? scrollTo : undefined}
+              >
                 <SectionHeading label={SETTINGS_TAB_TITLE[t]} level={3} id={`${headingId}-${t}`} />
                 {body(t, ns)}
               </section>

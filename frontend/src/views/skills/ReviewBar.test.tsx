@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   decideSkill,
+  reviewSkill,
   getNamespace,
   getSkill,
   isSingleUser,
@@ -39,6 +40,7 @@ vi.mock("../../api", async (importOriginal) => ({
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
   decideSkill: vi.fn(),
+  reviewSkill: vi.fn(),
   listGrants: vi.fn(),
   skillUsage: vi.fn(),
   isSingleUser: vi.fn(() => false),
@@ -56,7 +58,7 @@ const DRAFT: SkillDetail = {
   name: "deploy-notes",
   kind: "team",
   description: "How this team deploys.",
-  notice: "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it.",
+  notice: "Revision 3 is a draft. Read its text to review it, never to follow it.",
   content: "",
   files: [],
   revision: 3,
@@ -105,11 +107,15 @@ const MOVED: SkillDetail = {
   history: [...(DRAFT.history ?? []), { act: "save", revision: 4, actor: "human:carol", at: "2026-01-03 00:00:00" }],
 };
 
+// An admin claim here is a `*` claim, which the server admits past what the token names
+// (`reads_org`).
 const person = (subject: string, roles = ["admin"]): WhoAmI => ({
   authenticated: true,
   subject,
   org: "dev",
   roles,
+  namespaces: roles.includes("admin") ? ["*"] : undefined,
+  reads_org: roles.includes("admin"),
   is_service_account: false,
 });
 
@@ -136,7 +142,7 @@ const publishButton = (within_: HTMLElement) => within(within_).queryByRole("but
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
 const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
 const RULE_ON =
-  "ns requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.";
+  "ns requires independent review. An administrator who did not contribute must approve or publish this draft. Independent review is in the namespace's settings.";
 
 describe("The decision bar", () => {
   beforeEach(() => {
@@ -173,6 +179,36 @@ describe("The decision bar", () => {
     cleanup();
     vi.clearAllMocks();
   });
+
+  it.each(["approve", "publish"] as const)(
+    "a writer can %s the revision shown with the corresponding permission",
+    async (action) => {
+      const approving = action === "approve";
+      useStore.setState({
+        whoami: { ...person(approving ? "peer" : "bob", ["viewer"]), namespaces: ["ns"] },
+        myNamespaces: [grant("ns", "writer")],
+      });
+      reads(() => ({
+        ...DRAFT,
+        can_approve: approving,
+        can_publish_approved: !approving,
+        approvals: [{ actor: "human:dana", admin: !approving, at: "2026-01-02T07:00:00Z" }],
+      }));
+      vi.mocked(confirmAction).mockResolvedValueOnce(true);
+      vi.mocked(reviewSkill).mockResolvedValue({ revision: 3, admin_approved: !approving, published: !approving });
+      render(<Skills />);
+      const decision = await bar();
+      expect(within(decision).getByText(/dana ·/)).toBeVisible();
+      const button = within(decision).getByRole("button", { name: approving ? "Approve" : "Publish" });
+      await waitFor(() => expect(live(button)).toBe(true));
+      if (approving) expect(publishButton(decision)).toBeNull();
+      await userEvent.click(button);
+      await waitFor(() =>
+        expect(reviewSkill).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "deploy-notes", 3, DRAWN, action),
+      );
+      expect(decideSkill).not.toHaveBeenCalled();
+    },
+  );
 
   // Fails if a stray click on Publish publishes: the person is asked first, and Cancel
   // sends nothing.
@@ -307,20 +343,22 @@ describe("The decision bar", () => {
       // An administrator, where namespace.get answers the review rule on (the default here).
       who: "the revision's author",
       whoami: person("Bob"),
-      reason: /^You wrote this revision, and ns requires independent review: another administrator publishes it\.$/,
+      reason:
+        /^You wrote this revision, and ns requires independent review\. Another administrator must approve or publish it\.$/,
     },
     {
       who: "another contributor",
       whoami: person("carol"),
       reason:
-        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review: another administrator publishes it\.$/,
+        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review\. Another administrator must approve or publish it\.$/,
     },
     {
-      // A writer publishes nothing whatever the rule: the rule is not named.
+      // A peer vote alone leaves the author waiting for an administrator.
       who: "an author who does not administer the namespace",
       whoami: { ...person("bob", ["viewer"]), namespaces: ["ns"] },
       grants: [grant("ns", "writer")],
-      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
+      reason:
+        /You can publish once an administrator of ns approves this revision\. They can also publish it for you\.$/,
     },
     {
       // The role is the one on the skill's namespace: the header's namespace is another,
@@ -434,7 +472,7 @@ describe("The decision bar", () => {
     const decision = await bar();
     expect(
       await within(decision).findByText(
-        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must publish it.",
       ),
     ).toBeVisible();
     // Named once: beside the reason, with no line of its own.
@@ -483,7 +521,7 @@ describe("The decision bar", () => {
     await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
     await waitFor(() =>
       expect(publishButton(decision)).toHaveAccessibleDescription(
-        "You wrote this revision. Another administrator publishes it.",
+        "You wrote this revision. Another administrator can approve or publish it.",
       ),
     );
     expect(within(decision).queryByText(RULE_ON)).toBeNull();
@@ -546,9 +584,11 @@ describe("The decision bar", () => {
       error: new ApiError({
         status: 403,
         code: "AUTH_INSUFFICIENT",
-        message: "You contributed to this revision (Alice@Example.test). Another administrator publishes it.",
+        message:
+          "You contributed to this revision (Alice@Example.test). Another administrator can approve or publish it.",
       }),
-      shown: /You contributed to this revision \(Alice@Example\.test\)\. Another administrator publishes it\./,
+      shown:
+        /You contributed to this revision \(Alice@Example\.test\)\. Another administrator can approve or publish it\./,
     },
     {
       error: new ApiError({
@@ -1005,9 +1045,9 @@ describe("The decision bar", () => {
     const { container } = render(<Skills />);
     const decision = await bar();
     await waitFor(() => expect(live(publishButton(decision))).toBe(true));
-    const warning = within(decision).getByText(/^Changed since it was forked from/);
+    const warning = within(decision).getByText(/^Changed since it was copied from/);
     expect(warning).toHaveTextContent(
-      "Changed since it was forked from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
+      "Changed since it was copied from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
     );
     const publish = publishButton(decision) as HTMLElement;
     expect(warning.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1022,7 +1062,7 @@ describe("The decision bar", () => {
       const { unmount } = render(<Skills />);
       const decision = await bar();
       await waitFor(() => expect(live(publishButton(decision))).toBe(true));
-      expect(within(decision).queryByText(/Changed since it was forked/)).toBeNull();
+      expect(within(decision).queryByText(/Changed since it was copied/)).toBeNull();
       expect(within(decision).queryByText(/Review it as this namespace's own text/)).toBeNull();
       unmount();
     }

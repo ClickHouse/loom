@@ -11,12 +11,24 @@ from typing import Any, Literal
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_edges import _derive_edges, _with_deep_recursion
 from server.code.app.index.ingest_stats import FileIngestStats
+from server.code.app.risk import CALLER_KINDS
+from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG
+from server.code.domain.extract.registrations import (
+    FACTS_VERSION,
+    FILE_ROLE,
+    MAX_SOURCE_BYTES,
+    UNREAD,
+    Registration,
+    registrations,
+)
 from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.git_blob import blob_sha
 from server.code.domain.index.blame_range import sha_text
-from server.code.store.index import CodeRepo, build_row
+from server.code.store.index import CodeRepo, ScipSite, build_row, scip_site
+from server.core.numbers import float32
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -47,14 +59,13 @@ def _text(row: dict[str, Any], column: str) -> str:
 
 
 def _same_symbol_row(row: dict[str, Any], s: Any) -> bool:
-    """Is the live symbol row still exact for this parse? Same kind AND same
-    span AND same signature — keeping a row on key alone would leave spans
-    stale whenever an edit above the symbol shifted its lines."""
+    """A doc edit can change the symbol preview without moving the definition."""
     return (
         str(row.get("kind")) == s.kind
         and int(row.get("start_line") or 0) == int(s.start_line)
         and int(row.get("end_line") or 0) == int(s.end_line)
         and str(row.get("signature") or "") == str(s.signature or "")
+        and _text(row, "doc_comment") == s.doc_comment
         # A return type the parser now states re-versions the row; a row read without
         # the column (None) counts as unchanged
         and (
@@ -67,10 +78,7 @@ def _same_symbol_row(row: dict[str, Any], s: Any) -> bool:
 def _symbol_as_shipped(row: dict[str, Any], s: Any) -> bool:
     """Snapshot mode: the live symbol row holds every column of the record."""
     return (
-        _same_symbol_row(row, s)
-        and _text(row, "name") == s.name
-        and _text(row, "doc_comment") == s.doc_comment
-        and not _at_other_commit(row, s)
+        _same_symbol_row(row, s) and _text(row, "name") == s.name and not _at_other_commit(row, s)
     )
 
 
@@ -85,10 +93,7 @@ async def _reconcile_symbols(
     *,
     run_symbol: bool,
 ) -> bool:
-    """The symbol stage of `ingest_file`: key-diff the parse's symbols
-    against the live parser-tier rows (kept when kind, span and signature
-    match; rewritten when moved; tombstoned when gone). Returns whether
-    anything was written."""
+    """Reconcile the parsed symbols and report whether any row changed."""
     if not run_symbol:
         return False
     return await write_symbol_diff(repo, org, ns, path, pf.symbols, commit_sha, stats)
@@ -106,9 +111,8 @@ async def write_symbol_diff(
     snapshot: bool = False,
     held_elsewhere: AbstractSet[tuple[str, str]] = frozenset(),
 ) -> bool:
-    """Key-diff the symbols `path` should hold against its live parser-tier rows: a row
-    whose kind, span and signature match is kept, a moved one is rewritten, one the file
-    no longer holds is tombstoned. Of each symbol it reads `qualified_name`, `id`, `name`,
+    """Keep unchanged parser rows, rewrite changed ones and tombstone removed symbols.
+    Of each symbol the diff reads `qualified_name`, `id`, `name`,
     `kind`, `signature`, `return_type`, `start_line`, `end_line` and `doc_comment`.
     Returns whether anything was written.
 
@@ -130,8 +134,7 @@ async def write_symbol_diff(
         if existing_row is not None and same(existing_row, s):
             continue  # unchanged symbol — keep the live row
         if existing_row is not None:
-            # key matches but the span, signature or kind changed (function
-            # moved by an edit above it; parser upgrade): rewrite the row.
+            # The same symbol has a new span or metadata.
             stats.symbols_moved += 1
         else:
             stats.symbol_names_added.append(s.name)
@@ -256,6 +259,98 @@ def _folder_inherited(key: tuple[str, str, int], row: dict[str, Any], parse_deci
     )
 
 
+async def _reconcile_registrations(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    path: str,
+    source: bytes,
+    commit_sha: str,
+    *,
+    parsed: bool,
+) -> None:
+    """Key-diff the registration facts of `path`, whose bytes are `source`, against its live
+    rows. The facts follow from the bytes and the rules, so a path read at this blob is
+    neither parsed for them nor written again."""
+    blob = blob_sha(source)  # not of `pf.source`, which for a notebook is the lifted cells
+    live = await repo.live_registrations_for_path(org, ns, path)
+    if _facts_read(live, blob):
+        return
+    facts, version = await read_registrations(pf, path, len(source), parsed=parsed)
+    rows = registration_rows(org, ns, path, pf.lang, facts, live, blob, commit_sha, version)
+    await repo.insert_rows("code_registrations", rows)
+
+
+async def read_registrations(
+    pf: ParsedFile, path: str, size: int, *, parsed: bool
+) -> tuple[list[Registration], int]:
+    """The facts of `path`, a file of `size` bytes, and the version of the rules they were
+    read under: none for one over `MAX_SOURCE_BYTES`; none and `UNREAD` when the parse
+    (`parsed` False) or the extraction failed, so the blob is not recorded as read and a
+    later try writes its facts."""
+    if size > MAX_SOURCE_BYTES:
+        return [], FACTS_VERSION
+    if not parsed:
+        return [], UNREAD
+    try:
+        facts = await _with_deep_recursion(lambda: off_loop(registrations, pf, path))
+    except Exception as e:  # noqa: BLE001 — facts must not fail the file's ingest
+        logger.warning("code ingest: registration facts failed for %s: %r", path, e)
+        return [], UNREAD
+    return facts, FACTS_VERSION
+
+
+def _facts_read(live: Sequence[dict[str, Any]], blob: str) -> bool:
+    """Whether the path's `file` row says its facts were read from `blob` under these rules
+    or a later build's: two builds that serve side by side then never write each other's
+    rows again."""
+    return any(
+        r["role"] == FILE_ROLE and r["symbol"] == blob and int(r["facts_version"]) >= FACTS_VERSION
+        for r in live
+    )
+
+
+def registration_rows(
+    org: str,
+    ns: str,
+    path: str,
+    lang: str,
+    facts: Sequence[Registration],
+    live: Sequence[dict[str, Any]],
+    blob: str,
+    commit_sha: str,
+    facts_version: int,
+) -> list[dict[str, Any]]:
+    """The rows that make `facts`, read from `blob`, the live rows of `path`: the new and
+    the changed ones, a tombstone for each that vanished and the path's `file` row, which
+    share one insert so the `file` row never stands for facts that were not written."""
+    held = {(r["key"], r["role"], int(r["line"]), int(r["ordinal"])): r for r in live}
+    rows: list[dict[str, Any]] = []
+    for f in (*facts, Registration(FILE_ROLE, "", 0, symbol=blob)):
+        row = held.pop((f.key, f.role, f.line, f.ordinal), None)
+        values = {"symbol": f.symbol, "container": f.container, "receiver": f.receiver}
+        if row is None or f.role == FILE_ROLE or any(row[k] != v for k, v in values.items()):
+            rows.append(
+                build_row(
+                    "code_registrations",
+                    org=org,
+                    namespace=ns,
+                    key=f.key,
+                    role=f.role,
+                    path=path,
+                    line=f.line,
+                    ordinal=f.ordinal,
+                    lang=lang,
+                    facts_version=facts_version,
+                    indexed_commit=commit_sha,
+                    **values,
+                )
+            )
+    rows.extend(CodeRepo.tombstone_of("code_registrations", row) for row in held.values())
+    return rows
+
+
 async def _reconcile_edges_and_misses(
     repo: CodeRepo,
     org: str,
@@ -268,8 +363,8 @@ async def _reconcile_edges_and_misses(
     write_guards: bool = True,
 ) -> list[Edge]:
     """Derive this parse's edges and declined sites against the CURRENT name
-    table and key-diff them against the live rows: unchanged keys are kept
-    (never re-inserted), new ones inserted, vanished ones tombstoned. Shared
+    table. Keep unchanged rows, refresh moved sites, insert new keys and
+    tombstone those that vanished. Shared
     by the full ingest and the edges-only dependents path; returns the edges
     so the guard stage can derive its records from them. `write_guards`
     keeps the guard diff here (the dependents path, which re-resolves edges
@@ -294,11 +389,10 @@ async def _reconcile_edges_and_misses(
 
 
 def _edge_as_shipped(row: dict[str, Any], e: Any) -> bool:
-    """Snapshot mode: the live edge row holds every column of the record."""
+    """Snapshot mode also checks the endpoint names and the original commit."""
     return (
         _text(row, "from_qualified_name") == e.from_qualified_name
         and _text(row, "to_qualified_name") == e.to_qualified_name
-        and abs(float(row.get("confidence") or 0.0) - e.confidence) < 1e-6
         and not _at_other_commit(row, e)
     )
 
@@ -315,10 +409,11 @@ async def write_edge_diff(
     snapshot: bool = False,
 ) -> None:
     """Key-diff the edges `path` should hold against its live parser-tier rows: an
-    existing key is kept (never written again), a new one is inserted, one the file no
-    longer holds is tombstoned. Of each edge it reads `edge_kind`, `from_symbol_id`,
+    existing key is refreshed when its site ranges or stored confidence change.
+    A new key is inserted and one the file no longer holds is tombstoned.
+    Of each edge it reads `edge_kind`, `from_symbol_id`,
     `to_symbol_id`, `path`, `line`, `from_qualified_name`, `to_qualified_name` and
-    `confidence`.
+    `confidence` and optional `site_ranges`.
 
     `snapshot`: see the note on snapshot mode above. An existing key whose row differs
     from its record is then written again from the record."""
@@ -335,12 +430,20 @@ async def write_edge_diff(
 
     existing_edge_keys = {edge_key(r): r for r in existing_edges}
     new_edge_keys: set[tuple[str, str, str, str, int]] = set()
+    kept: set[tuple[str, str, str, str, int]] = set()
     edge_rows = []
     for e in edges:
         ekey = (e.edge_kind, e.from_symbol_id, e.to_symbol_id, e.path, e.line)
         new_edge_keys.add(ekey)
         held = existing_edge_keys.get(ekey)
-        if held is not None and (not snapshot or _edge_as_shipped(held, e)):
+        ranges = list(getattr(e, "site_ranges", ()))
+        if (
+            held is not None
+            and ranges == held.get("site_ranges", [])
+            and float32(held["confidence"]) == float32(e.confidence)
+            and (not snapshot or _edge_as_shipped(held, e))
+        ):
+            kept.add(ekey)
             continue
         edge_rows.append(
             build_row(
@@ -356,6 +459,7 @@ async def write_edge_diff(
                 from_qualified_name=e.from_qualified_name,
                 to_qualified_name=e.to_qualified_name,
                 confidence=e.confidence,
+                site_ranges=ranges,
                 indexed_commit=_commit(e, commit_sha, snapshot),
             )
         )
@@ -366,20 +470,56 @@ async def write_edge_diff(
     ]
     stats.edges_new = len(edge_rows)
     stats.edges_tombstoned = len(edge_tombstones)
-    stats.callee_symbol_ids = sorted(
-        {e.to_symbol_id for e in edges if e.to_symbol_id}
-        | {str(r["to_symbol_id"]) for r in edge_tombstones if r.get("to_symbol_id")}
-    )
+    replaced = [row for ekey, row in existing_edge_keys.items() if ekey not in kept]
+    stored = edge_rows + [existing_edge_keys[ekey] for ekey in kept]
+    note_risk_moves(stats, existing_edges, stored, edge_rows + replaced)
     await repo.insert_rows("code_edges", edge_rows + edge_tombstones)
 
 
+def _caller_group(r: dict[str, Any]) -> tuple[str, str, str]:
+    return (str(r["edge_kind"]), str(r["from_qualified_name"]), str(r["to_symbol_id"]))
+
+
+def note_risk_moves(
+    stats: FileIngestStats,
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    moved: list[dict[str, Any]],
+) -> None:
+    """What the commit's risk refresh needs from this file's edge diff. `caller_moves`: for
+    each caller-kind (edge kind, caller name, target) with a row the diff wrote or replaced,
+    the sites of its rows before the write and after it (`unit_risk.amp_moved_targets`).
+    `call_sources`: the callers of the `calls` rows it wrote or replaced, whose callee lists
+    those rows feed in every file holding the caller's id (a header holding its source's
+    ids). `before` and `after` are the file's stored rows on either side of the write. A
+    deleted file passes its rows as `before` and `moved`."""
+    touched = {
+        _caller_group(r) for r in moved if str(r["edge_kind"]) in CALLER_KINDS and r["to_symbol_id"]
+    }
+    sites: dict[tuple[str, str, str], tuple[set[ScipSite], set[ScipSite]]] = {
+        group: (set(), set()) for group in touched
+    }
+    for side, rows in enumerate((before, after)):
+        for r in rows:
+            if (group := _caller_group(r)) in sites:
+                sites[group][side].add(scip_site(r))
+    stats.caller_moves = sorted(
+        CallerMove(group[2], tuple(sorted(was)), tuple(sorted(now)))
+        for group, (was, now) in sites.items()
+    )
+    stats.call_sources = sorted(
+        {
+            str(r["from_symbol_id"])
+            for r in moved
+            if str(r["edge_kind"]) == "calls" and r["from_symbol_id"]
+        }
+    )
+
+
 def _miss_as_shipped(row: dict[str, Any], m: Any) -> bool:
-    """Snapshot mode: the live row holds the record's caller name, call text and commit
-    (the caller compares the verdict)."""
-    return (
-        _text(row, "from_qualified_name") == m.from_qualified_name
-        and _text(row, "call_text") == m.call_text
-        and not _at_other_commit(row, m)
+    """Snapshot mode also checks the caller name and commit."""
+    return _text(row, "from_qualified_name") == m.from_qualified_name and not _at_other_commit(
+        row, m
     )
 
 
@@ -402,7 +542,8 @@ async def write_miss_diff(
     `known_empty` says the path has no live row, and the diff then reads none.
 
     `snapshot`: see the note on snapshot mode above. A live row is then refreshed in
-    place also when only its commit, its caller's name or its call text differs."""
+    place also when only its commit or its caller's name differs. All modes refresh
+    the call text and ranges together."""
     existing_misses = [] if known_empty else await repo.live_call_misses_for_path(org, ns, path)
 
     def miss_key(r: dict[str, Any]) -> tuple[str, str, int, str]:
@@ -415,6 +556,7 @@ async def write_miss_diff(
     for m in misses:
         mkey = (m.callee_name, m.path, m.line, m.from_symbol_id)
         new_miss_keys.add(mkey)
+        ranges = list(getattr(m, "site_ranges", ()))
         live = existing_miss_keys.get(mkey)
         if live is not None:
             # The key is the site; the verdict is not. A definition that appeared or
@@ -426,17 +568,20 @@ async def write_miss_diff(
             if (
                 str(live.get("disposition") or "") != m.disposition
                 or int(live.get("candidates") or 0) != cands
+                or ranges != live.get("site_ranges", [])
+                or _text(live, "call_text") != m.call_text
                 or (snapshot and not _miss_as_shipped(live, m))
             ):
-                names = {"from_qualified_name": m.from_qualified_name, "call_text": m.call_text}
                 miss_rows.append(
                     CodeRepo.moved_of(
                         "code_call_sites_unresolved",
                         live,
                         disposition=m.disposition,
                         candidates=cands,
+                        site_ranges=ranges,
                         indexed_commit=_commit(m, commit_sha, snapshot),
-                        **(names if snapshot else {}),
+                        call_text=m.call_text,
+                        from_qualified_name=m.from_qualified_name,
                     )
                 )
                 refreshed += 1
@@ -454,6 +599,7 @@ async def write_miss_diff(
                 call_text=m.call_text,
                 disposition=m.disposition,
                 candidates=min(m.candidates, 65535),
+                site_ranges=ranges,
                 indexed_commit=_commit(m, commit_sha, snapshot),
             )
         )

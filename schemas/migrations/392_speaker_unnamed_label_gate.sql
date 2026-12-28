@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person erasure lists and selects the person's turns that carry no label, and a
+-- participant entry of theirs with no name and no turn, under `(unnamed)`. A confirmation
+-- whose preview record selects that label waits until every live replica runs this
+-- version (`UNNAMED_LABEL_MIGRATION` in server/erasure/domain/scopes.py): an older build's
+-- saga selects no such turn or entry, so it would leave them and its census would not
+-- count them.

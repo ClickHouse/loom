@@ -77,8 +77,10 @@ the `code_ingest` worker, on by default, then follows every push. The
 | Production on single-node ClickHouse OSS with no backup plan | No replication or point-in-time recovery                    | ClickHouse Cloud                                |
 | Frozen APIs                                                  | Operations and fields change between releases               | Pin a release; check `ops.capabilities`         |
 
-Validity is valid time only (`valid_at`, `valid_to`); what Loom recorded and when lives
-in the version history, not a second time axis. Some parts need an operator to turn them
+Memory keeps two clocks: when a fact held (`valid_at`, `valid_to`) and when Loom
+recorded each version. A read can ask about either or both, and its coverage statement
+says what could be reconstructed
+([past-time reads](../features/memory/past-time-reads.md)). Some parts need an operator to turn them
 on: the code index, tracker sources, OAuth, telemetry export, and erasure in Langfuse,
 ClickStack.
 

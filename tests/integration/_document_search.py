@@ -8,7 +8,7 @@ from __future__ import annotations
 import contextlib
 import secrets
 import string
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any
 
 import httpx
@@ -17,6 +17,21 @@ from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import past_rate_limit
 
 NS = "docs"
+
+
+def document_writer(
+    url: str,
+    mint_test_token: Callable[..., str],
+    org: str,
+    namespaces: list[str],
+    *,
+    timeout: int = 60,
+) -> httpx.AsyncClient:
+    """A client scoped to the namespaces used by this document test."""
+    token = mint_test_token(org=org, namespaces=namespaces, roles=["writer"])
+    return httpx.AsyncClient(
+        base_url=url, timeout=timeout, headers={"Authorization": f"Bearer {token}"}
+    )
 
 
 async def post_op(

@@ -111,14 +111,14 @@ async def test_concurrent_requests_share_one_read_and_then_the_kept_answer(
     world = mirror_latch_world
     with request_declaration(UNDECLARED):
         op = OPERATIONS_BY_NAME["memory.set_from_messages"]
-        answers = await asyncio.gather(*(gates.session_content(op, None) for _ in range(20)))
+        answers = await asyncio.gather(*(gates.session_content(op, None, {}) for _ in range(20)))
         assert answers == [None] * 20
         assert world.pg_calls == ["read"]
         kept_clock.advance(mirror_latch.KEPT_SECONDS - 0.1)
-        await gates.session_content(op, None)
+        await gates.session_content(op, None, {})
         assert world.pg_calls == ["read"]
         kept_clock.advance(0.1)
-        await gates.session_content(op, None)
+        await gates.session_content(op, None, {})
         assert world.pg_calls == ["read", "read"]
     assert world.calls == []
 
@@ -133,7 +133,7 @@ async def test_a_full_request_pool_never_refuses_the_proof(
     async with requests_holding(table, 2):
         assert pg._pool_places().in_use == 2
         with request_declaration(UNDECLARED):
-            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
         assert table.sent == [pg_mirror_latch._READ]
         assert pg._pool_places().in_use == 2 and table.pool.out == 2
 
@@ -154,7 +154,7 @@ async def test_postgres_that_cannot_answer_is_a_retryable_503(
     table.read_fails = error
     with request_declaration(UNDECLARED):
         with pytest.raises(BackendUnavailableError) as caught:
-            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
     assert classified(caught.value.to_detail(), 503) == UNREADABLE
     assert caught.value.headers() == {"Retry-After": "5"}
     assert "private" not in caught.value.message
@@ -178,7 +178,7 @@ async def test_a_statement_postgres_refuses_is_the_constant_409(
     table.read_fails = error
     with request_declaration(UNDECLARED):
         with pytest.raises(SessionProtectionRequiredError):
-            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+            await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
 
 
 async def test_a_row_of_the_wrong_shape_refuses(monkeypatch: pytest.MonkeyPatch, table: Table):
@@ -281,10 +281,10 @@ async def test_an_ensure_whose_standby_wait_did_not_end_is_a_503(
         if wait == "cancelled":
             with idle_time(loop, ManualClock(t=1000.0)):
                 with pytest.raises(BackendUnavailableError) as caught:
-                    await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+                    await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
         else:
             with pytest.raises(BackendUnavailableError) as caught:
-                await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+                await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
     assert classified(caught.value.to_detail(), 503) == UNREADABLE
     assert caught.value.headers() == {"Retry-After": "5"}
     assert pg_mirror_latch._SET in table.sent and pg.DURABLE_MESSAGE in table.sent
@@ -359,7 +359,7 @@ async def test_a_declared_caller_with_the_switch_off_reads_no_postgres(
 ) -> None:
     _unread(mirror_latch_world, monkeypatch, pg.PostgresUnavailableError("down"))
     with request_declaration(DECLARED):
-        await gates.session_content(OPERATIONS_BY_NAME["code.search"], None)
+        await gates.session_content(OPERATIONS_BY_NAME["code.search"], None, {})
     assert mirror_latch_world.pg_calls == []
 
 

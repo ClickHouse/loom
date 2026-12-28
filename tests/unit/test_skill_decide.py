@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -28,6 +28,7 @@ from server.identity.api.models_skills import (
     SkillDeleteInput,
     SkillEvidence,
     SkillGetInput,
+    SkillReviewInput,
 )
 from server.identity.app import skill_decide
 from server.identity.app.skill_delete import handle_skill_delete
@@ -506,16 +507,16 @@ async def test_skill_decide_audit_first(store: Skills) -> None:
             "decision": "reject",
             "author": "human:ada@example.com",
             "contributors": ["ada@example.com"],
-            "note_sha256": hashlib.sha256(note.encode()).hexdigest(),
             "note_chars": len(note),
         },
     }
-    assert note not in json.dumps(store.audit)
+    written = json.dumps(store.audit)
+    assert note not in written and hashlib.sha256(note.encode()).hexdigest() not in written
     assert (published["actor"], published["subject"]["decision"]) == (
         "human:bob@example.com",
         "publish",
     )
-    assert (published["subject"]["note_sha256"], published["subject"]["note_chars"]) == ("", 0)
+    assert published["subject"]["note_chars"] == 0 and "note_sha256" not in published["subject"]
 
     # A decision the skill is already in: no row and no audit row.
     await _decide(BOB, "publish", 1, approved_sha256=sha)
@@ -784,7 +785,7 @@ async def test_a_contributor_is_refused_where_review_is_required(store: Skills) 
         await _own_publish(ADA, sha)
     assert refused.value.message == (
         "You contributed to this revision (ada@example.com), and this namespace requires "
-        "independent review. Another administrator publishes it."
+        "independent review. Another administrator can publish this revision or approve it if it is an open draft."
     )
     assert _written(store) == before
     # Another administrator still publishes it, and the publish is not self-published.
@@ -870,3 +871,101 @@ async def test_a_dry_run_judges_and_writes_nothing(store: Skills) -> None:
     with pytest.raises(PreconditionFailedError, match="nothing to archive"):
         await _decide(ROBOT, "archive", dry_run=True)
     assert (len(store.claims), _written(store)) == (claims, before)
+
+
+async def test_an_approval_requires_a_different_person_and_a_record(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = await _save(ADA, "First.")
+    rows: list[dict[str, Any]] = []
+
+    async def approvals(*args: Any) -> list[dict[str, Any]]:
+        assert args == (ORG, NAMESPACE, NAME, 1, sha)
+        return rows
+
+    async def approve(row: dict[str, Any]) -> None:
+        assert store.audit[-1]["event_type"] == "skill.review"
+        rows.append(row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", approve)
+    review = SkillReviewInput(
+        org=ORG, namespace=NAMESPACE, name=NAME, revision=1, approved_sha256=sha, action="approve"
+    )
+    with acting_as(BOB):
+        with pytest.raises(AuthInsufficientError):
+            await skill_decide.handle_skill_review(review)
+        with over_http():
+            store.aliases[BOB.subject] = [ADA.subject.upper()]
+            with pytest.raises(AuthInsufficientError):
+                await skill_decide.handle_skill_review(review)
+            store.aliases.clear()
+            store.audit_fails = True
+            with pytest.raises(BackendUnavailableError):
+                await skill_decide.handle_skill_review(review)
+            assert not rows
+            store.audit_fails = False
+            assert (await skill_decide.handle_skill_review(review)).admin_approved
+    other = principal("admin", subject="other@example.com", service_account=False)
+    store.aliases[other.subject] = [BOB.subject.upper()]
+    with acting_as(other), over_http():
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+    assert len(rows) == 1
+    assert rows[0]["actor"] == "human:bob@example.com"
+    assert [r["act"] for r in store.rows] == ["save"]
+    with acting_as(ADA), over_http():
+        store.aliases[ADA.subject] = [BOB.subject.upper()]
+        # Joining the contributor's account keeps the review but cannot enable publication.
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+        assert len(rows) == 1
+        with pytest.raises(AuthInsufficientError):
+            await skill_decide.handle_skill_review(review.model_copy(update={"action": "publish"}))
+
+
+async def test_peer_reviews_cannot_fill_the_last_administrator_slot(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = await _save(ADA, "First.")
+    review = SkillReviewInput(
+        org=ORG, namespace=NAMESPACE, name=NAME, revision=1, approved_sha256=sha, action="approve"
+    )
+    rows = [{"actor": f"human:peer{i}", "admin": 0, "at": store.rows[0]["at"]} for i in range(100)]
+    # A reviewer can gain the administrator role after leaving a peer review.
+    rows[0]["actor"] = "human:bob@example.com"
+
+    async def approvals(*args: Any) -> list[dict[str, Any]]:
+        return rows[:100]
+
+    async def insert(row: dict[str, Any]) -> None:
+        rows.insert(0, row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", insert)
+    with acting_as(BOB), over_http():
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+        assert (await skill_decide.handle_skill_review(review)).admin_approved
+    assert sum(r["admin"] for r in rows) == 1
+
+
+@pytest.mark.parametrize("action", ["approve", "publish"])
+async def test_reviews_wait_for_every_replica_to_erase_them(
+    store: Skills, action: Literal["approve", "publish"]
+) -> None:
+    from server.core.errors import OverloadedError
+
+    sha = await _save(ADA, "First.")
+    store.fleet = False
+    before = _written(store)
+    with acting_as(BOB), over_http(), pytest.raises(OverloadedError):
+        await skill_decide.handle_skill_review(
+            SkillReviewInput(
+                org=ORG,
+                namespace=NAMESPACE,
+                name=NAME,
+                revision=1,
+                approved_sha256=sha,
+                action=action,
+            )
+        )
+    assert store.fleet_asked[-1] == skill_decide.SKILL_REVIEWS_MIGRATION
+    assert _written(store) == before

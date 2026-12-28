@@ -28,6 +28,7 @@ import {
   REQUEST_ID_MAX,
   RUN_LIST_MAX_OFFSET,
   type Coverage,
+  type PrivateSignal,
   type RevisionRunsKind,
   type RunGetResponse,
   type RunGradeFilter,
@@ -75,7 +76,7 @@ import { focusInMain, ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
-import { RunGrade } from "../flows/RunGrade";
+import { RunGrade, type RunGradeFields } from "../flows/RunGrade";
 import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { DETAILS_LOADING, goalText, NO_RUN_HERE } from "../lib/runWords";
 import { RunDetailHead, RunDetailSections, Section } from "./runs/RunDetail";
@@ -115,8 +116,8 @@ export const RUNS_FIELDS = [
  * a request. The run detail dialog opens over either.
  *
  * History has one row per run: what the agent set out to do, how it ended, which
- * memories it RELIED on (its own report), what it wrote (the memories under its run_id,
- * as its close counted them), and — in the replay — what it recalled, observed and cost,
+ * memories it USED (its own report), what it wrote (the memories under its run_id,
+ * as its close counted them), and — in the replay — what it was served, observed and cost,
  * which run.get derives at read time with what the run wrote so far.
  *
  * run.list pages, sorts and searches on the server: the page asks for one page (offset,
@@ -130,7 +131,7 @@ export const RUNS_FIELDS = [
  * grouping of the runs that shared one connection (1 session → N runs).
  * "Group by session" puts the page's runs under a heading per session. Runs loom
  * only inferred from a connection that did no memory work (implicit MCP
- * runs, idle-closed, nothing recalled or written) are "connection-only": hidden by
+ * runs, idle-closed, nothing served or written) are "connection-only": hidden by
  * default so empty shells don't masquerade as real agent work, revealable with one
  * toggle.
  *
@@ -241,10 +242,10 @@ function GradeBadge({ run }: { run: RunRow }) {
 
 /** A neutral badge whose tooltip carries the detail; the wrapper takes focus so keyboard
  *  users reach the tip. */
-function TipBadge({ text, tip }: { text: string; tip: string }) {
+function TipBadge({ text, tip, state = "neutral" }: { text: string; tip: string; state?: BadgeState }) {
   return (
     <TipTarget tip={tip}>
-      <Badge text={text} state="neutral" size="sm" />
+      <Badge text={text} state={state} size="sm" />
     </TipTarget>
   );
 }
@@ -278,7 +279,7 @@ function OffRecordBadge() {
   );
 }
 
-/** A run with no memory activity: nothing relied on, nothing written under
+/** A run with no memory activity: nothing used, nothing written under
  * its run_id. This holds for an implicit MCP run AND for a run a program opened and
  * closed with nothing threaded in between — thousands of such rows a week can read as
  * green "completed" work. Once closed, both are folded by default and revealed with one
@@ -302,7 +303,7 @@ function reportedNoMemory(r: RunRow): boolean {
  * person who can fix the caller, so every empty says who fills it and how, instead of a
  * dash. */
 export const EMPTY_WHY = {
-  used: "none reported — only the agent can say which memories it relied on; it lists them when it completes the run",
+  used: "none reported — only the agent can say which memories it used; it lists them when it completes the run",
   written: "none — a memory write counts here when the agent tags it with the run",
   observations: "observations tagged with this run (the coding-agent plugins tag what they capture)",
   noSession:
@@ -316,7 +317,7 @@ export const EMPTY_WHY = {
 /** Where a run's recalled keys come from: a record apart from the reads What this run read
  *  lists, so the two can differ. */
 const RECALLED_KEYS =
-  "The keys the searches in the recall history returned under this run, and those the agent listed as recalled when it completed it.";
+  "The keys the searches in the recall history returned under this run, and those the agent listed as served when it completed it.";
 
 /** The budget run.begin set and the time used against it, e.g. "$1.00 · 30m 0s · 42s
  * elapsed"; "—" when it set none. Read off run.get: run.list rows are projected and do
@@ -333,16 +334,70 @@ function budgetText(detail: RunGetResponse): string {
   return parts.length > 0 ? parts.join(" · ") : "—";
 }
 
-/** The memories of a run, each opening in the run's namespace. */
-function KeyChipButtons({ keys, empty, namespace }: { keys: string[]; empty: string; namespace: string }) {
+/** The memories of a run, each opening in the run's namespace, then the reader's own private
+ *  notes. A note is text: the drawer writes in the namespace it was opened in, and an edit
+ *  made there would put the note in the team's. */
+function KeyChipButtons({
+  keys,
+  notes = [],
+  empty,
+  namespace,
+}: {
+  keys: string[];
+  notes?: string[];
+  empty: string;
+  namespace: string;
+}) {
   const inspect = useStore((s) => s.inspect);
-  if (!keys.length) return <span className="text-xs text-text-muted">{empty}</span>;
+  if (!keys.length && !notes.length) return <span className="text-xs text-text-muted">{empty}</span>;
   return (
     <div className="flex flex-wrap gap-1.5">
       {keys.map((k) => (
         <Chip key={k} label={k} mono tip="Open this memory" onClick={() => inspect(k, { agent: "*", namespace })} />
       ))}
+      {notes.map((k) => (
+        <span key={`private ${k}`} className="inline-flex min-w-0 items-center gap-1">
+          <Chip label={k} mono />
+          <TipBadge
+            text="Private"
+            state="info"
+            tip="Your private note, in your own namespace. Your team does not see it here."
+          />
+        </span>
+      ))}
     </div>
+  );
+}
+
+/** What was reported of the memories a run was served: those the agent used and, when there
+ *  are any, those that misled it and those it likely used. */
+function ReportedMemories({ run, namespace }: { run: RunRow; namespace: string }) {
+  const notes = (signal: PrivateSignal["signal"]) =>
+    (run.private_signals ?? []).filter((s) => s.signal === signal).map((s) => s.memory_key);
+  const [misled, likely] = [run.misled ?? [], run.likely_used ?? []];
+  const [misledNotes, likelyNotes] = [notes("misled"), notes("likely_used")];
+  return (
+    <>
+      <Section title="Memories the agent used">
+        <KeyChipButtons
+          keys={run.memories_used ?? []}
+          notes={notes("used")}
+          empty={EMPTY_WHY.used}
+          namespace={namespace}
+        />
+      </Section>
+      {misled.length + misledNotes.length > 0 && (
+        <Section title="Memories that misled the agent">
+          <KeyChipButtons keys={misled} notes={misledNotes} empty="" namespace={namespace} />
+        </Section>
+      )}
+      {likely.length + likelyNotes.length > 0 && (
+        <Section title="Likely used">
+          <p className="m-0 mb-1 text-xs text-text-muted">{words.LIKELY_USED}</p>
+          <KeyChipButtons keys={likely} notes={likelyNotes} empty="" namespace={namespace} />
+        </Section>
+      )}
+    </>
   );
 }
 
@@ -380,9 +435,9 @@ function bySession(rows: RunRow[]): SessionGroup[] {
 /** The heading of the replay's figures: Retry, which leaves with the error, hands it the focus. */
 const FIGURES_HEADING_ID = "run-figures-heading";
 
-const ABOUT = "One row per agent execution: the goal, how it ended, the memories it relied on and what it wrote.";
+const ABOUT = "One row per agent execution: the goal, how it ended, the memories it used and what it wrote.";
 const ABOUT_MORE =
-  "Open a run to replay what it recalled, observed and cost. A session is one connection's worth of runs: group by it to see a whole working sitting.";
+  "Open a run to replay what it was served, what it observed and what it cost. A session is one connection's worth of runs: group by it to see a whole working sitting.";
 
 // The most runs a server that does not page answers (its run.list cap).
 const LOCAL_LIMIT = 200;
@@ -423,14 +478,14 @@ const ORDER_LABELS: Record<RunOrder, string> = {
   started_asc: "Oldest first",
   duration_desc: "Longest first",
   duration_asc: "Shortest first",
-  relied_on_desc: "Most relied on",
-  relied_on_asc: "Least relied on",
+  relied_on_desc: "Most used",
+  relied_on_asc: "Least used",
 };
 
 const NUMERIC = "block w-full text-right tabular-nums";
 
 /**
- * The columns. Relied on, Took and Started sort on the server, one at a time: Click UI
+ * The columns. Used, Took and Started sort on the server, one at a time: Click UI
  * draws the arrow, renders a sortable header's label as a button and calls `onSort` from
  * it, and `aria-sort` on the header says which column orders the rows. A header kept only
  * for a screen reader (grouped tables after the first) keeps `aria-sort` but is not
@@ -453,7 +508,7 @@ function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[
     { label: "Status", width: "140px" },
     { label: "Grade", width: "100px" },
     { label: "Agent", width: "160px" },
-    column("Relied on", "relied_on", "104px", true),
+    column("Used", "relied_on", "104px", true),
     { label: <span className={NUMERIC}>Wrote</span>, width: "140px" },
     column("Took", "duration", "96px", true),
     column("Started", "started", "120px", false),
@@ -524,7 +579,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       {
         label: (
           <span className={NUMERIC}>
-            {/* The run's close names what it relied on: an open run's list would read 0. */}
+            {/* The run's close names what it used: an open run's list would read 0. */}
             {r.status === "active" ? (
               <TipTarget tip="Named when the run closes">—</TipTarget>
             ) : (
@@ -573,7 +628,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
       onSort={(dir, _header, index) => {
         const key = SORT_AT[index];
         if (!key) return;
-        // A column not sorted yet starts at its largest (newest, longest, most relied on).
+        // A column not sorted yet starts at its largest (newest, longest, most used).
         onOrder(`${key}_${splitOrder(order)[0] === key ? dir : "desc"}` as RunOrder);
       }}
       rows={rows.map((r) => runRow(r, onOpen))}
@@ -661,6 +716,9 @@ interface Shown {
   servedKind: RevisionRunsKind;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
+  /** The count of grades made in a run's panel when the rows were asked for; a read that
+   *  failed after them leaves its own count. */
+  gradesMade: number;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -712,10 +770,12 @@ interface RunHistoryProps {
   onOpen: (r: RunRow) => void;
   /** A run is open over the list: the keys are the dialog's. */
   dialogOpen: boolean;
+  /** How many grades the open run's panel has made: each one reads the list again. */
+  gradesMade: number;
 }
 
 /** The History tab: the runs of the namespace picked, paged, searched and filtered. */
-function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
+function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps) {
   const identity = useIdentity();
   const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
@@ -860,7 +920,9 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
 
   // A response that lands after the page, a filter or the namespace moved on is dropped,
   // so A's rows never render under B's filter. Within a namespace the rows on screen stay,
-  // marked busy, until the next page answers.
+  // marked busy, until the next page answers. A grade made in the open run's panel reads
+  // the page again: the run's row takes the grade, and the server's grade filter says
+  // whether the row stays.
   useEffect(() => {
     let live = true;
     setLoading(true);
@@ -917,6 +979,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
           servedKey,
           servedKind,
           coverage: p.coverage ?? null,
+          gradesMade,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -926,6 +989,9 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
         if (!live) return;
         setError(e);
         setLoading(false);
+        // The error takes the rows' place on screen, and with them the row that had the focus:
+        // what is shown takes this read's count of grades, so the focus is handed on.
+        setShown((prev) => prev && { ...prev, gradesMade });
       });
     return () => {
       live = false;
@@ -945,7 +1011,20 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
     readSize,
     local,
     retry,
+    gradesMade,
   ]);
+
+  // When the read that carries a newer count of grades lands with no dialog open and the
+  // focus on the page's body (the row that held it left the list, or the read failed), the
+  // list takes the focus, or the heading when no row is left. The focus on any other element
+  // stays there. The count starts at the one History opens with: its first read, which no
+  // grade caused, carries no newer one.
+  const gradesRead = useRef(gradesMade);
+  useLayoutEffect(() => {
+    if (!shown || shown.gradesMade === gradesRead.current) return;
+    gradesRead.current = shown.gradesMade;
+    if (!dialogOpen && document.activeElement === document.body) focusList();
+  }, [shown, dialogOpen]);
 
   // Against a server that does not page: its newest runs, searched, sorted and paged here.
   const localRows = useMemo(
@@ -1261,7 +1340,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
             ? {
                 title: "No runs with memory activity",
                 description:
-                  "No run with memory activity yet. Runs without any are hidden. A run has memory activity when its agent saves memories under it, or names the memories it relied on when it finishes.",
+                  "No run with memory activity yet. Runs without any are hidden. A run has memory activity when its agent saves memories under it, or names the memories it used when it finishes.",
                 action: {
                   label: "Show runs with no memory activity",
                   // The button leaves with this state: focus goes to the toolbar's toggle, else
@@ -1302,7 +1381,7 @@ function RunHistory({ onOpen: openRun, dialogOpen }: RunHistoryProps) {
                   level={2}
                   id={`runs-session-${i}`}
                   label={truncate(g.label, 32)}
-                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} relied on · ${g.written} written · ${listTime(g.latest)}`}
+                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} used · ${g.written} written · ${listTime(g.latest)}`}
                 />
                 {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0 })}
               </section>
@@ -1374,7 +1453,7 @@ export function Runs() {
   const [about, aboutMore] = tab === "history" ? [ABOUT, ABOUT_MORE] : [ABOUT_ACTIVE, ABOUT_ACTIVE_MORE];
   const openRecallForRun = useStore((s) => s.openRecallForRun);
   const navigate = useStore((s) => s.navigate);
-  // The session's code lookups, on the Repositories page from the run's start; Back reopens
+  // The session's timeline, on the Repositories page from the run's start; Back reopens
   // this run from the address.
   const openCodeSession = (r: RunRow) =>
     navigate("code", {
@@ -1388,6 +1467,21 @@ export function Runs() {
   const [detailRetry, setDetailRetry] = useState(0);
   // The id the address named that this namespace holds no run for.
   const [missing, setMissing] = useState<string | null>(null);
+  // A grade made in the open run's panel is written into the run.get answer on screen, which
+  // the panel's status and its grade control draw, and counted for History, which reads its
+  // list again. The answer takes the grade only while it is that run's: the grade can answer
+  // after another run opened. A run closed and opened again may still be read when its grade
+  // answers: no answer on screen takes the grade, and the read in flight may be older than
+  // it, so the run is read again. `unread` is the open run from the start of its read until
+  // its answer is set: a grade that answers in the same turn, before that answer is drawn,
+  // is written into it.
+  const [gradesMade, setGradesMade] = useState(0);
+  const unread = useRef<string | null>(null);
+  const graded = (runId: string, fields: RunGradeFields) => {
+    setDetail((d) => (d?.run?.run_id === runId ? { ...d, run: { ...d.run, ...fields } } : d));
+    if (unread.current === runId) setDetailRetry((n) => n + 1);
+    setGradesMade((n) => n + 1);
+  };
   // The goal button (or row) that opened the replay — refocused on close,
   // since a triggerless Radix dialog restores nothing on its own.
   const openerRef = useRef<HTMLElement | null>(null);
@@ -1484,11 +1578,15 @@ export function Runs() {
     setDetailError("");
     setMissing(null);
     setDetailLoading(true);
+    unread.current = opened.id;
     getRun({ org: identity.org, namespace: opened.namespace }, opened.id)
       .then((d) => {
         if (!live) return;
         if (linked && !d.run) setMissing(opened.id);
-        else setDetail(d);
+        else {
+          unread.current = null;
+          setDetail(d);
+        }
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -1503,6 +1601,7 @@ export function Runs() {
       });
     return () => {
       live = false;
+      unread.current = null;
     };
   }, [opened, identity.org, detailRetry]);
 
@@ -1520,8 +1619,11 @@ export function Runs() {
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
   const elsewhere = runScope.namespace !== identity.namespace;
-  // The run as run.get answers it, with what it wrote as `written` reads it.
-  const liveRow = replayed && { ...replayed, memories_written: written };
+  // The run as run.get answers it, with what it wrote as `written` reads it. A list row does
+  // not say what misled the run or what it likely used, so no run is said to have reported
+  // nothing before that answer.
+  const liveRow = fetched && { ...fetched, memories_written: written };
+  const signalled = [fetched?.misled, fetched?.likely_used, fetched?.private_signals].some((l) => l?.length);
   // Grading stays in view for a role that cannot grade, with the role it needs on the run's
   // namespace.
   const gradeReason = callReason(
@@ -1587,7 +1689,9 @@ export function Runs() {
           )}
         </Tabs.Content>
         <Tabs.Content value="history" className={TOOLBAR_ROOM}>
-          {tab === "history" && <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} />}
+          {tab === "history" && (
+            <RunHistory onOpen={openRun} dialogOpen={open !== null || briefOpen} gradesMade={gradesMade} />
+          )}
         </Tabs.Content>
       </Tabs>
 
@@ -1631,10 +1735,10 @@ export function Runs() {
                 <span className="font-mono">session {truncate(open.session_id, 24)}</span>
                 <CopyButton text={open.session_id} label="Copy session id" className="shrink-0" />
                 {/* No read before the click: the timeline says when nothing was recorded. A
-                    session id the timeline refuses names no code call, so it has no link. */}
+                    session id the timeline refuses has nothing to open, so it has no link. */}
                 {isSessionId(open.session_id) && (
                   <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
-                    Code lookups in this session
+                    Session timeline
                   </Link>
                 )}
               </>
@@ -1658,18 +1762,18 @@ export function Runs() {
         <div className="space-y-3">
           {/* Whether the run wrote anything is run.get's live read, where the list row holds
               what its close counted. */}
-          {liveRow && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
+          {liveRow && !signalled && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
-              text={`This run was inferred from a connection: the agent named nothing it relied on and wrote nothing under it, and ${
+              text={`This run was inferred from a connection: the agent named nothing it used and wrote nothing under it, and ${
                 INFERRED_CLOSE[closedBy(liveRow.metadata)]
               } rather than the agent completing it.${
                 closedBy(liveRow.metadata) ? " Its status is not a reported outcome." : ""
               }`}
             />
           )}
-          {liveRow && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
+          {liveRow && !signalled && reportedNoMemory(liveRow) && !metaBool(liveRow.metadata, "implicit") && (
             <Alert
               state="neutral"
               size="small"
@@ -1677,12 +1781,12 @@ export function Runs() {
                 closedBy(liveRow.metadata)
                   ? "never completed it"
                   : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
-              }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
+              }, naming nothing it used, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
           {open && detailLoading && <Loading layout="inline" label={DETAILS_LOADING} />}
           {/* The run's story comes first: what it was asked, how it ended and whether that held
-              up, the memory it relied on and wrote, and what it cost. What it did on the way
+              up, the memory it used and wrote, and what it cost. What it did on the way
               follows. */}
           {replayed?.user_request && (
             <Section title="User request">
@@ -1707,12 +1811,16 @@ export function Runs() {
           {/* A pass is owed no grade, and the server refuses one. */}
           {fetched && fetched.status !== "active" && !isPassRun(fetched) && (
             <Section title="Did it hold up?">
-              <RunGrade key={fetched.run_id} identity={runScope} run={fetched} unavailable={gradeReason} />
+              <RunGrade
+                key={fetched.run_id}
+                identity={runScope}
+                run={fetched}
+                unavailable={gradeReason}
+                onGraded={(fields) => graded(fetched.run_id, fields)}
+              />
             </Section>
           )}
-          <Section title="Memories the agent relied on">
-            <KeyChipButtons keys={open?.memories_used || []} empty={EMPTY_WHY.used} namespace={runScope.namespace} />
-          </Section>
+          {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
           <Section title="Memories this run wrote">
             <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
           </Section>
@@ -1861,10 +1969,14 @@ const UNFOLD_ID = "runs-show-unfolded";
 const LIST_ID = "runs-list";
 
 /** Where the focus goes when what closes has no row to hand it back to: the list of the tab
- *  drawn. Both lists are this page's own, so a replay that closes because the page was left
- *  moves no focus. */
+ *  drawn, or the page's heading when that list's box is empty, since an empty box has no
+ *  name to say. History's box holds its rows alone, and a grade can take the last one out of
+ *  a grade filter. Both lists are this page's own, so a replay that closes because the page
+ *  was left moves no focus. */
 function focusList(): void {
-  (document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID))?.focus({ preventScroll: true });
+  const list = document.getElementById(LIST_ID) ?? document.getElementById(BOARD_LIST_ID);
+  if (list?.childElementCount) list.focus({ preventScroll: true });
+  else if (list) focusViewHeading();
 }
 
 /** After the empty state's unfold: the toolbar's toggle, else the page's heading. */

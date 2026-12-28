@@ -10,8 +10,8 @@ email reaches a person only where a listed org this cell holds has an account wi
 email verified (`aliases.verified_tie`); there it revokes every token issued before the
 event to each spelling the org's directory pairs with the email
 (`subject_revocation.revoke_in_org` with a cutoff): sessions end, and a later sign-in works.
-That revocation is the person's, as an operator's revocation of a subject is: it holds in
-every org, not only the listed one. Every replica reloads revocations within
+That revocation holds in that org alone, as an operator's revocation of a subject does: the
+same name in another org is another account. Every replica reloads revocations within
 `jwt_revocation_cache_ttl_seconds`. Other event types, subject formats and emails are
 accepted and ignored.
 
@@ -196,7 +196,7 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     for org in t.orgs:
         if not await tenancy.is_held(org, unread_raises=True):
             continue  # another cell's org
-        # The revocation holds in every org: only a person of a listed org may be named.
+        # Only a person of a listed org may be named, and is revoked in that org.
         _, held = await aliases.verified_tie(org, event.email, with_aliases=False)
         if not held:
             continue

@@ -26,8 +26,9 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
-from server.memory.api.models_common import IdentityName, version_number
+from server.memory.api.models_common import HIGH_TEXT, IdentityName, version_number
 from server.operations.arguments import PerItemInput
+from server.operations.base import LEDGER_WITHHELD
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -176,7 +177,9 @@ class CorrectionStage(BaseModel):
 class CorrectionPlanTarget(BaseModel):
     """The row a plan item changes. A `revise` names `memory_id`, `version` and
     `content_sha256` as `memory.get` or `memory.get_by_id` served them, and the row's
-    key, type and identity are read from it. An `add` names `memory_key` and, where they
+    key, type and identity are read from it. The row is held to `content_sha256`: a
+    later version that holds the same content is the row that was read, and the plan
+    stores the version the server reads. An `add` names `memory_key` and, where they
     are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`. A
     `procedure` names the procedure's `memory_key`, its identity and `graph_digest`. A
     definition is revised or added only as the namespace-wide row under a `definition/`
@@ -185,13 +188,14 @@ class CorrectionPlanTarget(BaseModel):
     memory_id: str = Field(default="", max_length=36, description="revise: the row's id.")
     version: int | str = Field(
         default=0,
-        description="revise: the version the row was read at; an integer or its decimal"
-        " text, which is exact for a JavaScript caller.",
+        description="revise: the version the row was read at, which the row is not held"
+        " to; an integer or its decimal text, which is exact for a JavaScript caller.",
     )
     content_sha256: str = Field(
         default="",
         max_length=64,
-        description="revise: the content_sha256 the row was read at.",
+        description="revise: the content_sha256 the row was read at; the row must still"
+        " hold that content.",
     )
     memory_key: str = Field(
         default="", max_length=512, description="add: the key to write. procedure: its key."
@@ -291,6 +295,13 @@ class CorrectionPlanExisting(BaseModel):
     version: int = 0
     version_text: str = ""
     content_sha256: str = ""
+    source_class: str = Field(
+        default="",
+        description="The class the row's text is read by: the class the row stores, or"
+        " `imported` for a row that stores none or a class Loom does not know. Over MCP the"
+        " value, graph and steps of a row copied from outside Loom (`imported` or"
+        " `external`) are fenced as data.",
+    )
     graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."
     )
@@ -348,7 +359,9 @@ class CorrectionPlanAffected(BaseModel):
     memory_id: str = Field(default="", description="The row the item revises; empty for an add.")
     memory_key: str
     version_text: str = Field(
-        default="", description="The version the item revises, as text; empty for an add."
+        default="",
+        description="The version the plan stores of the row the item revises, as text: the"
+        " one read at submission. Empty for an add.",
     )
     revision: int = Field(
         default=0,
@@ -386,10 +399,12 @@ class CorrectionPlanItemServed(BaseModel):
     )
     target_changed: bool | None = Field(
         default=None,
-        description="revise: whether the row is no longer at the item's version and hash."
-        " add: whether the key now holds a row. procedure: whether it serves another"
-        " graph than the item's graph_digest. false when the target holds this plan's own"
-        " write; null when you cannot tell.",
+        description="revise: whether the row is no longer the one the item was written"
+        " against. add: whether the key now holds a row. procedure: whether it serves"
+        " another graph than the item's graph_digest. false when the target holds this"
+        " plan's own write; null when you cannot tell. A revise's row is no longer that"
+        " one when it holds other content, is of another type or of high sensitivity, or"
+        " is not served to readers; a later version of the same content is no change.",
     )
     citations: list[CorrectionPlanCitation] = Field(default_factory=list)
     verdict_counts: dict[str, int] = Field(
@@ -472,8 +487,11 @@ class CorrectionReportLine(BaseModel):
         default="",
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
-        " procedure serves another graph), the report's own refusal code such as"
-        " target_gone, not_served_revision or awaits_promotion, or resolve_failed.",
+        " procedure serves another graph), not_served_revision (the target or an added"
+        " row was written again since the accept, so readers are served another revision"
+        " than the published one, or a procedure write refuses the procedure's row), the"
+        " report's own refusal code such as target_gone or awaits_promotion, or"
+        " resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 
@@ -656,7 +674,8 @@ class KnowledgeCorrectionsCancelInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
@@ -700,7 +719,9 @@ class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
         " ':' and '-'.",
     )
     outcome: CorrectionOutcomeWire
-    reason: str = Field(
+    # A reason or a label that reads as high is refused, and the ledger row keeps only its
+    # length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         default="",
         max_length=2000,
         description="Why, required for skipped and failed: at most 500 characters once"
@@ -712,7 +733,7 @@ class KnowledgeCorrectionsCheckpointInput(PerItemInput, AudienceInput):
         description=_INPUTS_HELP
         + " document:<source URI>@<revision> names a document as read at that revision.",
     )
-    external: list[CorrectionExternalSource] = Field(
+    external: Annotated[list[CorrectionExternalSource], HIGH_TEXT] = Field(
         default_factory=list,
         max_length=50,
         description="Sources you read under your own credentials; Loom does not read them.",
@@ -732,8 +753,8 @@ class KnowledgeCorrectionsCheckpointOutput(AudienceEcho):
 
 class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     """End an open correction you opened with a result. `awaiting_review` takes `plan`,
-    the changes you propose: each is checked under your token (its target at the named
-    version, its quotes in the cited revisions, its supports, a dry run of the write)
+    the changes you propose: each is checked under your token (its target holding the
+    named content, its quotes in the cited revisions, its supports, a dry run of the write)
     and one that fails refuses the plan and stores nothing. Closing a correction again
     with the result and plan it holds answers it as stored; another result or plan is
     refused, and so is any result on a cancelled correction. A closed correction takes
@@ -744,12 +765,15 @@ class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     namespace: str
     correction_id: str = Field(pattern=ID_PATTERN, max_length=32)
     result: CorrectionResultWire
-    reason: str = Field(
+    # A reason that reads as high is refused, and the ledger row keeps only its length.
+    reason: Annotated[str, HIGH_TEXT] = Field(
         max_length=2000,
         description="Why, stored with the correction: 1 to 500 characters once trimmed, with"
         " no credential, card or identity number or PIN.",
     )
-    plan: list[CorrectionPlanItem] | None = Field(
+    # A plan refuses a value that reads as high and a revision of a `high` row, which the
+    # call does not show, so the ledger row keeps only its length.
+    plan: Annotated[list[CorrectionPlanItem] | None, LEDGER_WITHHELD] = Field(
         default=None,
         max_length=MAX_ITEMS,
         description=f"With result awaiting_review, and only then: 1 to {MAX_ITEMS} changes,"

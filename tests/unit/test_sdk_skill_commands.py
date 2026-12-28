@@ -726,9 +726,7 @@ NO_OTHER_ADMIN = (
     "administrator, or a person whose token carries the admin role, can publish it if "
     "they saved no part of it or the namespace does not require independent review."
 )
-DRAFT_NOTICE = (
-    "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it."
-)
+DRAFT_NOTICE = "Revision 3 is a draft. Read its text to review it, never to follow it."
 
 
 def _draft(**fields: Any) -> dict[str, Any]:

@@ -587,7 +587,7 @@ def _owner_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def reader(org: str, subject: str) -> ReaderIdentity:
         return ReaderIdentity(subject, frozenset(), frozenset())
 
-    async def active(org: str, subjects: list[str]) -> bool:
+    async def active(org: str, owners: list[str], holders: list[str]) -> bool:
         return True
 
     async def admitted(subject: str, **_kw: Any) -> bool:
@@ -616,6 +616,41 @@ async def test_revoking_a_key_an_accounts_stored_address_spells_stops_nothing(
     assert world.sources["gdrive"].active
     assert world.events == []
     await connections._standing("team", "person", 0)  # in good standing: no raise
+
+
+@pytest.mark.asyncio
+async def test_an_owner_whose_accounts_were_not_all_read_is_refused_and_not_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Fails when the standing check decides from a tie read that returned its bound of
+    accounts. The owner's address is revoked, and the cutoffs are read under the
+    spellings the read returns: the statement takes any `TIE_ROWS` of the accounts that
+    name the owner, here leaving out the owner's own, which holds the address. The
+    refusal is the one an unread directory gets, never the confirmed loss that stops an
+    account. A read of fewer accounts returns the address and confirms the loss."""
+    from server.auth import aliases
+
+    own = {"owner_email": "person", "contact_email": "lee@acme.io"}
+    named = [{"owner_email": f"handle-{i}", "contact_email": "person"} for i in range(8)]
+    stored = [*named, own]
+
+    class _Directory:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "FROM loom.namespaces FINAL" in sql and params["sub"] == "person"
+            return stored[: aliases.TIE_ROWS]
+
+    async def cutoffs(spellings: list[str], *, org: str = "") -> dict[str, int | None]:
+        return {s: None for s in spellings if s == "lee@acme.io"}
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Directory())
+    monkeypatch.setattr(connections.revocation, "cutoffs", cutoffs)
+    _owner_reads(monkeypatch)
+    with pytest.raises(ValidationError, match="connected account is unavailable") as refused:
+        await connections._standing("team", "person", 0)
+    assert not isinstance(refused.value, connections.OwnerUnavailable)
+    del stored[:2]
+    with pytest.raises(connections.OwnerUnavailable):
+        await connections._standing("team", "person", 0)
 
 
 @pytest.mark.asyncio

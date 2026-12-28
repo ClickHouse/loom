@@ -67,10 +67,12 @@ class Behind(NamedTuple):
 
 
 class Brought(NamedTuple):
-    """What a direction found: the holds it compared, and those behind."""
+    """What a direction found: the holds it compared, those behind and, after a ClickHouse
+    restore, the recorded rows of those, as the write-back inserts them."""
 
     compared: int
     behind: list[Behind]
+    rows: tuple[dict[str, Any], ...] = ()
 
 
 def _key(row: Mapping[str, Any]) -> tuple[str, str, int]:
@@ -138,7 +140,7 @@ def _why(state: str, have: tuple[int, str]) -> str:
 async def write_back(ch: Any, *, apply: bool) -> Brought:
     """After a ClickHouse restore: each recorded row ClickHouse lacks or holds at an older
     version, inserted into ClickHouse with `apply`. The record is not written."""
-    compared, behind, after = 0, [], pg_legal_holds.FIRST
+    compared, behind, behind_rows, after = 0, [], [], pg_legal_holds.FIRST
     while rows := await pg_legal_holds.page(after, boot_copies.PAGE):
         compared += len(rows)
         have = await store.behind_record(_versions(rows), ch=ch)
@@ -146,8 +148,9 @@ async def write_back(ch: Any, *, apply: bool) -> Brought:
         if apply:
             await store.write_back(late, ch=ch)
         behind += [Behind(*_key(r), r["state"], _why(r["state"], have[_key(r)])) for r in late]
+        behind_rows += late
         after = _key(rows[-1])
-    return Brought(compared, behind)
+    return Brought(compared, behind, tuple(behind_rows))
 
 
 async def record_behind(

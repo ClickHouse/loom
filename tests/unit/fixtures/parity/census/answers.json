@@ -95,5 +95,145 @@
       "valid_basis": null,
       "summary": "Documents as recorded at 2026-11-02 10:00:00 UTC in namespace docs: complete. Only this namespace was searched. Content removed on request or by a retention window is not returned. Access is checked as of now."
     }
+  },
+  "ops.capabilities": {
+    "build_commit": "",
+    "schema_version": "1",
+    "ops": [
+      {
+        "name": "entity.history",
+        "path": "/v1/entity.history",
+        "mcp_tool": "loom_entity_history",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 150,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "namespace",
+          "only",
+          "org",
+          "prefix"
+        ]
+      },
+      {
+        "name": "knowledge.query",
+        "path": "/v1/knowledge.query",
+        "mcp_tool": "loom_knowledge_query",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 1500,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "aggregates",
+          "audience",
+          "datasets",
+          "group_by",
+          "namespace",
+          "org"
+        ]
+      },
+      {
+        "name": "live.query",
+        "path": "/v1/live.query",
+        "mcp_tool": "loom_query",
+        "mcp_tier": "extended",
+        "required_role": "VIEWER",
+        "budget_p99_ms": 500,
+        "idempotent": true,
+        "audit": false,
+        "request_fields": [
+          "audience",
+          "calls",
+          "org"
+        ]
+      }
+    ]
+  },
+  "knowledge.query": {
+    "columns": [
+      {
+        "name": "state",
+        "type": "string"
+      },
+      {
+        "name": "n",
+        "type": "number"
+      }
+    ],
+    "rows": [
+      [
+        "rotated",
+        2
+      ],
+      [
+        "due",
+        1
+      ]
+    ],
+    "complete": true,
+    "receipt": {
+      "snapshots": [
+        {
+          "alias": "d",
+          "source_uri": "doc:keys.csv",
+          "dataset_id": "keys",
+          "revision": 1,
+          "snapshot_id": "snap-1",
+          "row_count": 3,
+          "rejected_rows": 0,
+          "complete": true,
+          "schema_state": "approved"
+        }
+      ],
+      "plan": {
+        "datasets": [
+          {
+            "alias": "d",
+            "source_uri": "doc:keys.csv",
+            "dataset_id": "keys"
+          }
+        ]
+      },
+      "sql": "SELECT state, count() AS n FROM d GROUP BY state",
+      "params": {}
+    }
+  },
+  "entity.history": {
+    "matches": [
+      {
+        "name": "key.owner",
+        "display_name": "key.owner"
+      }
+    ]
+  },
+  "live.query": {
+    "request_id": "live-1",
+    "calls": [
+      {
+        "id": "c0",
+        "op": "docs/key-store/keys_due",
+        "status": "ok",
+        "columns": [
+          [
+            "service",
+            "String"
+          ],
+          [
+            "due",
+            "UInt32"
+          ]
+        ],
+        "rows": [
+          {
+            "service": "signer",
+            "due": 1
+          }
+        ],
+        "row_count": 1
+      }
+    ]
   }
 }

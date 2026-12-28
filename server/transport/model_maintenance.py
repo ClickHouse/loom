@@ -157,7 +157,7 @@ class ModelMaintenanceMiddleware:
         if (reason := cell.gate_reason()) and not _health_probe(scope):
             await _refuse_cell(scope, receive, send, reason)
             return
-        if deployment_config.drift() and not _probe_or_page(scope):
+        if deployment_config.drifted() and not _probe_or_page(scope):
             await _refuse_drifted(scope, receive, send)
             return
         if _control_request(scope):

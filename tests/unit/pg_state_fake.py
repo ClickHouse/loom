@@ -27,11 +27,18 @@ import pytest
 
 from server.core import mode_steps, pg
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import methods
 from server.core.vectors.index import pg_state as s
 from server.settings import settings
 
 Key = tuple[str, str, str]
-_LAYERED = {s.WRITE_BUILD: vi.BUILD, s.WRITE_TERMS: "terms", s.WRITE_TERMS_RESET: "terms_reset"}
+_LAYERED = {
+    s.WRITE_BUILD: vi.BUILD,
+    s.WRITE_TERMS: "terms",
+    s.WRITE_TERMS_RESET: "terms_reset",
+    s._write_slot_sql(methods.UPGRADE_SLOT): methods.UPGRADE_SLOT,
+    s._write_slot_sql(methods.DISCOVERY_SLOT): methods.DISCOVERY_SLOT,
+}
 
 
 class JsonbRefused(Exception):
@@ -100,6 +107,15 @@ class FakePg:
         version = now if held is None else max(now, held["written_ms"] + 1)
         self.rows[key] = {"value": value, "detail": detail, "actor": actor, "written_ms": version}
 
+    def _asks(self, org: str, ns: str) -> bool:
+        """Whether the namespace's graph is asked for (`vi.asks_graph`)."""
+        build = self.rows.get((org, ns, vi.BUILD))
+        return vi.asks_graph(
+            str(self.rows.get((org, ns, vi.METHOD), {}).get("value", "")),
+            reset=(org, ns, vi.RESET) in self.rows,
+            graph_build=build is not None and vi.builds_graph(build["value"], build["detail"]),
+        )
+
     def _reset(self, key: Key, detail: dict[str, Any], actor: str, now: int) -> None:
         held = self.rows.get(key)
         pending = held is not None and _pending(held["detail"])
@@ -114,15 +130,24 @@ class FakePg:
         if sql == s.WRITE_METHOD:
             org, ns, value, actor = args
             self._write((org, ns, vi.METHOD), value, {}, actor, now)
+        elif sql == s.WRITE_UNSET_METHODS:
+            org, names, value, detail, actor = args
+            for ns in sorted(names):
+                if (org, ns, vi.METHOD) not in self.rows:
+                    self._write((org, ns, vi.METHOD), value, detail, actor, now)
         elif sql == s.WRITE_RESET:
             org, names, detail, actor = args
             for ns in sorted(names):
                 self._reset((org, ns, vi.RESET), detail, actor, now)
         elif sql in (s.WRITE_RESET_EVERY_INDEX, s.WRITE_RESTORE_RESET):
             detail, actor = args
-            for org, ns, slot in sorted(self.rows):
-                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] == vi.HNSW:
-                    if sql == s.WRITE_RESTORE_RESET:
+            restore = sql == s.WRITE_RESTORE_RESET
+            methods = (vi.HNSW, vi.IVF) if restore else (vi.HNSW,)
+            asked = {(o, ns) for o, ns, _ in self.rows if self._asks(o, ns)}
+            for org, ns in sorted({(o, ns) for o, ns, _ in self.rows}):
+                value = self.rows.get((org, ns, vi.METHOD), {}).get("value")
+                if value in methods or (org, ns) in asked:
+                    if restore:
                         self._write((org, ns, vi.RESET), "", detail, actor, now)
                     else:
                         self._reset((org, ns, vi.RESET), detail, actor, now)
@@ -148,7 +173,7 @@ class FakePg:
                 closes.append(held_ms)
             self._write((org, ns, vi.PURGE_DUE), "", {"due_at": stamp(min(closes))}, actor, now)
         elif sql == s.DELETE_BUILD:
-            self.rows.pop((args[0], args[1], vi.BUILD), None)
+            self.rows.pop((args[0], args[1], args[2]), None)
         else:
             raise AssertionError(f"unexpected Postgres statement: {sql}")
         return "INSERT 0 1"
@@ -186,23 +211,53 @@ class FakePg:
                 {
                     "namespace": ns,
                     "slot": slot,
-                    "value": self.rows[(o, ns, slot)]["value"],
-                    "reason": self.rows[(o, ns, slot)]["detail"].get("reason"),
+                    "value": row["value"],
+                    "reason": row["detail"].get("reason"),
+                    "model": row["detail"].get("model"),
+                    "total": row["detail"].get("total"),
+                    "keeps_old_graph": slot == vi.BUILD
+                    and vi.serving_graph(row["value"], row["detail"]) is not None,
+                    "by_upgrade": (slot == vi.METHOD or slot.startswith(f"{vi.METHOD}/"))
+                    and row["detail"].get(vi.SOURCE) == vi.UPGRADE,
+                    "target": row["detail"].get("method"),
+                    "serving": row["detail"].get(vi.SERVING),
+                    "dropped": vi.DROPPED_AT in row["detail"],
+                    "graph_build": slot == vi.BUILD
+                    and vi.builds_graph(row["value"], row["detail"]),
+                    "graph_kept": vi.GRAPH_KEPT in row["detail"],
+                    **{
+                        key: row["detail"].get(key) if slot == vi.DISCOVERY else None
+                        for key in (vi.WAITING, vi.OVER_BUDGET)
+                    },
                 }
                 for o, ns, slot in keys
                 if o == args[0]
+                for row in [self.rows[(o, ns, slot)]]
             ]
+        # The graph slot rows of the namespaces that hold a `method` or a `build` row.
+        graphs = [
+            k
+            for k in keys
+            if k[2] == s.GRAPH_SLOT
+            and ((*k[:2], vi.METHOD) in self.rows or (*k[:2], vi.BUILD) in self.rows)
+        ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
-            return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
+            held = [k for k in keys if k[2] in build] + graphs
+            return self._raw([k for k in held if k[: len(scope)] == scope])
+        if sql == s.GRAPH_SLOTS:
+            return self._raw(graphs)
         if sql == s.GRAPH_BYTES_HELD:
-            held = [
-                (o, ns, vi.graph_bytes(row["detail"].get(vi.GRAPH_BYTES)))
-                for (o, ns, slot), row in self.rows.items()
-                if slot == vi.BUILD
-                and (row["value"] == vi.READY or vi.READY_AT in row["detail"])
-                and self.rows.get((o, ns, vi.METHOD), {}).get("value") == vi.HNSW
-            ]
+            # A ready graph, one catching up, and a graph a build or a move to another
+            # method keeps serving, at the figure that graph's build recorded.
+            held: list[tuple[str, str, int]] = []
+            for (o, ns, slot), row in self.rows.items():
+                graph = vi.serving_graph(row["value"], row["detail"])
+                indexed = self._asks(o, ns)
+                ready = row["value"] == vi.READY or vi.READY_AT in row["detail"]
+                if slot == vi.BUILD and (graph is not None or (indexed and ready)):
+                    facts = row["detail"] if graph is None else graph
+                    held.append((o, ns, vi.graph_bytes(facts.get(vi.GRAPH_BYTES))))
             return [
                 {
                     "deployment": sum(n for _, _, n in held),
@@ -219,22 +274,41 @@ class FakePg:
                 and _pending(self.rows[(o, ns, slot)]["detail"])
             ]
         if sql in (s.FILL_STARTS_ORG, s.FILL_STARTS):
-            org, slot = args[0], args[1]
+            org, slots = args[0], set(args[1])
             names = None if sql == s.FILL_STARTS_ORG else set(args[2])
             now_ms = self.clock() + self.later_ms
             return [
                 {"started": self.rows[k]["detail"][vi.FILL_STARTED_AT], "now_ms": now_ms}
                 for k in keys
                 if k[0] == org
-                and k[2] == slot
+                and k[2] in slots
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
+            ]
+        if sql == s.MODELS_HOLDING:
+            return [
+                {
+                    "org": o,
+                    "namespace": ns,
+                    "model": self.rows[(o, ns, slot)]["detail"].get("model"),
+                }
+                for o, ns, slot in keys
+                if slot == args[0] and self.rows[(o, ns, slot)]["value"] == args[1]
+            ]
+        if sql == s.SLOT_AGES:
+            return [
+                {k: v for k, v in r.items() if k != "detail"}
+                for r in self._raw([k for k in keys if k[2] in args[0]])
             ]
         if sql in (s.SLOT_ROWS, s.ORG_SLOT_ROWS, s.NAMESPACE_SLOT_ROWS):
             slots, sample, *scope = args
             return self._raw(
                 [k for k in keys if k[2] in slots and k[: len(scope)] == tuple(scope)], sample
             )
+        if sql == s.PAIR_SLOT_ROWS:
+            slots, sample, orgs, names = args
+            pairs = set(zip(orgs, names, strict=True))
+            return self._raw([k for k in keys if k[2] in slots and k[:2] in pairs], sample)
         raise AssertionError(f"unexpected Postgres read: {sql}")
 
 

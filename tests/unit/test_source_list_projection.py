@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core.pg import keep_text
 from server.core.seal import SEALED
-from server.knowledge.domain.sealed_documents import CONTENT_BYTES, LISTED, seal_document
+from server.knowledge.domain.sealed_documents import LISTED
+from server.knowledge.store import document_text
 from server.knowledge.store import source_documents as store
 from tests.unit.ch_fake import RecordingCH
 
@@ -71,38 +71,43 @@ async def test_missing_clickhouse_projection_never_fetches_full_content(world, m
     assert len(ch.calls) == 1
 
 
-# A text, one cut inside a two-byte character at the preview's 220 bytes, and one with a NUL,
-# which Postgres stores in base64 (`pg.keep_text`).
-@pytest.mark.parametrize("text", ["Preview", "é" * 109 + "aé", "a\x00b"])
-async def test_postgres_lists_the_sealed_preview_and_preserves_other_fields(
-    world, monkeypatch, text
+@pytest.mark.parametrize("owed", [True, False])
+async def test_postgres_lists_the_heads_fields_and_the_text_of_its_version(
+    world, monkeypatch, owed
 ):
+    """The head's list fields, which hold no text, then the description, the preview and the
+    hidden spans of the admitted version from `document_text.text_at`, with whether its
+    delivery is owed."""
     row, ch = world
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    saved = {k: v for k, v in row.items() if k != "content_preview"}
+    saved = {k: v for k, v in row.items() if k not in ("content_preview", "description")}
     saved["ingested_at"] = row["ingested_at"].isoformat()
     saved["title"] = {"$loom_base64": base64.b64encode(b"a\x00b").decode()}
-    saved["content"] = keep_text(text)
-    key = bytes(32)
-    # What the statement reads: the plain fields and the preview sealed apart, not the text.
-    listed = {
-        k: v for k, v in seal_document(saved, key).items() if k not in (SEALED, CONTENT_BYTES)
-    }
-    fetch = AsyncMock(return_value={"row": listed, "content_key": key})
+    fetch = AsyncMock(return_value={"row": saved, "owed": owed})
     monkeypatch.setattr(store.pg, "fetchrow", fetch)
+    asked = []
+
+    async def text_at(org, namespace, at, *, columns, ch=None):
+        asked.append((at, set(columns)))
+        text = {"description": "Description", "content_preview": "Preview", "hidden_json": ""}
+        text |= {"hidden_visible": [], "hidden_reviewed": []}
+        return {row["source_uri"]: text}
+
+    monkeypatch.setattr(document_text, "text_at", text_at)
     result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
-    assert result["content_preview"] == text.encode()[:220].decode("utf-8", "replace")
+    assert result["content_preview"] == "Preview" and result["description"] == "Description"
     assert result["title"] == "a\x00b" and result["ingested_at"] == row["ingested_at"]
-    assert result["description"] == "Description" and "content" not in result
-    assert LISTED not in result
+    assert "content" not in result
+    texts = {"description", "content_preview", "hidden_json", "hidden_visible", "hidden_reviewed"}
+    assert asked == [({row["source_uri"]: (11, owed)}, texts)]
     sql, *args = fetch.await_args.args
     assert args == ["acme", row["namespace"], row["source_uri"], "11", 0, "0"]
     assert "NOT h.deleted" in sql and "h.row ->> 'version' = $4" in sql
     assert "h.revision = $5" in sql and "h.row ->> 'revision' = $6" in sql
     assert "h.row FROM" not in sql and "SELECT h.row," not in sql
-    # The preview and description come sealed apart, opened with the key read beside them.
-    assert f"'{LISTED}', h.row -> '{LISTED}'" in sql and f"h.row -> '{SEALED}'" not in sql
-    assert "'content'" not in sql and "'description'" not in sql
+    # A head holds no text: the statement names none of its keys.
+    for key in ("content", "description", LISTED, SEALED):
+        assert f"'{key}'" not in sql
     assert not ch.calls
 
 

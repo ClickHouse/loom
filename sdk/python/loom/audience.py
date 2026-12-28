@@ -1,19 +1,29 @@
 """Answer a conversation for everyone in it: name who will read every answer
 (`Agent.with_audience`), check a private conversation's members before answering under
-a group (`MembershipCheck.check_members`), pick the audience (`choose_audience`), and
-tell the asker when sources were left out for the others (`asker_note`).
+a group (`MembershipCheck.check_members`), pick the audience (`choose_audience`), tell
+the asker when sources were left out for the others (`asker_note`), and keep only the
+results the audience may see before posting them (`within`, `postable`).
 
 A content read under an audience serves only what both the caller and the audience may
 read, and echoes the audience; an answer without the echo was not narrowed, and the
 transport raises `NotAppliedError` for it.
+
+Each hit of `search.query` (every section), `memory.search` and `knowledge.search`, and
+each item of an MCP result's `_meta.ifc.items`, names who may read it in
+`audience_label`. Read under an audience, a label the namespace's grants decide reads as
+that audience as the request spelled it (`group:eng`, `user:alice@example.com`);
+`public` may reach anyone and `internal` any member of the org. Every other label
+(`members`, `personal`, `restricted:<namespace>`, `item_access`, `labelled`, `unknown`)
+and a missing one, as from a server that labels no such hit, is within no audience.
 """
 
 from __future__ import annotations
 
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from loom.credentials import _header_text
@@ -40,6 +50,20 @@ _NARROWED_LEG_STATES = frozenset({"skipped", "partial"})
 
 # The open scopes, innermost last: a ContextVar, so each task and each thread holds its own.
 _SCOPES: ContextVar[tuple[AudienceScope, ...]] = ContextVar("loom_audience", default=())
+# The `search.query` sections whose hits carry a label, in answer order; a
+# `knowledge.search` answer holds its live hits under `live` too.
+_SECTIONS = ("memory", "knowledge", "conversations", "profile", "tracker", "catalog", "live")
+# A memory answer's lists beside its ranked hits: the rows taken up from other namespaces
+# and the caller's private notes. This SDK's `memory.search` result holds them as fields.
+_BESIDE = ("taken_up_results", "private_results")
+# The lists of a section, or of a `memory.search` or `knowledge.search` answer, whose hits
+# each carry a label: a duplicate check's closest and nearest issues among them.
+_HIT_LISTS = ("results", *_BESIDE, "closest", "nearest")
+# A live section's rows of live sources' operations, which carry no label: the section's
+# label never stands for them.
+_UNLABELLED_LIST = "op_results"
+# The audiences that name who reads them: a label of the same spelling is within it.
+_NAMED = ("group:", "user:")
 
 
 def configured_audience(given: str | None) -> str:
@@ -183,8 +207,9 @@ def asker_note(reply: Mapping[str, Any]) -> str | None:
     if not isinstance(coverage, Mapping):
         return None
     withheld = coverage.get("withheld")
+    # `type(...) is int`: a bool is no count.
     if isinstance(withheld, Mapping) and any(
-        isinstance(withheld.get(k), int) and withheld[k] > 0 for k in ("audience", "label")
+        type(withheld.get(k)) is int and withheld[k] > 0 for k in ("audience", "label")
     ):
         return WITHHELD_FOR_AUDIENCE
     for leg in coverage.get("legs") or ():
@@ -203,6 +228,87 @@ class AudienceCoverage:
     asker_note = staticmethod(asker_note)
 
 
+def _audience(audience: str) -> str:
+    """`audience` stripped and lower-cased; ValueError for one that names no audience."""
+    a = audience.strip().lower() if isinstance(audience, str) else ""
+    if a in ("public", "everyone") or (a.startswith(_NAMED) and a.partition(":")[2]):
+        return a
+    raise ValueError("the audience is public, everyone, group:<id> or user:<person>")
+
+
+def within(label: str | None, audience: str) -> bool:
+    """Whether an item labelled `label` may be shown to `audience` (`public`, `everyone`,
+    `group:<id>` or `user:<address or handle>`, as the request sent it). `public` is
+    within every audience, `internal` within every one but `public`, and a `group:` or
+    `user:` label only within that same audience, both compared stripped and lower-cased.
+    Any other label, and a missing one, is within none. Raises ValueError for an
+    `audience` of no such form."""
+    a = _audience(audience)
+    lab = label.strip().lower() if isinstance(label, str) else ""
+    if lab == "public":
+        return True
+    if lab == "internal":
+        return a != "public"
+    return lab.startswith(_NAMED) and lab == a
+
+
+@dataclass(frozen=True)
+class Postable:
+    """The hits an audience may see (`kept`) and the rest (`refused`), each in answer
+    order."""
+
+    kept: list[Any] = field(default_factory=list)
+    refused: list[Any] = field(default_factory=list)
+
+
+def _label(hit: Any) -> Any:
+    if isinstance(hit, Mapping):
+        return hit.get("audience_label")
+    return getattr(hit, "audience_label", None)
+
+
+def _hits(section: Mapping[str, Any], key: str) -> Iterable[Any]:
+    hits = section.get(key)
+    return hits if isinstance(hits, list) else ()
+
+
+def _labelled(results: Any) -> Iterator[tuple[Any, Any]]:
+    """Each hit of `results` with its label. A hit that names none reads its section's
+    (the label an MCP reply states once for every hit of a section), but a row of a live
+    source's operation, which no section's label stands for."""
+    if not isinstance(results, Mapping):
+        for hit in (*results, *(h for key in _BESIDE for h in getattr(results, key, ()))):
+            yield hit, _label(hit)
+        return
+    # A memory.search or knowledge.search answer holds its hits at the top, beside its
+    # sections; a search.query answer holds them in its sections alone.
+    for section in (results, *(results.get(name) for name in _SECTIONS)):
+        if not isinstance(section, Mapping):
+            continue
+        if "rows" in section:
+            raise ValueError("postable reads hits as objects: ask without format: table")
+        shared = section.get("audience_label")
+        for key in _HIT_LISTS:
+            for hit in _hits(section, key):
+                yield hit, _label(hit) or shared
+        for hit in _hits(section, _UNLABELLED_LIST):
+            yield hit, _label(hit)
+
+
+def postable(results: Mapping[str, Any] | Iterable[Any], audience: str) -> Postable:
+    """Split hits by `within(label, audience)`. `results` is a `search.query`,
+    `memory.search` or `knowledge.search` answer (the hits of every section and list, a
+    section's label standing for a hit that names none), a list of hits or of
+    `_meta.ifc.items`, or this SDK's `memory.search` result or `knowledge.search` hits
+    (`SearchPage.hits` for a page). Raises ValueError for an `audience` `within`
+    refuses, and for an answer asked with `format: "table"`, whose hits are rows."""
+    _audience(audience)
+    out = Postable()
+    for hit, label in _labelled(results):
+        (out.kept if within(label, audience) else out.refused).append(hit)
+    return out
+
+
 __all__ = [
     "DEFAULT_MEMBERSHIP_CACHE_S",
     "MAX_MEMBERSHIP_CACHE_S",
@@ -210,7 +316,10 @@ __all__ = [
     "AudienceCoverage",
     "AudienceScope",
     "MembershipCheck",
+    "Postable",
     "asker_note",
     "choose_audience",
+    "postable",
     "scoped_audience",
+    "within",
 ]

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import types
+from collections.abc import Collection
 from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
@@ -32,7 +33,7 @@ from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import names_fit, quoted_name
 from server.observability.audit import is_vocabulary, marks_credential
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.base import EXAMPLE_HIDDEN
+from server.operations.base import EXAMPLE_HIDDEN, marked_mcp_hidden
 from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
@@ -43,11 +44,6 @@ _MAX_EXAMPLE_CHARS = 320
 HIDDEN_VALUE_LINE = (
     'A "…" where you sent a value hides that value: send your own value there again.'
 )
-
-
-def _hidden(info: Any) -> bool:
-    extra = info.json_schema_extra
-    return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
 def filled_identity_keys(op: Any) -> frozenset[str]:
@@ -61,7 +57,7 @@ def _args(op: Any, *, required: bool) -> list[str]:
     return [
         n
         for n, f in op.input_model.model_fields.items()
-        if f.is_required() == required and n not in filled and not _hidden(f)
+        if f.is_required() == required and n not in filled and not marked_mcp_hidden(f)
     ]
 
 
@@ -103,7 +99,7 @@ def shaped(model: type[BaseModel], field: str) -> str:
     sub = _nested_model(model, field)
     if sub is None:
         return field
-    inner = [n for n, f in sub.model_fields.items() if not _hidden(f)]
+    inner = [n for n, f in sub.model_fields.items() if not marked_mcp_hidden(f)]
     return f"{field}{{{'|'.join(inner)}}}" if inner else field
 
 
@@ -120,13 +116,14 @@ def _walk_guesses(
     prefix: str,
     out: dict[str, str | None],
     seen: frozenset[type[BaseModel]],
+    discarded: Collection[str] = frozenset(),
 ) -> None:
     keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
     # A level's unknown keys are named whole or not at all: the top level's passed the
     # refusal before validation, so this leaves out a nested object's.
     if not names_fit(f"{prefix}{k}" for k in keys):
         keys = []
-    near = did_you_mean(model, keys)
+    near = did_you_mean(model, [k for k in keys if k not in discarded])
     out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
     for field, value in arguments.items():
         if not isinstance(field, str) or not isinstance(value, dict):
@@ -137,13 +134,16 @@ def _walk_guesses(
         _walk_guesses(sub, value, f"{prefix}{field}.", out, seen | {sub})
 
 
-def guesses(model: type[BaseModel], arguments: Any) -> dict[str, str | None]:
+def guesses(
+    model: type[BaseModel], arguments: Any, *, discarded: Collection[str] = frozenset()
+) -> dict[str, str | None]:
     """`{unknown key path: field it meant or None}` at the top level and into
-    each nested-model argument."""
+    each nested-model argument. A top-level key of `discarded` (the op's
+    `discarded_args`) is guessed at no field, as `arg_check.ignored_block` guesses it."""
     out: dict[str, str | None] = {}
     if not isinstance(arguments, dict):
         return out
-    _walk_guesses(model, arguments, "", out, frozenset({model}))
+    _walk_guesses(model, arguments, "", out, frozenset({model}), discarded)
     return out
 
 
@@ -210,9 +210,10 @@ def example(
     *,
     fill_missing: bool = True,
 ) -> dict[str, Any] | None:
-    """Keep supplied values while correcting names and filling missing slots."""
+    """Keep supplied values while correcting names and filling missing slots. A key the op
+    discards is left out: the call is served without it."""
     model = op.input_model
-    skip = filled_identity_keys(op) | TRANSPORT_KEYS
+    skip = filled_identity_keys(op) | TRANSPORT_KEYS | op.discarded_args
     if any(target in skip for target in near.values()):
         return None
     call = _rename_nested(
@@ -432,7 +433,7 @@ def feedback(
     (`validation_errors`) and, as `errors_more`, the `left_out` count of those it
     does not."""
     model = op.input_model
-    near = guesses(model, arguments)
+    near = guesses(model, arguments, discarded=op.discarded_args)
     req, opt = required_args(op), optional_args(op)
     retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]

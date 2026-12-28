@@ -15,11 +15,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from server.core import ch, governance_journal, jobs, pg, pg_lease
+from server.core import ch, governance_journal, jobs, pg, pg_lease, request_work
 from server.core.ch import statement_timeout
+from server.core.errors import DefinitionPromotionRefusedError
 from server.core.hashing import sha256_value
 from server.core.store import governance_outbox
-from server.memory.api.models_lifecycle import MemoryDemoteInput
+from server.memory.api.models_lifecycle import MemoryDemoteInput, MemoryPromoteInput
 from server.memory.app import promote, shared_publish
 from server.memory.store import pg_shared, refusals
 from server.memory.store import shared as shared_repo
@@ -91,6 +92,17 @@ class _World:
         self.sent: list[jobs.Job] = []
 
 
+def _log_acceptance(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Log each stamp of the request's acceptance where it lands in the call order."""
+    stamp = request_work.note_accepted
+
+    def note_accepted() -> None:
+        stamp()
+        world.log.append("accepted")
+
+    monkeypatch.setattr(request_work, "note_accepted", note_accepted)
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
@@ -156,6 +168,45 @@ async def test_a_promotion_commits_over_its_heads_memory_id_and_above_its_versio
     assert done["lease_s"] == settings.pg_publish_lease_seconds
 
 
+async def test_a_promotion_is_accepted_once_its_head_commits(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """loom.write_trace's acceptance of a promotion is its head's commit, after the
+    admission's transaction ends and before the held job is sent."""
+    import server.memory.store as memory_repo
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def source(*_a: Any, **_k: Any) -> MemoryRow:
+        return _source()
+
+    @asynccontextmanager
+    async def publication(*_a: Any, **_k: Any) -> Any:
+        world.log.append("BEGIN")
+        yield refusals.Publication(lambda _b: None, object())
+        world.log.append("COMMIT")
+
+    async def lock_head(*_a: Any, **_k: Any) -> pg_shared.WriterHead:
+        return pg_shared.WriterHead(HEAD, 0, {})
+
+    monkeypatch.setattr(promote, "refuse_non_person", nothing)
+    monkeypatch.setattr(memory_repo, "get_by_key", source)
+    monkeypatch.setattr(promote, "is_searchable_type", lambda _t: False)  # no embed
+    monkeypatch.setattr(refusals, "source_publication", publication)
+    monkeypatch.setattr(promote, "get_client", lambda: None)
+    monkeypatch.setattr(pg_shared, "lock_head", lock_head)
+    _log_acceptance(world, monkeypatch)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        await promote.handle_memory_promote(
+            MemoryPromoteInput(org="o", namespace="ns", agent="agent", memory_key="k")
+        )
+    assert bag.accepted_at is not None
+    assert world.log.count("accepted") == 1
+    assert world.log[world.log.index("COMMIT") :] == ["COMMIT", "accepted", "send"]
+
+
 async def test_a_definition_is_versioned_above_the_vectors_clickhouse_holds(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -202,6 +253,42 @@ async def test_a_definitions_vector_floor_is_read_before_its_transaction(
     async with promote._promotion_admission(_source(), "definition/t", definition=True) as held:
         assert held.vector_floor == 41
     assert world.log == ["claim", "floor", "BEGIN"]
+
+
+async def test_a_definitions_promotion_is_accepted_before_its_claim_ends(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A definition's promotion is accepted as its publication's transaction commits, inside
+    the definition claim; a refused one is not accepted."""
+
+    @asynccontextmanager
+    async def claim(*_a: Any) -> Any:
+        world.log.append("claim")
+        yield
+        world.log.append("unclaim")
+
+    async def newest(*_a: Any) -> int:
+        return 0
+
+    @asynccontextmanager
+    async def publication(*_a: Any, **_k: Any) -> Any:
+        world.log.append("BEGIN")
+        yield refusals.Publication(lambda _b: None, object())
+        world.log.append("COMMIT")
+
+    monkeypatch.setattr(promote, "_definition_claim", claim)
+    monkeypatch.setattr(shared_repo, "newest_shared_vector_version", newest)
+    monkeypatch.setattr(refusals, "source_publication", publication)
+    monkeypatch.setattr(promote, "get_client", lambda: None)
+    _log_acceptance(world, monkeypatch)
+    async with promote._promotion_admission(_source(), "definition/t", definition=True):
+        world.log.append("write")
+    assert world.log == ["claim", "BEGIN", "write", "COMMIT", "accepted", "unclaim"]
+    world.log.clear()
+    with pytest.raises(DefinitionPromotionRefusedError):
+        async with promote._promotion_admission(_source(), "definition/t", definition=True):
+            raise DefinitionPromotionRefusedError("refused")
+    assert world.log == ["claim", "BEGIN"]
 
 
 async def test_the_definition_check_reads_loom_shared_on_clickhouse(
@@ -352,6 +439,23 @@ async def test_a_demote_of_no_live_head_commits_nothing(
     assert world.log == ["BEGIN", "lock", "head", "COMMIT"]
 
 
+@pytest.mark.parametrize("live", [True, False])
+async def test_a_demote_is_accepted_once_its_head_commits(
+    world: _World, head: dict[str, Any], monkeypatch: pytest.MonkeyPatch, live: bool
+) -> None:
+    """loom.write_trace's acceptance of a demote is its head's commit, before the held job
+    is sent; a key with no live head commits nothing to accept."""
+    if not live:
+        head["row"] = None
+    _log_acceptance(world, monkeypatch)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        await promote.handle_memory_demote(_demote_input())
+    assert (bag.accepted_at is not None) is live
+    after = world.log[world.log.index("COMMIT") :]
+    assert after == (["COMMIT", "accepted", "send"] if live else ["COMMIT"])
+
+
 async def test_a_definitions_demote_reads_its_vector_floor_before_the_transaction(
     world: _World, head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,6 +470,19 @@ async def test_a_definitions_demote_reads_its_vector_floor_before_the_transactio
     await promote.handle_memory_demote(_demote_input("definition/term"))
     assert world.log[:3] == ["claim", "floor", "BEGIN"]
     assert world.commits[0]["row"]["version"] == floor + 2
+
+
+async def test_a_definitions_demote_is_accepted_before_its_claim_ends(
+    world: _World, head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def newest(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(shared_repo, "newest_shared_vector_version", newest)
+    head["row"] = _shared(memory_key="definition/term")
+    _log_acceptance(world, monkeypatch)
+    await promote.handle_memory_demote(_demote_input("definition/term"))
+    assert world.log[world.log.index("COMMIT") :] == ["COMMIT", "accepted", "unclaim", "send"]
 
 
 async def test_a_definitions_demote_waits_and_sends_after_its_claim(

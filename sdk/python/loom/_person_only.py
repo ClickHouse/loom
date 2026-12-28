@@ -19,12 +19,24 @@ from loom.cli_docs import confirm_on_terminal, line, on_terminal, warn
 # An op only a person calls, with what it does.
 PERSON_ONLY_OPS: Mapping[str, str] = {
     "collection.document_rules_set": "it changes a collection's document rules",
+    "knowledge.composite.approve": (
+        "it publishes a composite read to every reader of the namespace"
+    ),
     "knowledge.draft_decide": "it publishes or rejects an agent's document draft",
+    "memory.change_request_decide": "it accepts or rejects an agent's change to a memory",
 }
 # The fields only a person sends, by op.
 PERSON_ONLY_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "knowledge.source.update": ("mailbox_attestations", "mailbox_credential_ack"),
+    "knowledge.source.worker_assign": ("mailbox_attestations", "mailbox_credential_ack"),
     "knowledge.update_metadata": ("protected", "hidden_visible"),
-    "namespace.register": ("protected_prefixes", "document_review", "classification"),
+    "namespace.register": (
+        "protected_prefixes",
+        "document_review",
+        "classification",
+        "memory_protection",
+        "writer_proposals",
+    ),
 }
 LIMIT_TEXT = (
     "Loom tells a person from an agent by token kind only: sign-in, loom login and "
@@ -48,6 +60,12 @@ def person_only_reason(op: str, body: Mapping[str, Any]) -> str:
     """What the call does that only a person does; '' when nothing."""
     if op in PERSON_ONLY_OPS:
         return PERSON_ONLY_OPS[op]
+    if op == "grants.create" and str(body.get("subject") or "").strip().lower() == "public":
+        # A dry run, or a call without a hash, only previews. Only a JSON true reads as a
+        # dry run here, so a confirm is never asked as a preview.
+        if body.get("dry_run") is True or not body.get("preview_sha256"):
+            return "it previews opening a collection to anyone"
+        return "it opens a collection to anyone"
     sent = [f for f in PERSON_ONLY_FIELDS.get(op, ()) if body.get(f) is not None]
     return f"it sets {', '.join(sent)}" if sent else ""
 

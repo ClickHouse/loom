@@ -21,9 +21,8 @@ import { toast, toastError } from "../../components/Toast";
 import { relativeTime } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
 import { useAbortableEffect } from "../../lib/hooks";
-import { canCall } from "../../lib/canCall";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
-import { callReason, needsLine } from "../../lib/callReason";
+import { callReason, canCallPage, needsLine } from "../../lib/callReason";
 import { PageContainer } from "../../layout/PageContainer";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageLink } from "../../components/PageLink";
@@ -58,12 +57,13 @@ const PATTERN_FIELD_LABELS: Record<PatternType, string> = {
 };
 
 /** What a caller without an org admin claim reads on Guardrails in place of its panels. */
-export const ORG_GUARDRAILS_NEED_ORG_ADMIN = "The org's extraction rules and its model-call switch need an org admin.";
+export const ORG_GUARDRAILS_NEED_ORG_ADMIN =
+  "The org's extraction rules, its model-call switch and its outbound screen terms need an org admin.";
 
 /**
- * /admin/guardrails: the org's extraction rules and model-call switch, for an org admin
- * claim. The namespace's never-save patterns are on Settings › Memory, where a writer adds
- * one: the page links there.
+ * /admin/guardrails: the org's extraction rules, model-call switch and outbound screen
+ * terms, for an org admin claim. The namespace's never-save patterns are on Settings ›
+ * Memory, where a writer adds one: the page links there.
  */
 export function Blacklist() {
   const namespace = useStore((s) => s.identity?.namespace ?? "");
@@ -111,8 +111,8 @@ export function PrivacyFilters({ starters = [] }: { starters?: PrivacyFilterStar
   // Add, Remove and Delete matches each show the reason for its own gate to a role below it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const role = roleRead.role;
-  const canList = canCall("blacklist.list", role, whoami);
-  const canAdd = canCall("blacklist.add", role, whoami);
+  const canList = canCallPage("blacklist.list", role);
+  const canAdd = canCallPage("blacklist.add", role);
   const addReason = callReason("blacklist.add", roleRead, whoami, identity.namespace);
   // Each pattern's scope decides who removes it (`handle_blacklist_remove`): admin on the
   // namespace, an org admin for an org pattern, a platform admin for a global one.

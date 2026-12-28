@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as InputError
 
 from server.core.ch import _raise_if_caller_cap, sequential_reads_var
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
@@ -55,6 +56,21 @@ def _catalog(dataset_id: str, schema: list[dict[str, str]], **kw: Any) -> dict[s
 
 
 CATALOGS = {"o": _catalog("orders", ORDERS), "t": _catalog("teams", TEAMS)}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"source_uri": "docs/"},
+        {"dataset_id": "orders"},
+        {"fields": ["component"]},
+        {"sources": ["tickets"]},
+        {"kinds": ["web"]},
+    ],
+)
+def test_document_counts_refuse_dataset_fields_they_cannot_apply(fields: dict[str, Any]) -> None:
+    with pytest.raises(InputError, match="a documents dataset takes only kind and alias"):
+        _plan(datasets=[{"kind": "documents", **fields}])
 
 
 def _plan(**kw: Any) -> dict[str, Any]:
@@ -132,6 +148,46 @@ def test_a_plan_its_schemas_do_not_allow_is_refused_with_why(
     with pytest.raises(ValueError) as e:
         plan_domain.resolve(_plan(**plan), CATALOGS)
     assert reason in str(e.value)
+
+
+def test_p50_and_p95_apply_to_a_facets_dataset_alone() -> None:
+    from typing import get_args
+
+    from server.knowledge.api.models_query import AggregateFn
+
+    assert {"p50", "p95"} <= set(get_args(AggregateFn))
+    for fn in ("p50", "p95"):
+        with pytest.raises(ValueError, match=f"{fn} applies to a facets dataset"):
+            plan_domain.resolve(
+                _plan(aggregates=[{"fn": fn, "column": _col("amount"), "name": "x"}]), CATALOGS
+            )
+
+
+@pytest.mark.parametrize(
+    "dataset",
+    [
+        {"kind": "facets", "fields": ["component"], "source_uri": "repo://orders.csv"},
+        {"kind": "facets"},
+        {"dataset_id": "orders"},
+        {"source_uri": "repo://orders.csv", "dataset_id": "orders", "fields": ["component"]},
+    ],
+)
+def test_a_dataset_names_the_fields_of_its_kind(dataset: dict[str, Any]) -> None:
+    import pydantic
+
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeQueryInput.model_validate(
+            {"org": "o", "namespace": "ns", "datasets": [dataset], "select": []}
+        )
+
+
+def test_each_kind_of_dataset_takes_its_own_fields() -> None:
+    facets = {"kind": "facets", "fields": ["component"], "sources": ["tickets"], "kinds": ["x"]}
+    slot = {"source_uri": "repo://orders.csv", "dataset_id": "orders"}
+    plan = KnowledgeQueryInput.model_validate(
+        {"org": "o", "namespace": "ns", "datasets": [facets, {**slot, "alias": "o"}]}
+    )
+    assert [d.kind for d in plan.datasets] == ["facets", "dataset"]
 
 
 def test_a_repeated_alias_is_refused_before_any_dataset_is_looked_up() -> None:
@@ -390,9 +446,11 @@ def test_a_query_reads_the_live_snapshot_and_names_it_in_its_receipt(stores: Sto
     )
     assert out.receipt.sql == stores.ran[0][0]
     assert out.receipt.params["p3"] == "41"
-    assert (
-        out.receipt.plan["datasets"][0]["dataset_id"] == "orders" and "org" not in out.receipt.plan
-    )
+    assert "org" not in out.receipt.plan
+    # The slot plan alone: no field of a facets dataset.
+    assert out.receipt.plan["datasets"] == [
+        {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "orders"}
+    ]
     # A later page of the reply (`reply_offset`) names the plan the first page ran.
     paged = _run(reply_chars=900, reply_offset=3, reply_set="0" * 32)
     assert paged.receipt.plan == out.receipt.plan

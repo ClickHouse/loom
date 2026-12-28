@@ -6,8 +6,10 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../../../api";
 import type {
   MyNamespaceEntry,
+  NamespaceInfo,
   NamespaceAuditResult,
   NamespaceGuide,
   NamespaceTune,
@@ -226,7 +228,11 @@ beforeEach(() => {
   localStorage.setItem("loom_token_v1", "session-token");
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (_url: string, init: RequestInit) => {
+    vi.fn(async (url: string, init: RequestInit) => {
+      // The Reads chip's reads: a namespace with no default answer set, and no collections.
+      if (url === "/v1/namespace.get")
+        return Response.json({ found: true, namespace: "team", assistant_default_namespaces: [] });
+      if (url === "/v1/collection.list") return Response.json({ collections: [], next_cursor: null });
       sent.push(JSON.parse(String(init.body)));
       answer = sse();
       return answer.response;
@@ -862,6 +868,13 @@ describe("a card of another namespace than the header's", () => {
 });
 
 describe("the tune card's actions", () => {
+  beforeEach(() => {
+    vi.spyOn(api, "getNamespace").mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   async function openTune() {
     render(<Panel cannotAnswer="model calls are off" />);
     await userEvent.click(await screen.findByRole("button", { name: TUNE_STARTER }));
@@ -919,6 +932,17 @@ describe("the tune card's actions", () => {
     await userEvent.click(apply);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(applyTune()).toEqual([]);
+  });
+
+  it("keeps the guide read-only when the writer needs admin review", async () => {
+    vi.mocked(api.getNamespace).mockResolvedValueOnce({
+      writer_proposals: "required",
+      writer_proposals_exempt: false,
+    } as NamespaceInfo);
+    const review = await openTune();
+    await userEvent.click(within(review).getByRole("button", { name: "Review in the guide editor" }));
+    expect(await screen.findByText("guide at 2")).toBeVisible();
+    expect(screen.queryByLabelText("Guide (Markdown)")).toBeNull();
   });
 
   it("opens a guide draft in the guide editor, on the conflict view when the guide moved since the read", async () => {

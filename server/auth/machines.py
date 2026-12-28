@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -38,11 +39,10 @@ import jwt
 from server.auth import bot_flags, pg_machines
 from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, instances, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 
 log = logging.getLogger(__name__)
@@ -80,6 +80,9 @@ class FlagColumns(TypedDict):
     grants_only_max_role: str  # '' reads as viewer
     acting_for: str  # '' reads as attribution
     require_audience: bool
+    companion_writer: str  # the bot that writes what this one reads; '' for none
+    declares_derivation: bool
+    isolates_contexts: bool
     delegation: str
     public_client: bool
     client_id_url: str
@@ -128,60 +131,34 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later. An unread
-    fleet answers False, so what it gates refuses."""
-    return await fleet_state(ch, migration) is True
+    """Every live replica, in every deployment, runs `migration` or later
+    (`instances.fleet_state`). An unread fleet answers False, so what it gates refuses."""
+    return await instances.fleet_state(ch, migration) is True
 
 
-async def fleet_state(ch: Any, migration: int) -> bool | None:
-    """Whether every live replica, in every deployment, runs `migration` or later; None
-    when the heartbeats cannot be read or name no live replica. For a caller that must
-    tell a fleet that cannot be read from one that is behind: one that decides what to
-    retire."""
-    from server.core import instances
-
-    try:
-        live = await instances.read_live(ch, all_deployments=True)
-        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
-
-
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
-FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
-
-
-async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
-    process; None, a fleet that cannot be read, is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is not None:
-            _fleet.put(migration, ready)
-    return ready
-
-
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
-    return await fleet_state_cached(migration) is True
+def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
+    """The refusal of a call that waits for every live replica to run a migration: 503
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
+    `stored_nothing`: the caller asks before it writes anything, so the refusal names
+    `retryable: true`; any other names no `retryable`, and the transport decides it."""
+    named = {"retryable": True} if stored_nothing else {}
+    return OverloadedError(
+        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
+    )
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
-    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
-    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    """Refuse a write (`rollout_refusal`) until every live replica runs `migration`
+    (`fleet_at`); an unread fleet refuses."""
     if not await fleet_at(ch, migration):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+        raise rollout_refusal()
 
 
 async def require_fleet_cached(migration: int) -> None:
-    """`require_fleet` on `fleet_at_cached`'s answer, for a gate asked on every request."""
-    if not await fleet_at_cached(migration):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    """`require_fleet` on `instances.fleet_at_cached`'s answer, for a gate asked on
+    every request."""
+    if not await instances.fleet_at_cached(migration):
+        raise rollout_refusal()
 
 
 class Refused(Exception):
@@ -217,10 +194,14 @@ def is_machine_subject(subject_: str) -> bool:
     return subject_.lower().startswith(SUBJECT_PREFIX)
 
 
-def moved(name: str) -> GrantBusyError:
-    """A replace moved bot `name` to another org after its org was admitted or read: the
-    caller retries, and the org it is in then is admitted or read."""
-    return GrantBusyError(f"bot {name!r} moved to another org; send this again")
+class Moved(GrantBusyError):
+    """Bot `name` is in another org than the one its caller admitted or read: a replace
+    moved it, or an absorb landed the name since. Nothing was saved; the caller retries,
+    and the org it is in then is admitted or read."""
+
+
+def moved(name: str) -> Moved:
+    return Moved(f"bot {name!r} moved to another org; send this again")
 
 
 async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine | None:
@@ -245,6 +226,50 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
     return row
 
 
+async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
+    """The org of each bot of `names` the registry holds, active or disabled."""
+    if pg.enabled():
+        return await pg_machines.orgs_of(names)
+    with own_write_reads():
+        rows = await (ch or get_client()).query_all(
+            f"SELECT name, org FROM {TABLE} FINAL WHERE name IN {{names:Array(String)}}",
+            params={"names": list(names)},
+        )
+    return {str(r["name"]): str(r["org"]) for r in rows}
+
+
+async def by_client_id_url(org: str, url: str) -> Machine | None:
+    """The active bot of `org` registered as the public client whose client ID URL is
+    exactly `url`, read as of every write that landed; None for none, and for two, which
+    no create leaves (`account_admin.create_bot`), so a person is refused rather than bound
+    to either. Another org's registration of the same URL is never read."""
+    if pg.enabled():
+        rows = await pg_machines.by_client_id_url(org, url)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+                "AND client_id_url = {url:String} AND active = 1 AND public_client "
+                "ORDER BY name LIMIT 2",
+                params={"org": org, "url": url},
+            )
+    return _machine(rows[0]) if len(rows) == 1 else None
+
+
+async def client_id_url_registered(url: str) -> bool:
+    """Whether an active public client of any org is registered under the client ID URL
+    `url`: the authorization endpoint fetches no document for a URL no org registered."""
+    if pg.enabled():
+        return await pg_machines.client_id_url_registered(url)
+    with own_write_reads():
+        row = await get_client().query_one(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE client_id_url = {{url:String}} "
+            "AND active = 1 AND public_client LIMIT 1",
+            params={"url": url},
+        )
+    return row is not None
+
+
 def _machine(row: dict[str, Any]) -> Machine:
     return {
         "name": row["name"],
@@ -266,6 +291,9 @@ def _machine(row: dict[str, Any]) -> Machine:
         "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
         "acting_for": str(row.get("acting_for") or ""),
         "require_audience": bool(row.get("require_audience", 0)),
+        "companion_writer": str(row.get("companion_writer") or ""),
+        "declares_derivation": bool(row.get("declares_derivation", 0)),
+        "isolates_contexts": bool(row.get("isolates_contexts", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),
@@ -396,7 +424,12 @@ async def listed() -> list[dict[str, Any]]:
         )
 
 
-async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
+async def save(
+    m: Machine, *, by: str, active: bool, ch: Any = None, replaces: str | None = None
+) -> None:
+    """Save bot `m`. Under Postgres, `replaces` is the org of the row of its name the caller
+    read, which the save may delete, and it raises Moved when another org holds the name
+    (an absorb landed it since); ClickHouse keys a bot by its name alone."""
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -410,21 +443,22 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
     await governance_journal.governed_write(
         TABLE,
         [row],
-        lambda: _save(row, ch=ch),
+        lambda: _save(row, ch=ch, replaces=replaces),
         # Postgres keys a name's row by its org too.
         stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
     )
 
 
-async def _save(row: dict[str, Any], *, ch: Any) -> None:
+async def _save(row: dict[str, Any], *, ch: Any, replaces: str | None) -> None:
     from server.auth.authz import forget_ended
 
     name = row["name"]
     if pg.enabled():
-        # In place, the name's row in another org deleted with it.
+        # In place, the name's row in the org it replaces deleted with it.
         forget_ended("bot", name)
         try:
-            await pg_machines.save(row)
+            if not await pg_machines.save(row, replaces=replaces):
+                raise moved(name)
         finally:  # a write that raised may have landed
             forget_ended("bot", name)
         return

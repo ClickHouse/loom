@@ -120,6 +120,11 @@ class _World(_CrawlWorld, _PublicationWorld):
         return await super().query_one(query, params, **kwargs)
 
     async def query_all(self, query: str, params: dict[str, Any], **kwargs: Any):
+        if "FROM loom.knowledge_mirrors FINAL WHERE (org, mirror) IN" in query:
+            # A write names its copy's source by the mirror's namespace, then the
+            # registrations there (`item_links_write._registered`).
+            assert all(k == ("team", _MIRROR) for k in params["keys"])
+            return [{"org": "team", "mirror": _MIRROR, "namespace": "shared-space"}]
         if "FROM loom.knowledge_group_members FINAL" in query:
             assert params["org"] == "team"
             return []

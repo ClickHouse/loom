@@ -15,9 +15,16 @@ broker and the schema guard write into it. `event_args` flattens it onto the led
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
 a read the check needed failed.
+The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
+fences' admission and release) and when the request's first durable write returned
+(`note_accepted`), which `loom.write_trace` records. A step the request runs after its
+answer charges its spans, statements and provider waits to a `StepWork` of its own
+(`begin_step`); its statements also count in the bag, its waits do not.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
+Beside the bag, a content read collects the namespaces its reply serves from (`Served`,
+`collect_served`), which the transport records as the run's reads before the reply leaves.
 Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
 test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
 of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
@@ -26,6 +33,7 @@ marked-event claim refuses without a marked logical call and a live required req
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import secrets
 import time
@@ -34,16 +42,23 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from server.core import label_scope, naming
 from server.core.diagnostics import codes_only
+from server.core.label_scope import ItemRef
 
 if TYPE_CHECKING:
     from server.core.fresh import RecheckOutcome
     from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
+_MAX_VECTOR_FALLBACKS = 4  # not a setting: the reasons one ledger row names
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
+_MAX_VECTOR_LEGS = 32  # not a setting: the vector legs one ledger row names
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
+# How a call's idempotency key can answer it, each named on its ledger row
+# (`note_idempotent_replay`, `out_idempotent_replay`).
+IDEMPOTENT_ANSWERS = frozenset({"replayed", "committed", "refused"})
 
 
 @dataclass
@@ -57,11 +72,28 @@ class RequestWork:
     # lead leg's time is under its name and again under its op's own spans. Concurrent
     # spans can overlap.
     code_stage_ms: dict[str, float] = field(default_factory=dict)
+    # The wall of each timed span (`timed`: the OTel spans, the write fences' admission and
+    # release), summed over the spans of one name. Spans nest and run concurrently, so the
+    # walls overlap. loom.write_trace reads them (`server.observability.write_trace`).
+    span_ms: dict[str, float] = field(default_factory=dict)
+    # The `perf_counter()` at which the request's first durable write returned
+    # (`note_accepted`); None until one did.
+    accepted_at: float | None = None
+    # loom.write_trace's rows of the steps the request ran after its answer that ended
+    # before its own ledger row was emitted; None once it was, whether or not that row
+    # brought a trace row (`write_trace.record_answer`).
+    trace_steps: list[dict[str, Any]] | None = field(default_factory=list, repr=False)
+    # The org, namespace, operation and request id of the request's own loom.write_trace
+    # row, once recorded: a step that ends later is filed with them.
+    trace_scope: dict[str, str] | None = None
     # ClickHouse cost from the response summary header, summed per request.
     ch_statements: int = 0
     ch_read_rows: int = 0
     ch_read_bytes: int = 0
     ch_elapsed_ms: float = 0.0
+    # Those of `ch_statements` sent by a step the request left running after its answer
+    # (`StepWork`): loom.write_trace counts them on the step's row, not the request's.
+    step_statements: int = 0
     # Statements refused OVERLOADED before they were sent (no pool or share slot, a
     # best-effort lane full, which the request may still answer 200) or by ClickHouse short
     # of memory. A lower bound: the stream and heartbeat gates are not counted.
@@ -88,6 +120,11 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
+    # Why a vector leg read a namespace's fallback in place of the graph its method names
+    # (`note_vector_fallback`): `cold`, a graph not loaded on every replica or read too
+    # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
+    # Each reason once.
+    vector_fallback: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
     # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
@@ -113,6 +150,9 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
+    # names (`file_in`); None for every call that names no private note.
+    filed_in: tuple[str, str] | None = None
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -136,6 +176,9 @@ class RequestWork:
     # under, whatever agent its handler hands the read it makes. None where no gate
     # judged a call (a worker, a pipeline).
     exposed_agent: str | None = None
+    # The namespaces the call's handler served from (`collect_served`), which its stored
+    # answer keeps for a replay's record; None until a handler collects them.
+    served: Served | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -143,6 +186,17 @@ class RequestWork:
     # stored answer), `committed` (rebuilt from what an earlier send committed) or
     # `refused` (the store did not answer); "" for none.
     idempotent_replay: str = ""
+    # The writer rule (`bot` or `person`) and kind of the write's computed label
+    # (`note_writer`); "" for a call that computed none. A rollback check reads who
+    # wrote under the bot rule from the ledger.
+    writer_rule: str = ""
+    writer_kind: str = ""
+    # The outbound screen the request ran (`note_screen`): its verdict (`pass`, `redact`,
+    # `block` or `unavailable`), its spans as `<kind>:<count>` comma-joined, and the
+    # revision of the term list it ran under; '' when none ran. Never the text or a term.
+    screen_verdict: str = ""
+    screen_spans: str = ""
+    screen_revision: str = ""
     # The reply budget the call ran under, in characters, None for none; and its cut as
     # `<reason>:<dropped>:<clipped>`, followed by `:<live>:<true|false>` when it left out
     # live hits (`reply_budget.ledger_cut`), "" when the reply was not cut (`note_reply`).
@@ -150,7 +204,9 @@ class RequestWork:
     reply_cut: str = ""
     # The op whose reply carries less of its answer, and each list it carries less of, as
     # (first, end, held): the answer's items the reply carries any of and all it held
-    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it.
+    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it. The
+    # ledger row counts them, and the read receipts follow the transport's cut as noted,
+    # before the fit narrows it.
     reply_carried_op: str = ""
     reply_carried: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
@@ -173,6 +229,20 @@ class RequestWork:
     # (`withhold_answer`): a step run once the response ended reads its call's answer as
     # not delivered (`request_tail.after_response`).
     answer_withheld: bool = False
+    # The request wrote, removed or acted on a labelled row (`note_labelled_row`): its
+    # ledger row keeps no payload.
+    labelled_noted: bool = False
+    # The call resends one whose stored answer touched a labelled row
+    # (`note_labelled_repeat`): its ledger row keeps no argument whatever it touched.
+    labelled_repeat: bool = False
+    # The call may repeat one that touched a labelled row and nothing told whether it did
+    # (`note_repeat_unknown`, `note_key_read`). Its ledger row keeps no argument unless
+    # the org it is filed under holds no labelled row (`labels_possible`).
+    repeat_unknown: bool = False
+    # Whether `labels_org` may hold a labelled row (`note_org_labels`); None until read,
+    # which counts as a yes, as it does for a row filed under another org.
+    labels_possible: bool | None = None
+    labels_org: str = ""
     # The counts made once a request (`count_once`): a search's scoped and wider passes
     # reach the same count, which the first of them makes.
     counted: set[str] = field(default_factory=set)
@@ -181,26 +251,65 @@ class RequestWork:
     rechecks: dict[tuple[str, str, str, str], RecheckOutcome] = field(
         default_factory=dict, repr=False
     )
+    # What the caller reads of an org's code (`code.app.source.readable_code`), None where it
+    # is not known, so that the call and its refusal look it up once.
+    readable_code: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The private notes the call's texts are compared with (`memory.app.private_echo`), by
+    # (org, namespace, person), read once; None where they could not be read.
+    private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The request's audience label lookups by (org, namespace) (`audience_label`): a task
+    # each, kept out of the repr.
+    audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(
+        default_factory=dict, repr=False
+    )
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
-    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`), its quality
+    # trail among them once its checks ran (`server.assistant.domain.trail`): counts,
     # states and codes, never text, each flattened onto the row as `out_<key>`.
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
     audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
+    # The labels of the labelled rows the request or pass wrote or acted on, by (org,
+    # target, identifier): an audit row whose subject names the identifier carries them
+    # (`server.core.audit_label`).
+    row_labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(
+        default_factory=dict, repr=False
+    )
+    # The MCP revision an HTTP request spoke, and a stateless client's version, on the
+    # request's owner bag (`note_mcp_request`): every entry's ledger row names them.
+    mcp_revision: str = ""
+    mcp_client_version: str = ""
     # Unique to this bag, the request or worker pass it was bound for, as the key of state
     # only its own calls share (`share_key`). It equals only itself, and no other object can
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
     # and a copy (`dataclasses.replace`) gets its own.
     share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
+    # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
+    # the bag, so none outlives the request, and out of the repr.
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
+    # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
+    # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
+    # threshold watch counts each scope's reads, and those a filter or a version
+    # resolution would keep from a graph, from the ledger. Each names closed words and a
+    # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
+    # mirror-marked one, keeps them (`event_args.private_vector_legs`).
+    vector_legs: list[str] = field(default_factory=list)
 
-    def mark(self, name: str) -> float:
+    def mark(self, name: str, *, since: float | None = None) -> float:
         now = time.perf_counter()
-        ms = (now - self.last_mark) * 1000.0
+        start = self.last_mark if since is None else max(self.last_mark, since)
+        ms = (now - start) * 1000.0
         self.last_mark = now
         self.stage_ms[name] = round(float(self.stage_ms.get(name, 0.0)) + ms, 1)
         return ms
+
+    def provider_wait_ms_at(self, now: float) -> float:
+        """The time waited on model providers up to the `perf_counter()` reading `now`, a
+        wait still in flight included. Read without a lock: a torn read is one sample."""
+        in_flight = now - self.provider_since if self.provider_calls > 0 else 0.0
+        return self.provider_wait_ms + in_flight * 1000.0
 
     def partition(self) -> dict[str, float]:
         """The stages marked so far plus `total` (wall since the bag was
@@ -244,6 +353,20 @@ def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
         _http_owner.reset(owner_token)
 
 
+def note_mcp_request(revision: str, client_version: str) -> None:
+    """Note the MCP revision this HTTP request speaks and a stateless client's version on
+    its owner bag, which outlives each entry's own (`begin`); nothing outside one."""
+    owner = _http_owner.get()
+    if owner is not None:
+        owner.mcp_revision, owner.mcp_client_version = revision, client_version
+
+
+def owner_work() -> RequestWork | None:
+    """The HTTP request's owner bag (`http_owner`), None outside one or when diagnostics
+    hide the bags."""
+    return None if codes_only() else _http_owner.get()
+
+
 def request_began() -> float:
     """The `perf_counter()` a request's budget, its ledger row's `latency_ms` and its
     `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`), or,
@@ -258,11 +381,23 @@ def ms_since(began: float) -> int:
     return int((time.perf_counter() - began) * 1000)
 
 
+def in_request() -> bool:
+    """Whether this context runs inside an HTTP request (`http_owner`), not a worker pass or
+    a CLI process."""
+    return _request_began.get() is not None
+
+
 def restart_request_clock() -> None:
     """Start the time of an MCP batch's next entries now, once an entry's row holds the time
     so far. Outside an HTTP request there is nothing to restart."""
     if _request_began.get() is not None:
         _request_began.set(time.perf_counter())
+
+
+def http_owner_bag() -> RequestWork | None:
+    """The bag of the HTTP request this context runs in (`http_owner`), which a mark on any
+    of its logical calls marks too; None outside an HTTP request."""
+    return _http_owner.get()
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -278,8 +413,9 @@ def begin() -> RequestWork:
 
 
 @contextmanager
-def bind(bag: RequestWork) -> Iterator[None]:
-    """Restore a logical owner's bag when a stream closes in another context."""
+def bind(bag: RequestWork | None) -> Iterator[None]:
+    """Restore a logical owner's bag when a stream closes in another context; None binds no
+    bag, for work a request starts that is the process's, not its own."""
     token = _current.set(bag)
     try:
         yield
@@ -347,9 +483,12 @@ def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
     reranker) or on a live upstream (a leg's call, its wait for a slot or for the call an
     identical leg makes, the renewal of its hits), also when the call raises, in the
-    request's bag and in the bag watching it (`watch_provider_waits`). Waits that overlap
-    count once in each."""
-    bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
+    request's bag, or in the step's own work while a step the request left after its answer
+    runs (`begin_step`), and in the bag watching it (`watch_provider_waits`). Waits that
+    overlap count once in each."""
+    step = _step.get()
+    own: RequestWork | StepWork | None = step if step is not None else _current.get()
+    bags = [bag for bag in (own, _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()
     began = time.perf_counter()
@@ -371,10 +510,7 @@ def provider_wait_ms() -> int:
     """The time this request has waited on model providers, a wait still in flight up to
     now included; 0 outside a request."""
     bag = _current.get()
-    if bag is None:
-        return 0
-    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
-    return int(bag.provider_wait_ms + in_flight * 1000.0)
+    return int(bag.provider_wait_ms_at(time.perf_counter())) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:
@@ -386,12 +522,170 @@ def admitted_scope() -> tuple[str, str] | None:
 def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
-    (`authz.row_in_scope`, `id_namespace.namespace_for_id`, the past-time lookup of
-    `memory.get_by_id`, the writer check of `code.draft_doc` and the admin check of an
-    update in `namespace.register`); a later note replaces an earlier one."""
+    (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
+    `code.draft_doc` and the admin check of an update in `namespace.register`); a later
+    note replaces an earlier one. The namespace also counts as one the reply serves from
+    (`note_served`)."""
+    note_served(namespace)
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)
+
+
+@dataclass
+class Served:
+    """The namespaces a content read's reply serves an item from, a shadow row's under its
+    target, which the run's record of its reads takes (`server.memory.app.run_reads`),
+    with what the rows' label columns add. `label_sets`: the `(shadow, label_set_id)` of
+    each shadow row served; `removals`: the `<ns>#<inc>` of each removal a served row
+    carries. A row noted without its label columns falls back on what any row of its
+    namespace could carry: a shadow row's on every set the request may read there
+    (`fallback_shadows`), a target row's on its target's removals (`fallback_targets`).
+    `unknown`: a served item's namespace could not be read, so the record fails closed.
+    `admitted`: each shadow the request's label scopes let in, with the sets they admit
+    there; the reply names their targets. `capped`: each of them whose statements judged
+    its sets in SQL, with the entries the request holds, which every set served there is
+    made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
+    item set of each task or run line whose text is served (`note_served_item_set`)."""
+
+    namespaces: set[str] = field(default_factory=set)
+    unknown: bool = False
+    label_sets: set[tuple[str, int]] = field(default_factory=set)
+    removals: set[str] = field(default_factory=set)
+    fallback_shadows: set[str] = field(default_factory=set)
+    fallback_targets: set[str] = field(default_factory=set)
+    admitted: dict[str, set[int]] = field(default_factory=dict)
+    capped: dict[str, set[str]] = field(default_factory=dict)
+    items: set[ItemRef] = field(default_factory=set)
+    item_sets: set[int] = field(default_factory=set)
+
+
+# The running content read's served namespaces; None outside one. A note mutates the set and
+# never sets the variable, so every task the handler starts shares it.
+_served: contextvars.ContextVar[Served | None] = contextvars.ContextVar(
+    "loom_served_namespaces", default=None
+)
+
+
+@contextmanager
+def collect_served() -> Iterator[Served]:
+    """Collect the namespaces the handler inside serves from, starting from none. Kept
+    whatever the diagnostics and receipt settings say: the run's record decides labels.
+    The request keeps them past the block, for its stored answer (`served_namespaces`)."""
+    served = Served()
+    bag = _current.get()
+    if bag is not None:
+        bag.served = served
+    token = _served.set(served)
+    try:
+        yield served
+    finally:
+        _served.reset(token)
+
+
+@contextmanager
+def uncollected() -> Iterator[None]:
+    """Inside the block, a read notes nothing as served: for a count a content read makes
+    beside its rows, which serves no row it counts, so the run's record takes none of
+    what the count's label scopes let in."""
+    token = _served.set(None)
+    try:
+        yield
+    finally:
+        _served.reset(token)
+
+
+def note_served(namespace: str) -> None:
+    """Note a namespace the running content read serves an item from, without the label
+    columns of its row (`note_served_row`); nothing outside `collect_served` or for an
+    empty name."""
+    note_served_row(namespace, label_set_id=None, reach_removed=None)
+
+
+def note_served_row(
+    namespace: str, *, label_set_id: int | None, reach_removed: Iterable[str] | None
+) -> None:
+    """Note one served row with the label columns its statement selected, None for one it
+    did not: a shadow row adds its label set, or without one its shadow's fallback, and a
+    row adds the `<ns>#<inc>` of each of its removals, or without them a target row its
+    target's fallback."""
+    served = _served.get()
+    if served is None or not namespace:
+        return
+    shadow = naming.is_shadow(namespace)
+    served.namespaces.add(naming.target_of(namespace))
+    if shadow:
+        if label_set_id:
+            served.label_sets.add((namespace, int(label_set_id)))
+        else:
+            served.fallback_shadows.add(namespace)
+    if reach_removed is not None:
+        served.removals.update(label_scope.removal_holder(str(e)) for e in reach_removed)
+    elif not shadow:
+        served.fallback_targets.add(namespace)
+
+
+def note_served_item(mirror: str, source_uri: str) -> None:
+    """Note a mirrored document the running content read serves, by its mirror and source
+    URI; nothing outside `collect_served` or for an empty one. A content read notes each
+    mirrored document it serves, and a search also notes each copy it ranked for its page
+    before the page is cut; a read that only counts or checks an item notes nothing."""
+    served = _served.get()
+    if served is not None and mirror and source_uri:
+        served.items.add(ItemRef(mirror, source_uri))
+
+
+def note_served_item_set(set_id: int) -> None:
+    """Note the item set of a task or run line whose text the running content read serves;
+    nothing outside `collect_served` or for 0. The record reads its items with the reply's
+    other item sets (`run_reads.items_of`)."""
+    served = _served.get()
+    if served is not None and set_id:
+        served.item_sets.add(set_id)
+
+
+def note_admitted(
+    shadows: Mapping[str, Iterable[int]], capped: Mapping[str, Iterable[str]]
+) -> None:
+    """Note the shadows a label scope of the running content read lets in, with the label
+    sets it admits in each, and those whose sets its statements judge in SQL (`capped`),
+    with the entries the request holds."""
+    served = _served.get()
+    if served is None:
+        return
+    for shadow, ids in shadows.items():
+        served.admitted.setdefault(shadow, set()).update(ids)
+    for shadow, entries in capped.items():
+        served.admitted.setdefault(shadow, set())
+        served.capped.setdefault(shadow, set()).update(entries)
+
+
+def note_served_unknown() -> None:
+    """Note that a served item's namespace could not be read."""
+    served = _served.get()
+    if served is not None:
+        served.unknown = True
+
+
+def served_unknown() -> bool:
+    """Whether this request's handler served an item whose namespace could not be read
+    (`note_served_unknown`); False outside a request."""
+    bag = _current.get()
+    return bag is not None and bag.served is not None and bag.served.unknown
+
+
+def served_namespaces() -> list[str]:
+    """The namespaces this request's handler noted it served from (`collect_served`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
+
+
+def served_items() -> list[ItemRef]:
+    """The mirrored documents this request's handler noted it served (`note_served_item`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.items) if bag is not None and bag.served is not None else []
 
 
 def drop_row_namespace() -> None:
@@ -410,6 +704,21 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
+def file_in(org: str, namespace: str) -> None:
+    """File the ledger, audit and budget rows of this call in (org, namespace), "-" for no
+    namespace: a team reads its own rows, so a call about a person's private note leaves
+    them in that person's namespace. A later call replaces an earlier one."""
+    bag = _current.get()
+    if bag is not None:
+        bag.filed_in = (org, namespace)
+
+
+def filed_in() -> tuple[str, str] | None:
+    """The pair `file_in` kept for this request; None for a call filed as it is addressed."""
+    bag = _current.get()
+    return bag.filed_in if bag is not None else None
+
+
 @contextmanager
 def handler_checks_noted() -> Iterator[None]:
     """Keep each check that admits the calling principal on a namespace while the handler
@@ -426,13 +735,33 @@ def handler_checks_noted() -> Iterator[None]:
             bag.noting_handler_checks = False
 
 
+# Set inside `handler_checks_unnoted`, for the task and those it starts.
+_checks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "handler_checks_unnoted", default=False
+)
+
+
+@contextmanager
+def handler_checks_unnoted() -> Iterator[None]:
+    """Keep no check made inside (`note_handler_check`), in this task and the tasks it
+    starts: a check that decides which rows of another namespace a read may show (a
+    label set's), which a repeat of the call need not hold."""
+    token = _checks_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _checks_unnoted.reset(token)
+
+
 def note_handler_check(org: str, namespace: str, role: str, rank: int) -> None:
     """Keep that a check admitted the calling principal on (org, namespace) at the role
     named `role`, whose rank is `rank`: the highest role per pair. Nothing while no
-    handler runs. It is kept also while diagnostics hide the bag: the stored answer of
-    the call records it."""
+    handler runs, or inside `handler_checks_unnoted`. It is kept also while diagnostics
+    hide the bag: the stored answer of the call records it."""
     bag = _current.get()
     if bag is None or not bag.noting_handler_checks or bag.handler_checks is None:
+        return
+    if _checks_unnoted.get():
         return
     held = bag.handler_checks.get((org, namespace))
     if held is None or held[1] < rank:
@@ -528,6 +857,22 @@ def replayed() -> bool:
     return bag is not None and bag.replayed
 
 
+def note_writer(rule: str, kind: str) -> None:
+    """Note the writer rule and kind of a label the call computed for its write, which
+    its ledger row carries; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.writer_rule, bag.writer_kind = rule, kind
+
+
+def note_screen(verdict: str, spans: str, revision: str) -> None:
+    """Note the outbound screen the call ran, for its ledger row: its verdict, its span
+    kinds with their counts and its term list's revision; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.screen_verdict, bag.screen_spans, bag.screen_revision = verdict, spans, revision
+
+
 def note_idempotent_replay(outcome: str) -> None:
     """Note how the call's idempotency key answered it, for its ledger row."""
     bag = _current.get()
@@ -544,8 +889,11 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
-    (first, end, held), for its ledger row: those the transport shortened before the fit
-    (MCP's `code.search` places)."""
+    (first, end, held): those the transport shortened before the fit (MCP's `code.search`
+    places and lessons, an assistant connection's `namespace.worklist` rows). The ledger row
+    reads the note once the fit has narrowed it (`reply_carried`). The read receipts take
+    the note as it stands before the fit and follow what the fit keeps
+    (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)
@@ -597,6 +945,24 @@ def recheck_outcomes() -> dict[tuple[str, str, str, str], RecheckOutcome] | None
     return bag.rechecks if bag is not None else None
 
 
+def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
+    """The request's audience label lookups by (org, namespace)
+    (`audience_label.audience_labels`), kept under private work too: a label is part of
+    the reply, not a diagnostic. A fresh dict outside a request."""
+    bag = _current.get()
+    return bag.audience_labels if bag is not None else {}
+
+
+def memo(name: str) -> dict[Any, Any]:
+    """The request's memo `name`: one dict shared by every read of the request that names
+    it, so a fact read once is not read again. Outside a request, a fresh dict kept
+    nowhere."""
+    bag = _current.get()
+    if bag is None:
+        return {}
+    return bag.memos.setdefault(name, {})
+
+
 def note_live_legs(legs: Iterable[Any]) -> None:
     """Add the results of the live legs a broker run answered to the request's record.
     Kept under private work too: it is what the request read, not a diagnostic."""
@@ -624,6 +990,96 @@ def audit_notes() -> dict[str, Any]:
     """What `note_audit` kept for this call; empty outside a request."""
     bag = _current.get()
     return dict(bag.audit_notes) if bag is not None else {}
+
+
+def row_labels() -> dict[tuple[str, str, str], list[dict[str, Any]]] | None:
+    """The labels of the rows this request or pass noted (`audit_label.note`) by (org,
+    target, identifier), as a mapping it may add to; None outside a request or pass."""
+    bag = _current.get()
+    return bag.row_labels if bag is not None else None
+
+
+def note_labelled_row() -> None:
+    """Note that this request wrote, removed or acted on a labelled row
+    (`audit_label.note`); nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labelled_noted = True
+
+
+def touched_labelled() -> bool:
+    """Whether this request wrote, removed or was served a row that not every reader of
+    its namespace reads: a labelled row it noted (`note_labelled_row`), or a served row
+    of a derived shadow or carrying a removal, or one whose namespace could not be read
+    (`Served`). False outside a request."""
+    bag = _current.get()
+    if bag is None:
+        return False
+    served = bag.served
+    return bag.labelled_noted or (
+        served is not None
+        and bool(served.unknown or served.label_sets or served.fallback_shadows or served.removals)
+    )
+
+
+def note_labelled_repeat() -> None:
+    """Note that the call resends one whose stored answer touched a labelled row: its
+    arguments are that call's, so its ledger row keeps none. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labelled_repeat = True
+
+
+def note_repeat_unknown() -> None:
+    """Note that the call may repeat one that touched a labelled row, which nothing it ran
+    can tell: it was sent with an idempotency key on an op that replays, whose store has
+    not answered yet (`gates.key_sent`, until `note_key_read`), or it was refused as a
+    repeat of a call whose answer is not known: an idempotency key whose first request
+    still runs or was sent with other arguments, an assistant turn key whose answer runs
+    or completed. Nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.repeat_unknown = True
+
+
+def note_key_read() -> None:
+    """Note that the call's idempotency key was read, or is not one the store reads
+    (`gates.idempotency_check`): what it holds decides the ledger row from here."""
+    bag = _current.get()
+    if bag is not None:
+        bag.repeat_unknown = False
+
+
+def wants_org_labels(org: str) -> bool:
+    """Whether the call's ledger row withholds its arguments on an unknown repeat alone
+    and `org` is not the org last read for labelled rows (`note_org_labels`): a token's
+    org read as its key was noted is read again for another org the call acts in."""
+    bag = _current.get()
+    if bag is None or not bag.repeat_unknown:
+        return False
+    return bag.labels_possible is None or bag.labels_org != org
+
+
+def note_org_labels(org: str, possible: bool) -> None:
+    """Note whether `org` may hold a labelled row (`namespace_labels.may_hold_labelled_rows`),
+    in place of any org read before; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.labels_possible, bag.labels_org = possible, org
+
+
+def args_withheld(org: str) -> bool:
+    """Whether the call's ledger row, filed under `org`, keeps no argument: it touched a
+    labelled row (`touched_labelled`), it resends one that did (`note_labelled_repeat`),
+    or it may repeat one that did and nothing told (`repeat_unknown`) unless `org` was read
+    as holding no labelled row (`note_org_labels`): an org not read, or read as another
+    org than the row's, counts as a yes."""
+    bag = _current.get()
+    if bag is None:
+        return False
+    read_none = bag.labels_possible is False and bag.labels_org == org
+    unknown = bag.repeat_unknown and not read_none
+    return bag.labelled_repeat or unknown or touched_labelled()
 
 
 def bound() -> bool:
@@ -692,14 +1148,108 @@ def claim_marked_event() -> bool:
     return True
 
 
-def mark_stage(name: str) -> None:
+@dataclass
+class StepWork:
+    """The spans, statements and provider waits of a step a request left running after its
+    answer (`server.memory.app.after_write.schedule`), kept apart from the request's own.
+    Its statements also count in the request's bag, which notes them in `step_statements`
+    for the trace row to subtract."""
+
+    span_ms: dict[str, float] = field(default_factory=dict)
+    ch_statements: int = 0
+    # Provider waits during the step, counted here instead of on the request's bag.
+    provider_calls: int = 0
+    provider_since: float = 0.0
+    provider_wait_ms: float = 0.0
+
+
+_step: contextvars.ContextVar[StepWork | None] = contextvars.ContextVar(
+    "loom_request_step", default=None
+)
+
+
+def begin_step() -> StepWork:
+    """Charge the running task's spans, statements and provider waits to a step of its own
+    from here on; its statements also count in the request's bag (`StepWork`). Called inside
+    the task, whose context is its own copy of the request's."""
+    step = StepWork()
+    _step.set(step)
+    return step
+
+
+def running_step() -> StepWork | None:
+    """The step the running task charges its work to (`begin_step`), or None."""
+    return _step.get()
+
+
+def leave_work() -> None:
+    """Count what the running task sends from here on in no request's or step's work. Called
+    inside the task, whose context is its own copy of the request's."""
+    _current.set(None)
+    _step.set(None)
+
+
+@contextmanager
+def timed(name: str) -> Iterator[None]:
+    """Add the block's wall to `span_ms[name]` of the running step (`begin_step`), else of
+    the bound bag; nothing with no bag bound."""
+    bag = current()
+    if bag is None:
+        yield
+        return
+    step = _step.get()
+    spans = step.span_ms if step is not None else bag.span_ms
+    began = time.perf_counter()
+    try:
+        yield
+    finally:
+        spans[name] = spans.get(name, 0.0) + (time.perf_counter() - began) * 1000.0
+
+
+def note_accepted() -> None:
+    """Stamp the return of the request's durable write: its first one, so a `memory.set`
+    that then supersedes the peers its own row refines is stamped when its own row landed.
+    No bag bound, or a write of a step it left after its answer (`begin_step`): nothing
+    happens."""
+    bag = current()
+    if bag is not None and bag.accepted_at is None and _step.get() is None:
+        bag.accepted_at = time.perf_counter()
+
+
+def note_vector_leg(
+    namespace: str,
+    cls: str,
+    scope: str,
+    method: str,
+    skipped: str | None,
+    would_skip: str | None,
+    leg_stage: str = "search",
+) -> None:
+    """One vector leg over a scope: the method that ranked it, why it is not its own
+    method (`skipped`), why a graph could not serve it whatever the scope's method
+    (`would_skip`: a filter, label removals, a past record time, or a read across scopes)
+    and the stage that read it (`leg_stage`: `search`, or `conflict` for a write's conflict
+    check). A leg is named by the address its control sets it by: a derived shadow's as its
+    target's scope `derived`, and a mirror's not at all, as no ledger row names a mirror.
+    No bag bound: nothing happens."""
+    bag = current()
+    if bag is None or len(bag.vector_legs) >= _MAX_VECTOR_LEGS or naming.is_mirror_name(namespace):
+        return
+    if naming.is_shadow(namespace):
+        namespace, scope = naming.target_of(namespace), "derived"
+    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", leg_stage)
+    bag.vector_legs.append("|".join(fields))
+
+
+def mark_stage(name: str, *, since: float | None = None) -> None:
     """Charge the wall since the previous mark (or the bag's start) to
-    `name`. No bag bound: nothing happens."""
+    `name`, or only since the `perf_counter()` reading `since` when that is
+    later: the wall before it stays in no stage. No bag bound: nothing happens."""
     bag = current()
     if bag is None:
         return
     try:
-        bag.mark(str(name))
+        bag.mark(str(name), since=since)
     except Exception:  # noqa: BLE001 — telemetry never fails a request
         pass
 
@@ -716,9 +1266,9 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
     try:
         if not isinstance(summary, dict) or not summary:
             return {}
-        rows = _int(summary.get("read_rows"))
-        nbytes = _int(summary.get("read_bytes"))
-        elapsed_ns = _int(summary.get("elapsed_ns"))
+        rows = summary_int(summary.get("read_rows"))
+        nbytes = summary_int(summary.get("read_bytes"))
+        elapsed_ns = summary_int(summary.get("elapsed_ns"))
         qid = str(summary.get("query_id") or "")
         if rows is None and nbytes is None and elapsed_ns is None:
             return {}
@@ -735,6 +1285,9 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
             bag.ch_read_rows += parsed["read_rows"]
             bag.ch_read_bytes += parsed["read_bytes"]
             bag.ch_elapsed_ms += parsed["elapsed_ms"]
+            if (step := _step.get()) is not None:
+                step.ch_statements += 1
+                bag.step_statements += 1
         return parsed
     except Exception:  # noqa: BLE001 — an unreadable summary is a null reading
         return {}
@@ -795,6 +1348,16 @@ def note_injected(*, facts: int = 0, chunks: int = 0) -> None:
     bag.injected_chunks += max(0, int(chunks))
 
 
+def note_vector_fallback(reason: str) -> None:
+    """Note that a vector leg of the request read a namespace's fallback, a scan or its
+    clusters, in place of its graph, for `reason`; nothing outside a request or for ''."""
+    bag = current()
+    if bag is None or not reason or reason in bag.vector_fallback:
+        return
+    if len(bag.vector_fallback) < _MAX_VECTOR_FALLBACKS:
+        bag.vector_fallback.append(reason)
+
+
 def note_schema_skipped(table: str) -> None:
     bag = current()
     if bag is None or not table:
@@ -846,7 +1409,9 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
-def _int(v: Any) -> int | None:
+def summary_int(v: Any) -> int | None:
+    """A number of a statement's response summary, which sends each as a string; None
+    when it is missing or not a number."""
     if v is None or isinstance(v, bool):
         return None
     try:
@@ -866,8 +1431,11 @@ __all__ = [
     "drop_policy_call",
     "drop_row_namespace",
     "exposed_agent",
+    "file_in",
+    "filed_in",
     "keep_policy_call",
     "mark_stage",
+    "memo",
     "next_query_seq",
     "note_argument_clamp",
     "note_ch_refused",
@@ -881,9 +1449,12 @@ __all__ = [
     "note_pg_wait",
     "note_row_namespace",
     "note_schema_skipped",
+    "note_screen",
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "note_vector_leg",
     "policy_call",
     "row_namespace",
+    "summary_int",
 ]

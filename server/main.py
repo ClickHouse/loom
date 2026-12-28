@@ -124,11 +124,14 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
         # The publication lanes end their passes and give up their slots.
         await pg_lanes.stop()
         await boot.drain_writes()
-        # The judge emits a cost event and posts scores: it stops before the
-        # emitter and the score queue drain, and both before the HTTP clients close.
+        # The judges emit cost events and the retrieval judge posts scores: they stop
+        # before the emitter and the score queue drain, and both before the HTTP clients
+        # close.
+        from server.assistant.app import answer_judge
         from server.observability import langfuse_scores, retrieval_judge
 
         await retrieval_judge.stop()
+        await answer_judge.stop()
         await langfuse_scores.drain(timeout_s=5.0)
         # Counted from the drains' start, so the emitter and the clients below
         # still close in the budget.
@@ -152,16 +155,18 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     retirement.get_gate().stopped()
 
 
-async def _stop_background(probe_listener: Any) -> None:
-    """Stop admission and signal every producer; retirement still waits for completion."""
+async def _stop_background(listeners: tuple[Any, ...]) -> None:
+    """Stop admission and signal every producer; retirement still waits for completion.
+    Stopping the writer listener hands back every content writer lease this process holds."""
     from server.code.app.index import mirrors
 
     retirement.get_gate().close()
     _readiness.begin_drain()
     for producer in tuple(retirement.get_gate().producers):
         producer.cancel()
-    if probe_listener is not None:
-        await probe_listener.stop()
+    for listener in listeners:
+        if listener is not None:
+            await listener.stop()
     mirrors.stop_warmup()
     embedder_calibration.stop_refresh_loop()
     boot.cancel_boot_tasks()
@@ -217,17 +222,15 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_clickhouse_ready()
     ch = get_client()
     await ch.connect()
+    await boot.after_connect(ch)
     # Before this process enrolls, so a refused boot leaves no participant behind.
     await boot.require_embedder_before_enrolling(ch)
-    # What /v1/health/ready checks; each answers not-ready until its state loads.
-    boot.register_readiness_checks(ch)
 
-    # Apply pending migrations on every boot, in the server's own lifespan, so
-    # the migrations the server runs match the migrations its code expects.
-    # Idempotent — the ledger skips already-applied files. Every process of the
-    # deployment runs this step; the runner takes the deployment's migration
-    # lock (a KeeperMap key) before applying, so they apply in turn and the
-    # later ones find nothing pending.
+    # Apply pending migrations on every boot, in the server's own lifespan, so the
+    # migrations the server runs match the migrations its code expects. Idempotent — the
+    # ledger skips already-applied files. Every process of the deployment runs this step;
+    # the runner takes the deployment's migration lock (a KeeperMap key) before applying, so
+    # they apply in turn and the later ones find nothing pending.
     from server.core.schema import migrate as _migrate_mod
 
     # Postgres's migrations first: the ClickHouse ones' fence is a row of its leases.
@@ -244,6 +247,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_storage_authority(ch)
     await boot.point_sql_surface(ch)
     await boot.carry_clickhouse_only_rows(ch)
+    await boot.start_model_switches()
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
     # serving and before the lease is decided on it.
@@ -282,8 +286,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     emitter = get_emitter()
     await emitter.start()
-
     await boot.ensure_default_namespace()
+    await boot.configure_org_directory()
 
     from server.workers import child as _workers_child
 
@@ -313,14 +317,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # keyring now and keeps both fresh.
     for task in await boot.start_token_state():
         track(task)
-    probe_listener = boot.start_probe_listener()
+    listeners = (boot.start_probe_listener(), await boot.start_content_writers(ch))
     track(boot.start_runtime_overrides())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
     from server.insights.app import analysis as _analysis
 
     # Provisioned and probed in the background: the lease can wait for minutes.
-    if settings.ch_users_per_statement():
+    if settings.analysis_runs():
         track(_analysis.start_probe_loop())
     track(boot.start_tracker_sources_refresher(ch))
     from server.code.app.index import repo_registry as _repo_registry
@@ -342,6 +346,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
+    await boot.log_mirror_readiness()
     boot.build_embedder()
     pg_lanes.start()  # Postgres mode: this process's share of the publication lanes
     if lease.held:
@@ -365,7 +370,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _stop_background(probe_listener)
+        await _stop_background(listeners)
         await _shut_down(ch, lease, supervisor, emitter)
         await boot.close_storage_authority()
 
@@ -602,6 +607,10 @@ mcp_server_card.attach(app)
 
 from server.transport.retirement import RetirementMiddleware  # noqa: E402
 
+# Added second to last, so only the retirement middleware, which opens no span, wraps it:
+# in a request no server span holds (the health poll, a sign-in route's tenancy check), no
+# span starts a trace without declaring its origin.
+app.add_middleware(_otel.UnenvelopedRequests)
 app.add_middleware(RetirementMiddleware)
 
 from server.auth import login as _login  # noqa: E402

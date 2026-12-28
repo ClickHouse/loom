@@ -41,7 +41,9 @@ async def _pending(
     captures_of: str | None = None,
     visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The WHERE of the pending proposals the request may read (`label_scope`) inside
+    """The WHERE of the pending proposals the request may read (`label_scope`, on the
+    table that names their writer, so it reads the caller's own kept rows at per-item
+    `own` and those of a set a collection limit clamps, `LabelScope.own_only`) inside
     `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of` keeps
     only captures (session memories waiting for review): '' every capture, an actor the
     captures that actor wrote; None (the default) every proposal. `visible_to` hides the
@@ -50,7 +52,7 @@ async def _pending(
     params: dict[str, Any] = {"org": org}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at IS NULL",
         "status = 'proposed'",
     ]
@@ -158,7 +160,7 @@ async def count_deleted_captures(
     params: dict[str, Any] = {"org": org, "since": int(since)}
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=[namespace], table="loom.memory"),
         "tombstoned_at >= toDateTime({since:UInt32})",
         CAPTURE_SQL,
     ]
@@ -263,6 +265,8 @@ async def locate_pending(
 # after it was located) answers the present time, so every run so far is set aside: a
 # run that started after that version's write may have relied on its text. No value
 # column and no FINAL: a version an unmerged part repeats moves no minimum and no maximum.
+# The rows are ones the listing already located under the label condition, and the floor
+# is a fact of each one's whole history: the versions are read by the namespace's names.
 _TEXT_FLOORS_SQL = """
     WITH {idents:Array(Tuple(String, String, String, String, String))} AS idents
     SELECT memory_key,
@@ -279,7 +283,7 @@ _TEXT_FLOORS_SQL = """
                    (agent, user_id, session_id, memory_key,
                     toStringCutToZero(content_sha256)) IN idents AS current
             FROM loom.memory_versions
-            WHERE org = {org:String} AND namespace = {ns:String}
+            WHERE org = {org:String} AND /*key*/
               AND (agent, user_id, session_id, memory_key)
                   IN arrayMap(i -> (i.1, i.2, i.3, i.4), idents)
         )
@@ -301,9 +305,13 @@ async def text_floors(
     the present time: no run so far is known to have relied on its text. The identities
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
-    rows = await query_all_sliced(
-        ch, _TEXT_FLOORS_SQL, {"org": org, "ns": namespace, "idents": identities}, "idents"
+    params: dict[str, Any] = {"org": org, "idents": identities}
+    # By name alone (`/*key*/`), at the names the listing located its rows by on
+    # `loom.memory`: the shadow of the caller's own kept rows among them.
+    sql = await label_scope.filled(
+        _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
     )
+    rows = await query_all_sliced(ch, sql, params, "idents")
     return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 
 
@@ -332,7 +340,8 @@ async def fetch_previews(
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs}
-    names = label_scope.key_sql(await label_scope.scope(org, [namespace]), params)
+    label = await label_scope.scope(org, [namespace])
+    names = label_scope.key_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,

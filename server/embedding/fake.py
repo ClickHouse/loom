@@ -14,6 +14,7 @@ import hashlib
 import math
 from typing import ClassVar
 
+from server.core.embedding_space import served_label
 from server.embedding import _provider
 from server.embedding.normalize import query_text
 from server.llm import customer
@@ -21,7 +22,7 @@ from server.llm import customer
 
 def fake_model_name(dim: int) -> str:
     """The stored label of the deterministic embedder at this width."""
-    return f"fake-ngram-{dim}"
+    return served_label("fake", "", dim)
 
 
 class FakeNGramEmbedder:

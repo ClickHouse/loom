@@ -79,7 +79,7 @@ def make_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def fake_fetch(**kw: Any) -> list[Any]:
         return [
             deep.EvidenceTurn(
-                memory_key="m1",
+                memory_keys=("m1",),
                 role="user",
                 observed_at="2023-05-21 10:00",
                 content="I met Samantha at the beach outing",

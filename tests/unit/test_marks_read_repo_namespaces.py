@@ -1,7 +1,8 @@
 """The namespaces a `repo` list and inspect's repository totals read
 (`marks_read.repo_namespaces`, `event_namespaces`): candidates read a page at a time, the
 ones the caller cannot read dropped before the cap of 200, a cut list noted under the op
-reading it, and the gate's own rules when auth is off; no statement runs."""
+reading it, one whose check could not be verified left out and noted, and the gate's own
+rules when auth is off; no statement runs."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.auth.authz import CachedGate
 from server.knowledge.app import marks_read
 from server.knowledge.store import document_marks
 from server.observability import degradations
@@ -18,16 +21,22 @@ from server.operations.base import Role
 CAP = marks_read.REPO_NAMESPACES_MAX
 
 
-class _Gate:
-    """A token's gate that admits the namespaces in `readable` at viewer."""
+class _Gate(CachedGate):
+    """A token's gate that admits the namespaces in `readable` at viewer and could not
+    verify its check of those in `unsure`; `admits`, and what it marks or notes, are the
+    real gate's."""
 
     readable: frozenset[str] = frozenset()
+    unsure: frozenset[str] = frozenset()
 
-    def __init__(self, auth: Any, org: str) -> None:
+    def __init__(self, auth: Any, org: str, **kw: Any) -> None:
         assert org == "acme"
+        super().__init__(auth, org, **kw)
 
-    async def admits(self, namespace: str, role: Role) -> bool:
+    async def verdict(self, namespace: str, role: Role, **_: Any) -> bool | None:
         assert role is Role.VIEWER
+        if namespace in self.unsure:
+            return None
         return namespace in self.readable
 
 
@@ -114,7 +123,8 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
     pages: _Pages, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when, with auth off, a namespace is kept without the gate's own rules
-    (`row_reach`) admitting it at viewer, or a refusal it could not verify keeps one."""
+    (`row_reach`) admitting it at viewer, or a refusal it could not verify keeps one or
+    goes unnoted."""
     asked: list[tuple[str, str, Role]] = []
     answers = {"docs": True, "secret": False, "team": True, "unverified": None}
 
@@ -123,7 +133,29 @@ async def test_auth_off_asks_the_gate_for_each_namespace(
         return answers[namespace]
 
     monkeypatch.setattr(marks_read, "current_auth", lambda: None)
-    monkeypatch.setattr(marks_read, "row_reach", reach)
+    monkeypatch.setattr(authz, "row_reach", reach)  # as `readable_among` asks it
     pages.namespaces = sorted(answers)
-    assert await _repo() == ["docs", "team"]
+    with degradations.scoped():
+        assert await _repo() == ["docs", "team"]
+        assert degradations.current() == ["identity: mark_namespaces_unverified"]
     assert asked == [("acme", ns, Role.VIEWER) for ns in pages.namespaces]
+
+
+@pytest.mark.parametrize("read", [_repo, _events])
+async def test_a_namespace_whose_check_could_not_be_verified_is_left_out_and_noted(
+    pages: _Pages, monkeypatch: pytest.MonkeyPatch, read: Any
+) -> None:
+    """Fails when a namespace Loom found, whose check could not be verified, is kept or
+    leaves no note: the answer is whole without it, so it is noted in `degraded`, naming
+    no namespace, and the request is not marked the server's."""
+    from server.auth import fail_closed
+    from server.core import request_work
+
+    pages.namespaces = ["a-open", "b-unverified", "c-secret"]
+    monkeypatch.setattr(_Gate, "readable", frozenset({"a-open"}))
+    monkeypatch.setattr(_Gate, "unsure", frozenset({"b-unverified"}))
+    request_work.begin()
+    with degradations.scoped():
+        assert await read() == ["a-open"]
+        assert degradations.current() == ["identity: mark_namespaces_unverified"]
+    assert not fail_closed.answered_unverified()

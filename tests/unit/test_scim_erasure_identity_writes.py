@@ -193,6 +193,7 @@ async def setup_delegated_world(people, monkeypatch, kind, count):
         token_id="unit-end-user-token",
         issued_at=int(time.time()),
     )
+    # The parent's own rows and its rows in its org, each with its cutoff.
     world.expected_revocation_keys = sorted(
         key
         for subject in (OWNER, parent.token_id)
@@ -200,6 +201,8 @@ async def setup_delegated_world(people, monkeypatch, kind, count):
             subject,
             revocation.CUTOFF_PREFIX + subject,
             revocation.SCIM_PREFIX + subject,
+            revocation.in_org_key(ORG, subject),
+            revocation.CUTOFF_PREFIX + revocation.in_org_key(ORG, subject),
         )
     )
     child = await delegate(

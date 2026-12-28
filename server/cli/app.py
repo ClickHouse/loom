@@ -31,6 +31,7 @@ from server.cli.import_clickgap import _add_clickgap_import_parser
 from server.cli.import_native_memory import _add_native_import_parser
 from server.cli.import_recall import _add_recall_import_parser
 from server.cli.install import _INSTALL_HELP, _add_install_flags, _cmd_install
+from server.cli.install import main as _install_main
 from server.cli.login import (
     VERIFY_CHAIN,
     add_login_parsers,
@@ -60,6 +61,7 @@ from server.cli.reports import (
     _cmd_export_actions,
 )
 from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
+from server.cli.restore_drill import _add_restore_drill_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -70,6 +72,7 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
+from server.cli.upgrade_check import _add_upgrade_parser
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
@@ -304,7 +307,7 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
-    """The `version`, `install`, `demo` and `init` subcommands."""
+    """The `version`, `install`, `demo`, `evaluate` and `init` subcommands."""
     p_ver = sub.add_parser("version", help="Print installed Loom version.")
     p_ver.set_defaults(func=_cmd_version)
 
@@ -313,19 +316,23 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
     p_install.set_defaults(func=_cmd_install)
 
     from server.cli.demo import register_demo_cli
+    from server.cli.evaluate import register_evaluate_cli
     from server.cli.init import register_init_cli
 
     register_demo_cli(sub)
+    register_evaluate_cli(sub)
     register_init_cli(sub)
 
 
 def _add_sso_parsers(sub: Any) -> None:
     from server.cli.bots import register_bot_cli
+    from server.cli.contracts import register_contracts_cli
     from server.cli.identity import register_identity_cli
     from server.cli.sso import register_sso_cli
 
     register_sso_cli(sub)
     register_bot_cli(sub)
+    register_contracts_cli(sub)
     register_identity_cli(sub)
 
 
@@ -358,6 +365,8 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_restore_cleanup_parser,
     _add_governance_journal_parser,
     _add_backup_parser,
+    _add_restore_drill_parser,
+    _add_upgrade_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,
@@ -383,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
         from server.cli import compliance_chain
 
         return compliance_chain.main(raw[2:])
+    if raw[:1] == ["install"]:
+        return _install_main(raw[1:])
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse. `compliance` "

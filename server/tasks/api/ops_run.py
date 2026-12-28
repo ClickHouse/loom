@@ -25,10 +25,10 @@ from server.tasks.api.models_run import (
     RunRetractCreditInput,
     RunRetractCreditOutput,
 )
+from server.tasks.app.read_receipts import receipted_run_get
 from server.tasks.app.run import (
     handle_run_begin,
     handle_run_complete,
-    handle_run_get,
     handle_run_grade,
     handle_run_list,
     handle_run_reliance,
@@ -53,14 +53,17 @@ run_begin = Operation(
 run_complete = Operation(
     name="run.complete",
     session_content=True,
+    # `final_response` and `summary` are the run's closing line.
+    stores_lines=True,
     input_model=RunCompleteInput,
     output_model=RunCompleteOutput,
     handler=handle_run_complete,
     # A close after the client's credits only the memories no close reported, but two
-    # closes that both read the run active both apply. Of two client closes, or a client's
-    # and its MCP session's, the last row to land keeps its status, confidence and
-    # memories_used; a client's close stands over the idle sweep's, which takes the version
-    # of the row it read plus 1 s.
+    # closes that both read the run active both apply. Of two client closes, the last row
+    # to land keeps its status, confidence and memories_used; a client's close stands over
+    # the idle sweep's, which takes the version of the row it read plus 1 s. An agent's
+    # report on a run it does not end is written one version above the row it read, so a
+    # close that lands meanwhile stands.
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
@@ -71,6 +74,8 @@ run_progress = Operation(
     maturity="experimental",
     # Hooks send the reply's first sentence and the commands they chose, as run.begin does.
     session_content=True,
+    # `doing` and `last_action` are the run board's line.
+    stores_lines=True,
     input_model=RunProgressInput,
     output_model=RunProgressOutput,
     handler=handle_run_progress,
@@ -86,6 +91,8 @@ run_intent = Operation(
     # A declared intent carries the run's one-sentence summary, and paths and symbols
     # name what a session is working on.
     session_content=True,
+    # A declared `summary` is a line, which overlaps serve to other runs' callers.
+    stores_lines=True,
     input_model=RunIntentInput,
     output_model=RunIntentOutput,
     handler=handle_run_intent,
@@ -99,7 +106,7 @@ run_get = Operation(
     name="run.get",
     input_model=RunGetInput,
     output_model=RunGetOutput,
-    handler=handle_run_get,
+    handler=receipted_run_get,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

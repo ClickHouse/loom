@@ -3,6 +3,7 @@ list a revision stores and pairs, and the SDK helpers that send it."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -187,6 +188,30 @@ async def test_a_revisions_entities_are_paired_and_its_text_is_not_mined(
         _row(), value, op="memory.update", ch=None, entities=["Orion", "Vega"], declared=True
     )
     assert projected == [declared_entities(["Orion", "Vega"])] == [["orion", "vega"]]
+
+
+@pytest.mark.parametrize("label", [{"reach_removed": ["ops#5:everyone"]}, {"label_set_id": 7}])
+async def test_a_revision_with_a_label_or_removals_projects_no_edge(
+    projected: list[list[str]], label: dict[str, Any]
+) -> None:
+    """No graph read applies a label, so a row some reader may not read names no edge."""
+    await edge_links.project_revised_edges(
+        {**_row(), **label}, "Orion ships with Vega", op="memory.update", ch=None, entities=["a"]
+    )
+    assert projected == []
+
+
+def test_a_set_projects_its_entities_only_for_an_unlabelled_row_of_the_target() -> None:
+    from server.memory.app import set_commit
+
+    def projects(row: dict[str, Any], stored_apart: bool = False) -> bool:
+        w = SimpleNamespace(memory_row=row, stored_apart=stored_apart)
+        return bool(set_commit._SetWrite.projects_graph.fget(w))
+
+    assert projects({})
+    assert not projects({}, stored_apart=True)
+    assert not projects({"reach_removed": ["ops#5:everyone"]})
+    assert not projects({"label_set_id": 7})
 
 
 async def test_a_revision_maps_the_names_its_edges_store(

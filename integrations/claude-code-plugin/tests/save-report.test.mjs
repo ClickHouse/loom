@@ -11,7 +11,10 @@ import {
   NOTICE_LINE_MAX,
   UNCONFIRMED_GRACE_MS,
   appendNotice,
+  asideKeys,
+  asideLine,
   dueNotices,
+  keptHomes,
   keptLine,
   keptOf,
   noticeBytes,
@@ -38,7 +41,6 @@ const done = (id, n, { proposed = 0, titles = titled(...["A", "B", "C"].slice(0,
   keys: keys ?? Array.from({ length: n }, (_, i) => `${id}-k${i + 1}`),
   at: T0 + 100,
 });
-const told = (id, what) => ({ e: "told", id, what, at: T0 + 200 });
 const person = (events, now = T0 + 1000, opts) => dueNotices(events, now, opts).person;
 
 const KEPT_A = "Loom kept 1 memory from your save: A.";
@@ -147,6 +149,56 @@ test("a failed and a kept save give two sentences on one line", () => {
   assert.equal(
     person([save("a"), done("a", 1), save("b", T0 + 5), failed]),
     `${KEPT_A} Loom: the save failed (HTTP 500). Loom tries those turns again at this session's next capture; type loom: save to retry now.`,
+  );
+});
+
+test("rows kept in the person's own memories are named by the write's answer and said once", () => {
+  const kept = (key) => ({
+    memory_key: key,
+    withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } },
+  });
+  assert.deepEqual(asideKeys(kept("k1")), ["k1"]);
+  assert.deepEqual(asideKeys({ written: [kept("k1"), { memory_key: "k2" }, kept("k3")], ...kept("k9") }), ["k1", "k3"]);
+  assert.deepEqual(asideKeys({ written: [{ memory_key: "k2" }] }), []);
+  assert.deepEqual(asideKeys({ withheld: { reason: "x" } }), []);
+  assert.deepEqual(asideKeys(null), []);
+  // Where they were kept, each place once; a place that is no namespace and user is none.
+  const elsewhere = { memory_key: "k4", withheld: { kept_in: { namespace: "me", user_id: "v" } } };
+  const odd = { memory_key: "k5", withheld: { kept_in: { namespace: "me" } } };
+  assert.deepEqual(keptHomes({ written: [kept("k1"), elsewhere, kept("k3"), odd, { memory_key: "k2" }] }), [
+    { namespace: "me", user_id: "u" },
+    { namespace: "me", user_id: "v" },
+  ]);
+  assert.deepEqual(keptHomes(kept("k1")), [{ namespace: "me", user_id: "u" }]);
+  assert.deepEqual(keptHomes({ written: [{ memory_key: "k2" }] }), []);
+  assert.deepEqual(keptHomes(null), []);
+  // The list returned the kept row (`own`): one memory, said once where it went.
+  const listed = keptOf([{ memory_key: "k1", value: "A" }], ["k1"]);
+  assert.deepEqual([listed.n, listed.aside, listed.unlisted], [1, 1, undefined]);
+  const ONLY_A = `${KEPT_A} It is in your own memories only: it drew on content not every reader here may see.`;
+  assert.equal(person([save("a"), { ...done("a", 1), aside: 1 }]), ONLY_A);
+  assert.equal(
+    person([save("a"), { ...done("a", 2), aside: 1 }]),
+    "Loom kept 2 memories from your save: A · B. 1 of them is in your own memories only: it drew on content not every reader here may see.",
+  );
+  // The list left them out (`false`): counted from the answer alone, and the save is no empty one.
+  const unlisted = keptOf([{ memory_key: "k2", value: "B" }], ["k1"]);
+  assert.deepEqual([unlisted.n, unlisted.aside, unlisted.unlisted], [1, undefined, 1]);
+  // One the list returned held for review counts as held alone, not as left out too.
+  const held = keptOf([{ memory_key: "k1", value: "A", status: "proposed" }], ["k1"]);
+  assert.deepEqual([held.n, held.proposed, held.aside, held.unlisted], [0, 1, undefined, undefined]);
+  assert.equal(person([save("a"), { ...done("a", 0), unlisted: 2 }]), asideLine(2));
+  assert.equal(
+    person([save("a"), { ...done("a", 1), unlisted: 1 }]),
+    `${KEPT_A} Loom also kept 1 memory from your save in your own memories only: it drew on content not every reader here may see.`,
+  );
+  assert.equal(
+    person([save("a"), { ...done("a", 0), unlisted: 1 }, save("b", T0 + 5), done("b", 0)]),
+    `Loom, from your last 2 saves: nothing new to keep. ${asideLine(1)}`,
+  );
+  assert.equal(
+    person([save("a"), { ...done("a", 1), aside: 1 }, save("b", T0 + 5), done("b", 1, { titles: titled("B") })]),
+    "Loom, from your last 2 saves: kept 2 memories: A · B. 1 of them is in your own memories only: it drew on content not every reader here may see.",
   );
 });
 

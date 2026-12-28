@@ -28,12 +28,28 @@ const notShownLine = (n: number) =>
     ? `${n.toLocaleString()} linked row you cannot read or that does not exist`
     : `${n.toLocaleString()} linked rows you cannot read or that do not exist`;
 
-/** The end of an edge further from the row, which Open opens: never the row itself. */
+// A node's name in the answer: its key, and for a decision of another scope or a version of
+// one its namespace and version, so one key in two namespaces is two nodes.
+const nodeId = (key: string, namespace = "", version = "") => `${namespace}\u0000${key}\u0000${version}`;
+const edgeId = (edge: ChainEdge) =>
+  [
+    edge.from_namespace,
+    edge.from_key,
+    edge.from_version,
+    edge.to_namespace,
+    edge.to_key,
+    edge.to_version,
+    edge.relation,
+  ].join("\u0000");
+
+/** The end of an edge further from the row, which Open opens: never the row itself, a
+ *  decision of another scope or a version of a decision, none of which is a row of this
+ *  namespace to open. */
 function farEnd(edge: ChainEdge, nodes: Map<string, ChainNode>): ChainNode | undefined {
-  const from = nodes.get(edge.from_key);
-  const to = nodes.get(edge.to_key);
+  const from = nodes.get(nodeId(edge.from_key, edge.from_namespace, edge.from_version));
+  const to = nodes.get(nodeId(edge.to_key, edge.to_namespace, edge.to_version));
   const far = from && to && from.hop > to.hop ? from : to;
-  return far && far.hop > 0 ? far : undefined;
+  return far && far.hop > 0 && !far.namespace && !far.version_id ? far : undefined;
 }
 
 /**
@@ -123,7 +139,7 @@ export function WhyPanel({ scope, memoryKey, onOpen }: { scope: Scope; memoryKey
 
 function Chain({ chain, impact, onOpen }: { chain: MemoryChain; impact: boolean; onOpen: OpenRow }) {
   const { edges, suggested, not_shown: notShown, cut } = chain;
-  const nodes = new Map(chain.nodes.map((n) => [n.memory_key, n]));
+  const nodes = new Map(chain.nodes.map((n) => [nodeId(n.memory_key, n.namespace, n.version_id), n]));
   return (
     <div className="space-y-3 text-xs">
       {edges.length > 0 ? (
@@ -132,7 +148,7 @@ function Chain({ chain, impact, onOpen }: { chain: MemoryChain; impact: boolean;
             const far = farEnd(edge, nodes);
             const row = far?.rows[0];
             return (
-              <li key={`${edge.from_key}\u0000${edge.to_key}\u0000${edge.relation}`} className="flex items-start gap-2">
+              <li key={edgeId(edge)} className="flex items-start gap-2">
                 <span className="min-w-0 flex-1 text-text wrap-anywhere">{edge.sentence}</span>
                 {far && row && (
                   <Button

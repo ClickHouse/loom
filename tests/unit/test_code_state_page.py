@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
@@ -21,7 +22,15 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput, MemoryListInput
 from server.memory.api.models_procedure import ProcedureListInput
 from server.memory.api.ops_crud import memory_get_by_id
-from server.memory.app import code_link_reads, code_state, handlers, procedure, query
+from server.memory.app import (
+    code_link_reads,
+    code_state,
+    handlers,
+    private_notes,
+    procedure,
+    query,
+    restore_marks,
+)
 from server.memory.domain import code_change
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -56,6 +65,12 @@ def _columns(key: str, n: int, **over: Any) -> dict[str, Any]:
         "confidence": 1.0,
         "version": n,
         "created_at": "2026-09-19 00:00:00",
+        # The score list's statement selects these, and its entries read them for `expired`.
+        "expires_at": None,
+        "on_expire": "",
+        "tombstoned_at": None,
+        # Selected too: an entry serves a copied row's class.
+        "source_class": "asserted",
         "status": "active",
         "pinned": False,
         "run_id": "-",
@@ -341,6 +356,49 @@ async def test_get_by_id_says_what_memory_get_says(links, stored, monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_memory_get_alone_names_the_changed_code_the_linked_code_relies_on(
+    links, stored, monkeypatch
+) -> None:
+    mark = {"path": "src/b.py", "name": "src.b::f", "commit": _COMMIT, "at": datetime(2026, 9, 20)}
+    unseen = _link(1, "moved", code_namespace="code-secret", deps_changed=[mark | {"name": "g"}])
+    links.hidden = {"code-secret"}
+    links.rows = [_link(1, "fresh", deps_changed=[mark], deps_more=2), unseen]
+    others = [(await _bulk()).results["changed"], (await _listed()).entries[0]]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    others.append(await _by_id())
+
+    async def got(**over: Any) -> dict[str, Any]:
+        out = await handlers.handle_memory_get(MemoryGetInput(**_WHO, memory_key="changed", **over))
+        return out.model_dump(mode="json")
+
+    relied = {
+        "dependencies_changed": [
+            {"path": "src/b.py", "symbol": "src.b::f", "changed_since": _COMMIT}
+        ],
+        "dependencies_changed_more": 2,
+        "dependencies_note": "Code it relies on changed: `f` in `src/b.py`, commit c0ffeec; "
+        "and 2 more. Read them before you rely on this note.",
+    }
+    whole = await got()
+    assert {k: whole[k] for k in relied} == relied and whole["code_state"] == "fresh"
+    assert await got(fields=["dependencies_note"]) == {
+        "found": True,
+        "unchanged": False,
+        "source_class": "asserted",
+        "dependencies_note": relied["dependencies_note"],
+    }
+    for entry in others:
+        assert _coded(entry) == {"code_state": "fresh"}
+        assert relied.keys().isdisjoint(entry.model_dump(mode="json"))
+    reads = len(links.reads)
+    await _bulk(fields=list(relied))
+    assert len(links.reads) == reads  # it answers none of them
+    links.rows.append(_link(1, "changed"))
+    whole = await got()
+    assert _coded(await _by_id()) == _CHANGED and relied.keys().isdisjoint(whole)
+
+
+@pytest.mark.asyncio
 async def test_only_the_get_by_id_op_reads_links(links, stored, monkeypatch) -> None:
     """A correction and a removal request read a memory by the plain handler."""
     assert memory_get_by_id.handler.__wrapped__ is handlers.handle_memory_get_by_id_op  # type: ignore[attr-defined]
@@ -386,9 +444,19 @@ async def test_a_stalled_link_read_is_cut_and_the_answer_goes_out_without_it(
 
 @pytest.mark.parametrize("op", ["memory.list", "memory.bulk_get", "memory.get_by_id"])
 def test_the_shape_prices_the_wait_on_top_of_what_it_follows(op: str) -> None:
-    """The links are read last: after the op's other reads, at their largest shape."""
+    """The links are read after the op's other reads, at their largest shape. The caller's
+    own private notes are read beside the page and noted after its links, so the "private"
+    shape prices the links' wait on top of the base budget. A list of deleted rows reads
+    the refusal policy for its marks after its links, so that shape prices its own wait
+    on top of the links'."""
     # a page at another time ("past_time") reads no link
-    not_followed = {code_state.SHAPE, "past_time"}
+    not_followed = {code_state.SHAPE, "past_time", "private", restore_marks.SHAPE}
     shapes = OP_SHAPE_BUDGETS_P99_MS[op]
     followed = [OP_BUDGETS_P99_MS[op], *(shapes[s] for s in shapes.keys() - not_followed)]
     assert shapes[code_state.SHAPE] >= max(followed) + code_state.WITHIN_S * 1000
+    if restore_marks.SHAPE in shapes:
+        marks_ms = restore_marks.PROBE_WITHIN_S * 1000
+        assert shapes[restore_marks.SHAPE] >= shapes[code_state.SHAPE] + marks_ms
+    if "private" in shapes:
+        assert shapes["private"] >= OP_BUDGETS_P99_MS[op] + code_state.WITHIN_S * 1000
+        assert shapes["private"] >= private_notes.READ_S * 1000

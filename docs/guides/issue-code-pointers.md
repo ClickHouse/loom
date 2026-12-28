@@ -157,11 +157,15 @@ lists the answer's places to edit:
 - A unit of any other file is a place whatever its kind: a line window of a file the
   index reads as text, a schema, configuration.
 - A test, or a file of a test data directory, is a place when the request asks for tests
-  or the prompt names its file. A document is one when the request asks for
-  documentation or the prompt names its file. A numbered Python migration, a C or C++
-  file in a directory below a directory named `external`, a top-level `extern` or
-  `release` directory, a packaging script and the top-level `pyproject.toml` are places
-  only when the prompt names the file.
+  or the prompt names its file. This includes type tests such as `merge.test-d.ts`
+  and `merge.spec-d.mts`, and property tests such as `merge.test-prop.ts`.
+- A document is a place when the request asks for documentation or the prompt names
+  its file. This includes `.html` and `.htm` files under `_site/`, `_build/html/` and
+  `_build/dirhtml/`. HTML templates elsewhere and scripts in those directories remain
+  eligible for implementation questions.
+- A numbered Python migration, a C or C++ file in a directory below a directory named
+  `external`, a top-level `extern` or `release` directory, a packaging script and the
+  top-level `pyproject.toml` are places only when the prompt names the file.
 - A class and its own methods send one pointer: the method the prompt names, else the
   class when the prompt names it, else the one the index ranked first. A range over 200
   lines gives way to a definition the answer holds inside it, and is otherwise listed as
@@ -186,6 +190,11 @@ tests (`integrations/claude-code-plugin/tests/prompt-pack.test.mjs`), the Python
 (`sdk/typescript/src/pointers.test.ts`) run every case against the function each one
 ships. For the same prompt the three send the same query, and for the same answer they
 build the same block, byte for byte.
+
+This section is about a plugin whose `LOOM_PROMPT_PLAN` is unset or not `compact`:
+under `compact` a plugin's search asks for no pick, the plugin sends at most one
+pointer of its answer, and it bounds the wait at 2.5 seconds for every prompt
+([compact code pointers](../features/integrations/claude-code.md#what-a-prompt-gets)).
 
 What the plugins do and the SDKs do not:
 
@@ -222,6 +231,9 @@ What the plugins do and the SDKs do not:
   answer can carry one sentence that states the cause (`pick_cause`), and a plugin
   prints it as the last line of the block, under a label that calls it unchecked:
   `Cause (a candidate a model wrote from the indexed code, not checked): <sentence>`.
+  Set `LOOM_PROMPT_PACK_CAUSE=off` to keep the ranking and omit the sentence.
+  The hook asks the server to skip the second model call. Servers that ignore
+  `omit_pick_cause` can still make that call.
   An SDK's answer has no
   pick and so no sentence: its block ends with its last pointer.
 - **Count a first pick outside the definitions as a place.** The first result of an
@@ -307,7 +319,11 @@ task unchanged, when:
   `<task-notification>`), thanks or a greeting, a task over supplied text only ("Use only the provided source …"), a
   search for a literal string, a task about uncommitted work, a question about a change
   in history or about saved memory, or one of the three questions about a named
-  definition. No request is sent for these;
+  definition. The same applies to short standalone follow-ups such as
+  "Please continue", "Run the tests again", "Commit and push" or
+  "Find the bug and fix it". The check reads the whole prompt, so adding
+  "The parser loses the last field" to that last example keeps the search.
+  These skipped prompts send no request.
 - replacing the credentials leaves no text to search with, as in a prompt of more than
   about 120,000 characters that opens with a private-key block which has no end line.
   No request is sent;
@@ -373,10 +389,10 @@ call. The same request without `llm_legs` or `rerank` reaches the model there, a
 The coding-agent plugins' prompt hook sends the same two fields with its search, so a
 prompt it searches starts no text-generation call either. The one exception is
 [the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report):
-for a prompt that reads as a bug report the hook asks for `rerank: "builtin:pick"`,
-which is one model call on a deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a
-second one for the cause sentence after a pick the model is confident of, and none
-elsewhere.
+for a prompt that reads as a bug report the hook, with `LOOM_PROMPT_PLAN` unset or
+not `compact`, asks for `rerank: "builtin:pick"`, which is one model call on a
+deployment that sets `LOOM_CODE_SEARCH_PICK_MODEL`, a second one for the cause
+sentence after a pick the model is confident of, and none elsewhere.
 
 ## What it costs
 

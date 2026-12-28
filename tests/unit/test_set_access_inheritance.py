@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
@@ -43,6 +45,7 @@ from server.core.errors import (
 from server.core.leases import LeaseUnavailable
 from server.core.listed_names import quoted_name
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.identity.api.models_grants import WithheldTarget
 from server.identity.app import direct_roles
 from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
@@ -84,7 +87,8 @@ class World:
     until a write of the namespace's access leaves both with the access written;
     `rowless` the namespaces that have no directory row, whose first one a write records
     in `first_rows`; `configured` the operator's entries, the others being added from the
-    page; `grants` its live grants; `events` the registry writes, reads and maintainer
+    page; `unregistered` the operator's entries that have no registry row until a write
+    stores one; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
     what another call changes once a namespace's directory row has been read; `branches`
     the trunk's branches as the registry lists them; `unresolved` those of them that
@@ -127,6 +131,7 @@ class World:
     rowless: set[str] = field(default_factory=set)
     first_rows: list[tuple[str, bool, str]] = field(default_factory=list)
     configured: set[str] = field(default_factory=set)
+    unregistered: set[str] = field(default_factory=set)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -209,9 +214,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def none(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def live_row(cfg: Any, ch: Any = None) -> dict[str, Any]:
+    async def live_row(cfg: Any, ch: Any = None) -> dict[str, Any] | None:
         if cfg.namespace in w.removed:
             raise ValidationError(f"{cfg.namespace} was removed", code="NOT_A_REPO")
+        if cfg.namespace in w.unregistered:
+            return None
         return {
             "active": True,
             "classification": w.classes[cfg.namespace],
@@ -250,6 +257,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.events.append(("write", cfg.namespace))
         w.classes[cfg.namespace], w.policies[cfg.namespace] = classification, join_policy
         w.directory.pop(cfg.namespace, None)
+        w.unregistered.discard(cfg.namespace)
         if value is not None:
             w.fields[cfg.namespace] = value
 
@@ -991,7 +999,9 @@ async def test_the_answer_and_the_audit_name_only_the_branches_the_listing_shows
     async def read_back() -> str:
         """The row as `audit.list` answers it to the reader `world.hidden` stands for."""
         rows = [("code.repo.set_access", stored)]
-        return caller_audit_subject(*rows[0], listed_namespaces=await listed_namespaces(ORG, rows))
+        return caller_audit_subject(
+            *rows[0], org=ORG, listed_namespaces=await listed_namespaces(ORG, rows)
+        )
 
     unlisted = json.loads(await read_back())
     assert (unlisted["applied_to"], unlisted["hidden_branches"]) == ([], 1)
@@ -1041,7 +1051,7 @@ async def test_a_restricted_branch_reads_its_own_new_join_policy_at_once(
     monkeypatch.setattr(nc, "branch_access", BRANCH_ACCESS)
     rules = {ns: (True, False, policy) for ns, policy in world.policies.items()}
     try:
-        nc._kept(ORG, rules, None)
+        nc._kept(ORG, rules, None, time.monotonic())
         with pytest.raises(ValidationError):
             await _call(B1, inherits_trunk_access=True, dry_run=True)
         await _call(B1, join_policy="approval")
@@ -1078,6 +1088,193 @@ async def test_turning_inheritance_off_answers_the_access_it_read_under_its_clai
         assert now == (out.previous_classification, out.previous_join_policy)
         assert now == ("restricted", "approval")
     assert world.writes == [(B3, "restricted", "approval", inheritance.NO)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turned", ["off", "on"])
+@pytest.mark.parametrize(
+    ("registry_row", "directory_row", "stored"),
+    [
+        (("standard", "approval"), ("restricted", "approval"), ("restricted", "approval")),
+        (("standard", "open"), ("standard", "approval"), ("standard", "approval")),
+        (("restricted", "approval"), ("standard", "approval"), ("restricted", "approval")),
+        (("standard", "approval"), ("standard", "open"), ("standard", "approval")),
+        (("restricted", "approval"), ("standard", "open"), ("restricted", "approval")),
+        (("standard", "open"), ("restricted", "open"), ("restricted", "approval")),
+        (("standard", "approval"), ("standard", "approval"), ("standard", "approval")),
+    ],
+    ids=[
+        "its-directory-row-alone-restricts",
+        "its-directory-row-alone-holds-the-stricter-rule",
+        "its-registry-row-alone-restricts",
+        "its-registry-row-alone-holds-the-stricter-rule",
+        "its-registry-row-alone-restricts-and-holds-the-stricter-rule",
+        "its-directory-row-restricts-under-open",
+        "both-rows-hold-one-access",
+    ],
+)
+async def test_a_value_write_stores_the_strictest_access_of_the_branch_s_two_rows(
+    world: World,
+    turned: str,
+    registry_row: tuple[str, str],
+    directory_row: tuple[str, str],
+    stored: tuple[str, str],
+) -> None:
+    """Fails when a change of the value alone writes the registry row with the access
+    that row stored, or with the directory row's join rule where the registry row holds
+    the stricter one: the registry row is then the newer of the two, so it would say a
+    wider access than one of the rows held. Turned off, or on (through a confirmed
+    preview where the branch stands restricted), the row is stored restricted where
+    either row says so, under the stricter of the two rows' join rules, and never `open`
+    where restricted. The call answers the access the branch stands with: restricted
+    where either row says so, under the directory row's join rule. A branch whose rows
+    hold one access is written with it."""
+    ns, value = (B3, inheritance.NO) if turned == "off" else (B1, inheritance.YES)
+    world.classes[ns], world.policies[ns] = registry_row
+    world.directory[ns] = directory_row
+    # The classification snapshot: restricted where the entry or the directory row is,
+    # under the directory row's join rule (`nc.branch_access`).
+    by_either = "restricted" if "restricted" in (registry_row[0], directory_row[0]) else "standard"
+    world.stale[ns] = (by_either, directory_row[1])
+    world.classes[TRUNK] = stored[0]
+    sent: dict[str, str] = {}
+    if turned == "on" and stored[0] == "restricted":
+        shown = await _call(ns, inherits_trunk_access=True)
+        assert shown.preview is not None and world.writes == []
+        sent = {"preview_sha256": shown.preview.preview_sha256}
+    out = await _call(ns, inherits_trunk_access=turned == "on", **sent)
+    assert world.writes == [(ns, *stored, value)]
+    assert (out.classification, out.join_policy) == (by_either, directory_row[1])
+
+
+@pytest.mark.asyncio
+async def test_a_value_write_gives_an_entry_with_no_registry_row_its_own_join_rule(
+    world: World,
+) -> None:
+    """Fails when a change of the value writes the first registry row of an operator's
+    entry under the `open` its directory row holds. With no registry row the entry's
+    configuration stands for it, joined by approval where the entry is not public, and
+    the write stores the stricter of the two rules. The call answers the access the
+    branch stands with, under the directory row's join rule."""
+    world.configured.add(B3)
+    world.unregistered.add(B3)
+    world.directory[B3] = ("standard", "open")
+    out = await _call(B3, inherits_trunk_access=False)
+    assert world.writes == [(B3, "standard", "approval", inheritance.NO)]
+    assert (out.classification, out.join_policy) == ("standard", "open")
+
+
+def _rows_written_apart(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> dict[tuple[str, str], int]:
+    """The world's two rows of a namespace, each written by its own statement as the
+    stores write them: a directory write stores its access in `directory`, and a registry
+    write leaves the directory row holding what it held. Returns when each row was last
+    written, as the count of the row writes up to it, by (row, namespace)."""
+    written: dict[tuple[str, str], int] = {}
+    registry_write = reg.upsert_access
+
+    def note(row: str, ns: str) -> None:
+        written[row, ns] = max(written.values(), default=0) + 1
+
+    async def directory(_ch: Any, cfg: Any, _row: Any, changes: dict[str, Any]) -> None:
+        world.directory[cfg.namespace] = (changes["classification"], changes["join_policy"])
+        note("directory", cfg.namespace)
+
+    async def registry_row(cfg: Any, **access: Any) -> None:
+        ns = cfg.namespace
+        held = world.directory.get(ns, (world.classes[ns], world.policies[ns]))
+        await registry_write(cfg, **access)
+        if held != (world.classes[ns], world.policies[ns]):
+            world.directory[ns] = held
+        note("registry", ns)
+
+    monkeypatch.setattr(h, "_write_directory_access", directory)
+    monkeypatch.setattr(reg, "upsert_access", registry_row)
+    return written
+
+
+class _RegistrarRows:
+    """The world's two rows of one namespace as the registrar reads them, each with the
+    time of its last write (`_rows_written_apart`), and the directory rows it writes."""
+
+    FIRST = datetime(2026, 1, 1)
+
+    def __init__(self, world: World, written: dict[tuple[str, str], int], ns: str) -> None:
+        self.world, self.written, self.ns = world, written, ns
+        self.inserted: list[dict[str, Any]] = []
+
+    def _at(self, row: str) -> datetime:
+        return self.FIRST + timedelta(seconds=self.written.get((row, self.ns), 0))
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+        w, ns = self.world, self.ns
+        if "loom.code_repos" in sql:
+            return {
+                "active": True,
+                "classification": w.classes[ns],
+                "join_policy": w.policies[ns],
+                "updated_at": self._at("registry"),
+            }
+        classification, policy = w.directory.get(ns, (w.classes[ns], w.policies[ns]))
+        return {
+            "org": ORG,
+            "namespace": ns,
+            "kind": "code",
+            "classification": classification,
+            "join_policy": policy,
+            "updated_at": self._at("directory"),
+        }
+
+    async def insert(self, _table: str, rows: list[dict[str, Any]], **_k: Any) -> None:
+        self.inserted.extend(rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then_on", [False, True], ids=["turned-off", "turned-off-then-on"])
+async def test_a_value_write_keeps_a_branch_its_directory_row_alone_restricts(
+    world: World, monkeypatch: pytest.MonkeyPatch, then_on: bool
+) -> None:
+    """Fails when a change of the value writes an operator entry's registry row standard
+    over a directory row that alone restricts the branch: that row is then the newer of
+    the two, which the registrar follows. A restriction of the trunk writes
+    the branch's directory row and fails before its registry row. Sent again, it finds
+    the branch classified otherwise than the trunk it read, leaves it and restricts the
+    trunk. The value is then turned off, and on again through a confirmed preview: each
+    write stores the branch restricted, as it stands by both rows, in its registry row
+    alone, and the registrar's pass leaves the directory row as it is."""
+    written = _rows_written_apart(world, monkeypatch)
+    world.configured.add(B3)
+    world.fail_on = B3
+    with pytest.raises(BackendUnavailableError):
+        await _call(TRUNK, classification="restricted")
+    world.fail_on = ""
+    assert (world.directory[B3], world.classes[B3]) == (("restricted", "approval"), "standard")
+    again = await _call(TRUNK, classification="restricted")
+    assert (again.applied_to, again.left_unchanged) == ([], [B1, B3])
+    assert world.classes[TRUNK] == "restricted"
+    world.stale[B3] = world.directory[B3]  # the classification snapshot reads the directory row
+    restricted_at = written["directory", B3]
+    await _call(B3, inherits_trunk_access=False)
+    values = [inheritance.NO]
+    if then_on:
+        shown = await _call(B3, inherits_trunk_access=True)
+        assert shown.preview is not None
+        await _call(B3, inherits_trunk_access=True, preview_sha256=shown.preview.preview_sha256)
+        values.append(inheritance.YES)
+    assert written["directory", B3] == restricted_at, "a value write wrote the directory row"
+    rows = _RegistrarRows(world, written, B3)
+    # The entry as a process lists it after the value's write: under its access row.
+    listed = dataclasses.replace(world.cfg(B3), access_source="registry")
+    registry.reset_for_tests()
+    try:
+        await registry.ensure_registered(listed, ch=rows, sync=False)
+        assert (ORG, B3) in registry._DONE, "the registrar's pass did not run to its end"
+    finally:
+        registry.reset_for_tests()
+    assert rows.inserted == [], "the registrar widened the directory row"
+    assert world.restricted(B3) and world.classes[B3] == "restricted"
+    assert world.writes[1:] == [(B3, "restricted", "approval", value) for value in values]
 
 
 @pytest.mark.asyncio
@@ -1623,8 +1820,8 @@ def _own_claims(monkeypatch: pytest.MonkeyPatch, take: Any) -> None:
 
 
 class _Registry:
-    """The world's registry rows as the refresher's store reads and decides them, the
-    trunk's as the branch's."""
+    """The world's registry rows as the refresher's store reads and decides a branch's;
+    the trunk's row is read through `reg.live_row`, which the world answers."""
 
     def __init__(self, world: World) -> None:
         self.world = world
@@ -1818,6 +2015,49 @@ async def test_the_refresher_s_decision_cut_off_at_its_write_leaves_its_claims_t
     assert claims.held == set(claims.taken)
 
 
+@pytest.mark.asyncio
+async def test_a_decision_that_lands_after_the_change_s_bound_is_in_force_with_no_audit_event(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refresher's decision whose write outlasts the bound of its change
+    is cut, or is counted and named in an audit event as a decision whose outcome the
+    pass knows. The write runs to its end within the claims, so the value is in force
+    and the claims are released. The pass is refused as a change cut off at a write: it
+    answers 0 and emits no event. The next pass reads the branch decided and writes
+    nothing."""
+    claims = MemoryClaims()
+    _own_claims(monkeypatch, claims.take)
+    _refresher_reads_the_world(monkeypatch)
+    events: list[str] = []
+
+    async def emitted(event: str, **_k: Any) -> str:
+        events.append(event)
+        return ""
+
+    monkeypatch.setattr(inheritance_decide.audit, "emit", emitted)
+    world.branches = [B1]
+    world.fields[B1] = inheritance.UNDECIDED
+    store: Any = _Registry(world)
+    decided = store.decide_inheritance
+    writes = 0
+
+    async def slow(row: dict[str, Any], value: int) -> bool:
+        nonlocal writes
+        writes += 1
+        await asyncio.sleep(0.3)  # past the change's bound, inside the claims
+        return await decided(row, value)
+
+    store.decide_inheritance = slow
+    listed = world.cfg(B1), world.cfg(TRUNK)
+    with monkeypatch.context() as short:
+        short.setattr(grant_claims, "CHANGE_S", 0.05)
+        assert await inheritance_decide._decide(store, *listed, None) == 0
+    assert world.fields[B1] == inheritance.YES and events == []
+    assert claims.taken and not claims.held
+    assert await inheritance_decide._decide(store, *listed, None) == 0
+    assert writes == 1 and events == []
+
+
 _CUT_AT_A_WRITE = {
     "code": BackendUnavailableError.code,
     "operation": "grant_change",
@@ -1951,11 +2191,12 @@ async def test_turning_inheritance_on_decides_by_both_entries_rows_under_their_c
 @dataclass
 class Audiences:
     """The stored audience grants by namespace, each write with the row it replaced (also
-    in the world's `events`), and the counts a dry run reads."""
+    in the world's `events`), and the counts and withheld rows a dry run reads."""
 
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     writes: list[tuple[dict[str, Any], dict[str, Any] | None]] = field(default_factory=list)
     counted: list[str] = field(default_factory=list)
+    lapses: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = field(default_factory=list)
 
     def store(self, ns: str, grants: list[str]) -> None:
         from server.code.store.index import code_repo_audience as store
@@ -1984,6 +2225,10 @@ def audiences(world: World, monkeypatch: pytest.MonkeyPatch) -> Audiences:
         a.counted.append(ns)
         return RepoAudienceCounts(namespaces=[ns, *branches], chunks=40, files=4, rows=2)
 
+    async def withheld(_org: str, ns: str, change: Any) -> tuple[list[WithheldTarget], bool]:
+        a.lapses.append((ns, change.old, change.new))
+        return [WithheldTarget(namespace="notes", rows=3)], False
+
     async def changed(*_a: Any, **_k: Any) -> None:
         return None
 
@@ -1997,6 +2242,7 @@ def audiences(world: World, monkeypatch: pytest.MonkeyPatch) -> Audiences:
     monkeypatch.setattr(store, "read_one", read_one)
     monkeypatch.setattr(store, "write", write)
     monkeypatch.setattr(repo_audience, "counts", counts)
+    monkeypatch.setattr(repo_audience, "withheld", withheld)
     monkeypatch.setattr(repo_audience, "directory", lambda: _Directory())
     monkeypatch.setattr(grant_cache, "changed", changed)
     return a
@@ -2097,6 +2343,12 @@ async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
     preview = shown.audience_preview
     assert preview is not None and len(preview.preview_sha256) == 64
     assert (preview.namespaces, preview.chunks, preview.rows) == ([TRUNK, B3], 40, 2)
+    # the rows the change would withhold, as the removals that lapse estimate them
+    assert (preview.withheld, preview.withheld_truncated) == (
+        [WithheldTarget(namespace="notes", rows=3)],
+        False,
+    )
+    assert audiences.lapses == [(TRUNK, (), ("group:eng", "public"))]
     # the repository's grants changed since the dry run: refused before any count
     world.grants[TRUNK].append(("eve@example.com", "viewer"))
     audiences.counted.clear()

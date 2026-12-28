@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.knowledge.api.models_links import GraphEdge
 from server.observability import degradations
 from server.tracker.api.models import (
     ITEM_NUMBERS_MAX,
@@ -37,7 +38,8 @@ from server.tracker.app import common
 from server.tracker.app import source as tsource
 from server.tracker.app.facts import fact_of, kind_of, tracker_fact_line
 from server.tracker.app.test_signal import test_signal_for
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
+from server.tracker.domain.item_ids import Family
 from server.tracker.store.links import LinkCandidate, LinkStats
 
 logger = logging.getLogger(__name__)
@@ -55,7 +57,15 @@ async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
     try:
         rows = await src.items_by_number(input.org, input.namespace, nums) if nums else {}
         refs = [f"{r.get('repo') or ''}#{n}" for n, r in rows.items()]
-        edges = await src.edges_from(input.org, input.namespace, refs) if refs else []
+        # The evidence needs only the rows, so it is read beside the links; both run to
+        # their end before a failed links read answers.
+        edges, evidence = await asyncio.gather(
+            src.edges_from(input.org, input.namespace, refs) if refs else _ready([]),
+            _evidence(src, rows) if src.on_loom and rows else _ready({}),
+            return_exceptions=True,
+        )
+        if isinstance(edges, BaseException):
+            raise edges
     except TrackerUnavailable as e:
         common._unavailable("tracker.item", input.namespace, e)
         return TrackerItemOutput(items=[], unknown=[], tracker_unavailable=True)
@@ -83,8 +93,33 @@ async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
                 "fixed_by_files": {},
             }
         )
+        if isinstance(evidence, dict) and (found := evidence.get(n)) is not None:
+            items[-1]["evidence"] = found
     await _attach_fixed_by_files(src, input.org, input.namespace, items)
     return TrackerItemOutput(items=items, unknown=[n for n in nums if n not in rows])
+
+
+async def _ready[T](value: T) -> T:
+    """`value`, as an awaitable beside a read."""
+    return value
+
+
+async def _evidence(src: Any, rows: Mapping[int, dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """On a binding over Loom's store, each item's document as knowledge.get serves it
+    (`loom_reads.fetch`), by number. Best-effort: a failed read answers none, and the
+    items are served without it."""
+    from server.tracker.app import loom_reads
+
+    wanted: dict[int, list[tuple[Family, str]]] = {
+        n: [(loom_reads.FAMILY_OF_KIND[kind_of(r)], f"{r.get('repo') or ''}#{n}")]
+        for n, r in rows.items()
+    }
+    try:
+        return await loom_reads.fetch(src, await loom_reads.item_documents(src, wanted))
+    except Exception as e:  # noqa: BLE001 — enrichment only: the record is served without it
+        logger.warning("tracker loom store evidence failed: %s", type(e).__name__)
+        degradations.partial("tracker", "loom_evidence_unread", e)
+        return {}
 
 
 async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
@@ -392,11 +427,13 @@ async def links_record(src: Any, org: str, ns: str, *, issue: int, pr: int) -> d
     from server.tracker.domain.namespaces import ref_of, split_source_id
 
     try:
-        if issue:
+        if await src.reads_loom():
+            nums = await _loom_fixes(src, org, ns, issue=issue, pr=pr)
+        elif issue:
             rows = await src.fix_prs_of_issue(org, ns, issue)
             nums = [int(r.get("pr_number") or 0) for r in rows]
         else:
-            refs = [ref_of(r, pr) for r in src.repos()]
+            refs = [ref_of(r, pr) for r in await src.repos()]
             edges = await src.edges_from(org, ns, refs, ["fixes"])
             nums = [
                 split_source_id(str(e.get("dst_ref") or ""))[1]
@@ -411,6 +448,55 @@ async def links_record(src: Any, org: str, ns: str, *, issue: int, pr: int) -> d
     return {"status": "served" if nums else "empty", "numbers": nums}
 
 
+async def _loom_fixes(src: Any, org: str, ns: str, *, issue: int, pr: int) -> list[int]:
+    """Over Loom's store, the numbers at the far end of the subject's own `fixes` links:
+    the changes that fix the issue, or the issues the change fixes. One links read, and
+    no item row."""
+    from server.tracker.domain.contract import REL_FIXES
+    from server.tracker.domain.namespaces import ref_of, split_source_id
+    from server.tracker.domain.store_loom import EDGE_TYPE
+
+    issue_end, change_end = EDGE_TYPE["issue"], EDGE_TYPE["change"]
+    near, far = (issue_end, change_end) if issue else (change_end, issue_end)
+    direction = "in" if issue else "out"
+    number = issue or pr
+    refs = [ref_of(r, number) for r in await src.repos()]
+    edges = await src.edges_from(org, ns, refs, [REL_FIXES])
+    return [
+        split_source_id(str(e["dst_ref"]))[1]
+        for e in edges
+        if (e["src_kind"], e["dst_kind"], e["direction"]) == (near, far, direction)
+    ]
+
+
+async def _subject_edges(src: Any, *, issue: int, pr: int) -> list[GraphEdge] | None:
+    """Over Loom's store, the subject's links as knowledge.get with `links` serves them
+    for its document, less those to a private item the binding withholds
+    (`loom_reads.graph_edges`); None on any other binding, for a subject with no document
+    knowledge.get reads for the caller, for a graph it cut, and when the read failed.
+    Raises `AudienceRequired` for a restricted namespace that declares no audience, which
+    serves nothing."""
+    if not await src.reads_loom():
+        return None
+    from server.tracker.app import loom_reads
+    from server.tracker.domain.namespaces import ref_of
+
+    number = issue or pr
+    family: Family = "issue" if issue else "change"
+    try:
+        candidates = [(family, ref_of(r, number)) for r in await src.repos()]
+        located = await loom_reads.item_documents(src, {number: candidates})
+        if number not in located:
+            return None
+        return await loom_reads.graph_edges(src, located[number])
+    except AudienceRequired:
+        raise
+    except Exception as e:  # noqa: BLE001 — the links only: the candidates and the record stand
+        logger.warning("tracker loom store edges failed: %s", type(e).__name__)
+        degradations.partial("tracker", "loom_links_unread", e)
+        return None
+
+
 async def handle_tracker_links(input: TrackerLinksInput) -> TrackerLinksOutput:
     input = await common._bound_input(input)
     from server.tracker.app import links as lk
@@ -421,30 +507,57 @@ async def handle_tracker_links(input: TrackerLinksInput) -> TrackerLinksOutput:
         raise ValidationError("issue_number or pr_number is required")
     repo = TrackerLinksRepo()
     org, ns = input.org, input.namespace
-    if issue:
-        rows = await repo.candidates_for_issue(org, ns, issue, limit=int(input.limit))
-    else:
-        rows = await repo.candidates_for_pr(org, ns, pr, limit=int(input.limit))
+    src = tsource.tracker_source(org, ns)
+    # the links worker computes no candidates over Loom's store: it answers `not_computed`
+    computed = not await src.reads_loom()
+    rows: list[LinkCandidate] = []
+    if computed:
+        rows = await (
+            repo.candidates_for_issue(org, ns, issue, limit=int(input.limit))
+            if issue
+            else repo.candidates_for_pr(org, ns, pr, limit=int(input.limit))
+        )
     items = [lk.as_item(r) for r in rows]
-    record: dict[str, Any] = {"status": "skipped", "numbers": []}
+
+    async def record_of() -> dict[str, Any]:
+        if not input.include_record:
+            return {"status": "skipped", "numbers": []}
+        return await links_record(src, org, ns, issue=issue, pr=pr)
+
+    record, edges = await asyncio.gather(
+        record_of(), _subject_edges(src, issue=issue, pr=pr), return_exceptions=True
+    )
+    if isinstance(edges, AudienceRequired):
+        # a restricted namespace with no audience serves nothing: answered as the record
+        # read answers it
+        common._unavailable("tracker.links", ns, edges)
+        record, edges = {"status": "tracker_unavailable", "numbers": []}, None
+    if isinstance(record, BaseException):
+        raise record
+    if isinstance(edges, BaseException):
+        raise edges
     if input.include_record:
-        record = await links_record(tsource.tracker_source(org, ns), org, ns, issue=issue, pr=pr)
         confirmed = set(record["numbers"])
         for it in items:
             other = it["pr_number"] if issue else it["issue_number"]
             it["confirmed_by_record"] = other in confirmed
-    stats = await repo.namespace_stats(org, ns)
+    stats: LinkStats = (
+        await repo.namespace_stats(org, ns)
+        if computed
+        else {"issues": 0, "pairs": 0, "last_computed": None}
+    )
     last = stats.get("last_computed")
-    computed = items[0]["computed_at"] if items else (last.isoformat() if last else "")
-    covered = _covered(rows, stats, issue)
+    computed_at = items[0]["computed_at"] if items else (last.isoformat() if last else "")
+    covered = computed and _covered(rows, stats, issue)
     verdict = "candidates" if items else ("none" if covered else "not_computed")
     return TrackerLinksOutput(
         subject={"kind": "issue" if issue else "pr", "number": issue or pr},
         verdict=verdict,
         items=items,
         record=record,
-        computed_at=computed,
+        computed_at=computed_at,
         tracker_unavailable=record["status"] == "tracker_unavailable",
+        edges=edges,
     )
 
 

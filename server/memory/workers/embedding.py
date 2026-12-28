@@ -649,17 +649,18 @@ async def _stubs_still_served(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The stubs whose head (`_stub_heads`) may still keep a vector, and tombstones
     (two above the stub, its excerpt cleared) for the rest. Shared stubs require their
-    promoted source proof before any provider work; an unbacked cache row is withheld."""
+    promoted source proof before any provider work; an unbacked cache row is withheld,
+    and a backed one is filled with the excerpt this build cuts from its source."""
     from server.core.ch import get_client
     from server.memory.store import read_your_writes_enabled
-    from server.memory.store.shared import shared_embedding_source
+    from server.memory.store.shared import shared_embedding_source, source_excerpt
 
-    shared = {
-        id(row)
-        for row in rows
-        if row.get("scope") == "shared"
-        and await shared_embedding_source(row, ch=get_client()) is not None
-    }
+    shared: dict[int, str] = {}
+    for row in rows:
+        if row.get("scope") == "shared":
+            proof = await shared_embedding_source(row, ch=get_client())
+            if proof is not None:
+                shared[id(row)] = source_excerpt(proof[1])
     own = [r for r in rows if str(r.get("scope") or "") != "shared"]
     sequential = read_your_writes_enabled()
 
@@ -671,7 +672,9 @@ async def _stubs_still_served(
             return not sequential
         return str(head.get("sensitivity") or "") != "high"
 
-    keep = [r for r in rows if served(r)]
+    keep = [
+        {**r, "content_excerpt": shared[id(r)]} if id(r) in shared else r for r in rows if served(r)
+    ]
     dropped = [
         memory_repo.build_embedding_row(
             **{**_carry_signals(r), "version": int(r["version"]) + 2},

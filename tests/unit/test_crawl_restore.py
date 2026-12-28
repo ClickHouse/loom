@@ -304,8 +304,8 @@ async def _restored(monkeypatch: pytest.MonkeyPatch) -> _HistoryWorld:
 def _participants(monkeypatch: pytest.MonkeyPatch, before_publish: Any) -> None:
     _unrelated_restore_participants(monkeypatch, before_publish)
 
-    async def no_accounts(*, apply: bool, ch: Any) -> None:
-        assert isinstance(ch, _HistoryWorld)
+    async def no_accounts(*, apply: bool, ch: Any, revoke: bool) -> None:
+        assert isinstance(ch, _HistoryWorld) and revoke
 
     async def no_worker_sources(restored: Any, *, apply: bool, ch: Any, say: Any) -> None:
         assert restored == "clickhouse" and isinstance(ch, _HistoryWorld)

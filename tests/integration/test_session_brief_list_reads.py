@@ -203,18 +203,22 @@ async def test_phase_one_reads_no_text_column(desks: Any, ch_client: Any) -> Non
     assert {b["brief_key"] for b in briefs} == {"work/w2", "auto/app/b39"}
     logged = _logged(ch_client, f"session.brief_list {rid}")
     # The log holds a statement as ClickHouse formatted it, without its marker comment.
-    [first] = [cols for query, _, cols in logged if "LIMIT 1 BY brief_key" in query]
+    [first] = [cols for query, _, cols in logged if "LIMIT 1 BY namespace, brief_key" in query]
     assert "loom.session_briefs.brief_key" in first
     assert not [c for c in first if c.endswith((".sections", ".rendered"))], first
 
 
 def test_the_prefix_is_a_primary_key_range(ch_client: Any) -> None:
+    from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import session_briefs as repo
 
-    params: dict[str, Any] = {"org": unique_org("brief-list-plan"), "ns": NS, "lim": LIMIT}
-    sql = repo._listing_sql(
-        repo.ListFilters(owner_prefix="", key_prefixes=("work/",)), WHOLE_NAMESPACE, params
+    params: dict[str, Any] = {"org": unique_org("brief-list-plan"), "lim": LIMIT}
+    filters = repo.ListFilters(owner_prefix="", key_prefixes=("work/",))
+    sql = label_scope.fill(
+        repo._listing_sql(filters, WHOLE_NAMESPACE, params, NS),
+        label_scope.LabelScope((NS,)),
+        params,
     )
     explained = ch_client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params)
     plan = [str(row[0]) for row in explained.result_rows]

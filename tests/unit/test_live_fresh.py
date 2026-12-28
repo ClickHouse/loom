@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -31,6 +31,7 @@ from server.knowledge.app import (
     read_item,
     source_access,
     source_draw,
+    source_profile,
     source_push,
     source_sync,
     sources,
@@ -38,8 +39,15 @@ from server.knowledge.app import (
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.kinds import linear as linear_kind
+from server.knowledge.domain.source_profile import BoilerplateRule, SourceProfile, StoredProfile
 from server.knowledge.domain.source_rules import parse_rule
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    source_tag,
+)
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import source_controls as controls_store
@@ -53,7 +61,9 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
-from tests.unit.connected_account_fake import connect
+from tests.unit._group_read import answered
+from tests.unit.connected_account_fake import Account, connect
+from tests.unit.linear_fake import ORG_ID, FakeTracker, at
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -345,6 +355,34 @@ async def test_a_copy_written_without_a_revision_is_compared_by_its_texts_hash(
     assert isinstance(got, Fresh) and got.changed is False
 
 
+async def test_a_copy_stored_stripped_is_compared_as_stored(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sync stores the text without the boilerplate its profile strips, so a reader
+    with no revision is compared on the upstream text stripped the same way: a footer
+    upstream is no change. The source's profile is read once for both reads."""
+    footer = BoilerplateRule(id="footer", pattern=r"\n-- sent by the tracker")
+    reads: list[str] = []
+
+    async def read(src: KnowledgeSource) -> StoredProfile:
+        reads.append(src.name)
+        return StoredProfile(SourceProfile(boilerplate=[footer]), 1)
+
+    monkeypatch.setattr(source_profile, "read", read)
+    registry["issues"] = _source()
+    upstream.script(ItemRead("present", text="old text\n-- sent by the tracker"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is False
+    assert asked == []
+    upstream.script(ItemRead("present", text="old\n-- sent by the tracker\ntext"))
+    got = await _verify(_item(stored_revision=""))
+    assert isinstance(got, Fresh) and got.changed is True
+    assert reads == ["issues"]
+
+
 async def test_a_long_upstream_value_is_cut_to_its_bound(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
 ) -> None:
@@ -523,6 +561,102 @@ async def test_a_thread_asks_its_sync_only_when_the_sync_would_fetch_it_again(
     assert asked == [("chat", False)]
 
 
+# --- a tracker issue and a tracker document are read at their addresses ------------------
+
+PROJECT = "0f3c2b1a-1111-4222-8333-444455556666"
+
+
+def _tracker_copy(uri: str, upstream_id: str, revision: str, **metadata: str) -> FreshItem:
+    """The tracker source's copy at `uri`, with `metadata` beside the keys every copy
+    holds, named from its document row as a read names it (`fresh.item_of`)."""
+    row = {
+        "namespace": "team",
+        "source_uri": uri,
+        "actor": SYNC_WORKER_ACTOR,
+        "tags": [source_tag("tracker")],
+        "metadata": {
+            "source_kind": "linear",
+            "source_name": "tracker",
+            "source_revision": revision,
+            "ingested_from": upstream_id,
+            **metadata,
+        },
+        "content_sha256": sha256_text("stored text"),
+    }
+    item = fresh.item_of("acme", "team", row)
+    assert item is not None
+    return item
+
+
+@pytest.fixture
+def tracker(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]) -> FakeTracker:
+    """A tracker whose public team `ENG` a shared source reads."""
+    fake = FakeTracker().install(monkeypatch)
+    team = fake.team(1, "ENG")
+    registry["tracker"] = _source("tracker", kind="linear", items=[{"type": "team", "id": team}])
+    return fake
+
+
+async def test_a_tracker_issue_is_read_again_at_its_address(
+    tracker: FakeTracker, asked: list[tuple[str, bool]], rows: list[dict[str, Any]]
+) -> None:
+    """An issue's copy reads present and unchanged at its revision, in one request; a
+    comment posted since, which moves no issue time, reads changed and asks the sync."""
+    issue = tracker.issue(7, next(iter(tracker.teams)), updated=10)
+    # Written when the issue had no comment.
+    address = linear_kind.address(ORG_ID, "issue", issue)
+    item = _tracker_copy(address, issue, at(10), source_commented_at="")
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision, got.permalink) == (
+        "present",
+        False,
+        at(10),
+        tracker.issues[issue]["url"],
+    )
+    assert [r["op"] for r in tracker.requests] == ["IssueState"]
+    assert asked == []
+    [row] = rows
+    assert row["subject"]["locators"] == [item.source_uri]
+    tracker.comment(7, 1, updated=20)
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision) == ("present", True, at(20))
+    assert asked == [("tracker", False)]
+
+
+async def test_a_deleted_tracker_issue_reads_gone(
+    tracker: FakeTracker, asked: list[tuple[str, bool]]
+) -> None:
+    """The tracker no longer finds it: `gone`, as a deleted document reads."""
+    issue = tracker.issue(7, next(iter(tracker.teams)), updated=10)
+    item = _tracker_copy(linear_kind.address(ORG_ID, "issue", issue), issue, at(10))
+    del tracker.issues[issue]
+    got = await _verify(item)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("gone", "deleted", True)
+    assert asked == [("tracker", False)]
+
+
+async def test_a_tracker_document_is_read_by_its_own_state(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+) -> None:
+    """A project document's copy at its own link reads through the document's state."""
+    tracker = FakeTracker().install(monkeypatch)
+    registry["tracker"] = _source(
+        "tracker", kind="linear", items=[{"type": "project", "id": PROJECT}]
+    )
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    doc = tracker.node("documents", 1, updated=10, url=link, project={"id": PROJECT}, trashed=False)
+    got = await _verify(_tracker_copy(link, doc, at(10)))
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.permalink) == ("present", False, link)
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
+    assert asked == []
+
+
 async def test_a_sync_request_skips_a_source_recreated_meanwhile(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], asked: list[tuple[str, bool]]
 ) -> None:
@@ -673,6 +807,40 @@ async def test_a_rule_whose_change_is_pending_keeps_the_copy_from_the_read(
     )
     assert await _verify(item) == FreshUnavailable(reason="excluded")
     assert slack.requests == [] and asked == []
+
+
+async def test_a_paused_source_still_reads_excluded_for_a_copy_a_rule_removes(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    rule_rows: list[dict[str, Any]],
+    asked: list[tuple[str, bool]],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when the pause is judged before the exclusion rules: a copy a rule removes
+    would read `unavailable` for a paused source where it reads `excluded` for an
+    unpaused one. The rules read only the stored copy, so the upstream is asked nothing
+    either way."""
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    registry["chat"] = _source(
+        "chat",
+        kind="slack",
+        items=[{"type": "channel", "id": CHANNEL, "read_from": ""}],
+        paused=True,
+    )
+    uri = slack_domain.thread_address(TEAM, CHANNEL, PARENT)
+    reads = _thread_copy(monkeypatch, uri)
+    item = _item(
+        source_name="chat", kind="slack", upstream_id=f"{CHANNEL}/{PARENT}", source_uri=uri
+    )
+    rule_rows.append(_rule_row("container", {"container_id": CHANNEL}, source_kind="slack"))
+    assert await _verify(item) == FreshUnavailable(reason="excluded")
+    # A rule on another channel leaves the copy, and the pause answers.
+    rule_rows[:] = [_rule_row("container", {"container_id": "C0999ZZZZ"}, source_kind="slack")]
+    assert await _verify(item) == FreshUnavailable(reason="unavailable")
+    assert reads == [("team", "source:chat")] * 2
+    assert (slack.requests, rows, asked) == ([], [], [])
 
 
 # --- rate limits and the budget ----------------------------------------------------------
@@ -924,6 +1092,57 @@ async def test_a_connected_source_reads_for_its_owner_only(
     assert "locators" not in rows[-1]["subject"]
 
 
+async def test_a_connected_source_reads_for_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+) -> None:
+    """Fails when the owner's personal agent token signed with `live_accounts` cannot
+    re-read a copy of their connected source, or when one without the claim can."""
+
+    async def standing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
+    owner = "alice@example.com"
+
+    async def read_as(live: bool) -> Fresh | FreshUnavailable:
+        auth = AuthInfo(
+            subject="sa:laptop-ab12cd",
+            org="acme",
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator=owner,
+            reads_as_creator=True,
+            live_accounts=live,
+            issued_at=int(time.time()),
+        )
+        token = context.current_auth_var.set(auth)
+        try:
+            with request_work.bind(request_work.begin()):
+                return await _verify(
+                    _mirrored_item(),
+                    subject=auth.subject,
+                    person="",
+                    acting_bot="laptop-ab12cd",
+                    reader=owner,
+                    signed_in_subject="",
+                    live_creator=owner if live else "",
+                )
+        finally:
+            context.current_auth_var.reset(token)
+
+    assert await read_as(False) == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+    got = await read_as(True)
+    assert isinstance(got, Fresh) and got.state == "present"
+
+
 async def test_a_paused_connected_source_reads_not_permitted_to_anyone_but_its_owner(
     upstream: _Upstream, registry: dict[str, KnowledgeSource], connected: KnowledgeSource
 ) -> None:
@@ -945,6 +1164,7 @@ async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
     drive: dict[str, Any],
     registry: dict[str, KnowledgeSource],
     upstream: _Upstream,
+    rows: list[dict[str, Any]],
 ) -> None:
     """Fails when the pause is judged before the audience check or the access-list check:
     a read for an audience, or of a copy whose reader reads no access list, would read
@@ -959,7 +1179,30 @@ async def test_a_paused_shared_mirrored_source_refuses_as_an_unpaused_one(
     read_item.reader_for("gdrive")
     monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
     assert await _read_mirrored(_mirrored_item()) == FreshUnavailable(reason="no_binding")
-    assert upstream.calls == 0
+    # The drive fixture's reads do not pass through `upstream`: no leg row is what says
+    # none of the three reads ran a leg.
+    assert (upstream.calls, rows) == (0, [])
+
+
+@pytest.mark.parametrize("source", ["drive", "connected"])
+async def test_a_paused_private_read_still_carries_the_privacy_flag(
+    request: pytest.FixtureRequest,
+    source: str,
+    registry: dict[str, KnowledgeSource],
+    upstream: _Upstream,
+    rows: list[dict[str, Any]],
+) -> None:
+    """Fails when the pause is judged before the request is marked as private work: an
+    admitted read of a paused source's mirrored copy, or of a paused connected source by
+    its owner, would answer without the privacy flag an unpaused source's read carries,
+    so the flag would tell whether the source is paused."""
+    request.getfixturevalue(source)
+    registry["drive"] = replace(registry["drive"], paused=True)
+    with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
+        got = await _verify(_mirrored_item(), reader="alice@example.com")
+        assert request_work.mirror_marked()
+    assert got == FreshUnavailable(reason="unavailable")
+    assert (upstream.calls, rows) == (0, [])
 
 
 async def test_a_connected_source_under_an_audience_reads_not_permitted(
@@ -979,13 +1222,19 @@ async def test_a_connected_source_under_an_audience_reads_not_permitted(
 
 @pytest.mark.parametrize(
     ("reason", "expected"),
-    [("owner", "not_permitted"), ("identity", "not_permitted"), ("budget", "unavailable")],
+    [
+        ("owner", "not_permitted"),
+        ("identity", "not_permitted"),
+        ("audience", "not_permitted"),
+        ("budget", "unavailable"),
+    ],
 )
 def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
     reason: str, expected: FreshUnavailableReason
 ) -> None:
-    """A leg the broker skips with `owner` or `identity` reads `not_permitted`, which no
-    retry changes; a leg skipped for any other reason reads `unavailable`."""
+    """A leg the broker skips with `owner`, `identity` or `audience` reads
+    `not_permitted`, which no retry changes; a leg skipped for any other reason reads
+    `unavailable`."""
     skipped = LegResult(
         id=f"fresh:{KIND}",
         namespace="team",
@@ -1000,7 +1249,7 @@ def test_a_skipped_leg_reads_not_permitted_only_for_whom_it_reads_as(
         bytes=0,
         locators=(),
     )
-    assert fresh._unavailable(skipped) == FreshUnavailable(reason=expected)
+    assert fresh.unavailable_of(skipped) == FreshUnavailable(reason=expected)
 
 
 @pytest.mark.parametrize(
@@ -1052,6 +1301,69 @@ async def test_a_headless_caller_reads_not_permitted(
     assert upstream.calls == 0
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [connected_accounts.OwnerUnavailable, connected_accounts.unavailable],
+    ids=["lost_standing", "expired_token"],
+)
+async def test_an_owner_whose_standing_or_token_no_longer_holds_reads_not_permitted(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+    refusal: Callable[[], Exception],
+) -> None:
+    """Fails when `_refusal` lets a `ValidationError` of `own_subject` through: an owner
+    who lost standing, or whose token expired, would read `unavailable`, a failure to
+    retry, where no retry changes the answer."""
+
+    async def own_subject(auth: Any) -> tuple[str, str]:
+        raise refusal()
+
+    monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    assert await _read_connected("alice@example.com") == FreshUnavailable(reason="not_permitted")
+    assert upstream.calls == 0
+
+
+class _RefusedAfterTheCall(Account):
+    """An account whose recheck after the upstream call refuses: the owner lost standing
+    while the call ran."""
+
+    async def run(self, call: Any) -> Any:
+        await super().run(call)
+        raise connected_accounts.OwnerUnavailable()
+
+
+@pytest.mark.parametrize("after_call", [False, True], ids=["before_the_call", "after_the_call"])
+async def test_an_owner_refused_at_the_recheck_around_the_call_reads_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+    upstream: _Upstream,
+    connected: KnowledgeSource,
+    rows: list[dict[str, Any]],
+    after_call: bool,
+) -> None:
+    """The owner passed `_refusal`, then lost standing before the last recheck: the leg
+    ran, `read_once` answers the refusal `credential`, and the fresh read answers
+    `unavailable`. Fails when the refusal leaves the leg as an upstream failure, which
+    answers `unavailable` too but counts a lost standing against the source's breaker."""
+
+    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> Account:
+        if not after_call:
+            raise connected_accounts.OwnerUnavailable()
+        return _RefusedAfterTheCall(connected)
+
+    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    reads = settings.live_breaker_failures + 1
+    for _ in range(reads):
+        got = await _read_connected("alice@example.com")
+        assert got == FreshUnavailable(reason="unavailable")
+    assert upstream.calls == reads * int(after_call)
+    assert len(rows) == reads
+    assert all(row["event"] == "live.leg" and row["subject"]["private"] for row in rows)
+    # A refused account is the source's alone, never its upstream's health.
+    breaker = broker._BREAKERS.get(("acme", SOURCE_ID))
+    assert breaker is not None and breaker.state == "CLOSED"
+
+
 async def test_a_private_read_outside_a_request_reads_unavailable(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:
@@ -1099,10 +1411,12 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
             raise identity
         return identity
 
-    async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    async def group_members(
+        org: str, groups: list[tuple[str, str, str]], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         if isinstance(world["groups"], Exception):
             raise world["groups"]
-        return world["groups"]
+        return answered(world["groups"], emails)
 
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
     monkeypatch.setattr(gdrive, "access_token", access_token)

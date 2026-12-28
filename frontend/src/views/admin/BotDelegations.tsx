@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { listDelegations, revokeDelegation, type DelegationRow } from "../../api/delegation";
-import { humanizeError } from "../../lib/errorWords";
+import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -108,7 +108,7 @@ export function BotDelegations({ org, bot }: { org: string; bot: string }) {
       </form>
       {!!error && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
-          <span>Couldn't load the delegations: {humanizeError(error, { read: true })}</span>
+          <span>Couldn't load the delegations: {errorLine(error, { read: true })}</span>
           <Button type="secondary" htmlType="button" onClick={() => setReads((n) => n + 1)}>
             Retry
           </Button>

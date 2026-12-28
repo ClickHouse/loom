@@ -1,21 +1,26 @@
 """Concrete storage effects for the durable runner, under an external live fence."""
 
+import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from uuid import UUID
 
+from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.index.domain import RESET_REEMBED
 from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLUMNS, RebuildTarget
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_rebuild_snapshot import snapshot_rebuild_manifest
-from server.insights.domain.provider_rebuild import EMPTY_TWIN_TABLES
+from server.insights.domain.provider_rebuild import COPY_TWINS, EMPTY_TWIN_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.insights.domain.provider_views import RebuildView
 from server.insights.store.provider_cleanup import cleanup_rebuild_copies
+from server.insights.store.provider_copy_twin import verify_copy_twin
 from server.insights.store.provider_empty_twins import verify_empty_twin
 from server.insights.store.provider_index import reset_derived_index
 from server.insights.store.provider_prefix import verify_staged_prefixes
@@ -24,17 +29,33 @@ from server.insights.store.provider_publish import publication_started, publish_
 from server.insights.store.provider_staging import SourceSchema, StagingNames, source_schema
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
+from server.knowledge.app import shadow_copy, vector_copy_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import INDEX_SPECS
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
-# The rows a publication empties: what names an `ivf` scope's centroid generation, and
-# its coded copy's completeness.
-IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
-# The rows a publication empties before it swaps the tables: no copy reads as complete
-# to a search that reads the state again once the copy is published empty.
-COPY_SLOTS = (methods.COPY_SLOT,)
+log = logging.getLogger(__name__)
+
+# The rows a publication empties: what names an `ivf` scope's centroid generation, its
+# coded copy's count, and its upkeep's counts, split plan and recorded clusters, each of
+# which names cluster ids or a model of the copy the publication replaced.
+IVF_SLOTS = (
+    methods.GENERATION_SLOT,
+    methods.COPY_SLOT,
+    methods.MAINTENANCE_SLOT,
+    methods.RECENTRE_SLOT,
+)
+
+# The memory rows that name an `ivf` scope's generation: its memories' and its chunks'.
+MEMORY_IVF_SLOTS = (
+    methods.slot("generation", "memory"),
+    methods.slot("generation", "memory", CHUNKS_SCOPE),
+)
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
+# The longest a publication counts the new model's live chunk rows of the namespaces whose
+# vectors are in the copy.
+# not a setting: the count is best effort, and the daily one writes what this one left
+RECOUNT_SECONDS = 120.0
 
 
 def _schema(table: RebuildTablePlan) -> SourceSchema:
@@ -114,6 +135,8 @@ class ClickHouseRebuildBackend:
     async def _verify_table(self, manifest: RebuildManifest, table: RebuildTablePlan) -> int:
         names = StagingNames(manifest.job_id, table.table)
         args = (names, _schema(table), table.snapshot_uuid, table.target_uuid, self.fingerprint)
+        if table.table in COPY_TWINS:
+            return await verify_copy_twin(*args, ch=self.ch)
         if table.table in EMPTY_TWIN_TABLES:
             return await verify_empty_twin(*args, ch=self.ch)
         if table.table == "code_chunks_prefix":
@@ -154,12 +177,6 @@ class ClickHouseRebuildBackend:
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
-        # A search that finds a clustered read short reads the copy's row again
-        # (`vector_index_read`): from the swap on it must not say `ready`. A fill walk
-        # begun since writes no `ready` before its settle wait.
-        await index_state.clear_slots(
-            DOCUMENT_INDEX, COPY_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
-        )
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(
@@ -169,11 +186,20 @@ class ClickHouseRebuildBackend:
                 ch=self.ch,
             )
         await reset_derived_index(self.target.dim, ch=self.ch)
-        # The centroids and the coded copy were published empty: no read may route by a
-        # generation, or read a copy as complete, of the old model's vectors. Each `ivf`
-        # scope is read by its scan until its build completes the copy and trains again.
+        # The centroids were published empty, and the coded copy holds the new vectors in
+        # its fresh tier alone: no read may route by a generation of the old model's
+        # vectors. Each scope's copy is read whole until its `ivf` build trains again,
+        # bounded by the count of the new model's rows.
         await index_state.clear_slots(
             DOCUMENT_INDEX, IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
+        # The coded copy holds no derived shadow's rows: each shadow is scanned until its
+        # fill copies its new vectors.
+        await shadow_copy.unmark(actor=_INDEX_RESET_ACTOR, ch=self.ch)
+        # The memory copies were published empty: their `ivf` builds fill them again from
+        # the new vectors, and no read routes by their clusters before.
+        await index_state.clear_slots(
+            MEMORY_INDEX, MEMORY_IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
         )
         # After the table is emptied: every index is built again from the new vectors,
         # and a build that overlapped the publication names an older request.
@@ -181,7 +207,17 @@ class ClickHouseRebuildBackend:
             await index_state.request_reset_every_index(
                 spec, RESET_REEMBED, actor=_INDEX_RESET_ACTOR, ch=self.ch
             )
+        await index_state.request_reset_every_clustered(
+            MEMORY_INDEX, RESET_REEMBED, actor=_INDEX_RESET_ACTOR, ch=self.ch
+        )
         await rebind_rebuild_views(self.views, ch=self.ch)
+        # Last, and bounded, since writers stay drained until the rebuild ends: the
+        # counts a search bounds its whole-copy reads by.
+        try:
+            async with asyncio.timeout(RECOUNT_SECONDS):
+                await vector_copy_state.recount(self.target.model_name)
+        except Exception as e:  # noqa: BLE001 — a count the index worker takes daily must not fail a published rebuild
+            log.warning("copy count after the rebuild: not written whole: %s", error_summary(e))
 
     async def _require_unchanged_live(self, config_id: UUID, manifest: RebuildManifest) -> None:
         """Refuse publication when a live table's schema or the live views differ from

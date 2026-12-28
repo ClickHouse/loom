@@ -12,7 +12,9 @@ from typing import Any
 
 import httpx
 
+from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.memory.api.models_session_brief import SessionBriefGetInput
 
 # Response fields that echo the request's own query text; not a leak.
 _ECHO_KEYS = {
@@ -152,6 +154,15 @@ def unsent(r: httpx.Response, sent: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in r.json().items() if k not in sent}
 
 
+def answer_but_ids(r: httpx.Response, ids: dict[str, str]) -> dict[str, Any]:
+    """`unsent`, with each id of `ids` that a message names written as its field: a refusal
+    that repeats the id it was asked for reads the same for a real id and a random one."""
+    text = json.dumps(unsent(r, ids))
+    for field, row_id in ids.items():
+        text = text.replace(row_id, f"<{field}>")
+    return dict(json.loads(text))
+
+
 def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any] | None:
     """Minimal body for an input model, pointing every reference at tenant
     A's data. None when a required field cannot be synthesised."""
@@ -251,6 +262,13 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if model is KnowledgeGetInput:
         # knowledge.get needs `source_uri` or `items`: read tenant A's canary document.
         hints["source_uri"] = seed.document_uri or "canary"
+    if model is SessionBriefGetInput:
+        # Without a key, a session or a project it is refused: read tenant A's canary brief.
+        hints["brief_key"] = seed.brief_key
+    if model is KnowledgeCitationsCheckInput:
+        # knowledge.citations.check takes `citations` or a draft in `text`, one of them:
+        # the citation of tenant A's canary.
+        del hints["text"]
     if "identifiers" in model.model_fields:
         # erasure.speaker_preview: one person, by email, in the namespace probed.
         hints["namespaces"] = [namespace]

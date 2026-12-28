@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.hashing import sha256_value_json
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
@@ -64,11 +65,11 @@ M_HOT = "reads >= {hot:UInt32}"
 M_INDEX = "substring(value, 1, {index_clip:UInt32})"
 M_DOUBLE = "AND JSONType(value) = 'String' AND JSONType(JSONExtractString(value))"
 M_PREFIX = "length(value) > {clip:UInt32}"
-M_OVER = "length(value) > {advisory:UInt32}"
+M_OVER = "value_len > {advisory:UInt32}"
 M_UNEMB = "AS error_class"
 M_HASHKEY = "match(memory_key, {hash_key_re:String})"
-M_COORD = "hasAny(splitByChar('/', lower(m.memory_key))"
-M_EPI = "length(value) > {episodic_chars:UInt32}"
+M_COORD = "{coord_segs:Array(String)}"
+M_EPI = "value_len > {episodic_chars:UInt32}"
 M_VER = "FROM loom.memory_versions FINAL"
 M_SCAN = "AS vector_rows"
 # The one read after the checks: the live revision of every sampled row.
@@ -147,8 +148,12 @@ async def test_empty_namespace_lists_every_check_as_info_and_is_healthy(
     assert all(f.count == 0 and f.share == 0.0 and f.samples == [] for f in out.findings)
     assert out.skipped == []
     assert out.window_seconds == 7 * 86400 and out.summary.get_search_ratio == 0.0
-    # every read is scoped to the namespace and binds the caller's values, never interpolates them
-    assert all("{org:String}" in s and "{ns:String}" in s for s in ch.sqls)
+    # every read is scoped to the namespace (a read of the memory tables by the request's
+    # label condition) and binds the caller's values, never interpolates them
+    assert all(
+        "{org:String}" in s and ("{ns:String}" in s or "(namespace = {ls_t0:String})" in s)
+        for s in ch.sqls
+    )
     assert all(p["org"] == "o" and p["ns"] == "ns" for p in ch.params)
     # the audit's own reads bind its parameters; the scan ceiling's count is the store's
     own = [p for sql, p in zip(ch.sqls, ch.params, strict=True) if M_SCAN not in sql]
@@ -404,7 +409,9 @@ async def test_hash_keys_warning_at_a_quarter(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_coordination_as_memory_joins_the_hot_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_coordination_as_memory_looks_up_the_hot_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     rows = [
         {
             "total": 2,
@@ -427,11 +434,17 @@ async def test_coordination_as_memory_joins_the_hot_keys(monkeypatch: pytest.Mon
     assert f.samples[0] == {"memory_key": "sre/v1/leases/worker", "value_chars": 59, "reads": 116}
     assert "working_memory" in f.remedy and "never embedded" in f.remedy
     sql = next(s for s in ch.sqls if M_COORD in s)
-    assert "LEFT JOIN" in sql and "HAVING read_key != '' AND reads >= {hot:UInt32}" in sql
+    # The ledger is read once, and each key's reads are looked up in its hot keys.
+    assert sql.count("HAVING read_key != '' AND reads >= {hot:UInt32}") == 1
+    # FINAL reads `value` only for the keys that can match.
+    assert (
+        "FROM loom.memory FINAL PREWHERE "
+        "transform(memory_key, hot_keys.1, hot_keys.2, toUInt64(0)) >= {hot:UInt32} OR " in sql
+    )
     assert ch.params[0]["coord_segs"] == list(na.COORDINATION_SEGMENTS)
     # A short value is a lease only when it is also FEW WORDS — a
     # 158-char lesson in prose read 32× by key is a memory, not a pointer.
-    assert "length(splitByWhitespace(m.value)) < {coord_words:UInt32}" in sql
+    assert "length(splitByWhitespace(value)) < {coord_words:UInt32}" in sql
     assert ch.params[0]["coord_words"] == na.COORDINATION_MAX_WORDS == 8
     assert "8 words" in f.detail
     assert "lease" in na.COORDINATION_SEGMENTS and "freezes" in na.COORDINATION_SEGMENTS
@@ -596,19 +609,19 @@ def test_split_drops_aggregates_and_any_value_bearing_column() -> None:
 
 @pytest.mark.asyncio
 async def test_no_sample_read_selects_the_value_column(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The value-shape reads select `length(value)`, never `value`; the reads that
+    """The value-shape reads select `value_len`, never `value`; the reads that
     fetch values are the index scan and the citation's value read (which hashes
     them), and neither returns a value."""
     import re
 
     _out, ch = await _run(monkeypatch, {})
-    for sql in ch.sqls:
-        if M_INDEX in sql or "count() OVER ()" not in sql:
-            continue
-        projection = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
-        assert not re.search(
-            r"(?<![\w.(])(m\.)?value(?![\w_(])", projection.replace("m.value)", ")")
-        ), sql
+    samples = [s for s in ch.sqls if M_INDEX not in s and "SELECT count() OVER ()" in s]
+    # The sample rows' select list, past the WITH clause a statement may start with.
+    projections = {s: s.split("SELECT count() OVER ()", 1)[1].split("FROM", 1)[0] for s in samples}
+    for sql, projection in projections.items():
+        assert not re.search(r"(?<![\w.(])value(?![\w(])", projection), sql
+    coordination = next(s for s in samples if M_COORD in s)
+    assert "value_chars" in projections[coordination]
 
 
 def test_no_check_reads_query_text() -> None:
@@ -824,6 +837,7 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
 def _revision(key: str, version: int, *, agent: str = "writer", mid: str = "") -> dict[str, Any]:
     # As the citation read returns it: the id under `id`.
     return {
+        "namespace": "ns",
         "memory_key": key,
         "id": mid or _mid(key),
         "version": version,
@@ -1049,7 +1063,6 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
 ) -> None:
     # memory.get hashes the value it serves, decoded: an object from the JSON column, and
     # a string value, which is stored raw (not JSON).
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-"}
     out, ch = await _run(
         monkeypatch,
         {
@@ -1057,8 +1070,8 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
             M_OVER: _value_rows(2, 900, ["a", "b"]),
             M_CITE: [_revision("a", 1), _revision("b", 1)],
             M_VALUE: [
-                {**ident, "memory_key": "a", "version": 1, "value": '{"b": 1}'},
-                {**ident, "memory_key": "b", "version": 1, "value": "Tuesdays."},
+                {**_revision("a", 1), "value": '{"b": 1}'},
+                {**_revision("b", 1), "value": "Tuesdays."},
             ],
         },
     )
@@ -1089,14 +1102,13 @@ async def test_a_value_over_the_hash_bound_is_cited_without_reading_it(
     assert not any(M_VALUE in sql for sql in ch.sqls)
     # A value exactly at the bound is hashed, and the value read carries the bound too.
     at = {**_revision("at", 1), "value_len": 100}
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "at"}
     out, ch = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 100, ["at"]),
             M_CITE: [at],
-            M_VALUE: [{**ident, "version": 1, "value": '"x"'}],
+            M_VALUE: [{**_revision("at", 1), "value": '"x"'}],
         },
     )
     assert [e.content_sha256 for e in _finding(out, "oversized_values").evidence] == [
@@ -1138,14 +1150,13 @@ async def test_a_high_sensitivity_row_is_cited_without_its_hash(
 async def test_a_row_revised_between_the_two_reads_is_cited_without_a_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    newer = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "a"}
     out, _ = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 900, ["a"]),
             M_CITE: [_revision("a", 1)],
-            M_VALUE: [{**newer, "version": 2, "value": '"latte"'}],
+            M_VALUE: [{**_revision("a", 2), "value": '"latte"'}],
         },
     )
     # Version 1 is cited: version 2's value is not its hash, so none is given.
@@ -1345,7 +1356,7 @@ async def test_the_ledger_summary_counts_a_dashboard_write_but_no_inspector_read
             found = await self.query_all(sql, params)
             return found[0] if found else None
 
-    audit = na.new_audit(_inp(), ch=_Local())
+    audit = await na.new_audit(_inp(), ch=_Local())
     await audit.summary_ledger()
     s = audit.summary
     assert (s.gets, s.searches, s.sets, s.inspector_calls) == (1, 0, 1, 2)
@@ -1498,7 +1509,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
         _ledger_row("worker.entity_extractor", kind="worker"),
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await na.run_checks(audit, ["telemetry_unavailable"])
     gap = _finding(audit, "telemetry_unavailable")
     assert gap.severity == "warning" and gap.count == 1
@@ -1511,7 +1522,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
     )
     for closer in closers:
         closed = _LocalCH(["memory", "agent_events", "agent_events_private"], [*rows, closer])
-        audit = na.new_audit(_inp(window_seconds=3600), ch=closed)
+        audit = await na.new_audit(_inp(window_seconds=3600), ch=closed)
         await na.run_checks(audit, ["telemetry_unavailable"])
         assert _finding(audit, "telemetry_unavailable").count == 0, closer
 
@@ -1521,7 +1532,7 @@ async def test_an_audit_run_twice_still_sees_writes_the_ledger_never_recorded() 
 async def test_a_workers_revision_of_an_old_row_is_not_an_unrecorded_write() -> None:
     # Created two days ago, relabelled by a sweep ten minutes ago, with no call in the window.
     old = _memory_row("team/fact", minutes_ago=10, created_minutes_ago=2 * 24 * 60)
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [old]),
     )
@@ -1561,7 +1572,7 @@ async def test_version_churn_counts_rewrites_and_drops_status_changes() -> None:
         version("u1", "cycle/key", 2, "d", deleted=True),
         version("u1", "cycle/key", 3, "d"),
     ]
-    audit = na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
+    audit = await na.new_audit(_inp(), ch=_LocalCH(["memory_versions"], rows))
     await audit.version_churn()
     f = _finding(audit, "version_churn")
     assert f.count == 15
@@ -1589,12 +1600,12 @@ async def test_a_hot_short_procedure_is_not_coordination_state() -> None:
         *reads,
     ]
     ch = _LocalCH(["memory", "agent_events", "agent_events_private"], rows)
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     await audit.coordination_as_memory()
     f = _finding(audit, "coordination_as_memory")
     assert sorted(s["memory_key"] for s in f.samples) == ["lease/y", "state/x"]
     # With no ledger for the window only the key-segment arm runs.
-    audit = na.new_audit(_inp(window_seconds=3600), ch=ch)
+    audit = await na.new_audit(_inp(window_seconds=3600), ch=ch)
     audit.telemetry_gap = True
     await audit.coordination_as_memory()
     gap = _finding(audit, "coordination_as_memory")
@@ -1633,7 +1644,7 @@ async def test_a_held_model_call_is_a_backlog_and_an_empty_row_is_neither() -> N
         "now() - INTERVAL 30 MINUTE, 'high')",
     ]
     ch = _LocalCH(["memory", "memory_embeddings"], rows)
-    audit = na.new_audit(_inp(), ch=ch)
+    audit = await na.new_audit(_inp(), ch=ch)
     await audit.summary_live()
     await audit.index_backlog()
     await audit.unembedded_rows()
@@ -1682,7 +1693,7 @@ async def test_a_copied_row_is_not_an_unrecorded_write() -> None:
         "VALUES ('o', 'ns', 'bot', '-', '-', 'team/fact', 'semantic', 'v', 1, "
         "now() - INTERVAL 10 MINUTE, now() - INTERVAL 10 MINUTE, 'source')"
     )
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], [copied]),
     )
@@ -1700,7 +1711,7 @@ async def test_a_procedure_read_over_mcp_is_left_out_of_the_object_store_gauge()
         *(_ledger_row("memory.get", arg_key="runbook/restart") for _ in range(25)),
         *(_ledger_row("memory.get", arg_key="team/fact") for _ in range(21)),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1734,7 +1745,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
         # A read of several keys names none, and stays counted.
         _ledger_row("memory.bulk_get"),
     ]
-    audit = na.new_audit(
+    audit = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1747,7 +1758,7 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
     exact = _finding(audit, "exact_key_store")
     assert exact.count == 4 and exact.severity == "info" and exact.samples == []
     # Counted, the same reads are an object store: 254 gets beside the typed 30, no search.
-    counted = na.new_audit(
+    counted = await na.new_audit(
         _inp(window_seconds=3600),
         ch=_LocalCH(["memory", "agent_events", "agent_events_private"], rows),
     )
@@ -1756,6 +1767,89 @@ async def test_a_hooks_reads_of_its_rows_are_left_out_of_the_object_store_gauge(
     await counted.exact_key_store()
     assert (counted.summary.gets, counted.summary.typed_gets) == (284, 30)
     assert _finding(counted, "exact_key_store").severity == "critical"
+
+
+def _version(key: str, version: int, value: str, *, deleted: bool = False) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, tombstoned_at) VALUES ('o', 'ns', 'bot', '-', '-', "
+        f"'{key}', 'semantic', '{value}', {version}, {'now()' if deleted else 'NULL'})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_coordination_judges_each_key_by_its_newest_version() -> None:
+    """The key filter runs before FINAL picks a key's newest version: a hot key counts by
+    that version's value, a deleted one not at all, and a lock key without any reads."""
+    prose = "a sentence " * 20
+    tables = ["memory", "agent_events", "agent_events_private"]
+    versions = [
+        # Each version stays in a part of its own, for FINAL to choose between.
+        "SYSTEM STOP MERGES loom.memory",
+        _version("team/pointer", 1, prose),
+        _version("team/pointer", 2, "next=7"),
+        _version("team/note", 1, "next=7"),
+        _version("team/note", 2, prose),
+        _version("team/gone", 1, "next=7"),
+        _version("team/gone", 2, "next=7", deleted=True),
+        _version("team/cold", 1, "next=7"),
+        _version("sre/v1/lock/next", 1, prose),
+    ]
+    reads = [
+        _ledger_row("memory.get", key=key)
+        for key in ("team/pointer", "team/note", "team/gone")
+        for _ in range(na.HOT_KEY_READS)
+    ]
+    ch = _LocalCH(tables, [*versions, *reads])
+    audit = await na.new_audit(_inp(window_seconds=3600, sample_limit=5), ch=ch)
+    await audit.summary_live()
+    await audit.coordination_as_memory()
+    f = _finding(audit, "coordination_as_memory")
+    assert [(s["memory_key"], s["value_chars"], s["reads"]) for s in f.samples] == [
+        ("team/pointer", 6, na.HOT_KEY_READS),
+        ("sre/v1/lock/next", len(prose), 0),
+    ]
+    assert (f.count, f.bytes) == (2, 6 + len(prose))
+    # With no ledger for the window only the key segments are looked at.
+    gap = await na.new_audit(_inp(window_seconds=3600, sample_limit=5), ch=ch)
+    await gap.summary_live()
+    gap.telemetry_gap = True
+    await gap.coordination_as_memory()
+    f = _finding(gap, "coordination_as_memory")
+    assert [s["memory_key"] for s in f.samples] == ["sre/v1/lock/next"]
+    # With gets but no key read often enough, the hot keys are empty: the same.
+    cold_reads = [_ledger_row("memory.get", key="team/pointer")]
+    cold = await na.new_audit(
+        _inp(window_seconds=3600, sample_limit=5), ch=_LocalCH(tables, [*versions, *cold_reads])
+    )
+    await cold.summary_live()
+    await cold.coordination_as_memory()
+    f = _finding(cold, "coordination_as_memory")
+    assert [(s["memory_key"], s["reads"]) for s in f.samples] == [("sre/v1/lock/next", 0)]
+
+
+@pytest.mark.asyncio
+async def test_an_audit_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    seen: list[str] = []
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    await _run(monkeypatch, {M_LIVE: _live(10, 1)})
+    assert seen == ["ns", shadow]
 
 
 @pytest.mark.asyncio
@@ -1804,13 +1898,13 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     async def down(*_: object, **__: object) -> dict[Any, Any]:
         raise pg.PostgresUnavailableError()
 
-    async def held(_org: str, _namespace: str, keys: list[str], **_: object) -> set[str]:
+    async def held(_org: str, _namespaces: list[str], keys: list[str], **_: object) -> set[str]:
         return set(keys)  # the sample judgement, before the citation read, was answered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
     monkeypatch.setattr(pg_memory, "live_keys", held)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", down)
+    monkeypatch.setattr(pg_memory, "served_key_heads", down)
     out, _ = await _run(
         monkeypatch,
         {
@@ -1869,7 +1963,7 @@ async def test_scan_ceiling_warns_past_the_setting_and_counts_the_rows_past_it(
     assert all(f.code != "namespace_over_scan_ceiling" for f in off.findings)
     # read once per report: switched off mid-report, the check judges the report's ceiling
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 1000)
-    audit = na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
+    audit = await na.new_audit(_inp(), _CH({M_SCAN: {"vector_rows": 1250}}))
     monkeypatch.setattr(settings, "namespace_scan_ceiling_rows", 0)
     await na.run_checks(audit, audit.codes(), summary_steps=())
     got = [f for f in audit.findings if f.code == "namespace_over_scan_ceiling"]
@@ -1899,8 +1993,8 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
     judged every finding's keys. A hot key is a key callers read and is not judged."""
     asked: list[Any] = []
 
-    async def _held(org: str, namespace: str, keys: Any) -> set[str]:
-        asked.append((org, namespace, sorted(keys)))
+    async def _held(org: str, label: label_scope.LabelScope, keys: Any) -> set[str]:
+        asked.append((org, label.targets, sorted(keys)))
         return {"kept"}
 
     monkeypatch.setattr(na, "keys_held", _held)
@@ -1914,7 +2008,7 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
             M_VER: _churn_rows(["kept", "gone"]),
         },
     )
-    assert asked == [("o", "ns", ["gone", "kept"])]
+    assert asked == [("o", ("ns",), ["gone", "kept"])]
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept"]
     assert (churn.count, churn.samples_complete) == (18, False)
@@ -1952,21 +2046,28 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     from server.memory.store import pg_memory
 
     async def _live_keys(
-        org: str, namespace: str, keys: list[str], *, deleted: bool = False
+        org: str,
+        namespaces: list[str],
+        keys: list[str],
+        *,
+        deleted: bool = False,
+        label: label_scope.LabelScope,
     ) -> set[str]:
-        return {(org, namespace, tuple(keys), deleted)}  # type: ignore[arg-type]
+        assert label is scope
+        return {(org, tuple(namespaces), tuple(keys), deleted)}  # type: ignore[arg-type]
 
+    scope = label_scope.LabelScope(targets=("ns",))
     monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await finding_evidence.keys_held("o", "ns", ["b", "a"]) is None
+    assert await finding_evidence.keys_held("o", scope, ["b", "a"]) is None
     # On ClickHouse the samples are the rows it matched, each one listed.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(2, 1), M_VER: _churn_rows(["kept", "gone"])})
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept", "gone"] and churn.samples_complete
     monkeypatch.setattr(pg, "enabled", lambda: True)
     # One statement for the batch: each key once, in a stable order, a deleted head counted.
-    held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
-    assert held == {("o", "ns", ("a", "b"), True)}
+    held = await finding_evidence.keys_held("o", scope, ["b", "a", "b"])
+    assert held == {("o", ("ns",), ("a", "b"), True)}
 
 
 @pytest.mark.asyncio
@@ -1983,7 +2084,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
 
     async def _live_keys(
-        _org: str, _namespace: str, keys: list[str], *, deleted: bool = False
+        _org: str, _namespaces: list[str], keys: list[str], *, deleted: bool = False, **_: object
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 

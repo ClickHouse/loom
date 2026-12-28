@@ -110,7 +110,7 @@ def _on_disk(
 def _landed(pr: int, *run_ids: str) -> str:
     """A `git log` record of the trunk commit that landed `pr`, naming `run_ids`."""
     trailers = "".join(f"Loom-Run: {rid}\n" for rid in run_ids)
-    return f"{'e' * 40}\x00Land it (#{pr})\x00Body\n\n{trailers}\x1e"
+    return f"{'e' * 40}\x00Land it (#{pr})\x00Body\n\n{trailers}\x00\n"
 
 
 class FakeRepo:

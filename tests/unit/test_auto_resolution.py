@@ -5,6 +5,7 @@ did retire."""
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -185,7 +186,9 @@ def _fake_supersede(
         on_written=None,
         on_unconfirmed=None,
         judged=False,
+        guard_versions=None,
     ):
+        assert guard_versions is None, "inline retirements have no resolver version"
         # A lagging replica's row would be rebuilt over a revision at a higher version.
         assert strong, "the retirement reads read-your-writes"
         rows = [
@@ -371,7 +374,7 @@ async def test_the_real_store_reports_what_its_insert_wrote_before_the_mirror_fa
 
 def _version_row(row, **overrides):
     """A version row as the store builds it: the identity columns and the overrides."""
-    ident = {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    ident = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     return {**ident, "memory_key": row.memory_id, "memory_id": row.memory_id, **overrides}
 
 
@@ -437,7 +440,7 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
         raise RuntimeError("insert down")
 
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
-    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **o: dict(o))
+    monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     tracker = ar.RetirementTracker()
     victims = [{"memory_id": "ok", "superseded_by": "n1"}]
@@ -457,6 +460,8 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
 
 class _Input:
     org, namespace, agent = "o", "ns", "a"
+    # One entry with no trace: not an import's batch.
+    entries = (SimpleNamespace(source_trace=""),)
 
 
 async def test_intra_batch_newest_wins_records_the_earlier_row(emitted) -> None:
@@ -607,7 +612,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
     result = _BulkSetResult(memory_key="k", version=1, memory_id=row["memory_id"])
     entry = _BulkSetEntry(memory_key="k", value="v")
     _keep_row(state, row, entry, result, own_level="", base_tags=[])
-    assert _bulk_skip_gate(entry, "s2", state, {})
+    assert _bulk_skip_gate(entry, "s2", state, None)
     plan = await bulk_set._apply_verdicts(None, state, [], {0: verdict})
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, plan)
     return reinforced
@@ -757,6 +762,7 @@ async def _value_updates(
     the store runs it; the re-read cannot confirm the `unconfirmed` ones."""
     from server.memory import store
     from server.memory.app import value_updates as vu
+    from server.memory.domain import standing
 
     olds = list(older) + ["gone"]
 
@@ -768,7 +774,14 @@ async def _value_updates(
         stored = SimpleNamespace(value=older.get(olds[i], {}).get("value", "v"))
         return [
             vu.UpdateLink(
-                olds[i], new_id, f"old_{new_key}", new_key, 0.9, store.stored_value_text(stored)
+                olds[i],
+                new_id,
+                f"old_{new_key}",
+                new_key,
+                0.9,
+                store.stored_value_text(stored),
+                "x",
+                datetime.now(UTC),
             )
         ]
 
@@ -784,8 +797,10 @@ async def _value_updates(
         skip=None,
         strong=False,
         on_written=None,
+        guard_versions,
         on_unconfirmed=None,
     ):
+        assert guard_versions
         assert strong, "the retirement reads read-your-writes"
         found = [
             SimpleNamespace(
@@ -810,6 +825,13 @@ async def _value_updates(
             await on_unconfirmed([r for r in written if r["memory_id"] in unconfirmed])
 
     monkeypatch.setattr(vu, "_peers_codes_first", peers)
+    monkeypatch.setattr(
+        vu,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(
+            ({link.newer_id: 1}, standing.as_successor(new or {}))
+        ),
+    )
     monkeypatch.setattr(vu, "decide_links", links)
     monkeypatch.setattr(store, "write_versions_by_ids", write)
     rows = [
@@ -1042,7 +1064,9 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
     from server.memory.app.conflicts import mark_peers_conflicted
 
     rows = {
-        "n1": SimpleNamespace(status=status, conflict_with=[], content_sha256=sha),
+        "n1": SimpleNamespace(
+            status=status, conflict_with=[], content_sha256=sha, redacted_at=None
+        ),
         "q": SimpleNamespace(status="superseded", conflict_with=[], content_sha256="q"),
     }
 
@@ -1152,6 +1176,29 @@ async def test_a_definition_is_never_owed_for_a_key_another_session_holds(monkey
         org="o",
         namespace="ns",
         memory_row={**_live("n1"), "memory_type": "definition"},
+        policy="auto_reinforce",
+    )
+    assert mark is None
+
+
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_row_in_a_derived_shadow_is_never_owed(monkeypatch, review: bool) -> None:
+    # The resolver reads no shadow row: neither the check's ask nor a key another session
+    # holds marks one owed.
+    from server.memory.app import conflicts, key_supersession
+    from server.memory.domain.conflicts import ConflictResult
+    from server.settings import settings
+
+    async def keys_held_elsewhere(**kw: Any) -> set[str]:
+        raise AssertionError("a row in a shadow reads no other session's rows")
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(key_supersession, "keys_held_elsewhere", keys_held_elsewhere)
+    mark = await conflicts.same_key_mark(
+        ConflictResult(verdict="conflict" if review else "clear", peers=[], review=review),
+        org="o",
+        namespace="ns~derived",
+        memory_row=_live("n1"),
         policy="auto_reinforce",
     )
     assert mark is None
@@ -1364,6 +1411,7 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
         "applied_policy": "",
         "winner_capture_origin": "",
         "retired_capture_origin": "",
+        "detail": "",
     }
     assert second.unconfirmed is True and second.judge_confidence is None
     assert out.next_cursor is None

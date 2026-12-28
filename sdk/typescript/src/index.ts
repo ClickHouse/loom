@@ -8,14 +8,16 @@ export type {
   TokenRevoked,
   TokenRow,
 } from "./account.js";
-export type { AgentOptions, Body, Scope } from "./agent.js";
+export type { AgentOptions, Body, PerItemOp, Scope } from "./agent.js";
 export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
+  AssistantChart,
   AssistantChat,
   AssistantCitation,
   AssistantCitationDocSet,
+  AssistantClarification,
   AssistantCompletion,
   AssistantEvent,
   AssistantHistoryUsed,
@@ -24,19 +26,27 @@ export type {
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
+  ChartDropped,
+  CitationDecision,
+  DecisionHistory,
+  HistoryVersion,
+  VersionState,
 } from "./assistant.js";
+export type { Postable } from "./audience.js";
 export {
   askerNote,
   chooseAudience,
   DEFAULT_MEMBERSHIP_CACHE_S,
   MAX_MEMBERSHIP_CACHE_S,
   MembershipCheck,
+  postable,
   WITHHELD_FOR_AUDIENCE,
+  within,
 } from "./audience.js";
 export { auditReads, auditReadsPage } from "./audit-reads.js";
 export { canonicalJson } from "./canonical-json.js";
-export type { ProbeResult } from "./capabilities.js";
-export { Capabilities, capabilities, probe } from "./capabilities.js";
+export type { ProbeResult, WriteLabels } from "./capabilities.js";
+export { Capabilities, capabilities, probe, writeLabelsOf } from "./capabilities.js";
 export type {
   GroupClient,
   Groups,
@@ -61,12 +71,14 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  LabelRefused,
   Locked,
   LoomError,
   NETWORK_ERROR_CODE,
   NotAppliedError,
   NotFound,
   OlderReplicaError,
+  OrgMoving,
   PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,
@@ -96,10 +108,26 @@ export { MachineLogin, machineLogin } from "./machine.js";
 export { notApplied } from "./not-applied.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
+export type { AutomaticPerItem, Kept } from "./per-item.js";
+export { KEPT_WRITE_WARNING, keptElsewhere, keptMessage, PER_ITEM_WARNING } from "./per-item.js";
 export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";
 export { blockFor as pointerBlockFor, searchRequest as pointerRequest } from "./pointers.js";
 export type { AddOptions, PartResult, PublicationOptions, PublicationSet } from "./publication.js";
 export { Publication, PublicationError, publishedOnly } from "./publication.js";
+export type { AccessList, PushDocument, PushErrorOptions, PushResult, PushSessionOptions } from "./push-session.js";
+export {
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
+  PUSH_CONTRACT,
+  PUSH_PROFILE_DIGEST,
+  PUSH_READER,
+  PushError,
+  PushNotDue,
+  PushSession,
+  PushTurnExpired,
+} from "./push-session.js";
 export type { RetryOverride, RetryPolicy, RetryTimeouts } from "./retry.js";
 export { backoffDelayMs, DEFAULT_RETRY_POLICY, resolveRetryPolicy } from "./retry.js";
 export { DEFAULT_RETRY_AFTER_S, MAX_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";

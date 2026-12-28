@@ -191,9 +191,10 @@ async def build_namespace(org: str, namespace: str) -> int | None:
         ]
     )
     # The gaps first, the marker last: a build without its marker is never read, so one
-    # an erasure raced is dropped before anyone sees it. Any user's erasure counts: a
-    # group holds at most `knowledge_gaps_max_askers_per_group` of its askers, so the
-    # pass cannot tell whether the erased user was among the rest.
+    # an erasure raced is dropped before anyone sees it. Any user's erasure counts, and
+    # any person erasure of the namespace: a group holds at most
+    # `knowledge_gaps_max_askers_per_group` of its askers, so the pass cannot tell whether
+    # the erased person was among the rest.
     if await gaps_app.erasure_since(org, namespace, read_at, None):
         log.info(
             "knowledge_gaps: %s/%s keeps its last build: an erasure may reach it", org, namespace

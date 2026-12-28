@@ -22,14 +22,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
-from urllib.parse import unquote
 
 from server.code.app.index import git_proxy, output_mask
-from server.code.domain.index.remote import CredentialInUrl, parse_remote, remote_host
+from server.code.domain.index.remote import parse_remote, remote_host
 from server.code.domain.index.state import (
     EGRESS_PROXY_REFUSAL,
     EGRESS_REMOTE_REFUSAL,
@@ -252,25 +252,30 @@ def seccomp_filter(machine: str = "") -> bytes:
 
 _available: bool | None = None
 _disable_userns = False
+_probe_lock = threading.Lock()
 
 
 def sandbox_available() -> bool:
     """Whether repository jobs run inside the sandbox on this host (Linux: bwrap and
     prlimit installed, a seccomp table for the architecture; macOS: Seatbelt; on
-    either, a trivial job runs). Probed once per process."""
+    either, a trivial job runs). Probed once per process, under a lock: callers in
+    worker threads (asyncio.to_thread) can ask at once."""
     global _available
-    if _available is None:
-        _available = _probe()
-        if not _available and settings.code_sandbox_required:
-            logger.warning(
-                "repository jobs are REFUSED: LOOM_CODE_SANDBOX_REQUIRED is set and the "
-                "sandbox cannot run here (sandbox probe failed)"
-            )
-        elif not _available:
-            logger.warning(
-                "repository jobs run UNSANDBOXED: the sandbox cannot run here (sandbox "
-                "probe failed); build-based tiers execute repository code on this host"
-            )
+    if _available is not None:
+        return _available
+    with _probe_lock:
+        if _available is None:
+            _available = _probe()
+            if not _available and settings.code_sandbox_required:
+                logger.warning(
+                    "repository jobs are REFUSED: LOOM_CODE_SANDBOX_REQUIRED is set and the "
+                    "sandbox cannot run here (sandbox probe failed)"
+                )
+            elif not _available:
+                logger.warning(
+                    "repository jobs run UNSANDBOXED: the sandbox cannot run here (sandbox "
+                    "probe failed); build-based tiers execute repository code on this host"
+                )
     return _available
 
 
@@ -368,6 +373,7 @@ def _probe_seatbelt() -> bool:
 
 
 def _probe_bwrap() -> bool:
+    """Sets `_disable_userns` once, to the flag the last probe job ran with."""
     global _disable_userns
     bwrap = shutil.which("bwrap")
     missing = [name for name in ("bwrap", "prlimit") if not shutil.which(name)]
@@ -384,9 +390,9 @@ def _probe_bwrap() -> bool:
             text=True,
             timeout=10,  # not a setting: a local binary's help
         ).stdout
-        _disable_userns = "--disable-userns" in help_text
-        done = _probe_job()
-        if _disable_userns and b"max_user_namespaces" in done.stderr:
+        disable_userns = "--disable-userns" in help_text
+        done = _probe_job(disable_userns)
+        if disable_userns and b"max_user_namespaces" in done.stderr:
             # --disable-userns writes user.max_user_namespaces, which an AppArmor
             # profile may refuse (loom-repo-sandbox's /proc/sys rules do). It is
             # a second lock only: the seccomp filter already refuses the job new
@@ -396,22 +402,25 @@ def _probe_bwrap() -> bool:
                 "seccomp filter refusing new user namespaces",
                 done.stderr.decode(errors="replace").strip()[-300:],
             )
-            _disable_userns = False
-            done = _probe_job()
+            disable_userns = False
+            done = _probe_job(disable_userns)
     except (OSError, subprocess.SubprocessError) as e:
         logger.warning("sandbox probe failed: %s", e)
         return False
+    _disable_userns = disable_userns
     if done.returncode != 0:
         logger.warning("sandbox probe failed: %s", done.stderr.decode(errors="replace")[-300:])
     return done.returncode == 0
 
 
-def _probe_job() -> subprocess.CompletedProcess[bytes]:
+def _probe_job(disable_userns: bool) -> subprocess.CompletedProcess[bytes]:
     scratch = tempfile.mkdtemp(prefix="loom-probe-")
     try:
         fd = _seccomp_fd()
         try:
-            argv = _bwrap_argv(["true"], scratch=scratch, binds=[], fd=fd)
+            argv = _bwrap_argv(
+                ["true"], scratch=scratch, binds=[], fd=fd, disable_userns=disable_userns
+            )
             return subprocess.run(
                 argv,
                 pass_fds=(fd,),
@@ -445,7 +454,9 @@ def _system_binds() -> list[str]:
     return out
 
 
-def _bwrap_argv(argv: Sequence[str], *, scratch: str, binds: list[str], fd: int) -> list[str]:
+def _bwrap_argv(
+    argv: Sequence[str], *, scratch: str, binds: list[str], fd: int, disable_userns: bool
+) -> list[str]:
     args = [
         shutil.which("bwrap") or "bwrap",
         "--unshare-user",
@@ -459,7 +470,7 @@ def _bwrap_argv(argv: Sequence[str], *, scratch: str, binds: list[str], fd: int)
         "--cap-drop",
         "ALL",
     ]
-    if _disable_userns:
+    if disable_userns:
         args.append("--disable-userns")
     args += _system_binds()
     args += ["--proc", "/proc", "--dev", "/dev", "--bind", scratch, "/tmp", "--dir", _HOME_INSIDE]
@@ -999,7 +1010,7 @@ async def _start_bwrap(
         return await asyncio.create_subprocess_exec(
             *oom_argv(),
             *_prlimit_argv(),
-            *_bwrap_argv(argv, scratch=scratch, binds=binds, fd=fd),
+            *_bwrap_argv(argv, scratch=scratch, binds=binds, fd=fd, disable_userns=_disable_userns),
             env=env,
             pass_fds=(fd,),
             **_pipes(job),
@@ -1203,42 +1214,14 @@ class SandboxRequiredError(RuntimeError):
     cannot run the sandbox."""
 
 
-# What the user info of an `https://` remote may not hold, written or percent-encoded:
-# the characters a reader of a URL ends its authority or starts its host by, and a space.
-_USER_INFO_MARKS = "/?#@[]\\ "
-
-
-def _refused_for_user_info_alone(remote: str) -> bool:
-    """Whether `parse_remote` refuses the `https://` URL `remote` for its user info and
-    nothing else, the form an operator's entry holds a user name or a token in. The URL
-    without the user info is one the parser takes, and the user info, percent-decoded
-    once, is printable and holds none of `_USER_INFO_MARKS`: the host and the port that
-    follow it are then read alike with it and without."""
-    if not remote.startswith("https://"):
-        return False
-    rest = remote.removeprefix("https://")
-    authority = rest
-    for end in "/?#":
-        authority = authority.partition(end)[0]
-    user_info, at, _host = authority.rpartition("@")
-    decoded = unquote(user_info)
-    if not at or not decoded.isprintable() or any(mark in decoded for mark in _USER_INFO_MARKS):
-        return False
-    try:
-        parse_remote("https://" + rest[len(user_info) + 1 :])
-    except ValueError:
-        return False
-    return True
-
-
 def unread_remote_refusal(job: Mapping[str, object]) -> str:
     """Why a git job's remote is not one a job is started for, '' when it is, and for a
     job that names none. `job` is `run_job`'s options, or `gitrepo.remote_access` alone
     for a caller that asks before it writes anything about the job. A network remote is
     one `parse_remote` takes, the rule `code.repo.add` asks of a network remote it
-    stores, or an `https://` URL that rule refuses for its user info alone
-    (`_refused_for_user_info_alone`): the host and the port a job is checked by are read
-    from a remote that rule takes. A job that reads a path on this host names no network
+    stores: the host and the port a job is checked by are read from a remote that rule
+    takes, and a URL it refuses for the credential its user info can hold is one no
+    entry is read or stored with. A job that reads a path on this host names no network
     remote (`gitrepo.remote_access` sorts the two by `gitrepo.is_local_remote`) and is
     not asked: `local_paths.path_entry_skip` and the mount decide an entry added by
     path. A remote that holds a character that does not print is refused before the
@@ -1246,14 +1229,12 @@ def unread_remote_refusal(job: Mapping[str, object]) -> str:
     named: str = getattr(job.get("network_git"), "remote", "")
     if not named:
         return ""
-    # git is handed the text as the entry holds it, and the parse reads another: it
-    # strips the ends of a value and its URL split drops a tab.
+    # git is handed the text as the entry holds it, and the parse reads it without the
+    # white space at its ends.
     if not named.isprintable():
         return UNREAD_REMOTE_REFUSAL
     try:
         parse_remote(named)
-    except CredentialInUrl:
-        return "" if _refused_for_user_info_alone(named) else UNREAD_REMOTE_REFUSAL
     except ValueError:
         return UNREAD_REMOTE_REFUSAL
     return ""

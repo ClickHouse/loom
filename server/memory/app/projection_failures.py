@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import governance_journal, jobs, org_registry, pg, pg_lease
+from server.core import governance_journal, jobs, label_scope, org_registry, pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
@@ -136,10 +136,25 @@ EDGES_RESTORE = "entity_edges_restore"
 # (`facts_owed_payload`). Closed once ClickHouse, which the graph is judged from, holds
 # the relabel; nothing is owed when it settled without it.
 SENSITIVITY_FACTS = "sensitivity_facts_owed"
-# An expiry sweep's search mirror that failed after its memory rows landed: payload
-# items, each [identity key, the memory row's version, the `on_expire` action]
-# (`replay_mirror`).
+# A search mirror that failed after its memory rows landed: the expiry sweep's,
+# memory.touch's, or one of `apply.mirror` (the clean-up's expiry, a run's retention,
+# memory.apply's label and demote). Payload items, each [identity key, the memory row's
+# version, the `on_expire` action] (`replay_mirror`). A touch's or an `apply.mirror`
+# item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
+# The evidence links of rows a capture stored apart for their label, under the derived
+# shadow they are stored in: payload evidence_ids and memory_ids, the rows to link. Its own
+# name: an older build replays `memory_belief_sources` by linking every live row of the
+# failure's keys, another user's row of the same key included.
+BELIEF_SOURCES_APART = "memory_belief_sources_apart"
+# The raw-turn chunks of a capture that stores its turns apart for their label, under the
+# derived shadow and the user its evidence rows are stored under: payload the label columns
+# the chunks carry (`label_scope.DEPENDENT_COLUMNS`) and the call's evidence ids, the only
+# turns of the session the retry chunks. Its own name: an older build replays
+# `memory_chunks` with no label, which in the shadow no read serves.
+CHUNKS_APART = "memory_chunks_apart"
+# The failures replayed by writing a capture's raw-turn chunks again.
+_CHUNKS = ("memory_chunks", CHUNKS_APART)
 # Intents written (a waited async insert) right before the commit their writer then
 # settles itself: the repair leaves one this long, so the two never settle it side by side.
 _GRACED = (FOLLOW_OWED, SENSITIVITY_FACTS)
@@ -738,7 +753,7 @@ async def sweep_repairs() -> int:
 async def _writer(failure: ProjectionFailureRow, *, ch: Any | None = None) -> str:
     """The principal whose memories a model-bearing projection replays."""
     if (
-        failure.projection not in {"memory_chunks", "entity_vectors"}
+        failure.projection not in {*_CHUNKS, "entity_vectors"}
         or not failure.memory_keys
         or not reads_writer()
     ):
@@ -748,7 +763,7 @@ async def _writer(failure: ProjectionFailureRow, *, ch: Any | None = None) -> st
     keys = [(failure.namespace, str(k)) for k in failure.memory_keys]
     found = await memory_repo.actors_by_key(failure.org, keys, scope=WHOLE_NAMESPACE, ch=ch)
     wanted = {c: str(failure.payload.get(c) or "-") for c in ("user_id", "session_id")}
-    if failure.projection == "memory_chunks":
+    if failure.projection in _CHUNKS:
         wanted["session_id"] = _session_from_source_resource_id(failure.source_resource_id)
         wanted.pop("user_id")
     subjects = set()
@@ -826,9 +841,9 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         # mid-batch. A failed read raises below and leaves the row active.
         if await under_erasure(failure.org, ch=ch):
             return _pending(failure)
-        if failure.projection == "memory_belief_sources":
+        if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             await _retry_belief_sources(failure, ch=ch)
-        elif failure.projection == "memory_chunks":
+        elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
             await _retry_memory_chunk_sources(failure, ch=ch)
@@ -1011,8 +1026,17 @@ async def _retry_belief_sources(
             "keys": failure.memory_keys,
         },
     )
+    # Rows stored apart are linked by the ids their failure names: another user's row of
+    # the same key in that namespace is not theirs to link.
+    ids = (
+        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
+        if failure.projection == BELIEF_SOURCES_APART
+        else None
+    )
     links = [
-        (str(row["memory_key"]), str(row["memory_id"])) for row in rows if row.get("memory_id")
+        (str(row["memory_key"]), str(row["memory_id"]))
+        for row in rows
+        if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
     ]
     if not links:
         raise ValueError("no live memories found for belief-source retry")
@@ -1229,7 +1253,8 @@ async def _retry_edges_restore(failure: ProjectionFailureRow, *, ch: Any) -> str
 
 
 async def _retry_expiry_mirror(failure: ProjectionFailureRow, *, ch: Any) -> str:
-    """Apply the sweep's mirror again (`replay_mirror`)."""
+    """Replay a recorded search mirror, the expiry sweep's, a touch's or an `apply.mirror`
+    caller's (`replay_mirror`)."""
     from server.memory.app.expiry import ACTIONS, replay_mirror
 
     items = failure.payload.get("items")
@@ -1356,41 +1381,53 @@ async def _retry_memory_chunks(
     *,
     ch: Any,
 ) -> None:
+    params: dict[str, Any] = {
+        "org": failure.org,
+        "ns": failure.namespace,
+        "agent": failure.agent,
+        "source": failure.source_resource_id,
+    }
+    # Chunks stored apart: the shadow holds every attributed capture's turns of the session,
+    # each capture's under its own label, so the retry reads the failed call's turns alone.
+    apart = failure.projection == CHUNKS_APART
+    if apart:
+        params["ids"] = [str(i) for i in failure.payload.get("evidence_ids") or ()]
+        if not params["ids"]:
+            raise ValueError("memory_chunks_apart retry requires the call's evidence ids")
     rows = await ch.query_all(
-        """
-        SELECT role, content, user_id
+        f"""
+        SELECT role, content, user_id, toString(evidence_id) AS evidence_id
         FROM (
             SELECT role, content, user_id, observed_at, evidence_id, tombstoned_at
             FROM loom.memory_evidence
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND agent = {agent:String}
-              AND source_resource_id = {source:String}
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND agent = {{agent:String}}
+              AND source_resource_id = {{source:String}}
+              {"AND evidence_id IN {ids:Array(UUID)}" if apart else ""}
             ORDER BY evidence_id, created_at DESC
             LIMIT 1 BY evidence_id
         )
         WHERE tombstoned_at IS NULL
         ORDER BY observed_at ASC, evidence_id ASC
         """,
-        params={
-            "org": failure.org,
-            "ns": failure.namespace,
-            "agent": failure.agent,
-            "source": failure.source_resource_id,
-        },
+        params=params,
     )
+    turns = [row for row in rows if str(row.get("content") or "").strip()]
+    if not turns:
+        raise ValueError("memory_chunks retry requires source evidence rows")
     msgs = [
         {"role": str(row.get("role") or "user"), "content": str(row.get("content") or "")}
-        for row in rows
-        if str(row.get("content") or "").strip()
+        for row in turns
     ]
-    if not msgs:
-        raise ValueError("memory_chunks retry requires source evidence rows")
-    # The chunks belong to the end user the source turns were written under;
-    # turns of one source under several users leave the sentinel (a
-    # user-bounded read then excludes the chunks rather than guess).
-    users = {str(row.get("user_id") or "-") for row in rows}
-    user_id = users.pop() if len(users) == 1 else "-"
+    # The chunks belong to the end user the source turns were written under, for chunks
+    # stored apart the one the failure names; turns of one source under several users leave
+    # the sentinel (a user-bounded read then excludes the chunks rather than guess).
+    if apart:
+        user_id = str(failure.payload.get("user_id") or "-")
+    else:
+        users = {str(row.get("user_id") or "-") for row in rows}
+        user_id = users.pop() if len(users) == 1 else "-"
 
     from server.memory.app.chunk_projection import write_memory_chunks
 
@@ -1405,11 +1442,17 @@ async def _retry_memory_chunks(
             "session_id": _session_from_source_resource_id(failure.source_resource_id),
         },
     )()
+    # Chunks stored apart carry the label their failure names, stored before them.
+    label = label_scope.carried(failure.payload, label_scope.DEPENDENT_COLUMNS) if apart else None
     with customer.attributed(replace(customer.attribution(), user_id=user_id)):
+        # Each message's evidence row, so the links name the turns a chunk copies, as the
+        # first write's do.
         await write_memory_chunks(
             retry_input,
             msgs,
             parent_memory_keys=failure.memory_keys,
+            evidence_ids=[str(row.get("evidence_id") or "") for row in turns],
+            label=label,
         )
 
 

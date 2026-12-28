@@ -166,13 +166,14 @@ async def stage(
     for start in range(0, len(plan), size):
         chunk = plan[start : start + size]
         rows, audits = _rows(chunk, None if heads is None else heads[start : start + size])
-        # The run's namespaces are its own and hold no review rule, so none is read.
+        # The run's namespaces are its own and hold no rule, so none is read.
         rules = {(str(r["org"]), str(r["namespace"])): "" for r in rows}
         done = await pg_memory.commit_versions(
             rows,
             audits,
             writer=SUBJECT,
             rules=rules,
+            protection=frozenset(),
             targets=targets,
             documents=_documents(rows) if staged else (),
         )

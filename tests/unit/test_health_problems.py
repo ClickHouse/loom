@@ -68,6 +68,13 @@ def _by_code(problems: list[Problem], code: str) -> Problem:
     return next(p for p in problems if p.code == code)
 
 
+def _assert_fix_names_a_knob(p: Problem) -> None:
+    assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
+    assert re.search(
+        r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
+    ), p.fix
+
+
 # --- collect_problems: each condition -> code / severity / fix -------------
 
 
@@ -187,6 +194,84 @@ def test_keyed_llm_without_key_is_reported_with_the_key_as_the_fix(
     assert "llm_key_missing" not in _codes(
         collect_problems(s, HealthState(env={"OPENAI_API_KEY": "sk"}))
     )
+
+
+_RESOLVER_NO_KEY = "job_model_key_missing:conflict_resolver_model"
+
+
+def _job_problems(problems: list[Problem]) -> list[Problem]:
+    codes = ("job_model_key_missing", "conflict_resolver_off")
+    return [p for p in problems if p.code.partition(":")[0] in codes]
+
+
+@pytest.mark.parametrize("require_real", ["false", "true"])
+def test_a_job_whose_model_has_no_key_is_a_warn_that_never_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    require_real: str,
+) -> None:
+    fastembed_installed(True)
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_LLM_PROVIDER="anthropic",
+        LOOM_REQUIRE_REAL_PROVIDERS=require_real,
+    )
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    assert _by_code(problems, _RESOLVER_NO_KEY).severity == "warn"
+    assert {p.severity for p in _job_problems(problems)} == {"warn", "info"}
+    assert derive_status(True, problems) == "ok"
+    for p in _job_problems(problems):
+        _assert_fix_names_a_knob(p)
+
+
+def test_the_key_a_job_lacks_is_read_as_its_client_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm import gateway
+
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER="anthropic")
+
+    def jobs(**state: Any) -> list[Problem]:
+        return _job_problems(collect_problems(s, HealthState(**state)))
+
+    anthropic = {"ANTHROPIC_API_KEY": "sk"}
+    assert jobs(env=anthropic, saved_keys={"openai": True}) == []
+    # A key saved empty is served over the environment's.
+    both = {**anthropic, "OPENAI_API_KEY": "sk"}
+    assert jobs(env=both) == []
+    assert _RESOLVER_NO_KEY in _codes(jobs(env=both, saved_keys={"openai": False}))
+    # The main model's own missing key comes first.
+    alone = collect_problems(s, HealthState(env={}))
+    assert _by_code(alone, "llm_key_missing") and _job_problems(alone) == []
+    monkeypatch.setattr(gateway, "keyless", lambda: True)  # a workload token is every key
+    assert jobs(env=anthropic) == []
+
+
+def test_a_conflict_resolver_a_saved_llm_left_off_is_a_warn(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None]
+) -> None:
+    fastembed_installed(True)
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="local", LOOM_LLM_PROVIDER="fake")
+    s.llm_provider, s.llm_model = "anthropic", "claude-haiku-4-5"  # as the save applies it
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    off = _by_code(problems, "conflict_resolver_off")
+    assert off.severity == "warn" and _RESOLVER_NO_KEY not in _codes(problems)
+    _assert_fix_names_a_knob(off)
+    assert derive_status(True, problems) == "ok"
+
+
+@pytest.mark.parametrize("served", [False, None], ids=["saved-configuration-serves", "not-read"])
+@pytest.mark.parametrize("environment", ["fake", "anthropic"])
+def test_no_job_is_graded_while_other_settings_may_serve(
+    monkeypatch: pytest.MonkeyPatch, environment: str, served: bool | None
+) -> None:
+    """The doctor grades the environment's models, which a saved configuration replaces."""
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER=environment)
+    s.llm_provider = "anthropic"
+    state = {"env": {"ANTHROPIC_API_KEY": "sk"}}
+    assert _job_problems(collect_problems(s, HealthState(**state)))
+    assert _job_problems(collect_problems(s, HealthState(**state, models_served=served))) == []
 
 
 def test_keyed_embedder_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1030,10 +1115,7 @@ def test_every_fix_is_one_imperative_sentence_naming_a_knob(
     problems = collect_problems(s, state)
     assert len(problems) >= 8
     for p in problems:
-        assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
-        assert re.search(
-            r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
-        ), p.fix
+        _assert_fix_names_a_knob(p)
 
 
 def test_derive_status_ch_down_wins() -> None:
@@ -1426,6 +1508,16 @@ def test_health_lists_out_of_date_gaps_as_counts_at_info(
 # --- loom doctor -----------------------------------------------------------
 
 
+def _journal_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The governance journal line of a deployment whose journal answers. The doctor reads
+    the journal through a ClickHouse client these tests do not connect, and a journal it
+    could not check fails the doctor."""
+    from server.cli import doctor
+
+    line = ("governance_journal", doctor.PASS, "journal on Postgres")
+    monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: line)
+
+
 def test_doctor_prints_the_same_problem_list(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1434,6 +1526,7 @@ def test_doctor_prints_the_same_problem_list(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "embedding_model", "fake-ngram-1024")
     monkeypatch.setattr(settings, "llm_provider", "fake")
@@ -1460,6 +1553,7 @@ def test_doctor_fails_on_an_error_problem(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", True)
@@ -1477,6 +1571,7 @@ def test_doctor_json_emits_checks_and_problems(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", False)
@@ -1702,14 +1797,20 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
     assert "of 1 repository have" in one.message
 
 
-_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+_AUDIT_TAIL = (
+    ": each row may be missing from the audit log. Under the ClickHouse authority a memory "
+    "write that failed with 503 (memory.set.audit) stored its memory and is counted under "
+    "memory.set; every other operation succeeded."
+)
 
 
 def test_audit_rows_a_process_could_not_write_are_a_warn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A fail-open audit write that raised leaves only this process's count: without the
-    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    """An audit write that raised leaves only this process's count: without the problem,
+    nothing on the banner or in the doctor says the audit log may lack a row. The message
+    says which write failed: under the ClickHouse authority the write of a counted
+    `memory.set` receipt answered 503 with its memory stored."""
     s = _settings(monkeypatch)
     problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
     assert _codes(problems).count("audit_writes_dropped") == 1
@@ -1720,7 +1821,9 @@ def test_audit_rows_a_process_could_not_write_are_a_warn(
         + _AUDIT_TAIL
     )
     assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
-    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    # The log line of a receipt that was not acknowledged, as `memory.set` writes it.
+    assert "`memory.set: audit receipt was not acknowledged`" in p.fix
+    # Every caller was answered and the deployment serves: a past loss fails no health gate.
     assert derive_status(True, [p]) == "ok"
 
 
@@ -1765,6 +1868,41 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     ).message
     assert "7 audit rows" in message
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
+
+
+def test_no_trace_orphan_problem_without_a_census_or_an_orphan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for state in (HealthState(env={}), HealthState(trace_orphans=0, env={})):
+        assert "trace_orphans" not in _codes(collect_problems(s, state))
+
+
+def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/health` answers anyone: the problem names a count, never a span, scope or
+    tenant, and every request it counts was served, so it never degrades the status."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(trace_orphans=3, env={}))
+    assert _codes(problems).count("trace_orphans") == 1
+    p = _by_code(problems, "trace_orphans")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process exported 3 trace roots in the last hour that no request, worker pass "
+        "or registered origin opened: their spans show apart from the work that caused them."
+    )
+    assert p.fix == (
+        "Find them in the trace store your exporter writes to (otel_exporter: the ClickHouse "
+        "otel_traces table or the OTLP endpoint), by the span attribute `loom.trace.orphan` = "
+        "true; the span name and instrumentation scope name the code that opened them, which "
+        "needs a root or to run untraced. The count is this process's; LoomTraceOrphans "
+        "fires on it above the chart's traceOrphansThreshold and clears an hour after the "
+        "last one."
+    )
+    one = _by_code(collect_problems(s, HealthState(trace_orphans=1, env={})), "trace_orphans")
+    assert one.message.startswith("This process exported 1 trace root in the last hour")
+    assert derive_status(True, [p]) == "ok"
 
 
 _EMB = "http://emb.internal:8080/v1"
@@ -1858,14 +1996,59 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
 
 
-def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _settings(monkeypatch)
     for closed in (None, ""):
-        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
-        assert "sql_surface_unprovisioned" not in _codes(problems)
-    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
-    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
-    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
-    assert "`loom migrate`" in problem.fix
+        for shown in (False, True):
+            state = HealthState(env={}, sql_surface_closed=closed, sql_surface_cause_shown=shown)
+            assert "sql_surface_unprovisioned" not in _codes(collect_problems(s, state))
+    cause = "the role holds CREATEROLE"
+    hidden = _by_code(
+        collect_problems(s, HealthState(env={}, sql_surface_closed=cause)),
+        "sql_surface_unprovisioned",
+    )
+    assert (hidden.severity, hidden.message) == ("warn", "The SQL surface's views admit no row.")
+    assert hidden.fix.startswith("Run `loom migrate`") and "`loom doctor`" in hidden.fix
+    state = HealthState(env={}, sql_surface_closed=cause, sql_surface_cause_shown=True)
+    shown = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert (shown.severity, shown.message) == (
+        "warn",
+        f"The SQL surface's views admit no row: {cause}",
+    )
+    assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
+
+
+def test_an_unready_answer_judge_is_a_warning_naming_what_clears_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reason the judge gives is a warning in words with a fix; the calibration
+    fixes lead with the docs section that says how to calibrate, which exists."""
+    from pathlib import Path
+
+    from server.assistant.app import answer_judge
+    from server.observability import problems as problems_mod
+
+    s = _settings(monkeypatch)
+    assert "answer_judge_unready" not in _codes(collect_problems(s, HealthState(env={})))
+    assert set(problems_mod._JUDGE_WHY) == set(problems_mod._JUDGE_FIX) == set(answer_judge.UNREADY)
+    found = _by_code(
+        collect_problems(s, HealthState(env={}, answer_judge_unready="no_calibration")),
+        "answer_judge_unready",
+    )
+    assert (found.severity, found.source) == ("warn", "runtime")
+    assert (
+        found.message == "The online answer judge judges nothing: it has no calibration snapshot."
+    )
+    assert "--mode online-judge" in found.fix and "answer_judge_calibration" in found.fix
+    no_key = problems_mod._JUDGE_FIX["no_key"]
+    assert "API key" in no_key and "answer_judge_model" in no_key
+    doc = (Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md").read_text()
+    headings = set(re.findall(r"^#+ (.+)$", doc, re.MULTILINE))
+    assert {"Online answer judge", "Calibrate the judge"} <= headings
+    for reason in ("no_calibration", "calibration_mismatch", "calibration_failing"):
+        fix = problems_mod._JUDGE_FIX[reason]
+        assert fix.startswith("Follow docs/architecture/assistant.md#calibrate-the-judge")
+    for fix in problems_mod._JUDGE_FIX.values():
+        assert fix[0].isupper() and fix.endswith("."), fix

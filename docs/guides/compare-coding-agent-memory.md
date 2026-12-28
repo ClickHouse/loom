@@ -1,6 +1,6 @@
 ---
 title: Best memory tools for coding agents in 2026, compared
-description: Compare the top 10 memory tools and memory MCP servers for coding agents in 2026. ClickHouse Loom keeps shared team memory linked to code symbols and flags stale lessons when code changes.
+description: Compare the top 10 memory tools and memory MCP servers for coding agents in 2026. ClickHouse Loom keeps shared team memory linked to code symbols and flags lessons whose code changed.
 seo:
   title: Best memory tools and memory MCP servers for coding agents (2026)
 ---
@@ -65,7 +65,7 @@ The Glen license cell follows the MCP repository's statement that Glen's code is
 
 ## What ClickHouse Loom is for
 
-A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs.
+A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs. To check how agents share, change and protect one decision on your own server, run [`loom evaluate memory`](evaluate-team-memory.md).
 
 ClickHouse Loom is for coding agents that share a deployment and need a lesson to stay attached to the code it describes. The same server stores a [code index](../use-cases/code-intelligence.md) of the repositories you add. You run the server yourself, with Docker or on Kubernetes, and the memory and the index are stored in ClickHouse. One person on one machine runs the same server without Docker ([local memory server without Docker](local-memory-server-without-docker.md)). [Self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md) covers that path, including [ClickHouse Cloud](../operations/clickhouse-cloud.md). The [license](../../LICENSE) is Apache-2.0.
 
@@ -187,26 +187,26 @@ ValorBrain's docs describe a hosted shared memory server for teams of coding age
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
+Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md). A shared graph against a graph on one laptop is compared on [Best self-hosted code graph for AI coding agents](best-self-hosted-code-graph-for-ai-coding-agents.md). Internal engineering docs linked to the code they describe are compared on [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
 
-| Situation                                                                         | A tool whose docs describe that job                                                          |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| One machine, automatic notes from tool calls, no database to operate              | [claude-mem](#claude-mem)                                                                    |
-| Markdown notes, locally or in a hosted team workspace                             | [Basic Memory](#basic-memory)                                                                |
-| A library, a self-hosted server, or a managed API, including coding-agent plugins | [Mem0](#mem0)                                                                                |
-| A hosted memory API, coding-agent plugins and connectors                          | [Supermemory](#supermemory)                                                                  |
-| Temporal graphs you build and operate                                             | [Graphiti](#zep-and-graphiti)                                                                |
-| A managed enterprise context layer                                                | [Zep](#zep-and-graphiti)                                                                     |
-| A stateful-agent harness whose default store is Letta Cloud                       | [Letta](#letta)                                                                              |
-| A self-hosted knowledge graph from documents, code and conversations              | [Cognee](#cognee)                                                                            |
-| A local code graph, with an optional shared baseline                              | [codebase-memory-mcp](#codebase-memory-mcp)                                                  |
-| A local code index or code graph, and no shared memory server                     | [Code index and code graph tools](best-code-index-for-coding-agents.md)                      |
-| A self-hosted memory service for agent pipelines                                  | [mcp-memory-service](#mcp-memory-service)                                                    |
-| A task graph and project facts in the repository                                  | [Beads](#beads)                                                                              |
-| Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
-| Hosted multi-agent team memory over MCP with keyed facts and no code index        | [ValorBrain](#valorbrain)                                                                    |
-| Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository) |
-| One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                  |
+| Situation                                                                         | A tool whose docs describe that job                                                                                                                    |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| One machine, automatic notes from tool calls, no database to operate              | [claude-mem](#claude-mem)                                                                                                                              |
+| Markdown notes, locally or in a hosted team workspace                             | [Basic Memory](#basic-memory)                                                                                                                          |
+| A library, a self-hosted server, or a managed API, including coding-agent plugins | [Mem0](#mem0)                                                                                                                                          |
+| A hosted memory API, coding-agent plugins and connectors                          | [Supermemory](#supermemory)                                                                                                                            |
+| Temporal graphs you build and operate                                             | [Graphiti](#zep-and-graphiti)                                                                                                                          |
+| A managed enterprise context layer                                                | [Zep](#zep-and-graphiti)                                                                                                                               |
+| A stateful-agent harness whose default store is Letta Cloud                       | [Letta](#letta)                                                                                                                                        |
+| A self-hosted knowledge graph from documents, code and conversations              | [Cognee](#cognee)                                                                                                                                      |
+| A local code graph, with an optional shared baseline                              | [codebase-memory-mcp](#codebase-memory-mcp)                                                                                                            |
+| A local code index or code graph, and no shared memory server                     | [Code index and code graph tools](best-code-index-for-coding-agents.md), [self-hosted code graph](best-self-hosted-code-graph-for-ai-coding-agents.md) |
+| A self-hosted memory service for agent pipelines                                  | [mcp-memory-service](#mcp-memory-service)                                                                                                              |
+| A task graph and project facts in the repository                                  | [Beads](#beads)                                                                                                                                        |
+| Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                                                                          |
+| Hosted multi-agent team memory over MCP with keyed facts and no code index        | [ValorBrain](#valorbrain)                                                                                                                              |
+| Rules that belong in every checkout                                               | [Git-tracked instructions](self-hosted-memory-setups.md#three-setups-on-the-same-repository)                                                           |
+| One process with short-lived memory, or an agent framework                        | [When it does not fit](../getting-started/overview.md#when-it-does-not-fit)                                                                            |
 
 ## Adjacent tools
 
@@ -246,7 +246,7 @@ A software factory needs three layers: rules in the repository (`AGENTS.md` or `
 
 ### When is claude-mem a fit instead of ClickHouse Loom?
 
-When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
+When you want a local plugin that records tool activity into SQLite on that machine and adds a short index to the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
 
 ### When not to pick ClickHouse Loom?
 
@@ -255,6 +255,22 @@ When one developer on one machine does not want a server, when the memory lives 
 ### Can a correction to a published lesson be reviewed and published?
 
 A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow. [Run a correction](knowledge-factory-workflow.md) states what the script covers.
+
+### What is the best self-hosted memory server for a team of coding agents?
+
+For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are in [self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md).
+
+### How do I detect stale memories in my coding agent after the code changes?
+
+Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `changed_since` names the commit when one is known, and `namespace.validate` lists those lessons under `code_links_stale`. The states and the report are in [memory linked to code](../use-cases/memory-linked-to-code.md).
+
+### Can I run ClickHouse Loom locally without Docker?
+
+Yes. One person on one machine runs ClickHouse Loom with `loom lite`. The ClickHouse engine runs in that process (`LOOM_STORAGE=chdb`), data stays in `~/.loom/lite`, and clients use `http://127.0.0.1:7777/mcp`. A team runs the full server. [Local memory server without Docker](local-memory-server-without-docker.md).
+
+### How do multiple coding agents share one memory MCP server?
+
+Run one ClickHouse Loom server and point each agent at the same `<server>/mcp` endpoint with a token for the shared namespace. A lesson one agent saves is searchable from the others, and it stays linked to the indexed code it names. [Shared memory for several clients](shared-memory-claude-code-codex-cursor.md).
 
 <script type="application/ld+json">
 {
@@ -322,7 +338,7 @@ A script can file a problem against a published definition, prepare a correction
       "name": "When is claude-mem a fit instead of ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index."
+        "text": "When you want a local plugin that records tool activity into SQLite on that machine and adds a short index to the next session, and you do not need a shared server, scoped credentials or a code index."
       }
     },
     {
@@ -340,21 +356,40 @@ A script can file a problem against a published definition, prepare a correction
         "@type": "Answer",
         "text": "A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow."
       }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best self-hosted memory server for a team of coding agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are on the self-hosted ClickHouse page."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in my coding agent after the code changes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, changed_since names the commit when one is known, and namespace.validate lists those lessons under code_links_stale. The states and the report are on the memory linked to code page."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I run ClickHouse Loom locally without Docker?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. One person on one machine runs ClickHouse Loom with loom lite. The ClickHouse engine runs in that process (LOOM_STORAGE=chdb), data stays in ~/.loom/lite, and clients use http://127.0.0.1:7777/mcp. A team runs the full server."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do multiple coding agents share one memory MCP server?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Run one ClickHouse Loom server and point each agent at the same /mcp endpoint on that server with a token for the shared namespace. A lesson one agent saves is searchable from the others, and it stays linked to the indexed code it names."
+      }
     }
   ]
-}
-</script>
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "TechArticle",
-  "headline": "Best memory tools for coding agents, compared",
-  "dateModified": "2026-12-16",
-  "author": {
-    "@type": "Organization",
-    "name": "ClickHouse"
-  }
 }
 </script>
 

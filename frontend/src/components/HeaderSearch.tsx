@@ -23,6 +23,7 @@ import {
 import { isCollectionName, withReached } from "../lib/namespace";
 import { namesWriter, resolveSearchWriter, rowIdOf, type SearchWriter } from "../lib/memoriesSearch";
 import { sharedMine } from "../lib/sharedReads";
+import { withPrivateHits } from "../lib/privateNotes";
 import { savePick, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { displayAgent, sentenceCase } from "../lib/format";
@@ -329,7 +330,7 @@ export function HeaderSearch({
         searchMemory(identity, memoryQuery, { top_k: MEMORY_TOP_K, tags, signal })
           .then(async (r) => {
             if (!live()) return;
-            const results = r.results || [];
+            const results = withPrivateHits(r.results || [], r.private_results);
             setHits(
               results.map((hit) => ({
                 ...hit,
@@ -869,6 +870,7 @@ export function HeaderSearch({
                       <div className="flex items-center gap-2 min-w-0">
                         <TypeIcon kind="memory" />
                         <span className="font-mono text-sm truncate">{e.memory_key}</span>
+                        {e.private && <Badge text="Private" size="sm" state="info" />}
                       </div>
                       {/* Rows are per key and agent: the agent tells two of one key apart. */}
                       <div className="pl-6 text-xs text-text-muted mt-0.5 truncate">

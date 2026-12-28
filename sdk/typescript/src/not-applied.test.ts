@@ -64,6 +64,42 @@ describe("an answer that did not apply a sent field", () => {
     expect((err as OlderReplicaError).fields).toEqual(["expected_revision"]);
   });
 
+  it.each([
+    ["memory.import", { value: "a" }, { totals: { written: 2 }, results: [] }],
+    ["memory.bulk_set", { memory_key: "a", value: "a" }, { written: [] }],
+    ["knowledge.bulk_add", { source_uri: "a", content: "a" }, { written: [] }],
+  ])("a bulk write whose entries' labels an older server dropped throws: %s", async (op, entry, older) => {
+    const body = { entries: [{ ...entry, labels: [] }, entry] };
+    const err = await transport(older)
+      .post(op, body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect((err as NotAppliedError).fields).toEqual(["labels"]);
+    const applied = { ...older, labels_applied: 1 };
+    expect(await transport(applied).post(op, body)).toEqual(applied);
+    expect(await transport(older).post(op, { entries: [entry] })).toEqual(older);
+  });
+
+  it.each([
+    ["memory.import", { value: "a" }, { totals: { written: 2 }, results: [] }, { derived_from_run: "run-1" }],
+    ["memory.import", { value: "a" }, { totals: { written: 2 }, results: [] }, { derived_from_complete: true }],
+    ["memory.import", { value: "a" }, { totals: { written: 2 }, results: [] }, { derived_from: ["memory:c/k"] }],
+    ["memory.bulk_set", { memory_key: "a", value: "a" }, { written: [] }, { derived_from_run: "run-1" }],
+    ["memory.bulk_set", { memory_key: "a", value: "a" }, { written: [] }, { derived_from_complete: true }],
+    ["memory.bulk_set", { memory_key: "a", value: "a" }, { written: [] }, { derived_from: ["memory:c/k"] }],
+    ["knowledge.bulk_add", { source_uri: "a", content: "a" }, { written: [] }, { derived_from_run: "run-1" }],
+    ["knowledge.bulk_add", { source_uri: "a", content: "a" }, { written: [] }, { derived_from_complete: true }],
+  ])("a bulk entry that declares no labels is proven by labels_applied: %s %j", async (op, entry, older, sent) => {
+    const body = { entries: [{ ...entry, ...sent }] };
+    const err = await transport(older)
+      .post(op, body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect((err as NotAppliedError).fields).toEqual(Object.keys(sent));
+    const applied = { ...older, labels_applied: 0 };
+    expect(await transport(applied).post(op, body)).toEqual(applied);
+  });
+
   it("an answer that names a sent field throws even with its proof", async () => {
     const err = await transport({ ...N_UPSERT, ...N1_UPSERT })
       .post("knowledge.upsert", { expected_revision: 6 })
@@ -98,6 +134,34 @@ describe("an answer that did not apply a sent field", () => {
     ["knowledge.bulk_add", { entries: [GUARDED_ENTRY] }, N_BULK],
   ])("an answer that applied the field passes: %s %j", async (op, body, answer) => {
     expect(await transport(answer).post(op, body)).toEqual(answer);
+  });
+
+  const WITHHELD = { reason: "derived_from_mirror", message: "Kept for you alone.", kept_in: null, ways_forward: [] };
+  it.each([
+    ["memory.set", { memory_key: "k", value: "v", per_item_outcome: "kept" }, { version: 1, withheld: WITHHELD }],
+    [
+      "memory.bulk_set",
+      { per_item_outcome: "labelled", entries: [{ memory_key: "k", value: "v" }] },
+      { written: [{ memory_key: "k", withheld: WITHHELD }] },
+    ],
+  ])("a per-item outcome a server served is not named, applied or not: %s", async (op, body, answer) => {
+    expect(await transport(answer).post(op, body)).toEqual(answer);
+    const served = { ...answer, applied: [{ field: "per_item_outcome", requested: "kept", served: "labelled" }] };
+    expect(await transport(served).post(op, body)).toEqual(served);
+  });
+
+  it.each([
+    ["memory.set", { memory_key: "k", value: "v", per_item_outcome: "kept" }, { version: 1 }],
+    ["memory.bulk_set", { per_item_outcome: "kept", entries: [{ memory_key: "k", value: "v" }] }, { written: [] }],
+  ])("a per-item outcome an older server ignored throws with the write stored: %s", async (op, body, older) => {
+    const err = await transport({ ...older, ignored_args: ["per_item_outcome"] })
+      .post(op, body)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect(err).not.toBeInstanceOf(OlderReplicaError);
+    const raised = err as NotAppliedError;
+    expect([raised.fields, raised.stored]).toEqual([["per_item_outcome"], true]);
+    expect(await transport(older).post(op, body)).toEqual(older);
   });
 
   it("a field without a proof is told by ignored_args alone, retryable on a read", () => {

@@ -13,7 +13,13 @@ from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
-from server.knowledge.app import crawl_authority, document_removals, mirrors, private_sync
+from server.knowledge.app import (
+    crawl_authority,
+    document_removals,
+    mirror_readiness,
+    mirrors,
+    private_sync,
+)
 from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
@@ -167,6 +173,8 @@ async def turn(
         # next pass lists again.
         result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return result
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, no refused authority (`sync._sync_turn`)
     except VendorError as e:
         # A rate limit or refused credential reads as the folder turn reports it.
         sync.vendor_failure(result, e)
@@ -255,6 +263,7 @@ async def _publish(
     owed = await documents.publications_owed(source.org, source.mirror, suffix)
     with sequential_reads():
         copies = await store.every_copy(source.org, *home(source))
+    await sync.mark_refetch(source, copies)
     stored = sync.index_with_room(result, copies)
     people = {person.id: person for person in expansion.people}
     # Newest first, as every kind's turn writes: a turn cut at its bound leaves the oldest.
@@ -272,11 +281,8 @@ async def _publish(
     for uri, file in listed.items():
         prior = stored.get(file.id)
         revision = str(file.metadata.get("modifiedTime") or "")
-        if (
-            prior is not None
-            and prior["source_revision"] == revision
-            and prior["source_uri"] == uri
-            and not sync.rederive_due(result, prior, uri, revision)
+        if sync.unchanged_copy(prior, revision, uri) and not sync.rederive_due(
+            result, prior, uri, revision
         ):
             # Unchanged, and not due to be derived again: `sync_item` would skip it, so it
             # needs no checkout or Drive grant.
@@ -325,7 +331,13 @@ async def _publish(
         mirror_sync.note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
-        await crawl_publication.groups(source, expansion, started, maximum=authority.bounds.groups)
+        await crawl_publication.groups(
+            source,
+            expansion,
+            started,
+            maximum=authority.bounds.groups,
+            cap=int(settings.knowledge_identity_max_groups_per_reader),
+        )
         await mirror_store.record_listing(
             source.org,
             source.mirror,

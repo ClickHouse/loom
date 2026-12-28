@@ -97,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut write = SetRequest::new("deploy_window", "Deploy Tue/Thu, never Friday");
     write.memory_type = Some("semantic".into());
     write.tags = Some(vec!["deployment".into()]);
+    write.wait_for_verdict = Some(true); // answers once a search finds the memory
     bot.set(write).await?;
     let memory = bot.get("deploy_window").await?;
     let mut search = SearchRequest::new("when do we deploy");
@@ -215,10 +216,11 @@ The server chooses its default namespace scope.
 Use `.agent_id(...)`, `.namespace_scope(...)`, `.user_id(...)` or `.session_id(...)` to
 filter a search explicitly. Org and the addressed namespace remain bound to the client.
 
-Set requests support JSON values, memory type, tags, TTL, confidence and
-`if_match_sha256`. Accepted JSON values are objects, arrays, strings, numbers
-and booleans. Top-level `null` is not accepted. Options are sent only when `Some`;
-zero, false and empty collections remain values. Unset options use server defaults.
+Set requests support JSON values, memory type, tags, TTL, confidence,
+`if_match_sha256` and `wait_for_verdict` (answer once a search finds the memory).
+Accepted JSON values are objects, arrays, strings, numbers and booleans. Top-level
+`null` is not accepted. Options are sent only when `Some`; zero, false and empty
+collections remain values. Unset options use server defaults.
 Search requests support top-k, tags, memory type and search mode.
 
 `set`, `get`, `search` and `delete` take those inputs only. The past-time inputs
@@ -874,12 +876,16 @@ OS thread. The default async feature set does not include the blocking client.
   iterator.
 - **Record one run.** Start with `client.start_run(...)`, use the handle's
   bound client for the work, and finish the run explicitly. A run labels
-  calls without narrowing search to the run.
+  calls without narrowing search to the run. `run.used(keys)` names the
+  memories it used, and `RunFinishOptions::memories_misled(keys)` those that
+  sent it the wrong way.
 - **Authenticate a workload.** Pass `MachineLogin` as the credential provider
   to exchange a workload identity for a Loom token without a stored user login.
 - **Expose tools to a model.** Use `tool_definitions` to supply tool schemas
   to the model and `client.tools()` to dispatch its calls through the
-  configured client.
+  configured client. A memory `loom_recall` returns carries the marks that say
+  how far it holds, and the caller's private notes are among the memories
+  ([the fields](https://github.com/ClickHouse/loom/blob/main/docs/features/integrations/frameworks.md#what-loom_recall-returns)).
 
 ## Examples
 

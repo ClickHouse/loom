@@ -189,6 +189,27 @@ async def test_a_budget_too_small_for_any_text_names_the_least_that_serves(
     assert page.content and page.cut is not None and _measure(page) <= least
 
 
+async def test_a_budget_that_leaves_less_than_the_least_page_is_refused(
+    reads: dict[str, Any],
+) -> None:
+    """Fails when a budget that leaves the text less room than the least page
+    (`fetch_page.PAGE_MIN_CHARS`) serves a page of a few words, which takes a call for
+    each. It is refused with the least budget that serves the least page, and a text that
+    fits the room it leaves is served whole."""
+    from server.knowledge.domain.fetch_page import PAGE_MIN_CHARS
+
+    with pytest.raises(ReplyBudgetTooSmallError) as raised:
+        await _read(400, reply_chars=400)
+    least = raised.value.extra["min_reply_chars"]
+    short = least - PAGE_MIN_CHARS + 100  # 100 characters for the text
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _read(short, reply_chars=short)
+    assert refused.value.extra["min_reply_chars"] == least
+    reads["own"] = _row(TEXT[:60])
+    whole = await _read(short, reply_chars=short)
+    assert (whole.content, whole.cut, whole.complete) == (TEXT[:60], None, True)
+
+
 async def test_ten_thousand_lines_are_served_a_page_at_a_time(reads: dict[str, Any]) -> None:
     reads["own"] = _row("".join(f"line {n}\n" for n in range(1, 12_001)))
     first = await _read(48_000, reply_chars=48_000, lines=LineRange(start=1, end=10_000))
@@ -519,6 +540,27 @@ async def test_a_passage_alone_past_the_budget_is_refused(past: dict[str, Any]) 
         await _read(1_000, revision=2, reply_chars=1_000)
     assert refused.value.extra["narrow"] == []
     assert refused.value.extra["min_reply_chars"] > 1_000
+
+
+async def test_the_least_budget_a_passage_refusal_names_serves_the_call_sent_back(
+    past: dict[str, Any],
+) -> None:
+    """Fails when the cut a page of passages is measured beside names the call's own
+    `reply_chars`: a call under its connection's budget sends none, so its refusal would
+    name a least budget that the retry's cut, naming it as `reply_chars`, outgrows. The
+    retry with the least budget named serves the first passage and the cut."""
+    past["passages"] = _passages(n=2)
+    asked = KnowledgeGetInput(org="acme", namespace="team", source_uri=URI, revision=2)
+    with bind_budget(ReplyBudget(1_000, "connection")):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await document_reads.handle_knowledge_get(asked)
+    least = refused.value.extra["min_reply_chars"]
+
+    page = await _read(least, revision=2, reply_chars=least)
+
+    assert [p.chunk_idx for p in page.passages or []] == [0]
+    assert page.cut is not None and page.cut.next is not None
+    assert page.cut.next.arguments["reply_chars"] == least
 
 
 async def test_a_paged_read_records_its_cut_on_the_ledger_row(

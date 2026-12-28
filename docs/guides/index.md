@@ -29,16 +29,25 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   read-only role whose checklist names each privilege to revoke.
 - [Register a Prometheus-compatible API for live reads](live-promql-registration.md),
   with enforced label matchers and range, step, point and series caps.
+- [Run mapped live operations](live-mapped-operations.md) that the source worker sends
+  to an upstream from a live profile, under each operation's own credential mode.
 
 ## Put Loom to work
 
+- [Trim `AGENTS.md` or `CLAUDE.md` without losing a rule's source](prune-agents-md-without-losing-rules.md).
+  Audit a line by its `loom:` marker, and record a removal with `decline N` or `keep N`.
 - [Import chat history](import-chat-history.md). Copy an account export or a local
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
   Keep both, or import the notes into Loom and switch the client's memory off.
+- [Keep a hard constraint through context compaction](survive-context-compaction.md).
+  Save the sentence before the window is folded, and read it back from Loom on the next turn.
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Which tool fits when internal engineering docs have to stay attached to the code
+  a software factory's coding agents read.
 - [Keep engineering decisions and ADRs in sync with code across coding agents](keep-decisions-and-adrs-in-sync-with-code.md).
   Record architecture decisions with reasoning, rejected alternatives, governing files and
   assumptions so every coding agent sees them before editing and catches drift.
@@ -62,6 +71,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
   Group the repositories that call each other, then list the call sites of a route
   handler or a protobuf message in the others.
+- [Feed the compiler tier from your build host](feed-the-compiler-tier.md).
+  Build the SCIP index where the repository builds, and send it whole or as a delta.
 - [Draw a diagram of a change and paste it into a PR](diagram-a-change.md).
   Draw what a pull request or a diff touches, with its callers and callees, as Mermaid.
 - [Rename a symbol with a plan from the code index](rename-a-symbol.md).
@@ -81,8 +92,20 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Bring a document corpus from another search system](bring-a-document-corpus.md).
   Choose the path for each source, keep each document's link and date, search with the
   filters the other system had, and check the result before cut-over.
+- [Migrate an agent framework to Loom](migrate-agent-framework.md). Replace its read
+  tools with the `context` toolset, import its memory stores, publish its reports, and
+  write under labels, with the surface each step uses.
+- [Name and guard a mail source's mailboxes](mail-sources.md). Name the mailboxes a mail
+  source reads, see each one's verdict, and attest a mailbox the directory reports no type
+  for; a mailbox that is or was a person's is refused.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
+- [Write links from a source's metadata](source-profiles.md). Turn metadata fields and
+  the URLs in the text into links, say which origins are trusted, and preview each change
+  on the source's items before you apply it.
+- [Find a person's words outside the sources a preview reads](identifier-search.md).
+  Search every namespace for the forms that name the person and add what the search
+  finds to their erasure.
 - [Upload a meeting transcript](transcript-uploads.md). Convert a speech-to-text
   service's output to a `.transcript.json` or `.vtt` file, so cited passages name who
   spoke and the words heard with low confidence.
@@ -103,11 +126,19 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   The shared memory and the code index for a software factory. The proposed pilot reports no result.
 - [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
   CodeGraphContext, Claude Context and codebase-memory-mcp, from each project's README.
+- [Best self-hosted code graph for AI coding agents](best-self-hosted-code-graph-for-ai-coding-agents.md).
+  One shared graph against a graph on one laptop, from each project's README.
+- [Coding agents: shared code index and self-hosted code graph](shared-code-index-and-code-graph-mcp.md).
+  Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext, with Streamable HTTP MCP quickstart.
 
 ## Evaluate a workflow
 
+- [Evaluate team memory with one command](evaluate-team-memory.md).
+  Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
+- [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
+  Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).

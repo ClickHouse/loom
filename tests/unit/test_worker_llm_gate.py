@@ -45,6 +45,7 @@ LLM_WORKERS = {
     "code_summary",
     "conflict_resolver",
     "conversation_titler",
+    "decision_mining",
     "link_suggestions",
     "observe_extract",
     "profile_consolidation",
@@ -324,7 +325,8 @@ async def test_a_save_that_queues_a_rebuild_turns_the_resolver_on_once_the_rebui
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_applied_version", "")
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
-    monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_refused", None)
+    monkeypatch.setattr(runtime, "_refusal_logged", "")
     gate = ModelWorkGate()
     for module in (runtime, activation):
         monkeypatch.setattr(module, "get_model_work_gate", lambda: gate)

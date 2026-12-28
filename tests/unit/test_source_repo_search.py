@@ -604,6 +604,22 @@ async def test_a_merged_answer_is_incomplete_when_either_ranking_read_a_sample(
     ]
 
 
+@pytest.mark.parametrize("cold", ["home", "repo", None])
+async def test_a_merged_answer_is_cold_when_either_search_read_cold(monkeypatch, cold):
+    """Fails when the merged answer drops a cold vector read, the repository's included,
+    or names one when both searches read warm."""
+    install(monkeypatch)
+    request = await repo_docs.resolve_repo_search(INPUT, repo_namespace="repo")
+    children = []
+    for ns, score in (("home", 0.9), ("repo", 0.8)):
+        output = KnowledgeSearchOutput(results=[hit(ns, score, ns)], embedding_model="m")
+        output._tier = "cold" if ns == cold else "warm"
+        children.append(search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0))
+    assert repo_docs.RepoSearch(request, *children).output._tier == (
+        "warm" if cold is None else "cold"
+    )
+
+
 @pytest.mark.parametrize("repo_hits", [1, 0], ids=["repo_hit", "no_repo_hit"])
 async def test_a_merged_answer_carries_the_notes_of_both_searches(monkeypatch, repo_hits):
     """Fails when the merged answer keeps only the base search's coverage notes, whether

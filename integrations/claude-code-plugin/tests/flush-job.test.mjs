@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertMode } from "./host-env.mjs";
 import {
+  appendCited,
   bodyOf,
   dispatchFlush,
   jobPath,
@@ -18,6 +19,10 @@ import {
   runReport,
   spawnDetached,
 } from "../lib/flush-job.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
+import { rowPost } from "../lib/repo-row.mjs";
+import { derivationRefusedIn } from "../lib/run-citation.mjs";
+import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushjob-"));
 /** A post's answer as requestJson gives it. */
@@ -51,7 +56,7 @@ test("jobs one process hands off in the same millisecond get files of their own"
   );
 });
 
-test("dispatchFlush writes the job and spawns the flusher detached with the request bound", () => {
+test("dispatchFlush writes the job and spawns the flusher detached with the request bound and client", () => {
   const dir = tmp();
   const calls = [];
   const spawnImpl = (cmd, args, opts) => {
@@ -66,6 +71,8 @@ test("dispatchFlush writes the job and spawns the flusher detached with the requ
   assert.equal(calls[0].opts.detached, true);
   assert.equal(calls[0].opts.windowsHide, true);
   assert.equal(calls[0].opts.env.LOOM_HOOK_TIMEOUT_MS, "1234");
+  // The flusher's arguments name no client: the session rule it applies is the hook's.
+  assert.equal(calls[0].opts.env.LOOM_CLIENT, hookClient());
   const job = JSON.parse(fs.readFileSync(calls[0].args[1], "utf8"));
   assert.deepEqual(job, { posts: [{ op: "x", body: {} }] });
 });
@@ -292,6 +299,239 @@ test("a brief job keeps the moved cursor on unknown and rolls back on refused", 
   assert.equal(refused.files["/b"], "20");
 });
 
+/** A refusal for want of a run, as the server answers a write that cites none. */
+const noRun = answer(422, {
+  detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", setting: "label_person_writes" },
+});
+/** The bot rules' refusal of a write that declares nothing: it names no setting. */
+const undeclared = answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required" } });
+const unknownRun = answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_unknown" } });
+const CODEX = { run: "", cause: "no_run_client" };
+let refusedSessions = 0;
+/** A session of its own, and its state removed once `fn` has run. */
+async function inSession(fn) {
+  const sid = `flush-refused-${process.pid}-${++refusedSessions}`;
+  try {
+    await fn(sid);
+  } finally {
+    removeFile(sessionStatePath("derivation", sid, { ext: ".jsonl" }));
+  }
+}
+
+/** A brief window job of session `sid`, into `team`, whose body cites `run` ("" for none). */
+function briefJob(sid, { run = "", cause = run ? "" : "no_run_client" } = {}) {
+  const job = { ...windowJob("session.brief_save"), derivation: { session_id: sid, cause } };
+  job.posts[0].body = { org: "o", namespace: "team", ...(run ? { derived_from_run: run } : {}) };
+  return job;
+}
+
+test("a brief refused for want of a run keeps the moved cursor and is noted for the session", async () => {
+  await inSession(async (sid) => {
+    const cursor = memCursor({ "/b": "50" });
+    const r = await runFlushJob(briefJob(sid), { post: async () => noRun, cursor });
+    assert.deepEqual([r.outcomes, cursor.files["/b"]], [["refused"], "50"]);
+    assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", CODEX), true);
+    // Only that op stops: the session's turns still go to the namespace.
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", CODEX), false);
+  });
+  // A job that names no session passes the window too, and notes nothing.
+  const cursor = memCursor({ "/b": "50" });
+  await runFlushJob(windowJob("session.brief_save"), { post: async () => noRun, cursor });
+  assert.equal(cursor.files["/b"], "50");
+});
+
+test("a brief held for the fleet, or refused for another reason, rolls back for the next Stop", async () => {
+  for (const res of [
+    answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete", retry_after_s: 30 } }),
+    unknownRun,
+    undeclared,
+  ]) {
+    await inSession(async (sid) => {
+      const cursor = memCursor({ "/b": "50" });
+      await runFlushJob(briefJob(sid), { post: async () => res, cursor });
+      assert.equal(cursor.files["/b"], "20", res.body.detail.reason);
+      assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", CODEX), false);
+    });
+  }
+});
+
+test("a brief whose cited run the server has no record of goes once more without it", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const answers = [unknownRun, stored];
+    const post = async (_op, body) => (sent.push(body.derived_from_run ?? ""), answers.shift());
+    const cursor = memCursor({ "/b": "50" });
+    const r = await runFlushJob(briefJob(sid, { run: `cc-${sid}` }), { post, cursor });
+    assert.deepEqual([sent, r.outcomes, cursor.files["/b"]], [[`cc-${sid}`, ""], ["ok"], "50"]);
+    // Refused again without it, for want of a run: final, and noted as the run the server does not know.
+    answers.push(unknownRun, noRun);
+    await runFlushJob(briefJob(sid, { run: "cc-other" }), { post, cursor });
+    assert.equal(cursor.files["/b"], "50");
+    assert.equal(derivationRefusedIn(sid, "session.brief_save", "team", { run: "", cause: "run_unknown" }), true);
+  });
+});
+
+test("a repository row whose labels: [] the bot rules refuse is stored without it", async () => {
+  const held = { asked: { org: "o", namespace: "team", agent: "a", memory_key: "repo:x" }, repo: "x", row: null };
+  // A bot token that read another namespace: the declaration is refused, naming it.
+  const outside = answer(422, {
+    detail: { code: "VALIDATION_FAILED", message: "m", reason: "derivation_required", namespaces: ["other"] },
+  });
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.labels), body.labels ? outside : stored);
+  const r = await runFlushJob({ posts: [rowPost(held, "{}", "test-cost", [])] }, { post, cursor: memCursor() });
+  assert.deepEqual([r.outcomes, sent], [["ok"], [[], undefined]]);
+});
+
+/** A capture held for review that the session's per-item reads attribute, as the server refuses it. */
+const heldApart = answer(403, {
+  detail: { code: "AUTH_INSUFFICIENT", message: "send it without proposed", reason: "review_required" },
+});
+
+test("a capture refused for review because per-item reads attribute it goes once more, kept, without proposed", async () => {
+  const job = windowJob();
+  job.posts[0].body = { org: "o", namespace: "mine", proposed: true, expire_offered_before: "2026-01-01" };
+  const sent = [];
+  const post = async (_op, body) => (sent.push({ ...body }), body.proposed ? heldApart : stored);
+  const cursor = memCursor({ "/b": "50" });
+  const r = await runFlushJob(job, { post, cursor });
+  // `proposed` goes and the facts stay in the person's own scope, however the reads settle
+  // by then; the expiry of the writer's waiting memories still applies.
+  assert.deepEqual(
+    sent.map((b) => [b.proposed, b.per_item_outcome, b.expire_offered_before]),
+    [
+      [true, undefined, "2026-01-01"],
+      [undefined, "kept", "2026-01-01"],
+    ],
+  );
+  assert.deepEqual([r.outcomes, cursor.files["/b"]], [["ok"], "50"]);
+  // Refused again, the window rolls back for the next Stop; another op is not resent.
+  const again = memCursor({ "/b": "50" });
+  await runFlushJob(job, { post: async () => heldApart, cursor: again });
+  assert.equal(again.files["/b"], "20");
+  const other = windowJob("session.brief_save");
+  other.posts[0].body = { org: "o", namespace: "mine", proposed: true };
+  let asked = 0;
+  await runFlushJob(other, { post: async () => (asked++, heldApart), cursor: memCursor({ "/b": "50" }) });
+  assert.equal(asked, 1);
+});
+
+/** A 503 refusal for now, as the server answers a capture that stored nothing and can pass
+ *  after `seconds`: the op is not idempotent, so every 5xx body names `retryable`. */
+const refusedFor = (reason, seconds, extra = {}) => {
+  const code = reason === "derivation_pending" ? "BACKEND_UNAVAILABLE" : "OVERLOADED";
+  const detail = { code, message: "later", reason, retry_after_s: seconds, retryable: true, ...extra };
+  return answer(503, { detail });
+};
+
+test("a session's last window refused for now goes again after the wait the server names", async () => {
+  const lastWindow = () => ({ posts: [{ op: "memory.set_from_messages", body: { a: 1 } }] });
+  let clock = 0;
+  const waits = [];
+  const sleep = async (ms) => (waits.push(ms), (clock += ms));
+  const timed = { now: () => clock, sleep, resendBy: 60_000 };
+  // An earlier window still queued for the session, then reads not yet recorded.
+  const answers = [refusedFor("windows_queued", 15), refusedFor("derivation_pending", 5), stored];
+  const r = await runFlushJob(lastWindow(), { post: async () => answers.shift(), cursor: memCursor(), ...timed });
+  assert.deepEqual([r.outcomes, waits], [["ok"], [15_000, 5_000]]);
+  // A wait past the bound, a refusal marked final (one after the call stored its turns) and
+  // a window with a cursor to put back go once.
+  for (const [job, res] of [
+    [lastWindow(), refusedFor("rollout_incomplete", 60)],
+    [lastWindow(), refusedFor("derivation_pending", 5, { retryable: false })],
+    [windowJob(), refusedFor("windows_queued", 15)],
+  ]) {
+    let asked = 0;
+    const cursor = memCursor({ "/b": "50" });
+    const out = await runFlushJob(job, { post: async () => (asked++, res), cursor, ...timed });
+    assert.deepEqual([asked, out.outcomes], [1, ["refused"]], JSON.stringify(res.body));
+  }
+});
+
+test("turns refused for want of a run move the cursor past them, unsent again, and are noted", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b", "c"].map((msg_id) => ({ org: "o", namespace: "team", thread_id: sid, msg_id }));
+    const job = { appends, cursorPath: "/c", advanceTo: 9, derivation: { session_id: sid, cause: "ledger_off" } };
+    const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "a" ? stored : noRun);
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob(job, { post, cursor });
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [false, ["a", "b"], "9"]);
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", { run: "", cause: "ledger_off" }), true);
+  });
+  // Turns held for the fleet, or refused under the bot rules, keep the cursor: the next Stop sends them again.
+  for (const res of [
+    answer(503, { detail: { code: "OVERLOADED", message: "m", reason: "rollout_incomplete" } }),
+    undeclared,
+  ]) {
+    const cursor = memCursor({ "/c": "0" });
+    await runFlushJob(
+      { appends: [{ namespace: "team", msg_id: "a" }], cursorPath: "/c", advanceTo: 9 },
+      { post: async () => res, cursor },
+    );
+    assert.equal(cursor.files["/c"], "0", res.body.detail.reason);
+  }
+});
+
+test("a turn refused for good is passed over: the later turns are sent and the cursor moves", async () => {
+  const refusals = [
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "per_item_label_over_limit" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "label_too_wide" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "person_entry_user" } }),
+    answer(503, {
+      detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending", retryable: false },
+    }),
+  ];
+  for (const refusal of refusals) {
+    const sent = [];
+    const appends = ["a", "b", "c"].map((msg_id) => ({ namespace: "team", msg_id }));
+    const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "b" ? refusal : stored);
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+    const reason = refusal.body.detail.reason;
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, ["a", "b", "c"], "9"], reason);
+  }
+  // A refusal a resend may pass keeps the cursor and ends the batch: the next Stop sends it again.
+  const pending = answer(503, { detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending" } });
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "a" ? pending : stored);
+  const cursor = memCursor({ "/c": "0" });
+  const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id }));
+  await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+  assert.deepEqual([sent, cursor.files["/c"]], [["a"], "0"]);
+});
+
+test("turns that cite a run the server has no record of land without it, and the cursor moves", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id, derived_from_run: `cc-${sid}` }));
+    const job = { appends, cursorPath: "/c", advanceTo: 9, derivation: { session_id: sid, cause: "" } };
+    const post = async (_op, body) => {
+      sent.push(`${body.msg_id}:${body.derived_from_run ?? ""}`);
+      return body.derived_from_run ? unknownRun : stored;
+    };
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob(job, { post, cursor });
+    // The second turn is not sent with the run again: the session cites it no more.
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, [`a:cc-${sid}`, "a:", "b:"], "9"]);
+  });
+});
+
+test("the conversation hook's own sends, when no flusher starts, settle each answer as the flusher's do", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id, derived_from_run: `cc-${sid}` }));
+    const post = async (_op, body) => {
+      sent.push(`${body.msg_id}:${body.derived_from_run ?? ""}`);
+      return body.derived_from_run ? unknownRun : noRun;
+    };
+    const out = await appendCited(appends, post, { session_id: sid, cause: "" });
+    // Sent once more without the run the server has no record of, then refused for want of one: the batch ends.
+    assert.deepEqual([out, sent], [{ replies: [], refused: true }, [`a:cc-${sid}`, "a:"]]);
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", { run: "", cause: "run_unknown" }), true);
+  });
+});
+
 test("the lease is released after the post and the rollback, and a post carries its headers", async () => {
   const order = [];
   const cursor = { read: () => "50", write: (_p, n) => order.push(`write ${n}`) };
@@ -403,6 +643,54 @@ test("an inline ok lists by the save tag and writes done", async () => {
   ]);
 });
 
+test("rows the write kept in the person's own memories are listed where its answer says, and counted by key", async () => {
+  const home = { namespace: "coding", user_id: "u" };
+  const kept = (memory_key) => ({ memory_key, withheld: { reason: "derived_from_mirror", kept_in: home } });
+  const answer200 = answer(200, { written: [kept("k9"), { memory_key: "k1" }, kept("k8")] });
+  // The server holds k1 under the window's identity and the kept rows under the person's user_id alone.
+  const atHome = (b) => b.namespace === home.namespace && b.user_id === home.user_id;
+  const server = (keptRows) => fakePost({ "memory.list": (b) => (atHome(b) ? keptRows : listed(row("k1", "B"))) });
+  // The home's list returned the kept rows: they are among the kept rows, not more of them.
+  let { job, events } = saveJob();
+  const { calls, post } = server(listed(row("k9", "A"), row("k8", "C")));
+  await report(job, answer200, post);
+  const titles = ["B", "A", "C"].map((t) => ({ t, scope: "" }));
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 3, proposed: 0, titles, keys: ["k1", "k9", "k8"], aside: 2, at: T0 },
+  ]);
+  const own = calls[0].body;
+  assert.deepEqual(
+    calls.map((c) => c.body),
+    [own, { ...own, ...home }],
+  );
+  assert.equal("user_id" in own, false);
+  // A list that reads no per-item row returned none of them: they are counted apart.
+  ({ job, events } = saveJob());
+  await report(job, answer200, server(listed()).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 1, proposed: 0, titles: [titles[0]], keys: ["k1"], unlisted: 2, at: T0 },
+  ]);
+  // A failed list of the home leaves the save's outcome unknown.
+  ({ job, events } = saveJob());
+  await report(job, answer200, server(answer(503, null)).post);
+  assert.deepEqual(
+    events().map((e) => e.e),
+    ["unknown"],
+  );
+});
+
+test("a write that kept its rows in the window's own identity is listed once", async () => {
+  for (const [saveReport, kept_in] of [
+    [reportFor(SAVE_ID, window), { namespace: "coding", user_id: "-" }],
+    [reportFor(SAVE_ID, { ...window, user_id: "u" }), { namespace: "coding", user_id: "u" }],
+  ]) {
+    const { calls, post } = fakePost({ "memory.list": () => listed(row("k9", "A")) });
+    const writeAnswer = { written: [{ memory_key: "k9", withheld: { reason: "derived_from_mirror", kept_in } }] };
+    const found = await listSaved(post, saveReport, SAVE_HEADERS, writeAnswer);
+    assert.deepEqual([found.n, found.aside, calls.length], [1, 1, 1], JSON.stringify(kept_in));
+  }
+});
+
 test("the list body carries the window's identity and finds rows written under the capture's session_id", async () => {
   const { job, events } = saveJob();
   // The server holds the save's row under the capture's identity: a list
@@ -468,6 +756,31 @@ test("a deferred reply writes queued, polls status every 15 s, then lists", asyn
       ["done", 1],
     ],
   );
+});
+
+test("a done batch whose list reads no per-item row and finds nothing writes unknown", async () => {
+  const done = () => answer(200, { batches: [{ queue_id: "q1", status: "done" }] });
+  for (const [perItem, entries, outcome] of [
+    [false, [], ["unknown", undefined]],
+    [false, [row("k1", "Kept")], ["done", 1]],
+    ["own", [], ["done", 0]],
+  ]) {
+    const { job, events } = saveJob();
+    const { post } = fakePost({ "memory.extraction_status_mine": done, "memory.list": () => listed(...entries) });
+    const clock = fakeClock();
+    await runReport(job, answer(200, { deferred: true, queue_id: "q1" }), {
+      post,
+      now: clock.now,
+      sleep: clock.sleep,
+      deadline: T0 + 600_000,
+      perItem,
+    });
+    assert.deepEqual(
+      events().map((e) => [e.e, e.n]),
+      [outcome],
+      String(perItem),
+    );
+  }
 });
 
 test("a failed batch, or a queue id the server does not know for the token, writes unknown at once", async () => {
@@ -566,6 +879,11 @@ test("a refused post writes failed with the server's reason, redacted", async ()
       true,
     ],
     [answer(401, { detail: "Not authenticated" }), "Not authenticated", true],
+    // A capture the review rule refuses is not the token's refusal.
+    [
+      answer(403, { detail: { code: "AUTH_INSUFFICIENT", message: "Held for review.", reason: "review_required" } }),
+      "Held for review.",
+    ],
     [answer(400, { detail: { code: "VALIDATION" } }), "VALIDATION"],
     [answer(404), "HTTP 404"],
     [answer(429, { detail: { code: "RATE_LIMITED", message: "slow down" } }), "too many requests"],

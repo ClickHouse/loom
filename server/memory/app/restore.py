@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -30,7 +30,7 @@ from server.memory.api.models_crud import (
 )
 from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
-from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.excerpt import build_excerpt, readable_excerpt
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.rows import (
     build_memory_version_row,
@@ -189,7 +189,8 @@ async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None
         """
         SELECT memory_key, memory_type, value, confidence, source_trace,
                memory_id, entities, tags, valid_at, char_limit, pinned,
-               tombstoned_at, version, status, superseded_by
+               tombstoned_at, version, status, superseded_by,
+               org, namespace, input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -208,6 +209,16 @@ async def _key_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None
             "k": input.memory_key,
         },
     )
+    return row
+
+
+async def _routing_head(input: MemoryRestoreInput, ch: Any) -> dict[str, Any] | None:
+    """`_key_head`, noted for the call's audit rows when the request's label scope admits
+    it (`audit_label.note_admitted`): the read leaves no head out, so one the caller may
+    not read is noted for none."""
+    row = await _key_head(input, ch)
+    if row is not None:
+        await audit_label.note_admitted(input.org, input.namespace, row)
     return row
 
 
@@ -411,6 +422,7 @@ async def _write_restore(
                 # the Undo while the row holds that value, from that version on.
                 "content_sha256": str(existing.content_sha256 or ""),
                 "version": new_version,
+                **audit_label.subject_field(restore_row),
             },
         )
     except Exception as e:  # the Undo must not land without its record
@@ -627,11 +639,20 @@ async def _restore_embedding_mirror(
     )
     if existing_emb_rows:  # a dim-0 stub is restored like a vector
         emb = existing_emb_rows[0]
-        # This row wins FINAL, so it must carry every persisted
-        # column or the schema default shadows the prior value.
-        restored_excerpt = str(emb.get("content_excerpt") or "") or build_excerpt(
+        rebuilt = build_excerpt(
             memory_repo.stored_value_text(existing), memory_key=input.memory_key
         )
+        restored_excerpt = str(emb.get("content_excerpt") or "") or rebuilt
+        embedding, dim = list(emb["embedding"]), int(emb["embedding_dim"] or 0)
+        readable = readable_excerpt(
+            restored_excerpt, memory_type=memory_type, memory_key=input.memory_key
+        )
+        if readable != restored_excerpt:
+            # A vector of an excerpt that holds escapes (`build_excerpt` reads them back) comes
+            # back as a stub of this build's excerpt, which the embedding worker fills.
+            restored_excerpt, embedding, dim = rebuilt, [], 0
+        # This row wins FINAL, so it must carry every persisted
+        # column or the schema default shadows the prior value.
         restore_emb_row = memory_repo.build_embedding_row(
             org=input.org,
             namespace=input.namespace,
@@ -644,8 +665,8 @@ async def _restore_embedding_mirror(
             scope="private",
             content_excerpt=restored_excerpt,
             embedding_model=emb["embedding_model"],
-            embedding_dim=int(emb["embedding_dim"] or 0),
-            embedding=list(emb["embedding"]),
+            embedding_dim=dim,
+            embedding=embedding,
             memory_key_embedding=list(emb.get("memory_key_embedding") or []),
             memory_key_embedding_dim=int(emb.get("key_embedding_dim") or 0),
             confidence=float(existing.confidence),
@@ -715,7 +736,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     if input.agent == "*":
         raise ValidationError("memory.restore needs a concrete agent, not '*'")
     ch = get_client()
-    row = await _key_head(input, ch)
+    row = await _routing_head(input, ch)
     if row is None:
         return MemoryRestoreOutput(restored=False)
     live = not _deleted(row.get("tombstoned_at"), row.get("status"))
@@ -775,6 +796,8 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             tombstoned_at=None,
             invalid_at=_invalid_at_after_restore(existing, status),
             expires_at=None,
+            on_expire="",
+            expire_reason="",
             # A move's tombstone names the row it moved to; the restored row stays at its
             # key. A restored duplicate keeps naming its original, and so does a retired
             # row a by-id tombstone removed, which keeps the row's own for an Undo.

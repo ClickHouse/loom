@@ -159,7 +159,7 @@ server/code/app/symbol/verify.py::_BFS_READ_LIMIT
 server/code/app/symbol_context.py::MAX_NEAR_PATHS
 server/code/app/symbol_history.py::_COMMENT_WINDOW
 server/code/app/symbol_uses.py::READ_CAP
-server/code/app/unit_risk.py::COMMIT_CALLEE_PATHS_MAX
+server/code/app/unit_risk.py::COMMIT_REACHED_PATHS_MAX
 server/code/app/unit_risk.py::INSERT_BATCH
 server/code/domain/deadline.py::MAX_MS
 server/code/domain/deadline.py::MIN_MS
@@ -230,7 +230,6 @@ server/code/domain/index/test_conventions.py::_MAX_NAMES
 server/code/domain/index/test_conventions.py::_MAX_SIBLINGS
 server/code/domain/pr_check.py::_BODY_TOKENS_MAX
 server/code/domain/pr_lexemes.py::_CATEGORY_MAX_LEN
-server/code/domain/pr_lexemes.py::_MAX_ISSUES
 server/code/domain/search_scope.py::MAX_GLOBS
 server/code/domain/search_scope.py::MAX_LANGS
 server/code/domain/search_scope.py::PATTERN_MAX
@@ -245,7 +244,6 @@ server/code/workers/summary.py::_BATCH
 server/core/ch.py::_FENCE_MAX_S
 server/core/ch.py::_OVERLOADED_LOG_EVERY_S
 server/core/ch.py::_POOL_TIMEOUTS_TOTAL
-server/core/ch.py::_QUERY_TAG_MAX
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_MAX_PENDING
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_TTL_S
 server/core/fail_open.py::FAIL_OPEN_LOG_INTERVAL_S
@@ -376,7 +374,6 @@ server/memory/app/observe.py::_OUTPUT_LIMIT
 server/memory/app/ops.py::_EDGE_EVIDENCE_ITEM_LIMIT
 server/memory/app/procedure_evolve.py::MAX_AGENTS_TRACKED
 server/memory/app/procedure_evolve.py::MAX_REJECTED_KEPT
-server/memory/app/procedure_evolve.py::MAX_REVISIONS_KEPT
 server/memory/app/runs_manifest.py::_MAX_FILES
 server/memory/app/search/query_spelling.py::_BACKOFF_AFTER
 server/memory/app/search/query_spelling.py::_CACHE_HIT_GRACE_S
@@ -402,10 +399,7 @@ server/memory/domain/okf_bundle.py::MAX_DESCRIPTION
 server/memory/domain/okf_bundle.py::MAX_LINKS_PER_CONCEPT
 server/memory/domain/passage_trim.py::_DEFAULT_BUDGET_TOKENS
 server/memory/domain/procedure_graph.py::MAX_ATTR
-server/memory/domain/procedure_graph.py::MAX_EDGES
-server/memory/domain/procedure_graph.py::MAX_NODES
 server/memory/domain/procedure_graph.py::MAX_PATH
-server/memory/domain/procedure_graph.py::MAX_RUNS_KEPT
 server/memory/domain/procedure_graph.py::SPRT_MAX_RUNS
 server/memory/domain/query_spelling.py::MAX_CANDIDATES
 server/memory/domain/query_spelling.py::MIN_ROWS

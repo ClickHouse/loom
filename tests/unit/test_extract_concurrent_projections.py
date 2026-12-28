@@ -85,8 +85,8 @@ def _wire(
     async def _failure(input: Any, *, projection: str, **kwargs: Any) -> None:
         log.failures.append(projection)
 
-    async def _cold(org: str, ns: str) -> dict[str, Any]:
-        return {}
+    async def _cold(org: str, ns: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     monkeypatch.setattr(mx, "_write_source_evidence", _no_evidence)
     monkeypatch.setattr(pipe, "run_pipeline", _pipeline)
@@ -95,7 +95,7 @@ def _wire(
     monkeypatch.setattr(mx, "_write_session_summary", log.stage("summary", raises=summary_raises))
     monkeypatch.setattr(mx, "record_input_projection_failure", _failure)
     monkeypatch.setattr(_bulk_set_mod, "record_input_projection_failure", _failure)
-    monkeypatch.setattr(ont, "load_namespace_ontology", _cold)
+    monkeypatch.setattr(ont, "snapshot_or_none", _cold)
 
 
 def _overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:

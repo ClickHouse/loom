@@ -518,7 +518,7 @@ class _Indexed(ChunkRepo, _Repo):
     async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: Any) -> dict:
         return {}
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: Any) -> list:
+    async def prs_among(self, org: str, ns: str, nums: list[int], **_: Any) -> list:
         return []
 
 
@@ -1414,6 +1414,21 @@ def test_a_branch_miss_reuses_the_trunk_entry_when_its_files_agree(branch: dict[
     assert copy["namespace"] == BRANCH and copy["reused_from"] == NS
     assert copy["cited_hashes"] == ["ha"] and copy["retrieval_hashes"] == ["hb"]
     assert _ask(repo, "how does TTL drop old parts?", ns=BRANCH).cache == "hit"
+
+
+def test_an_answer_of_a_branch_copy_names_the_trunk_its_citations_are_in(
+    branch: dict[str, Any],
+) -> None:
+    """The reuse and each later hit on the branch's copy (`cache` `hit`) name the trunk,
+    whose index the copied citations' units are in, so their read receipts are filed
+    there; the trunk's own entry names none."""
+    repo = branch["repo"]
+    reused = _ask(repo, "how does TTL drop old parts?", ns=BRANCH)
+    hit = _ask(repo, "how does TTL drop old parts?", ns=BRANCH)
+    assert (reused.cache, reused.reused_from) == (f"reused_from:{NS}", NS)
+    assert (hit.cache, hit.reused_from) == ("hit", NS)
+    own = _ask(repo, "how does TTL drop old parts?")
+    assert (own.cache, own.reused_from) == ("hit", "")
 
 
 def test_a_branch_copy_names_the_memory_its_trunk_entry_quoted(

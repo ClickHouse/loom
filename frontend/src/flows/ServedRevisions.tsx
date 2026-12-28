@@ -760,7 +760,6 @@ function RevisionRows({
             {open && (
               <div id={details} className="space-y-2 pt-1">
                 {elsewhere && (
-                  // A div: Click UI's link draws its icon in one, which a paragraph cannot hold.
                   <div>
                     The runs of this revision are stored where this read did not look.{" "}
                     <ExternalLink
@@ -1132,7 +1131,7 @@ function Figures({
 }) {
   // The server answers the reliance of a memory alone.
   const reliance: Figure[] = [
-    ["Reported as relied on", (side) => count(side.reported)],
+    ["Reported as used", (side) => count(side.reported)],
     ["Retrieved only", (side) => count(side.retrieved_only)],
     ["Reliance unknown", (side) => count(side.reliance_unknown)],
   ];

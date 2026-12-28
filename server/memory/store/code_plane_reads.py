@@ -20,7 +20,7 @@ from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.code_links import LinkedMemory
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 
 async def served_excerpts(
@@ -41,7 +41,8 @@ async def served_excerpts(
     is a memory not in `changed` (its code still matches), then pinned, then the most
     confident: a file with many linked memories reads no more excerpts than the answer
     serves. Each slice of `memories` keeps its own `limit`, so the caller ranks and cuts
-    again."""
+    again. The caller's own rows are read (`own`), and no version an open publication
+    request lets in (`label_scope.without_requested`): a lesson is read beside the code."""
     if not memories or not namespaces:
         return []
     params: dict[str, Any] = {
@@ -50,7 +51,9 @@ async def served_excerpts(
         "changed": sorted(set(changed)),
         "limit": limit,
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -59,8 +62,7 @@ async def served_excerpts(
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
                pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
                source_trace, source_class, source_resource_id, requires_review,
-               verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at,
-               {PROCEDURE_GUIDANCE_FIELDS}
+               verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)
@@ -88,12 +90,15 @@ async def user_file_paths(
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
     name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org but
-    the reserved ones (no caller to bound it)."""
+    the reserved ones (no caller to bound it). The user's own rows are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
@@ -166,12 +171,13 @@ async def scope_decided(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
-    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
+    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`, each
+    with the class it stores, which its decision is read by."""
     rows, params = await _in_scope(org, trunk, path, exact, prefix)
     sql = f"""
 SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
        content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
-       sensitivity, files
+       sensitivity, files, source_class
 {rows}
   AND NOT {UNDECIDED_SQL}
 ORDER BY updated_at DESC

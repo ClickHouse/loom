@@ -104,7 +104,7 @@ def test_ops_health_names_the_hold_of_a_refused_configuration_on_the_session_lin
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
     fastembed_installed(True)
-    monkeypatch.setattr(provider_runtime, "_refused", refusal)
+    monkeypatch.setattr(provider_runtime, "refused_configuration", lambda **_: refusal)
     monkeypatch.setattr(ch_module, "get_client", lambda: _OpsCH())
 
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))

@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import logging
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 
-from server.core import label_scope, pg, pg_lease
+from server.auth import reach
+from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
-from server.core.errors import ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.ifc import copied_class
+from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
+from server.knowledge.app import coverage_tally
+from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
     MemoryRecordConflictsInput,
@@ -39,23 +47,31 @@ from server.memory.api.models_records import (
     RecordFieldInput,
     SchemaFieldInput,
     SchemaFieldOutput,
+    SchemaLinkInput,
 )
-from server.memory.app import record_publish
+from server.memory.app import labels, record_publish
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
-from server.memory.domain import record_constraints
+from server.memory.app.read_coverage import present_read_coverage
+from server.memory.domain import decision_schema, record_constraints
+from server.memory.domain.decision_people import served_conflicts, served_record
+from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
+from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
     ASSESSMENT,
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
+    ends_at_valid_to,
     writer_assessment,
 )
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
-    active_record,
+    key_write_lock,
+    label_heads_by_identity_keys,
     next_version,
     pg_records,
     record_query,
@@ -63,17 +79,49 @@ from server.memory.store import (
     record_schemas,
     supersede_active_record,
 )
+from server.memory.store import records as record_store
 from server.memory.store.record_query import _build_record_query, active_record_tally
+from server.observability import audit
+from server.observability.otel import traced
+
+if TYPE_CHECKING:
+    from server.knowledge.app.findings import Finding
 
 log = logging.getLogger(__name__)
 
 _FIELD_TYPES = {"string", "number", "integer", "boolean"}
 
+MEMORY_RECORD_WRITE: Final = "memory.record.write"
+# A record is stored in its namespace, never in a derived shadow, and every reader there is
+# served it (`_write_label`).
+RECORD_LABEL_TEXT: Final = (
+    "A record is stored in its namespace and served to every reader there, and this "
+    "write's label names namespaces or a person that not every reader of it reads: "
+    "{names}. Nothing was written. Save the content with memory.set, which serves it only "
+    "to the readers its label admits, or write the record from a run that read none of them."
+)
+# Under the Postgres authority a record is read as its writer's memory row at the key
+# (`_refuse_unheld_removals`).
+RECORD_REMOVALS_TEXT: Final = (
+    "A record is read with its writer's memory row at its key, and this write's label "
+    "carries the removal of namespaces that row does not carry: {names}. Nothing was "
+    "written. Save the content with memory.set, or write the record from a run that read "
+    "none of them."
+)
+# Record text drawn from per-item reads (`labels.refuse_drawn_from_items`).
+RECORD_FROM_ITEMS_TEXT: Final = (
+    "This record draws on restricted documents this writer read, each served through its "
+    "own access list, and a record is served to every reader of its namespace; nothing was "
+    "written. Save it with memory.set, which serves it only to readers those documents "
+    "admit, or send it from a run that read none once this writer's reads of them have left "
+    "labels_token_run_window_s."
+)
+
 
 def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
     seen: set[str] = set()
     for field in fields:
-        if not FIELD_RE.match(field.name):
+        if not FIELD_RE.fullmatch(field.name):
             raise HTTPException(
                 status_code=400,
                 detail={
@@ -126,18 +174,87 @@ def _stamped_author(body_value: str) -> str:
     return writer_actor(fallback=body_value)
 
 
+async def schema_row(org: str, namespace: str, name: str) -> dict[str, Any] | None:
+    """The name's schema unless tombstoned, with its status and its declared link
+    (`link_json`), from whichever store holds record schemas."""
+    return await _schema_by_name(org, namespace, name)
+
+
+class RecordHead(NamedTuple):
+    """A key's newest active record in its namespace, with its writer and removal entries,
+    as a finding reads it."""
+
+    namespace: str
+    schema_name: str
+    memory_key: str
+    record_id: str
+    agent: str
+    user_id: str
+    session_id: str
+    record_json: str
+    # The class the record stores; '' for one written before records stored a class.
+    source_class: str = ""
+    # The removal entries a read judges the record by, which a link it asserts carries.
+    reach_removed: tuple[str, ...] = ()
+
+
+async def target_records(
+    org: str, refs: Collection[tuple[str, str, str]], *, for_write: bool = False
+) -> dict[tuple[str, str, str], RecordHead]:
+    """The newest active record of each (namespace, schema_name, memory_key) of `refs`
+    that the namespace itself holds and the request's label scope admits, with its writer,
+    from whichever store holds record heads (`record_store.scoped_record_rows`). A key
+    with none is absent, and so is one whose record the scope hides, whose record is past
+    its end (`record_kinds.current_record_sql`), or that only the namespace's derived
+    shadow holds. With `for_write`, the namespaces' own records whatever the request's
+    label scope hides or their `valid_to`."""
+    return {
+        (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
+            r["namespace"],
+            r["schema_name"],
+            r["memory_key"],
+            r["rid"],
+            r["identity_agent"],
+            r["user_id"],
+            r["session_id"],
+            r["record_json"],
+            str(r.get("source_class") or ""),
+            tuple(str(e) for e in r.get("reach_removed") or ()),
+        )
+        for r in await record_store.scoped_record_rows(org, refs, for_write=for_write)
+    }
+
+
 async def handle_memory_schema_register(
     input: MemorySchemaRegisterInput,
 ) -> MemorySchemaRegisterOutput:
-    schema, field_rows = _schema_rows(input)
+    schema, field_rows = await _schema_rows(input)
     await record_schemas.register(schema, field_rows)
     return _registered(input, schema)
 
 
-def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
-    """The schema's `loom.memory_schemas` row under a new schema id, and its field rows;
-    400 on a field it cannot have."""
-    _validate_schema_fields(input.fields)
+async def _link_json(input: MemorySchemaRegisterInput) -> str:
+    """The stored form of the schema's declared link, its title field chosen; '' for none.
+    The link is checked (422), then that every live replica stores it (503); the caller
+    checks the fields first (`_validate_schema_fields`)."""
+    if input.link is None:
+        return ""
+    # Imported here: the findings module reads record heads and schemas through this one.
+    from server.knowledge.app import findings
+
+    link = await findings.check_link(
+        input.org, input.namespace, input.name, input.link, input.fields
+    )
+    return link.json()
+
+
+async def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
+    """The schema's `loom.memory_schemas` row under a new schema id, with its declared link
+    (`_link_json`), and its field rows; 400 on a field it cannot have. The fields are
+    checked on a worker thread, before the link: the patterns of one declaration can take
+    seconds to compile, and the event loop serves other requests between two of them."""
+    await asyncio.to_thread(_validate_schema_fields, input.fields)
+    link_json = await _link_json(input)
     now = naive_utc_now()
     schema_id = str(uuid.uuid4())
     version = next_version()
@@ -148,6 +265,7 @@ def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
         "name": input.name,
         "description": input.description,
         "status": input.status,
+        "link_json": link_json,
         "version": version,
         "created_at": now,
         "created_by": _stamped_author(input.created_by),
@@ -248,9 +366,26 @@ async def handle_memory_schema_list(
                     )
                     for f in row["fields"]
                 ],
+                link=_link_view(str(row.get("link_json") or "")),
             )
         )
     return MemorySchemaListOutput(schemas=schemas)
+
+
+def _link_view(link_json: str) -> SchemaLinkInput | None:
+    """A stored link as `memory_schema.list` serves it; None for none, or for one this
+    build cannot read or whose names exceed this build's bounds."""
+    link = loads_link(link_json)
+    if link is None:
+        return None
+    try:
+        return SchemaLinkInput(
+            relation=link.relation,
+            address_field=link.address_field,
+            title_field=link.title_field or None,
+        )
+    except PydanticValidationError:
+        return None
 
 
 async def handle_memory_schema_propose(
@@ -319,8 +454,18 @@ class _RecordFold:
     superseded_id: str
     conflict_rows: list[dict[str, Any]]
     filled_fields: list[str]
+    # The class the record written stores: its writer's (`_record_class`), or the strictest
+    # of its writer's and the superseded record's when the fold keeps values of that record
+    # (`provenance.strictest_of`).
+    source_class: str
+    # The class of the text `fold_out` and the conflict rows hold, which quote both
+    # records: the strictest of the two classes, the writer's when nothing was superseded.
+    fold_class: str
     # The superseded record's fields; None when there was none.
     prior_json: dict[str, Any] | None = None
+    # Whether the record written keeps values of the superseded one: a field it left
+    # empty, or a list it unions.
+    kept_prior: bool = False
 
 
 def _record_key(
@@ -402,6 +547,12 @@ def _with_assessment(
     return input.model_copy(update={"fields": {**input.fields, ASSESSMENT: assessed}})
 
 
+def _record_class(input: MemoryRecordWriteInput) -> str:
+    """The class a record of `input` stores, as memory.set decides a row's: the downgrade
+    its writer declared, else `asserted`."""
+    return source_class_for(default="asserted", requested=input.source_class)
+
+
 def _fold_onto_active_record(
     input: MemoryRecordWriteInput,
     memory_key: str,
@@ -411,15 +562,22 @@ def _fold_onto_active_record(
     record_id: str,
     version: int,
     now: datetime,
+    label: Mapping[str, Any] | None = None,
+    restated: bool = False,
 ) -> _RecordFold:
     """Field-level fold onto `prior_row`, the active record for this key: an empty incoming
     field keeps the survivor's value, spelling variants are agreement, lists union, and a
     real disagreement is recorded with both values before the incoming one wins. A record
     of a kind (decision, requirement, hypothesis, experiment) keeps nothing of the
     survivor, which for a requirement, hypothesis or experiment is its own writer's
-    record."""
+    record, and neither does one written `restated` (`_foreign_label`). A record that
+    keeps a value of the survivor, and each conflict row, which quotes both, take the
+    strictest of the two records' classes. A conflict row has no label columns and is read
+    namespace-wide (`memory.record.conflicts`), so a fold where either record carries a
+    label, `label` for the incoming one, records none."""
+    own = _record_class(input)
     if prior_row is None:
-        return _RecordFold(record_json, {}, "", [], [])
+        return _RecordFold(record_json, {}, "", [], [], source_class=own, fold_class=own)
     from server.memory.domain.record_fold import fold, restate
 
     try:
@@ -429,8 +587,11 @@ def _fold_onto_active_record(
     # A kind's record is one writer's statement, and a decision's survivor may be another
     # writer's: keeping its fields would serve them past their writer's delete, and an
     # emptied field could never clear.
-    combine = restate if input.schema_name in KINDS else fold
+    combine = restate if restated or input.schema_name in KINDS else fold
     result = combine(prior_json, record_json)
+    # Text from both records: the strictest of the two classes (`strictest_of`).
+    both = strictest_of(own, prior_row.source_class)
+    quoted = not _carries_label(label or {}) and not _carries_label(prior_row)
     conflict_rows = [
         {
             "org": input.org,
@@ -448,17 +609,29 @@ def _fold_onto_active_record(
             "resolved_at": None,
             "version": version,
             "tombstoned_at": None,
+            "source_class": both,
         }
         for c in result.changed
+        if quoted
     ]
+    kept = bool(result.filled_from_prior or result.unioned)
     return _RecordFold(
         result.merged,
         result.as_dict(),
         prior_row.record_id,
         conflict_rows,
         list(result.filled_from_prior),
-        prior_json,
+        source_class=both if kept else own,
+        fold_class=both,
+        prior_json=prior_json,
+        kept_prior=kept,
     )
+
+
+def _carries_label(row: Any) -> bool:
+    """Whether a stored row (a mapping or an object with the columns as attributes)
+    carries a label entry, a removal or a label set."""
+    return labelled(row_label(row)) or bool(column(row, "label_set_id"))
 
 
 def _record_field_rows(
@@ -575,13 +748,47 @@ def _with_carried(
     return rows
 
 
+async def handle_memory_record_write_op(
+    input: MemoryRecordWriteInput,
+) -> MemoryRecordWriteOutput:
+    """`memory.record.write` over the wire: the write's label is computed first, before any
+    lock (`_write_label`), then the record is written (`write_record`) with the label's
+    removal entries, and the answer says the label was computed. A stored write is counted
+    by what its label rests on (`labels.count_stored`), and the record's removals are noted
+    for the request's audit rows that name its key (`audit_label.note`)."""
+    _refuse_kind_fields(input)
+    input._label = label = await _write_label(input)
+    out = await write_record(input, label_removals=label.reach_removed)
+    labels.count_stored(MEMORY_RECORD_WRITE, label)
+    input._stored_removals = out._reach_removed
+    audit_label.note(_stored_label(input, out))
+    return out.model_copy(update=labels.reply_fields(label, stored=True))
+
+
 async def handle_memory_record_write(
     input: MemoryRecordWriteInput,
 ) -> MemoryRecordWriteOutput:
-    """`memory.record.write`: `write_record`, except that a hypothesis record naming its
-    stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
-    server's time and the caller's actor from its token, and it outranks every earlier
-    experiment; the record keeps the one its writer stated."""
+    """`memory.record.write` for a write the server makes with no label of its own (the
+    record a memory.set_from_messages extraction projects): `write_record`, after the
+    refusals of what a kind's record does not take (`_refuse_kind_fields`)."""
+    _refuse_kind_fields(input)
+    return await write_record(input)
+
+
+def _refuse_kind_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse what memory.record.write does not take for a record of a kind: `ttl_seconds`,
+    since every read serves such a record whatever its end (`record_kinds.ends_at_valid_to`);
+    a hypothesis record's stated status, which is `hypothesis.record`'s alone, stamped with
+    the server's time and the caller's actor from its token, and which outranks every
+    earlier experiment (the record keeps the one its writer stated); and an experiment
+    record's assessment id, which the server sets."""
+    if input.ttl_seconds is not None and not ends_at_valid_to(input.schema_name):
+        raise ValidationError(
+            f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
+            "whatever its end",
+            reason="field_not_allowed",
+            field="ttl_seconds",
+        )
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -594,7 +801,53 @@ async def handle_memory_record_write(
         raise ValidationError(
             f"{ASSESSMENT} is set by the server", reason="field_not_allowed", field=ASSESSMENT
         )
-    return await write_record(input)
+
+
+async def _write_label(input: MemoryRecordWriteInput) -> LabelSet:
+    """The label of a memory.record.write, computed as memory.set computes a write's
+    (`labels.label_for_write`): from the request's run, its token's run, the run it cites
+    and the namespaces it declares. A record is stored in its namespace, never in a derived
+    shadow, and every reader there is served it, so text per-item reads attribute is
+    refused 422 `derived_from_mirror` (`labels.refuse_drawn_from_items`), and a label that
+    names a namespace or a person 422 `label_too_wide`, cause `record` and limit 0: such a
+    label is carried only by a row of the derived shadow. What is left is the removal
+    entries of the namespaces every reader of the target reaches, which the record carries;
+    they are stored in the target's summary first (`labels.record_write`), so no record is
+    stored without them."""
+    from server.memory.app.provenance import writer_actor
+
+    ctx = labels.WriteContext.current(input.org, input.namespace, MEMORY_RECORD_WRITE)
+    await labels.refuse_drawn_from_items(ctx, RECORD_FROM_ITEMS_TEXT)
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    if label.stored_apart:
+        raise labels.not_carried(RECORD_LABEL_TEXT, label.names, cause="record")
+    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    return label
+
+
+def _stored_label(input: MemoryRecordWriteInput, out: MemoryRecordWriteOutput) -> dict[str, Any]:
+    """The record a write stored as an audit row names it: its key and the removal entries
+    it carries, in its namespace."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "memory_key": out.memory_key,
+        "reach_removed": list(out._reach_removed),
+    }
+
+
+def record_write_audit_subject(input: MemoryRecordWriteInput, response: Any) -> dict[str, Any]:
+    """The subject of memory.record.write's audit row: its input as `audit.input_subject`
+    shapes it, the label fields of the write (`labels.audit_fields`), among them the
+    namespaces only a bot's token run read (`token_run_excluded`), and the label of the
+    record it stored, which keeps the row from a reader that label leaves out
+    (`audit_label.subject_field`)."""
+    stored = {"namespace": input.namespace, "reach_removed": input._stored_removals}
+    return {
+        **audit.input_subject(input),
+        **labels.audit_fields(input._label),
+        **audit_label.subject_field(stored),
+    }
 
 
 async def write_record(
@@ -602,26 +855,55 @@ async def write_record(
     *,
     retire_unless_live: bool = False,
     raise_pending: bool = True,
+    removals: Sequence[str] | None = None,
+    label_removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
-    record that names no stated field keeps its writer's stated status.
+    record that names no stated field keeps its writer's stated status. `removals`: those
+    its writer's row at the key carries (`reach_removed`), stored on the record and its
+    field rows, so a read that leaves the row out leaves the record out too; such a record
+    writes no conflict row, which every reader of the namespace reads. With None, which
+    memory.record.write passes since it writes no row, a keyed write on ClickHouse reads
+    them from that row (`_writer_removals`). `label_removals`: those of the label
+    memory.record.write computed for the write itself (`_write_label`). On ClickHouse the
+    record carries them beside the row's, and a record that keeps values of the record it
+    folds onto carries that record's removals too, as a revision keeps the label of the
+    version it replaces. Under Postgres a record is read as its writer's row, so a write
+    whose label carries a removal that row does not is refused in its transaction
+    (`_refuse_unheld_removals`).
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
-    and both flags apply there alone. `retire_unless_live` retires the record in that
-    transaction when its writer has no live row of the kind at the key, which the output's
-    `_retired` says; the decision and kind record ops set it, since they write the record
-    after their row. A send that fails after the commit raises PublicationPending, unless
-    `raise_pending` is False: then the write answers its record and the publish loop sends
-    the job."""
-    schema_id, field_defs, field_map = await _active_schema(
+    and both flags apply there alone. A Postgres head's reads judge a record by its
+    writer's row (`pg_records`), so the write judges the head it folds onto by that row
+    too, keeps no value of another writer's head that row labels, and publishes the head's
+    closed version with the label the head was published with. The record and its field
+    rows it publishes carry the label of the writer's own row at the key, with `removals`
+    added, whichever op writes them, and the new head stores it; a record that carries a
+    label writes no conflict row in either mode.
+    `retire_unless_live` retires the record in that transaction when its writer has no
+    live row of the kind at the key, which the output's `_retired` says; the decision and
+    kind record ops set it, since they write the record after their row. A send that fails
+    after the commit raises PublicationPending, unless `raise_pending` is False: then the
+    write answers its record and the publish loop sends the job. On ClickHouse a write
+    that sends `if_record_version` holds the key's record lock from its read of the active
+    record to its insert, so two writers that sent the same version cannot both pass the
+    check."""
+    schema_id, field_defs, field_map, link_json = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
     _check_record_fields(input, field_defs, field_map)
 
     memory_key, key_source = _record_key(input, field_defs)
+    finding = None
+    if link_json:
+        # Imported here: the findings module reads record heads and schemas through this one.
+        from server.knowledge.app import findings
+
+        # Every check of the link runs before the write: a refusal stores nothing.
+        finding = await findings.prepare(input, link_json, memory_key)
     if pg.enabled():
-        return await _write_in_postgres(
+        out = await _write_in_postgres(
             input,
             schema_id=schema_id,
             field_map=field_map,
@@ -629,21 +911,66 @@ async def write_record(
             key_source=key_source,
             retire_unless_live=retire_unless_live,
             raise_pending=raise_pending,
+            removals=removals or (),
+            label_removals=label_removals,
         )
-
-    ch = get_client()
-    prior = (
-        await active_record(
-            input.org,
-            input.namespace,
-            input.schema_name,
-            memory_key,
-            identity=_own(input),
-            ch=ch,
-        )
-        if memory_key
-        else None
+        return await _linked(out, finding)
+    write = functools.partial(
+        _write_in_clickhouse,
+        input,
+        schema_id=schema_id,
+        field_map=field_map,
+        memory_key=memory_key,
+        key_source=key_source,
+        removals=removals,
+        label_removals=label_removals,
     )
+    if input.if_record_version is None or not memory_key:
+        return await _linked(await write(), finding)
+    name = key_write_lock.record_lock_name(
+        input.org, input.namespace, input.schema_name, memory_key
+    )
+    async with key_write_lock.key_write_locks.hold_name(name):
+        out = await write()
+    return await _linked(out, finding)
+
+
+async def _write_in_clickhouse(
+    input: MemoryRecordWriteInput,
+    *,
+    schema_id: str,
+    field_map: dict[str, dict[str, Any]],
+    memory_key: str,
+    key_source: Literal["caller", "identity", "anonymous"],
+    removals: Sequence[str] | None,
+    label_removals: Sequence[str] = (),
+) -> MemoryRecordWriteOutput:
+    """`write_record` on ClickHouse: the record folded onto the key's active record it is
+    served, and every active record of the key under its target and the target's derived
+    shadow superseded; the record and its field rows carry `removals`, those of the
+    writer's row at the key when None, with `label_removals` and, when the fold keeps
+    values of the record it folds onto, that record's removals."""
+    ch = get_client()
+    pair: Pair[ActiveRecord] | None = None
+    if removals is None:
+        removals = await _writer_removals(input, memory_key, ch)
+    removals = _joined(removals, label_removals)
+    if memory_key:
+        with traced("records.prior"):
+            pair = await labels.record_pair(
+                input.org,
+                input.namespace,
+                input.schema_name,
+                memory_key,
+                identity=_own(input),
+                ch=ch,
+            )
+    served = None if pair is None else _current(input, pair.served)
+    _check_record_version(input, None if served is None else served.version)
+    # The write folds onto the record it is served under the namespace itself. One
+    # served under the derived shadow is superseded unfolded, so none of its fields
+    # reaches a record the shadow's label does not cover.
+    prior = served if served is not None and served.namespace == input.namespace else None
     input = _over_prior(input, prior, field_map)
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
@@ -651,56 +978,141 @@ async def write_record(
 
     record_json = _record_json(input)
     fold = _fold_onto_active_record(
-        input, memory_key, prior, record_json, record_id=record_id, version=version, now=now
+        input,
+        memory_key,
+        prior,
+        record_json,
+        record_id=record_id,
+        version=version,
+        now=now,
+        label={"reach_removed": list(removals)},
     )
+    if prior is not None and fold.kept_prior:
+        removals = _joined(removals, prior.reach_removed)
     record_json = fold.record_json
     # Supersede prior active state for this logical key before inserting: every
     # write mints a fresh record_id, so without this two writes for the same
     # memory_key both stay 'active'. Close the prior validity interval
     # (valid_to := new fact's valid_at, or now() when world-time is unknown) so
-    # as-of reads still see it.
-    if memory_key:
-        await supersede_active_record(
-            input.org,
-            input.namespace,
-            input.schema_name,
-            memory_key,
-            close_at=input.valid_at or now,
-            version=version,
-            now=now,
-            identity=_own(input),
-            ch=ch,
-        )
-
-    await get_client().insert(
-        "loom.memory_records",
-        [
-            _record_row(
-                input,
-                schema_id=schema_id,
-                memory_key=memory_key,
-                record_id=record_id,
-                record_json=record_json,
-                status="active",
+    # as-of reads still see it. `pair` is read for every keyed write.
+    if pair is not None:
+        with traced("records.supersede"):
+            await supersede_active_record(
+                input.org,
+                input.namespace,
+                input.schema_name,
+                memory_key,
+                close_at=input.valid_at or now,
                 version=version,
                 now=now,
+                identity=_own(input),
+                ch=ch,
             )
-        ],
-    )
+            # The key's active records under the derived shadow, served or not, go too: the
+            # key has one active record across both names.
+            for name in sorted({r.namespace for r in pair.others(input.namespace)}):
+                await supersede_active_record(
+                    input.org,
+                    name,
+                    input.schema_name,
+                    memory_key,
+                    close_at=input.valid_at or now,
+                    version=version,
+                    now=now,
+                    identity=_own(input),
+                    ch=ch,
+                )
+
+    removed = {"reach_removed": list(removals)} if removals else {}
+    with traced("records.insert"):
+        await get_client().insert(
+            "loom.memory_records",
+            [
+                _record_row(
+                    input,
+                    schema_id=schema_id,
+                    memory_key=memory_key,
+                    record_id=record_id,
+                    record_json=record_json,
+                    status="active",
+                    version=version,
+                    now=now,
+                    source_class=fold.source_class,
+                )
+                | removed
+            ],
+        )
+    request_work.note_accepted()
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
     rows = await _carry_folded_fields(
         input, rows, fold, record_id=record_id, version=version, now=now
     )
-    await get_client().insert("loom.memory_record_fields", rows)
+    with traced("records.fields"):
+        await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     if fold.conflict_rows:
-        await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
+        with traced("records.conflicts"):
+            await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
     return _write_output(
         fold,
         record_id=record_id,
         field_count=len(rows),
         memory_key=memory_key,
         key_source=key_source,
+        reach_removed=removals,
     )
+
+
+def _joined(held: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
+    """The removal entries `held`, with each of `more` they lack added after them."""
+    return (*held, *(e for e in dict.fromkeys(more) if e not in held))
+
+
+async def _writer_removals(
+    input: MemoryRecordWriteInput, memory_key: str, ch: Any
+) -> Sequence[str]:
+    """The removals of the writer's memory row at `memory_key`, deleted or not, as a
+    Postgres record write reads that row's label (`pg_records._WRITER_LABEL`): the record
+    is served to no reader the row is not. Read from the row's label head alone, as a
+    decision statement, since it decides which readers the record reaches. Empty for a
+    record with no key, or for a writer with no row there."""
+    if not memory_key:
+        return ()
+    ident = (input.org, input.namespace, input.agent, input.user_id, input.session_id, memory_key)
+    with traced("records.writer_row"):
+        found = await label_heads_by_identity_keys([ident], include_tombstoned=True, ch=ch)
+    head = found.get(ident)
+    return () if head is None else tuple(head["reach_removed"] or ())
+
+
+async def _linked(out: MemoryRecordWriteOutput, finding: Finding | None) -> MemoryRecordWriteOutput:
+    """`out` with the link its stored record asserts (`finding`, from `findings.prepare`).
+    The record stands whatever the link write answers, so each of its refusals says the
+    record is stored and that writing it again links it."""
+    if finding is None:
+        return out
+    from server.knowledge.app import findings
+
+    try:
+        out.finding = await findings.record_written(finding, record_id=out.record_id)
+    except Exception as e:  # the record is stored: every refusal must say so
+        raise findings.unlinked(e) from e
+    return out
+
+
+def _check_record_version(input: MemoryRecordWriteInput, served: int | None) -> None:
+    """Refuse the write, 409 PRECONDITION_FAILED, when it sent `if_record_version` and the
+    version of the key's active record it is served (`served`, None for none) is another.
+    A record the caller is not served reads as no record, so the refusal names nothing it
+    could not read."""
+    if input.if_record_version is None:
+        return
+    current = "absent" if served is None else str(served)
+    if current != input.if_record_version:
+        raise PreconditionFailedError(
+            "if_record_version does not match the key's active record "
+            f"(current_version={current!r})",
+            current_version="" if served is None else current,
+        )
 
 
 def _write_output(
@@ -710,8 +1122,10 @@ def _write_output(
     field_count: int,
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
+    reach_removed: Sequence[str],
 ) -> MemoryRecordWriteOutput:
-    """What a record write answers, in either mode."""
+    """What a record write answers, in either mode; `reach_removed`, the removal entries
+    the record carries, rides it off the wire."""
     out = MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=field_count,
@@ -720,8 +1134,10 @@ def _write_output(
         fold=fold.fold_out,
         superseded_record_id=fold.superseded_id,
         conflicts=len(fold.conflict_rows),
+        source_class=copied_class(fenced_class(fold.fold_class)),
     )
     out._fields, out._prior_fields = fold.record_json, fold.prior_json
+    out._reach_removed = tuple(reach_removed)
     return out
 
 
@@ -755,11 +1171,20 @@ async def _write_in_postgres(
     key_source: Literal["caller", "identity", "anonymous"],
     retire_unless_live: bool,
     raise_pending: bool,
+    removals: Sequence[str],
+    label_removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
-    fold, in Python, then the head replaced; a record with no key commits its rows alone.
+    fold, in Python, over the head only when the request is served it (`_served_head`)
+    and keeping none of its values when it is another writer's whose row carries a label
+    (`_foreign_label`), then the head replaced; a record with no key commits its rows
+    alone. The rows the commit owes ClickHouse carry their labels: the head's closed
+    version the one the head was published with, the record and its field rows the label
+    of the writer's own row at the key, read in that transaction, with `removals` added,
+    which the new head stores. A write whose own label carries a removal that label lacks
+    (`label_removals`) is refused there (`_refuse_unheld_removals`).
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -777,15 +1202,20 @@ async def _write_in_postgres(
     )
     record_id = str(uuid.uuid4())
     now = naive_utc_now()
+    # The head is folded onto only when the request is served it, as on ClickHouse
+    # (`labels.record_pair`).
+    scope = await label_scope.scope(input.org, [target_of(input.namespace)]) if memory_key else None
 
-    def build(prior: pg_records.Prior | None, version: int) -> pg_records.Written:
-        survivor = None
-        if prior is not None:
-            held = prior.record
-            survivor = ActiveRecord(
-                held["record_id"], held["memory_id"], held["record_json"], held["created_at"]
-            )
+    def build(
+        prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
+    ) -> pg_records.Written:
+        survivor = _current(input, _served_head(prior, scope))
+        _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
+        # The record is read as its writer's row at the key is (`own`), whatever op wrote
+        # it, with the removals the caller adds.
+        label = _with_removals(own, removals)
+        _refuse_unheld_removals(label, label_removals)
         fold = _fold_onto_active_record(
             given,
             memory_key,
@@ -794,6 +1224,8 @@ async def _write_in_postgres(
             record_id=record_id,
             version=version,
             now=now,
+            label=label,
+            restated=_foreign_label(prior, input),
         )
         rows = _record_field_rows(given, field_map, record_id=record_id, version=version, now=now)
         if prior is not None and fold.filled_fields:
@@ -810,27 +1242,31 @@ async def _write_in_postgres(
             status="active",
             version=version,
             now=now,
+            source_class=fold.source_class,
         )
-        return pg_records.Written(row, rows, fold.conflict_rows, fold)
+        return pg_records.Written(row, rows, fold.conflict_rows, fold, label)
 
     retired = False
-    if memory_key:
-        job, written, retired = await pg_records.write(
-            build,
-            org=input.org,
-            namespace=input.namespace,
-            schema_name=input.schema_name,
-            memory_key=memory_key,
-            writer=(input.agent, input.user_id, input.session_id),
-            close_at=input.valid_at or now,
-            now=now,
-            retire_unless_live=retire_unless_live,
-        )
-    else:
-        written = build(None, next_version())
-        job = await pg_records.write_anonymous(written)
+    with traced("records.commit"):
+        if memory_key:
+            job, written, retired = await pg_records.write(
+                build,
+                org=input.org,
+                namespace=input.namespace,
+                schema_name=input.schema_name,
+                memory_key=memory_key,
+                writer=(input.agent, input.user_id, input.session_id),
+                close_at=input.valid_at or now,
+                now=now,
+                retire_unless_live=retire_unless_live,
+            )
+        else:
+            written = build(None, next_version(), label_scope.head_defaults())
+            job = await pg_records.write_anonymous(written)
+    request_work.note_accepted()
     try:
-        await record_publish.send_held(job, record_id=record_id)
+        with traced("records.publish"):
+            await record_publish.send_held(job, record_id=record_id)
     except pg_lease.PublicationPending:
         if raise_pending:
             raise
@@ -840,9 +1276,78 @@ async def _write_in_postgres(
         field_count=len(written.fields),
         memory_key=memory_key,
         key_source=key_source,
+        reach_removed=(written.label or {}).get("reach_removed") or (),
     )
     out._retired = retired
     return out
+
+
+def _refuse_unheld_removals(label: Mapping[str, Any], wanted: Sequence[str]) -> None:
+    """Refuse a Postgres record write whose own label carries a removal entry of `wanted`
+    that `label`, the one its record is stored with, lacks: 422 `label_too_wide`, cause
+    `record` and limit 0, naming their namespaces. Every read of a Postgres head judges it
+    by its writer's memory row at the key, and the record relabel and `loom reconcile`
+    send a head again with that row's label, so a removal the row does not carry would not
+    stay with the record."""
+    held = set(label.get("reach_removed") or ())
+    missing = sorted({label_scope.removal_parts(e)[0] for e in wanted if e not in held})
+    if missing:
+        raise labels.not_carried(RECORD_REMOVALS_TEXT, missing, cause="record")
+
+
+def _with_removals(label: Mapping[str, Any], removals: Sequence[str]) -> dict[str, Any]:
+    """`label` (`label_scope.HEAD_COLUMNS`) with each of `removals` it lacks added."""
+    held = list(label.get("reach_removed") or ())
+    return {**label, "reach_removed": [*held, *(r for r in removals if r not in held)]}
+
+
+def _served_head(
+    prior: pg_records.Prior | None, scope: label_scope.LabelScope | None
+) -> ActiveRecord | None:
+    """The head a Postgres record write read under the key's lock, as its fold reads it:
+    with the label of its writer's memory row (`pg_records.Prior.label`), which reads judge
+    the head by, whatever label it was published with. None for none, and for one the
+    request's label `scope` leaves out, which the write supersedes unfolded."""
+    if prior is None or scope is None:
+        return None
+    held, label = prior.record, prior.label or {}
+    # Of the label, the columns a read judges a row by: `derived_from_run` is none of them.
+    head = ActiveRecord(
+        held["record_id"],
+        held["memory_id"],
+        held["record_json"],
+        held["created_at"],
+        namespace=held["namespace"],
+        version=int(held["version"]),
+        source_class=held["source_class"],
+        valid_to=held["valid_to"],
+        **{c: v for c, v in label.items() if c in ActiveRecord._fields},
+    )
+    return head if label_scope.admits(head, scope) else None
+
+
+def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, while its `valid_to`
+    has not passed; None once it has, as a read with no time field serves it no more. The
+    write folds nothing of it and `if_record_version` reads the key as holding none, but
+    still supersedes it. A record of a kind stays current whatever its `valid_to`, as every
+    read serves it (`record_kinds.ends_at_valid_to`)."""
+    if record is None or not ends_at_valid_to(input.schema_name):
+        return record
+    return None if past_end(None, record.valid_to) else record
+
+
+def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:
+    """Whether the head a Postgres write replaces is another writer's whose memory row
+    carries a label (`pg_records.Prior.label`). Reads judge the new record by its own
+    writer's row, so a value it kept of that head would reach the readers the head's label
+    leaves out: it keeps none (`restate`), as a kind's record does."""
+    if prior is None or not prior.label:
+        return False
+    held = prior.record
+    theirs = (held["identity_agent"], held["user_id"], held["session_id"])
+    mine = (input.agent, input.user_id, input.session_id)
+    return theirs != mine and _carries_label(prior.label)
 
 
 def _record_row(
@@ -855,8 +1360,12 @@ def _record_row(
     status: Literal["active", "superseded"],
     version: int,
     now: datetime,
+    source_class: str,
 ) -> dict[str, Any]:
-    """The `memory_records` row of a new record of `input`, with its validity."""
+    """The `memory_records` row of a new record of `input`, with its validity, which ends
+    `ttl_seconds` after `now` when the input sends it, and the class its text takes
+    (`_RecordFold.source_class`)."""
+    ttl = input.ttl_seconds
     return {
         "record_id": record_id,
         "org": input.org,
@@ -871,20 +1380,22 @@ def _record_row(
         "record_json": json.dumps(record_json, sort_keys=True, default=str),
         "status": status,
         "valid_at": input.valid_at,
-        "valid_to": input.valid_to,
+        "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
         "version": version,
         "created_at": now,
         "updated_at": now,
         "tombstoned_at": None,
+        "source_class": source_class,
     }
 
 
-async def write_closed_record(input: MemoryRecordWriteInput) -> str:
+async def write_closed_record(input: MemoryRecordWriteInput, removals: Sequence[str] = ()) -> str:
     """Insert a `superseded` record version beside the key's active one, with the input's
     validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
-    checked as `write_record` checks them. A closed version lives in ClickHouse under
-    either memory authority. Answers the record id."""
-    schema_id, field_defs, field_map = await _active_schema(
+    checked as `write_record` checks them, and the record and its field rows carry
+    `removals`, as `write_record`'s do. A closed version lives in ClickHouse under either
+    memory authority. Answers the record id."""
+    schema_id, field_defs, field_map, _link = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
     _check_record_fields(input, field_defs, field_map)
@@ -902,18 +1413,20 @@ async def write_closed_record(input: MemoryRecordWriteInput) -> str:
         status="superseded",
         version=version,
         now=now,
+        source_class=_record_class(input),
     )
-    await get_client().insert("loom.memory_records", [row])
+    removed = {"reach_removed": list(removals)} if removals else {}
+    await get_client().insert("loom.memory_records", [row | removed])
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
-    await get_client().insert("loom.memory_record_fields", rows)
+    await get_client().insert("loom.memory_record_fields", [r | removed for r in rows])
     return record_id
 
 
 async def _active_schema(
     org: str, namespace: str, name: str
-) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """The active schema `name`: its id, its fields and the fields by name; 404 when the
-    namespace holds no active schema of that name."""
+) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any]], str]:
+    """The active schema `name`: its id, its fields, the fields by name and its declared
+    link ('' for none); 404 when the namespace holds no active schema of that name."""
     schema = await _schema_by_name(org, namespace, name)
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(
@@ -921,7 +1434,8 @@ async def _active_schema(
             detail={"code": "SCHEMA_NOT_FOUND", "message": f"schema {name!r} not active"},
         )
     field_defs = await _schema_fields(org, namespace, schema)
-    return str(schema["schema_id"]), field_defs, {str(f["field_name"]): f for f in field_defs}
+    by_name = {str(f["field_name"]): f for f in field_defs}
+    return str(schema["schema_id"]), field_defs, by_name, str(schema.get("link_json") or "")
 
 
 class Unset(Enum):
@@ -937,13 +1451,14 @@ UNSET: Final = Unset.UNSET
 class RecordChange:
     """One record rewritten in place by `restamp_records`: its whole new JSON, and the
     stored version the change was built from (None: the version the call reads). Unset,
-    `valid_to` and `status` keep the stored values, `tombstoned_at` included; status
-    `tombstoned` stamps `tombstoned_at`."""
+    `valid_at`, `valid_to` and `status` keep the stored values, `tombstoned_at` included;
+    status `tombstoned` stamps `tombstoned_at`."""
 
     record_json: Mapping[str, Any]
     read_version: int | None = None
     valid_to: datetime | None | Unset = UNSET
     status: Literal["active", "superseded", "tombstoned"] | Unset = UNSET
+    valid_at: datetime | None | Unset = UNSET
 
 
 class SecondActiveRecordError(ValueError):
@@ -1014,6 +1529,7 @@ def _restamped(
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
+        valid_at=held.row["valid_at"] if change.valid_at is UNSET else change.valid_at,
     )
 
 
@@ -1025,31 +1541,40 @@ async def restamp_records(
     changes: Mapping[str, RecordChange],
     *,
     scrub: bool = False,
+    conflict_keys: Collection[str] | None = None,
 ) -> int:
     """Rewrite records of one key in place: each record id of `changes` is read (any
     status) and written again with the same id at a version above the one read, with every
     field row at that version. Without `scrub` that insert is the whole write: both record
     tables serve the new row under FINAL and the record-time history keeps the earlier ones.
     With `scrub`, the erasure form, the rows of those records below the new version in the
-    three record tables and the conflict rows naming them are then deleted, one statement
-    per table for the call, and an emptied required field is written `absent`; without it,
-    the write is checked as `write_record`'s. A change that makes a record active while
-    another record of the key stays active is refused (`SecondActiveRecordError`). Under the
-    Postgres authority the key's held head and the pending `record.publish` rows of the
-    records are rewritten first, under the key's record lock, and a record the authority
-    holds at another version than the one read, or made active while the head is a record
-    the call leaves, is left (`pg_records.restamp_heads`). Answers the records rewritten:
-    one stored at a version other than its change's `read_version`, or moved during the
-    call, is left and logged, so its caller reads again. A call any of whose changes sets
-    a status leaves every record when it leaves one: its insert lands only while every
-    record still stands at the version read, judged in the one statement, so a swap of the
-    active record never lands half over a write that landed before that statement.
-    ClickHouse holds no lock of the key, so a writer that takes none, such as
-    `decision.record`, can still land inside the statement, as it can between two writes
-    of its own; a caller that sets a status serialises its writes of the key."""
+    three record tables and the conflict rows naming them (with `conflict_keys`, the person
+    keys the changes remove from the records' owner and decision maker refs, those of a ref
+    whose side naming one holds one of the keys: the only ones that hold what the changes
+    remove) are then deleted, one statement per table for the call, and an emptied
+    required field is written `absent`; without it, the write is checked as
+    `write_record`'s. A change that makes a record active while another record of the key
+    stays active is refused (`SecondActiveRecordError`). Under the Postgres authority the
+    key's held head and the pending `record.publish` rows of the records are rewritten
+    first, under the key's record lock, and a record the authority holds at another
+    version than the one read, or made active while the head is a record the call leaves,
+    is left (`pg_records.restamp_heads`). In the erasure form a pending publish of a
+    rewritten record loses the conflict rows the ClickHouse deletes remove, so no resend
+    inserts them again. Answers the records rewritten: one stored at a version other than
+    its change's `read_version`, or moved during the call, is left and logged, so its
+    caller reads again. A call any of whose changes sets a status leaves every record when
+    it leaves one: its insert lands only while every record still stands at the version
+    read, judged in the one statement, so a swap of the active record never lands half
+    over a write that landed before that statement. ClickHouse holds no lock of the key,
+    so a writer that takes none, such as `decision.record`, can still land inside the
+    statement, as it can between two writes of its own; a caller that sets a status
+    serialises its writes of the key. `conflict_keys` matches the decision schema's ref
+    fields, so a call of another schema with it is refused (ValueError)."""
+    if conflict_keys is not None and schema != decision_schema.SCHEMA_NAME:
+        raise ValueError(f"conflict_keys rewrites decision records, not {schema!r} ones")
     if not changes:
         return 0
-    _schema_id, field_defs, field_map = await _active_schema(org, namespace, schema)
+    _schema_id, field_defs, field_map, _link = await _active_schema(org, namespace, schema)
     stored, active, fields = await record_rewrites.stored(
         org, namespace, schema, memory_key, changes, field_map
     )
@@ -1105,6 +1630,7 @@ async def restamp_records(
             read_versions,
             scrub=scrub,
             whole=swaps,
+            conflict_keys=conflict_keys,
         )
         values = {rid: v for rid, v in values.items() if rid not in held.left}
         if scrub:
@@ -1137,6 +1663,7 @@ async def restamp_records(
             landed,
             _named_fields(field_map, (stored[rid].row["record_json"] for rid in landed)),
             version=version,
+            conflict_keys=conflict_keys,
         )
     if left := len(changes) - len(landed):
         log.warning(
@@ -1166,53 +1693,71 @@ async def _records_by_ids(
     *,
     history: bool = False,
     schema_name: str = "",
+    memory_keys: Sequence[str] = (),
+    shared: bool = False,
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
+    # No version of the key's active record whose writer's row the request may not read.
+    hidden = await record_query.hidden_records(
+        org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
+    )
+    record_ids = [r for r in record_ids if r not in hidden]
+    if not record_ids:
+        return []
     final = "" if history else "FINAL"
-    # History reads the append-only mirror: loom.memory_records is a
+    # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
     # record's superseded row and the version that was active is gone. The
-    # mirror can hold an exact replay of one version (its seed overlapping a
-    # write), which LIMIT 1 BY folds.
+    # mirror keeps one row of each version, the last inserted, under FINAL: an
+    # exact replay (its seed overlapping a write), or the same version sent again
+    # with its writer's label (`records_copy.republish`), which the label
+    # condition then judges.
     if history:
-        source = "loom.memory_record_versions"
-        order = "ORDER BY updated_at DESC, version DESC LIMIT 1 BY record_id, version"
-        # Serves the tombstoned version a decision delete wrote; hides any other row with
-        # tombstoned_at set.
-        visible = "AND (status = 'tombstoned' OR tombstoned_at IS NULL)"
+        source = "loom.memory_record_versions FINAL"
+        order = "ORDER BY updated_at DESC, version DESC"
+        visible = f"AND {record_query.SERVED_VERSIONS}"
     else:
         source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
         visible = "AND tombstoned_at IS NULL"
+    if shared:
+        # A read for an audience serves the rows written for no one user alone.
+        visible += " AND user_id = '-'"
     # `AS rid`/`AS mid`, never `AS record_id`/`AS memory_id`: a same-name
     # alias SHADOWS the column, so `record_id IN {ids:Array(UUID)}` would
     # compare the String alias against UUIDs and match nothing, so every hydration would
     # return [] (see server/code/store/index/edges.py live_edges_for_path).
+    # The label condition applies to each served row: after FINAL, or to each version of
+    # the history, so a hidden version is absent from it. The field rows are looked up for
+    # the served records alone, by the namespace's names.
+    params: dict[str, Any] = {"org": org, "ids": record_ids}
+    names, key = await label_scope.terms(params, org=org, targets=[namespace])
     rec_rows = await get_client().query_all(
         f"""
-        SELECT toString(record_id) AS rid, memory_key,
-               toString(memory_id) AS mid, record_json, status, valid_at, valid_to
+        SELECT toString(record_id) AS rid, schema_name, memory_key,
+               toString(memory_id) AS mid, record_json, status, valid_at, valid_to,
+               toString(version) AS version, source_class
         FROM {source}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND record_id IN {{ids:Array(UUID)}}
           {visible}
         {order}
         """,
-        params={"org": org, "ns": namespace, "ids": record_ids},
+        params=params,
     )
     field_rows = await get_client().query_all(
         f"""
         SELECT toString(record_id) AS rid, field_name, value_state
         FROM loom.memory_record_fields {final}
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {key}
           AND record_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
         """,
-        params={"org": org, "ns": namespace, "ids": record_ids},
+        params=params,
     )
     states: dict[str, dict[str, str]] = {}
     for row in field_rows:
@@ -1224,19 +1769,30 @@ async def _records_by_ids(
 # The records with no key among ids no head holds: one version each, which nothing
 # supersedes or folds and an erasure deletes, so no FINAL; the sort-key prefix (org,
 # namespace, schema_name, '') bounds the read.
+# `/*key*/` names the namespace alone before each record's newest row is taken, and
+# `/*label*/`, the whole label condition, applies to that row, whose label columns the
+# inner read selects while the condition reads them (`/*label_columns*/`):
+# `label_scope.fill` renders all three.
 _ANONYMOUS_RECORDS = """
-SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
-       status, valid_at, valid_to, updated_at
-FROM loom.memory_records
-WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
-  AND memory_key = '' AND record_id IN {ids:Array(UUID)}
-  AND status = 'active' AND tombstoned_at IS NULL
-ORDER BY updated_at DESC
-LIMIT 1 BY record_id"""
+SELECT rid, memory_key, mid, record_json, status, valid_at, valid_to, updated_at, version,
+       source_class
+FROM (
+    SELECT toString(record_id) AS rid, memory_key, toString(memory_id) AS mid, record_json,
+           status, valid_at, valid_to, updated_at, toString(version) AS version,
+           source_class, namespace/*label_columns*/
+    FROM loom.memory_records
+    WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
+      AND memory_key = '' AND record_id IN {ids:Array(UUID)}
+      AND status = 'active' AND tombstoned_at IS NULL
+    ORDER BY updated_at DESC
+    LIMIT 1 BY record_id
+)
+WHERE /*label*/
+ORDER BY updated_at DESC"""
 _ANONYMOUS_FIELD_STATES = """
 SELECT toString(record_id) AS rid, field_name, value_state
 FROM loom.memory_record_fields
-WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
+WHERE org = {org:String} AND /*key*/ AND schema_name = {schema:String}
   AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL
 LIMIT 1 BY record_id, field_name"""
 
@@ -1245,39 +1801,53 @@ async def _heads_by_ids(
     org: str, namespace: str, record_ids: list[str], schema_name: str
 ) -> list[MemoryRecordRow]:
     """Under Postgres, the active records of `record_ids`: their heads, and the records of
-    the schema with no key, which have none and are read from ClickHouse. An id the scan
-    found active that Postgres has since superseded has no head and is left out, as the
-    next scan leaves it out."""
+    the schema with no key, which have none and are read from ClickHouse under the
+    request's label scope (a Postgres head is judged by its writer's memory row, not by the
+    label it stores). An id the scan found active that Postgres has since superseded has no
+    head and is left out, as the next scan leaves it out."""
     heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
     held = {str(h["rid"]) for h in heads}
     missing = sorted({r for r in record_ids if r not in held})
     rows: list[dict[str, Any]] = [{**h, "status": "active"} for h in heads]
     if missing and schema_name:
-        params = {"org": org, "ns": namespace, "schema": schema_name, "ids": missing}
-        anonymous = await get_client().query_all(_ANONYMOUS_RECORDS, params=params)
+        params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": missing}
+        label = await label_scope.scope(org, [namespace])
+        anonymous = await get_client().query_all(
+            label_scope.fill(_ANONYMOUS_RECORDS, label, params), params=params
+        )
         if anonymous:
             params["ids"] = [str(r["rid"]) for r in anonymous]
-            for f in await get_client().query_all(_ANONYMOUS_FIELD_STATES, params=params):
+            states_sql = label_scope.fill(_ANONYMOUS_FIELD_STATES, label, params)
+            for f in await get_client().query_all(states_sql, params=params):
                 states.setdefault(str(f["rid"]), {})[str(f["field_name"])] = str(f["value_state"])
-            rows = sorted([*rows, *anonymous], key=lambda r: r["updated_at"], reverse=True)
+            # The read names no schema column: each record is of the schema it was read by.
+            named = [{**r, "schema_name": schema_name} for r in anonymous]
+            rows = sorted([*rows, *named], key=lambda r: r["updated_at"], reverse=True)
     return [_record_out(r, states) for r in rows]
 
 
 def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) -> MemoryRecordRow:
+    """A record as its reads serve it, named by its schema and by the class it stores
+    (`fenced_class`: a record written before records stored one is copied), with a
+    decision's maker as every decision read serves it (`served_record`)."""
     try:
         record = json.loads(str(row.get("record_json") or "{}"))
     except json.JSONDecodeError:
         record = {}
-    rid = str(row["rid"])
+    rid, schema = str(row["rid"]), str(row.get("schema_name") or "")
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
+        schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=states.get(rid, {}),
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
+        version=None if row.get("version") is None else str(row["version"]),
+        source_class=copied_class(fenced_class(str(row.get("source_class") or ""))),
     )
 
 
@@ -1286,29 +1856,141 @@ async def handle_memory_record_query(
 ) -> MemoryRecordQueryOutput:
     instants = resolve_instants(known_as_of=input.known_as_of, as_of=input.as_of, now=utc_now())
     if instants is not None:
+        if reach.narrowed():
+            # The past-time block says nothing of what an audience withheld.
+            raise AuthInsufficientError(
+                "memory.record.query with known_as_of or as_of cannot keep its answer to an "
+                "audience; call it without the time field or without the audience",
+                reason="audience_unsupported",
+            )
         return await query_at(input, instants)
-    sql, params = _build_record_query(input)
+    if reach.narrowed():
+        return await _query_for_audience(input)
+    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    served = await _served_page(input, rows)
+    return MemoryRecordQueryOutput(
+        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
+    )
+
+
+async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQueryOutput:
+    """memory.record.query for an audience that narrows the read: the records written for
+    no one user that the request's label scope, what both the caller and the audience
+    read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
+    among the rows the page would have held (`_near_page`)."""
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _matching(input, label, shared=True),
+            functools.partial(record_query.audience_cost, input, label),
+            "memory.record.query",
+        )
+        page = rows[: input.limit]
+        served = await _served_page(input, rows)
+        lost = cost is not None and _count_audience_cost(
+            input.namespace, label, _near_page(page, cost, input.limit), "record_id"
+        )
+    return MemoryRecordQueryOutput(
+        rows=served,
+        truncated=len(rows) > input.limit,
+        coverage=present_read_coverage(len(served), tally=tally, lost=lost),
+    )
+
+
+async def _matching(
+    input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
+) -> list[dict[str, Any]]:
+    """The records the query matches under `label`, `input.limit` + 1 at most
+    (`_build_record_query`)."""
+    sql, params = _build_record_query(input, label, shared=shared)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
-        rows = await get_client().query_all(sql, params=params)
-    ids = [str(r["record_id"]) for r in rows[: input.limit]]
-    return MemoryRecordQueryOutput(
-        rows=await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name),
-        truncated=len(rows) > input.limit,
+        return await get_client().query_all(sql, params=params)
+
+
+async def _served_page(
+    input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
+) -> list[MemoryRecordRow]:
+    """The records of the first `input.limit` of `rows` the request reads, whole."""
+    page = rows[: input.limit]
+    return await _records_by_ids(
+        input.org,
+        input.namespace,
+        [str(r["record_id"]) for r in page],
+        schema_name=input.schema_name,
+        memory_keys=[str(r["memory_key"]) for r in page],
     )
 
 
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    return MemoryRecordHistoryOutput(
-        rows=await _records_by_ids(
-            input.org,
-            input.namespace,
-            [input.record_id],
-            history=True,
+    if not reach.narrowed():
+        rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
+        return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+    # For an audience that narrows the read: the versions written for no one user that
+    # the request's label scope admits, with what that cost the history counted beside them.
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _records_by_ids(
+                input.org, input.namespace, [input.record_id], history=True, shared=True
+            ),
+            functools.partial(
+                record_query.history_audience_cost, input.org, input.record_id, label
+            ),
+            "memory.record.history",
         )
+        lost = cost is not None and _count_audience_cost(input.namespace, label, cost, "version")
+    return MemoryRecordHistoryOutput(
+        rows=rows, coverage=present_read_coverage(len(rows), tally=tally, lost=lost)
     )
+
+
+async def _beside_audience_cost[T](
+    label: label_scope.LabelScope,
+    read: Awaitable[T],
+    cost: Callable[[], Awaitable[list[dict[str, Any]]]],
+    provider: str,
+) -> tuple[T, list[dict[str, Any]] | None]:
+    """`read`, and beside it `cost()`, the rows a read for an audience left out of it
+    (`coverage_tally.count_beside`): None when that count failed or was not sent, which
+    marks the open tally. A scope that leaves out rows by their removals
+    (`LabelScope.narrows`) also judges a record by its writer's memory row
+    (`record_query.hidden_records`), which no count reads, so none is sent under it and
+    the tally is marked."""
+    if label.narrows:
+        coverage_tally.note_audience_uncounted()
+        return await read, None
+    return await coverage_tally.count_beside(read, cost, provider=provider, slots=1)
+
+
+def _near_page(
+    page: Sequence[Mapping[str, Any]], cost: Sequence[Mapping[str, Any]], limit: int
+) -> Sequence[Mapping[str, Any]]:
+    """The rows of `cost`, ordered as the query's page, that the page would have held: of
+    its first `limit`, those updated no earlier than the last row of a full `page`, every
+    one when the page is shorter."""
+    if len(page) < limit:
+        return cost[:limit]
+    floor = page[-1]["updated_at"]
+    return [r for r in cost[:limit] if r["updated_at"] >= floor]
+
+
+def _count_audience_cost(
+    namespace: str, scope: label_scope.LabelScope, cost: Iterable[Mapping[str, Any]], key: str
+) -> bool:
+    """Count under `withheld.label` in the open tally, by their `key`, the rows of `cost`
+    written for no one user, which are of the label sets `scope` withheld for the request's
+    audience, and settle the shadows of those sets (`LabelScope.withhold`). Returns whether
+    any row of `cost` is written for one user, which no count covers."""
+    rows = list(cost)
+    shared = {(namespace, str(r[key])) for r in rows if r["user_id"] == SENTINEL}
+    coverage_tally.add_withheld("label", shared)
+    coverage_tally.labels_counted(scope.withhold)
+    return any(r["user_id"] != SENTINEL for r in rows)
 
 
 async def handle_memory_record_conflicts(
@@ -1329,7 +2011,7 @@ async def handle_memory_record_conflicts(
         SELECT schema_name, memory_key, field_name, prior_value, incoming_value,
                toString(prior_record_id) AS prid, toString(incoming_record_id) AS irid,
                toString(prior_memory_id) AS pmid, toString(incoming_memory_id) AS imid,
-               detected_at, resolved_at
+               detected_at, resolved_at, source_class
         FROM loom.memory_record_conflicts FINAL
         WHERE {" AND ".join(where)}
         ORDER BY detected_at DESC, schema_name, memory_key, field_name
@@ -1357,14 +2039,18 @@ async def handle_memory_record_conflicts(
             incoming_memory_id=str(r.get("imid") or ""),
             detected_at=r.get("detected_at"),
             resolved_at=r.get("resolved_at"),
+            source_class=copied_class(fenced_class(str(r.get("source_class") or ""))),
         )
         for r in rows[: input.limit]
     ]
-    return MemoryRecordConflictsOutput(rows=out, truncated=len(rows) > input.limit)
+    return MemoryRecordConflictsOutput(
+        rows=served_conflicts(out), truncated=len(rows) > input.limit
+    )
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
-    """How many active records the namespace holds, and the newest write."""
+    """How many active records the namespace holds under the request's label scope, and
+    the newest write."""
     return await active_record_tally(org, namespace)
 
 

@@ -2,8 +2,9 @@
 
 The window is a live setting of at least the longest `served_to` window of a copy rule,
 90 days: `admin/settings.set` takes 365 and refuses 89. One reconcile pass puts
-`ts + 365 days` on both receipt tables, and a merge of a month past it drops that month's
-receipts from each while a recent receipt stays.
+`ts + 365 days` on both receipt tables and on the citation credits, which are read
+against them, and a merge of a month past it drops that month's rows from each while a
+recent row stays.
 
 The TTL goes on tables every tenant shares, and the test runs `OPTIMIZE` on them: it
 needs a ClickHouse no deployment serves from. It removes the TTL it set.
@@ -30,7 +31,7 @@ if not os.environ.get("LOOM_CH_HOST"):
 
 pytestmark = pytest.mark.asyncio
 
-TABLES = ("loom.read_receipts", "loom.read_receipts_private")
+TABLES = ("loom.read_receipts", "loom.read_receipts_private", "loom.citation_credits")
 DAYS = 365
 SETTING = "retention_read_receipts_days"
 
@@ -50,7 +51,7 @@ async def ch() -> AsyncIterator[Any]:
 async def reconcile(ch: Any) -> AsyncIterator[Callable[[int], Awaitable[None]]]:
     """One retention pass with the receipt window set to `days` and every other window
     off; after the test, a pass with the receipt window off too, which takes the TTL off
-    both tables."""
+    each table."""
 
     async def run(days: int) -> None:
         await _settled(ch)
@@ -110,7 +111,7 @@ def _ages(ch_client: Any, table: str, org: str) -> list[int]:
 
 
 @pytest.mark.destructive
-async def test_a_merge_drops_the_receipts_past_the_window_from_both_tables(
+async def test_a_merge_drops_the_rows_past_the_window_from_each_table(
     ch: Any, ch_client: Any, reconcile: Callable[[int], Awaitable[None]]
 ) -> None:
     org = unique_org("receipt-window")

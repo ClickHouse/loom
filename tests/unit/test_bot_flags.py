@@ -3,9 +3,10 @@ read back from them, and refused where this build cannot enforce them.
 
 This build enforces `read_only`, `grants_only`, `acting_for` and `require_audience`: a
 grants-only bot's grant ops pass to their own checks, a content read is refused in a missing
-namespace's words and every other op 403 `grants_only`, and a token with a flag it cannot
-read is refused 503 `bot_flags_pending` with a 30-second retry. Row-only attributes never enter
-a token and are read through `for_subject`. A replace names each flag it would drop."""
+namespace's words and every other op 403 `grants_only`, and a token with any other narrowing
+flag, or one it cannot read, is refused 503 `bot_flags_pending` with a 30-second retry. The
+run record's flags travel in a token and narrow nothing. Row-only attributes never enter a
+token and are read through `for_subject`. A replace names each flag it would drop."""
 
 from __future__ import annotations
 
@@ -17,12 +18,13 @@ import pytest
 from server.auth import authz, bot_flags, machines
 from server.auth.bot_flags import NO_FLAGS, BotFlagRefusal, BotFlags
 from server.auth.jwt import AuthInfo, BotFlagsPending, TokenError, mint_token, verify_token
+from server.core import instances
 from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clock_fake import ManualClock
 
-# Each narrowing flag on its own, as a row stores it and as a token carries it.
+# Each flag a token carries on its own, as a row stores it and as the token carries it.
 _EACH = [
     (BotFlags(read_only=True), {"read_only": 1}, {"read_only": True}),
     (
@@ -37,6 +39,13 @@ _EACH = [
     ),
     (BotFlags(acting_for="strict"), {"acting_for": "strict"}, {"acting_for": "strict"}),
     (BotFlags(require_audience=True), {"require_audience": 1}, {"require_audience": True}),
+    (BotFlags(companion_writer="w"), {"companion_writer": "w"}, {"companion_writer": "w"}),
+    (
+        BotFlags(declares_derivation=True),
+        {"declares_derivation": 1},
+        {"declares_derivation": True},
+    ),
+    (BotFlags(isolates_contexts=True), {"isolates_contexts": 1}, {"isolates_contexts": True}),
 ]
 
 
@@ -189,6 +198,9 @@ def test_a_flag_this_build_does_not_enforce_is_refused_with_a_retry(flags: BotFl
         BotFlags(require_audience=True),
         BotFlags(read_only=True, acting_for="strict", require_audience=True),
         BotFlags(reads_as=("support",)),
+        # The run record's flags narrow nothing: a token with them is served.
+        BotFlags(companion_writer="w", declares_derivation=True),
+        BotFlags(read_only=True, companion_writer="w"),
     ],
 )
 def test_a_token_whose_flags_this_build_enforces_is_served(flags: BotFlags) -> None:
@@ -385,6 +397,32 @@ async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_
     assert seen == ([tool] if screened else [])
 
 
+@pytest.mark.parametrize("op_name", ["code.search", "knowledge.vector_search_set"])
+async def test_a_grants_only_bots_branch_name_is_resolved_for_no_op_the_gate_refuses(
+    op_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `<repository>@<branch>` namespace is resolved for a grants-only bot's
+    call of an op the gate refuses whatever it names, a code op or a vector search op: an
+    unindexed branch would answer the repository's branches, where the gate answers its
+    own refusal. An unflagged bot's call still resolves it."""
+    from server.transport import gates
+    from server.transport import namespace_resolve as nr
+
+    asked: list[str] = []
+
+    async def resolve(org: str, name: str, readable: Any, hidden: Any) -> str:
+        asked.append(name)
+        return "code-main"
+
+    monkeypatch.setattr(nr, "resolve_branch", resolve)
+    op = OPERATIONS_BY_NAME[op_name]
+    args = {"org": "acme", "namespace": "acme/app@main"}
+    assert await gates.with_branch_name(op, args, _bot(BotFlags(grants_only=True))) is args
+    assert asked == []
+    named = await gates.with_branch_name(op, args, _bot())
+    assert (named["namespace"], asked) == ("code-main", ["acme/app@main"])
+
+
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
     for flags in (
         NO_FLAGS,
@@ -407,6 +445,9 @@ def test_the_wire_shape_holds_every_key_and_the_row_alone_its_delegation() -> No
         "grants_only_max_role": "viewer",
         "acting_for": "attribution",
         "require_audience": False,
+        "companion_writer": "",
+        "declares_derivation": False,
+        "isolates_contexts": False,
         "unknown": [],
     }
     assert bot_flags.flags_out(NO_FLAGS, row=True) == {**token, "delegation": ""}
@@ -423,6 +464,15 @@ def test_one_wording_names_every_flag() -> None:
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
     assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
+    runs = BotFlags(read_only=True, companion_writer="scribe", declares_derivation=True)
+    assert bot_flags.label(runs) == "read-only, writes through scribe, declares derivation"
+    assert bot_flags.label(BotFlags(isolates_contexts=True)) == "keeps contexts apart"
+
+
+def test_a_replace_without_the_context_flag_names_it() -> None:
+    old = BotFlags(isolates_contexts=True)
+    assert bot_flags.dropped(old, NO_FLAGS) == ("--isolates-contexts",)
+    assert bot_flags.dropped(old, old) == ()
 
 
 @pytest.mark.parametrize(("fleet", "said"), [(True, "enforced"), (False, "pending")])
@@ -435,7 +485,7 @@ async def test_the_fleet_state_follows_the_gate_migration(
         asked.append(migration)
         return fleet
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert await bot_flags.state() == said
     assert asked == [bot_flags.BOT_FLAGS_MIGRATION]
 
@@ -457,7 +507,7 @@ async def test_an_unread_fleet_is_pending_and_kept_for_no_later_call(
         return answer
 
     monkeypatch.setattr(instances, "read_live", read_live)
-    monkeypatch.setattr(machines, "get_client", lambda: None)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
     assert await bot_flags.state() == "pending"
     assert await bot_flags.state() == "enforced"
 
@@ -474,10 +524,10 @@ async def test_an_enforced_fleet_is_read_once_per_period(monkeypatch: pytest.Mon
         return True
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert [await bot_flags.state() for _ in range(3)] == ["enforced"] * 3
     assert len(reads) == 1
-    clock.advance(machines.FLEET_CACHE_S)
+    clock.advance(instances.FLEET_CACHE_S)
     assert await bot_flags.state() == "enforced" and len(reads) == 2
 
 
@@ -623,7 +673,7 @@ def test_every_other_flag_a_replace_would_drop_is_named() -> None:
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--read-only",
         "--require-audience",
-        f"--public-client --client-id-url https://bot.example.com/client.json {_LATER}",
+        "--public-client --client-id-url https://bot.example.com/client.json",
         f"acting_for {_LATER}",
     )
     assert bot_flags.dropped(NO_FLAGS, old) == ()

@@ -23,7 +23,7 @@ from server.code.app.answers_entry import (
 )
 from server.code.app.shipments import SHIPMENT_UNFINISHED
 from server.code.store.index import CodeRepo, build_row
-from server.core import governance_journal
+from server.core import governance_journal, request_work
 from server.core.shielded import shielded
 from server.observability import degradations
 from server.settings import settings
@@ -128,6 +128,7 @@ def _served(row: dict[str, Any], sim: float, outcome: str, ns: str) -> AskResult
         cache_saved_ms=int(row.get("latency_ms") or 0),
         cache_saved_usd=round(float(row.get("cost_usd") or 0.0), 6),
         cache_entry={"namespace": ns, "question_id": str(row.get("question_id") or "")},
+        reused_from=str(row.get("reused_from") or ""),
     )
 
 
@@ -259,6 +260,25 @@ async def reuse_allowed(org: str, branch: str, trunk: str) -> bool:
         return False
 
 
+async def cited_namespace(org: str, ns: str, reused_from: str) -> str:
+    """The namespace whose units a served answer's citations name, for their read
+    receipts: the trunk a cached copy was synthesized on (`reused_from`) when the caller
+    reads it, else `ns`, the namespace it read. A later hit on a branch's copy checks the
+    branch alone, and a grant on a branch need not reach its trunk, so a receipt is filed
+    in the trunk only after its own check."""
+    if not reused_from or reused_from == ns:
+        return ns
+    try:
+        from server.auth.authz import row_in_scope
+        from server.operations.base import Role
+
+        reads = await row_in_scope(org, reused_from, Role.VIEWER, hides_answer=False)
+    except Exception as e:  # noqa: BLE001 — a receipt's namespace never fails the answer
+        logger.debug("code.ask trunk reach unread: %s", e)
+        reads = False
+    return reused_from if reads else ns
+
+
 async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     """A release-branch namespace that misses reads its `embed_reuse_from` trunk's
     cache; the entry is served only when every cited and shown file hashes the same in
@@ -298,6 +318,7 @@ async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     except Exception as e:  # noqa: BLE001 — a cache write never sinks the ask
         logger.warning("code.ask branch copy write failed: %s", e)
     served = _served(row, sim, label, ctx.ns)
+    served.reused_from = served.reused_from or trunk
     served.cache_entry = {
         "namespace": ctx.ns,
         "question_id": entry_id(ctx.question, ctx.key.digest()),
@@ -351,8 +372,10 @@ async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
     one served from a fallback (a note of the unit `ask` builds it in) and one whose read
     was cut short (`degradations.unkeepable`) are not stored. Nor is an abstain on a
     history read under the caller's tracker grant: a caller with the grant may be answered
-    from the tracker's records the asking caller could not read."""
-    if res.partial or not degradations.keepable():
+    from the tracker's records the asking caller could not read. Nor is anything of a
+    request that served a per-item item (`request_work.mirror_marked`), whose answer holds
+    what only its reader may read."""
+    if res.partial or not degradations.keepable() or request_work.mirror_marked():
         return
     try:
         if res.abstain:

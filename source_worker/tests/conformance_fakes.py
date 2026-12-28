@@ -4,11 +4,14 @@ under test (`spec.json`) and, for a `breaks` pair, the rule it breaks
 (`expected_result.json`, read by the tests only).
 
 A spec is a sitemap profile, qualified through `ServiceBackend.qualification_plan` and
-the service's own `READERS` as the worker qualifies it, or a read mapping, read by
-`MappedReader` over the recorded tools. A sitemap profile sets the longest delay between
-requests, so a replay that waited for it would run past the test's deadline. The
-identity reader and the live operations are scripted here: no reader of this build lists
-people or runs an operation.
+the service's own `READERS` as the worker qualifies it, a read mapping, read by
+`MappedReader` over the recorded tools, or a `scripted` reader (`ScriptedReader`). A
+sitemap profile sets the longest delay between requests, so a replay that waited for it
+would run past the test's deadline. The identity reader and the live operations are
+scripted here: no reader of this build lists people or runs an operation, and none
+states links or facets or restarts a listing whose cursor expired.
+
+A pair named `<word>-<step>` proves or breaks one cursor step of its word.
 
 `fixtures/conformance_table/<meets|breaks>/` holds a `table` profile's pairs in the same
 layout, recorded from the scripted table of `table_fakes`."""
@@ -18,42 +21,153 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Mapping
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, Literal
 
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.conformance.harness import CapabilityResult, Stage, Subject, qualify
-from loom_source_worker.conformance.spec import Conformance
+from loom_source_worker.conformance.spec import WORDS, Conformance
+from loom_source_worker.conformance.watermark import STEPS
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
-from loom_source_worker.sync_types import SourceReader
+from loom_source_worker.sync_types import (
+    FacetOut,
+    IdentityGroup,
+    IdentityPage,
+    IdentityUser,
+    LinkOut,
+    Listed,
+    Page,
+    ReaderError,
+    SourceReader,
+    SyncDocument,
+    ToolCaller,
+)
 from site_fakes import BINDING
 
 PAIRS = Path(__file__).parent / "fixtures" / "conformance"
 TABLE_PAIRS = Path(__file__).parent / "fixtures" / "conformance_table"
 RAN_AT = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
+# The pairs of the words, and those of each word's cursor steps.
+WORD_PAIRS = sorted(path.name for path in PAIRS.iterdir() if path.name in WORDS)
+STEP_PAIRS = sorted(path.name for path in PAIRS.iterdir() if "-" in path.name)
+SCRIPTED_LAG = timedelta(seconds=60)
+EXPIRED = "Cursor expired"
+
+
+class ScriptedReader:
+    """A reader of an upstream of two tools. `list` takes `{"cursor"?, "since"?}` and
+    answers `{"items": [{"id", "revision", "modified", "cursor"}], "next"}`: each item's
+    cursor resumes after it, `next` is the last item's while more are left, and a
+    cursor the upstream no longer serves is answered an error whose text starts
+    `Cursor expired`. `fetch` takes `{"id"}` and answers `{"id", "text", "revision",
+    "links": [{"relation", "to"}], "facets": [{"field", "value"}]}`.
+
+    Its checkpoint holds the cursor, and once a listing ended the time its next
+    changed-since listing starts at: the newest modified time listed, kept at or before
+    its clock, less SCRIPTED_LAG. A listing whose cursor expired starts over. The flags
+    are the mistakes the cursor steps catch: `replays_last` checkpoints a page at its
+    last item but one, `no_clamp` keeps a modified time past the clock, and
+    `ends_complete` ends a listing whose cursor expired complete, without its walk."""
+
+    budgeted: ClassVar[bool] = False
+
+    def __init__(
+        self,
+        caller: ToolCaller,
+        now: Callable[[], datetime],
+        *,
+        replays_last: bool = False,
+        no_clamp: bool = False,
+        ends_complete: bool = False,
+    ) -> None:
+        self._caller, self._now = caller, now
+        self._replays_last, self._no_clamp = replays_last, no_clamp
+        self._ends_complete = ends_complete
+
+    async def list_since(
+        self, checkpoint: str | None, *, full: bool, deadline: float
+    ) -> AsyncIterator[Page]:
+        state = json.loads(checkpoint) if checkpoint else {}
+        cursor = state.get("cursor")
+        since = None if full else state.get("since")
+        newest = state.get("newest")
+        resumed = cursor is not None
+        while True:
+            asked = {key: value for key, value in (("cursor", cursor), ("since", since)) if value}
+            result = await self._caller.call_tool("list", asked, deadline=deadline)
+            if result.is_error:
+                if not (cursor and result.texts and result.texts[0].startswith(EXPIRED)):
+                    raise ReaderError("upstream_unavailable")
+                if self._ends_complete:
+                    yield Page([], [], "", True)
+                    return
+                cursor, newest, resumed = None, None, False
+                continue
+            listed = result.structured["items"]
+            items = [Listed(one["id"], one["revision"], one["modified"], "", "") for one in listed]
+            for item in items:
+                if newest is None or _at(item.modified_at) > _at(newest):
+                    newest = item.modified_at
+            following = result.structured["next"]
+            if following:
+                kept = listed[-2]["cursor"] if self._replays_last and len(listed) > 1 else following
+                held = json.dumps({"cursor": kept, "since": since, "newest": newest})
+                yield Page(items, [], held, False, more=True)
+                cursor = following
+                continue
+            window = None
+            if newest is not None:
+                latest = _at(newest) if self._no_clamp else min(_at(newest), self._now())
+                window = (latest - SCRIPTED_LAG).isoformat()
+            ended = json.dumps({"cursor": None, "since": window, "newest": None})
+            yield Page(items, [], ended, not resumed and since is None)
+            return
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        result = await self._caller.call_tool("fetch", {"id": document_id}, deadline=deadline)
+        if result.is_error:
+            raise ReaderError("protocol")
+        found = result.structured
+        return SyncDocument(
+            id=document_id,
+            title=document_id,
+            text=found["text"],
+            link="",
+            revision=found["revision"],
+            modified_at="",
+            links=tuple(LinkOut(one["relation"], one["to"]) for one in found["links"]),
+            facets=tuple(FacetOut(one["field"], one["value"]) for one in found["facets"]),
+        )
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        return "unknown"
+
+
+def _at(text: str) -> datetime:
+    return datetime.fromisoformat(text)
 
 
 class ScriptedIdentities:
-    """An identity reader that answers the lists it was given."""
+    """An identity reader that answers the lists it was given: one page of the users,
+    each with its id as its verified email, then one of the groups."""
 
     def __init__(self, listed: Mapping[str, Any]) -> None:
-        self._users = list(listed["users"])
-        self._groups = list(listed["groups"])
-        self._memberships = [(user, group) for user, group in listed["memberships"]]
+        self._users = tuple(IdentityUser(u, email=u, email_verified=True) for u in listed["users"])
+        members: dict[str, list[str]] = {group: [] for group in listed["groups"]}
+        for user, group in listed["memberships"]:
+            members.setdefault(group, []).append(user)
+        self._groups = tuple(IdentityGroup(g, members=tuple(m)) for g, m in members.items())
 
-    async def users(self, *, deadline: float) -> list[str]:
-        return list(self._users)
-
-    async def groups(self, *, deadline: float) -> list[str]:
-        return list(self._groups)
-
-    async def memberships(self, *, deadline: float) -> list[tuple[str, str]]:
-        return list(self._memberships)
+    async def identities(self, *, deadline: float) -> AsyncIterator[IdentityPage]:
+        yield IdentityPage(users=self._users)
+        yield IdentityPage(groups=self._groups)
 
 
 class ScriptedOperation:
@@ -155,7 +269,15 @@ def subject(pair: Path, backend: list[ServiceBackend] | None = None, **changed: 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             assert upstream is not None, "the tests read no upstream live"
             caller = upstream.caller(faults)
-            return MappedReader(mapping, caller, items=[], scope=upstream.scope or spec["scope"])
+            scope = upstream.scope or spec["scope"]
+            return mcp_reader(mapping, caller, items=[], scope=scope, now=upstream.now)
+
+    elif "scripted" in spec:
+        flags = spec["scripted"]
+
+        async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+            assert upstream is not None, "the tests read no upstream live"
+            return ScriptedReader(upstream.caller(faults), upstream.now, **flags)
 
     identities = spec.get("identities")
     return Subject(
@@ -170,7 +292,7 @@ def subject(pair: Path, backend: list[ServiceBackend] | None = None, **changed: 
 
 async def qualified(subject: Subject, stage: Stage = "offline") -> CapabilityResult:
     deadline = asyncio.get_running_loop().time() + 60
-    return await qualify(subject, stage=stage, deadline=deadline, now=lambda: RAN_AT)
+    return await qualify(subject, stage=stage, deadline=deadline, now=lambda: RAN_AT, steps=STEPS)
 
 
 def outcome(result: CapabilityResult, word: str) -> tuple[str, str]:

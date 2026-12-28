@@ -738,7 +738,7 @@ def test_under_fixed_the_shared_host_reads_no_index(monkeypatch: pytest.MonkeyPa
 
 
 def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("active")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("active")))
     own = _client(OWN)
     asked = _signs_in_as(monkeypatch, "acme")
     _callback(own, own.get("/oauth/sso", params={"org": "acme"}).headers["location"], code="c")
@@ -746,7 +746,7 @@ def test_the_sso_start_names_an_org_only_under_personal(monkeypatch: pytest.Monk
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     _callback(own, own.get("/oauth/sso", params={"org": "acme"}).headers["location"], code="c")
     assert asked[-1]["org"] == "acme"
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("suspended")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("suspended")))
     assert own.get("/oauth/sso", params={"org": "zeta"}).status_code == 404
 
 
@@ -756,7 +756,7 @@ def test_a_cell_host_reloads_a_bounded_number_of_times_for_an_org_it_has_no_row_
     """A new org's row may arrive a moment after the shared host sends the person here,
     but another cell's org or a typo never arrives: the page stops reloading."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer(None)))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer(None)))
     own = _client(OWN)
     url, reloads = f"/oauth/sso?org=zeta&n={NONCE}", []
     for _ in range(oauth._SET_UP_RELOADS + 1):
@@ -770,13 +770,14 @@ def test_a_cell_host_reloads_a_bounded_number_of_times_for_an_org_it_has_no_row_
     assert parse_qs(urlsplit(reloads[0]).query) == {"org": ["zeta"], "n": [NONCE], "w": ["1"]}
     assert own.get("/oauth/sso", params={"org": "zeta", "w": "99"}).status_code == 404
     asked = _signs_in_as(monkeypatch, "zeta")
-    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_Answer("active")))
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=_answer("active")))
     started = own.get(reloads[0])  # the row arrived: the reload signs in
     assert started.status_code == 302
     _callback(own, started.headers["location"], code="c")
     assert asked[-1]["org"] == "zeta" and asked[-1]["tab_nonce"] == NONCE
 
 
-class _Answer:
-    def __init__(self, state: str | None) -> None:
-        self.state = state
+def _answer(state: str | None) -> org_registry.RegistryAnswer:
+    """`org_registry.lookup`'s answer for an org in `state`, which the sign-in's own check
+    reads too."""
+    return org_registry.RegistryAnswer(state, required=False)

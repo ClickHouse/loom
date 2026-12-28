@@ -30,7 +30,7 @@ T0 = datetime(2026, 3, 1, tzinfo=UTC)
 def _verbs(monkeypatch: pytest.MonkeyPatch, *defs: RelationDef) -> None:
     """The namespace's relation verbs are `defs`."""
     snapshot = namespace_ontology.OntologySnapshot(
-        entries=(), relations=relations.index(defs), relation_map=relation_map.build(defs)
+        relations=relations.index(defs), relation_map=relation_map.build(defs)
     )
 
     async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
@@ -55,13 +55,22 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class ClosureCH:
-    """Answers a closure hop from `edges` (subject -> [(object, weight)]) as the statement
-    does: the half its direction reads, the visited names left out, each new name once
-    through its strongest edge, at most `cap` rows. Every other statement, the identity's
-    reads among them, answers no rows, so every name is its own entity."""
+    """Answers a closure hop from `edges` (subject -> [(object, weight)], stored under
+    `depend_on`) as the statement does: the half its direction reads, the visited names
+    left out, each new name once through its strongest edge, at most `cap` rows. With
+    `irels` bound, the other half too, over `inverse` (stored under `inverse_form`). Every
+    other statement, the identity's reads among them, answers no rows, so every name is
+    its own entity."""
 
-    def __init__(self, edges: dict[str, list[tuple[str, int]]]) -> None:
+    def __init__(
+        self,
+        edges: dict[str, list[tuple[str, int]]],
+        inverse: dict[str, list[tuple[str, int]]] | None = None,
+        inverse_form: str = "need_by",
+    ) -> None:
         self.edges = edges
+        self.inverse = inverse or {}
+        self.inverse_form = inverse_form
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.tags: list[str] = []  # the query tag of each of `calls`
 
@@ -71,28 +80,42 @@ class ClosureCH:
         self.tags.append(current_query_tag())
         if "frontier" not in p:
             return []
-        if "subject IN {frontier" in sql:
-            out = [(s, o, w, "out") for s, objs in self.edges.items() for o, w in objs]
-        else:
-            out = [(o, s, w, "in") for s, objs in self.edges.items() for o, w in objs]
+        out_first = sql.find("subject IN {frontier") != -1 and (
+            sql.find("object IN {frontier") == -1
+            or sql.find("subject IN {frontier") < sql.find("object IN {frontier")
+        )
+        out = _half(self.edges, "depend_on", "out" if out_first else "in")
+        if "irels" in p:
+            out += _half(self.inverse, self.inverse_form, "in" if out_first else "out")
         best: dict[str, dict[str, Any]] = {}
         rows = sorted(
-            (r for r in out if r[0] in p["frontier"] and r[1] not in p["visited"]),
-            key=lambda r: (-r[2], r[0], r[1]),
+            (r for r in out if r["src"] in p["frontier"] and r["dst"] not in p["visited"]),
+            key=lambda r: (-r["pair_co_occur"], r["src"], r["dst"]),
         )
-        for src, dst, w, direction in rows:
-            best.setdefault(dst, _row(src, dst, w, direction))
+        for row in rows:
+            best.setdefault(row["dst"], row)
         return list(best.values())[: p["cap"]]
 
     def hops(self) -> list[dict[str, Any]]:
         return [p for _, p in self.calls if "frontier" in p]
 
 
-def _row(src: str, dst: str, w: int, direction: str = "out") -> dict[str, Any]:
+def _half(
+    edges: dict[str, list[tuple[str, int]]], relation: str, direction: str
+) -> list[dict[str, Any]]:
+    """The rows of one half of a hop over `edges` stored under `relation`."""
+    if direction == "out":
+        return [_row(s, o, w, "out", relation) for s, objs in edges.items() for o, w in objs]
+    return [_row(o, s, w, "in", relation) for s, objs in edges.items() for o, w in objs]
+
+
+def _row(
+    src: str, dst: str, w: int, direction: str = "out", relation: str = "depend_on"
+) -> dict[str, Any]:
     return {
         "src": src,
         "dst": dst,
-        "relation": "depend_on",
+        "relation": relation,
         "direction": direction,
         "pair_co_occur": w,
         "provenance": "extracted",
@@ -104,12 +127,13 @@ def _row(src: str, dst: str, w: int, direction: str = "out") -> dict[str, Any]:
 async def _closure(monkeypatch: pytest.MonkeyPatch, ch: Any, **kw: Any) -> FactsTraverseOutput:
     monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
     args: dict[str, Any] = {
+        **SCOPE,
         "seed_entity": "checkout",
         "relations": ["depends_on"],
         "closure": "out",
         **kw,
     }
-    return await facts_handlers.handle_facts_traverse(FactsTraverseInput(**SCOPE, **args))
+    return await facts_handlers.handle_facts_traverse(FactsTraverseInput(**args))
 
 
 # checkout -> cart -> pricing -> tax -> checkout (a cycle); payment is a sibling that
@@ -139,12 +163,15 @@ async def test_out_lists_what_the_seed_reaches_with_the_chain_behind_each_node(
     }
     tax = next(n for n in out.nodes if n.entity == "tax")
     assert [(e.entity_a, e.entity_b, e.relation, e.direction, e.co_occur) for e in tax.chain] == [
-        ("checkout", "cart", "depend_on", "out", 5),
-        ("cart", "pricing", "depend_on", "out", 3),
-        ("pricing", "tax", "depend_on", "out", 2),
+        ("checkout", "cart", "depends_on", "out", 5),
+        ("cart", "pricing", "depends_on", "out", 3),
+        ("pricing", "tax", "depends_on", "out", 2),
     ]
     assert all(e.valid_from == T0 and e.valid_to is None for e in tax.chain)
-    assert (tax.via_relation, tax.via_direction, tax.via_co_occur) == ("depend_on", "out", 2)
+    # The registered name, not the stored form; nothing is stored the other way.
+    assert (tax.via_relation, tax.via_direction, tax.via_co_occur) == ("depends_on", "out", 2)
+    assert not tax.via_inverse and tax.read_from is None and tax.relation_stored is None
+    assert not any(e.via_inverse for e in tax.chain)
     assert tax.via_provenance == "extracted" and tax.cumulative_weight == pytest.approx(1 / 3)
     assert (tax.valid_from, tax.valid_to) == ("2026-03-01T00:00:00.000Z", "")
     # The cycle back to checkout ends the walk: hop 4 reads tax's edges and finds none new.
@@ -197,8 +224,66 @@ async def test_an_inverse_walks_its_verbs_facts_the_other_way(
     ch = ClosureCH(GRAPH)
     out = await _closure(monkeypatch, ch, relations=["needed_by"], closure="out")
     assert {n.entity: n.hop for n in out.nodes} == {"payment": 1, "tax": 1, "pricing": 2, "cart": 3}
-    assert all(h["rels"] == ["depend_on"] for h in ch.hops())
-    assert all("object IN {frontier" in sql for sql, p in ch.calls if "frontier" in p)
+    assert all(h["rels"] == ["depend_on"] and h["irels"] == ["need_by"] for h in ch.hops())
+    hops = [sql for sql, p in ch.calls if "frontier" in p]
+    assert all(sql.index("object IN {frontier") < sql.index("subject IN {frontier") for sql in hops)
+    # Served as asked: `payment depends_on checkout` reads `checkout needed_by payment`.
+    payment = next(n for n in out.nodes if n.entity == "payment")
+    assert (payment.via_relation, payment.via_direction) == ("needed_by", "out")
+    assert payment.via_inverse and payment.read_from == "depends_on"
+    assert payment.relation_stored == "depend_on"
+
+
+@pytest.mark.asyncio
+async def test_a_closure_walks_the_facts_stored_under_the_inverse_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `cart needed_by checkout` states `checkout depends_on cart`; `pricing` is stated
+    # under the name. Both are reached, each chain edge served under the name, out.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="needed_by", transitive=True))
+    ch = ClosureCH({"cart": [("pricing", 3)]}, inverse={"cart": [("checkout", 5)]})
+    out = await _closure(monkeypatch, ch)
+    assert {n.entity: n.hop for n in out.nodes} == {"cart": 1, "pricing": 2}
+    pricing = next(n for n in out.nodes if n.entity == "pricing")
+    assert [
+        (e.entity_a, e.entity_b, e.relation, e.direction, e.via_inverse, e.read_from)
+        for e in pricing.chain
+    ] == [
+        ("checkout", "cart", "depends_on", "out", True, "needed_by"),
+        ("cart", "pricing", "depends_on", "out", False, None),
+    ]
+    assert all(h["rels"] == ["depend_on"] and h["irels"] == ["need_by"] for h in ch.hops())
+    # Without an inverse the other half is not read.
+    _verbs(monkeypatch, RelationDef("depends_on", transitive=True))
+    facts_handlers.reset_traverse_cache()
+    plain = ClosureCH(GRAPH)
+    await _closure(monkeypatch, plain)
+    assert all("irels" not in h for h in plain.hops())
+    assert all("object IN {frontier" not in sql for sql, p in plain.calls if "frontier" in p)
+
+
+@pytest.mark.asyncio
+async def test_a_verb_that_is_its_own_inverse_walks_its_facts_from_both_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a symmetric verb's closure reads only its facts' stored direction, or
+    # serves a fact read from its far end against the walk's direction: `pricing
+    # depends_on cart` states `cart depends_on pricing`, walked out from `cart`.
+    _verbs(monkeypatch, RelationDef("depends_on", inverse="depends_on", transitive=True))
+    graph = {"checkout": [("cart", 5)], "pricing": [("cart", 3)]}
+    ch = ClosureCH(graph, inverse=graph, inverse_form="depend_on")
+    out = await _closure(monkeypatch, ch)
+    assert {n.entity: n.hop for n in out.nodes} == {"cart": 1, "pricing": 2}
+    pricing = next(n for n in out.nodes if n.entity == "pricing")
+    assert [
+        (e.entity_a, e.entity_b, e.relation, e.direction, e.via_inverse, e.read_from)
+        for e in pricing.chain
+    ] == [
+        ("checkout", "cart", "depends_on", "out", False, None),
+        ("cart", "pricing", "depends_on", "out", True, "depends_on"),
+    ]
+    assert pricing.relation_stored is None
+    assert all(h["rels"] == h["irels"] == ["depend_on"] for h in ch.hops())
 
 
 @pytest.mark.asyncio
@@ -214,7 +299,7 @@ async def test_an_alias_of_a_verb_not_marked_transitive_is_refused_in_the_verbs_
 
 def _unmarked(name: str) -> str:
     return (
-        f"relation {name} is not marked transitive in namespace n; an admin marks it with "
+        f"relation {name} is not marked transitive in namespace 'n'; an admin marks it with "
         f"`loom ontology set {name} --kind relation_verb --transitive --namespace n --apply` "
         "(namespace.register_ontology transitive=true)"
     )
@@ -232,7 +317,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("caused_by", status="tombstoned"),),
             "causes",
             "caused_by",
-            "relation caused_by is retired in namespace n; an admin restores it with "
+            "relation caused_by is retired in namespace 'n'; an admin restores it with "
             "`loom ontology restore caused_by --kind relation_verb --namespace n --apply`, "
             "then marks it with "
             "`loom ontology set caused_by --kind relation_verb --transitive --namespace n --apply`",
@@ -241,7 +326,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("depends_on", inverse="needed_by", status="pending"),),
             "needed_by",
             "depends_on",
-            "relation depends_on is pending in namespace n; an admin accepts and marks it "
+            "relation depends_on is pending in namespace 'n'; an admin accepts and marks it "
             "with `loom ontology set depends_on --kind relation_verb --status accepted "
             "--transitive --namespace n --apply` "
             "(namespace.register_ontology status=accepted transitive=true)",
@@ -252,7 +337,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("fixed_by", status="pending"),),
             "fixed_by",
             "fixed_by",
-            "relation fixed_by is pending in namespace n; an admin accepts and marks it "
+            "relation fixed_by is pending in namespace 'n'; an admin accepts and marks it "
             "with `loom ontology set fixed_by --kind relation_verb --status accepted "
             "--transitive --namespace n --apply` "
             "(namespace.register_ontology status=accepted transitive=true)",
@@ -261,7 +346,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("causes", status="tombstoned"),),
             "causes",
             "causes",
-            "relation causes is retired in namespace n; an admin restores it with "
+            "relation causes is retired in namespace 'n'; an admin restores it with "
             "`loom ontology restore causes --kind relation_verb --namespace n --apply`, "
             "then marks it with "
             "`loom ontology set causes --kind relation_verb --transitive --namespace n --apply`",
@@ -292,7 +377,7 @@ OWNS = RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=T
 IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
 RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
 TAKEN_OFF = (
-    "namespace n, so a closure cannot tell which relation those facts state until all but "
+    "namespace 'n', so a closure cannot tell which relation those facts state until all but "
     "one of them are taken off it: "
 )
 COLLISION = (
@@ -310,7 +395,7 @@ ALIAS_AND_INVERSE = (
 )
 OWN_BY = (
     "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
-    "namespace n, so a closure cannot tell which way those facts read; an admin "
+    "namespace 'n', so a closure cannot tell which way those facts read; an admin "
     "removes own_by from its aliases with `loom ontology set owns --kind "
     "relation_verb --remove-alias own_by --namespace n --apply`"
 )
@@ -345,7 +430,7 @@ NO_VERB = (
             "precedes",
             "precedes",
             "relation precedes stores its name and its inverse preceded as the same verb "
-            "preced in namespace n, so a closure cannot tell which way its facts read; an "
+            "preced in namespace 'n', so a closure cannot tell which way its facts read; an "
             "admin gives it another inverse (namespace.register_ontology inverse=<name>)",
         ),
         # A name stored as one character: no command makes it walk, by the name or the
@@ -431,7 +516,6 @@ async def test_a_closure_walks_the_forms_its_memo_entry_is_keyed_by(
     # between the check and the walk would make it read `requir` too, under the key of a
     # walk over `depend_on` alone.
     before = namespace_ontology.OntologySnapshot(
-        entries=(),
         relations=relations.index(()),
         relation_map=relation_map.build([RelationDef("depends_on", transitive=True)]),
     )
@@ -461,7 +545,9 @@ async def test_a_closure_without_its_resolved_relation_is_not_walked(
         **SCOPE, seed_entity="checkout", relations=["depends_on"], closure="out"
     )
     with pytest.raises(AssertionError):
-        await facts_handlers._handle_facts_traverse_uncached(walk, follow=None)
+        await facts_handlers._handle_facts_traverse_uncached(
+            walk, follow=None, rmap=relation_map.IDENTITY
+        )
     assert not ch.calls
 
 
@@ -483,8 +569,11 @@ def _key(**kw: Any) -> tuple[Any, ...]:
     """The memo key of a walk from checkout over depends_on, a closure keyed by what
     `require_transitive` resolves it to."""
     walk = FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
-    follow = facts_closure.Closure(("depend_on",), walk.closure) if walk.closure else None
-    return facts_handlers._traverse_key(walk, follow=follow)
+    asked = relation_map.Forms(frozenset({"depend_on"}), frozenset(), "depends_on", "")
+    follow = (
+        facts_closure.Closure(("depend_on",), walk.closure, (), asked) if walk.closure else None
+    )
+    return facts_handlers._traverse_key(walk, follow=follow, rmap=relation_map.IDENTITY)
 
 
 def test_the_memo_keys_a_closure_by_the_hops_it_walks() -> None:
@@ -538,6 +627,84 @@ async def test_a_hidden_name_is_left_out_and_not_walked_through(
     hops = ch.hops()
     assert [h["frontier"] for h in hops] == [["checkout"], ["ledger"]]
     assert "cart" in hops[1]["visited"]
+
+
+class TypedClosureCH(ClosureCH):
+    """`ClosureCH`, whose votes type `cart`, `pricing` and `tax` services and `ledger` a
+    team."""
+
+    labels = {"cart": "service", "pricing": "service", "tax": "service", "ledger": "team"}
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "WITH voting" not in sql:
+            return await super().query_all(sql, params)
+        p = params or {}
+        return [
+            {"entity": n, "entity_type": self.labels[n], "rows": 1}
+            for n in p["entities"]
+            if n in self.labels
+        ]
+
+
+def _typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace accepts `service` and `team`, and `depends_on` is transitive."""
+    from server.identity.domain import type_tree
+    from server.identity.domain.type_tree import TypeEntry
+
+    defs = [RelationDef("depends_on", transitive=True)]
+    snapshot = namespace_ontology.OntologySnapshot(
+        relations=relations.index(defs),
+        relation_map=relation_map.build(defs),
+        types=type_tree.build([TypeEntry("service", "accepted"), TypeEntry("team", "accepted")]),
+    )
+
+    async def load(org: str, ns: str) -> namespace_ontology.OntologySnapshot:
+        return snapshot
+
+    monkeypatch.setattr(namespace_ontology, "load_snapshot", load)
+
+
+@pytest.mark.asyncio
+async def test_node_types_leave_a_closures_other_types_out_as_hidden_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a closure lists, or walks through, a node of a type not asked.
+    _typed(monkeypatch)
+    ch = TypedClosureCH(GRAPH)
+    out = await _closure(monkeypatch, ch, node_types=["service"])
+    assert [(n.entity, n.entity_type) for n in out.nodes] == [
+        ("cart", "service"),
+        ("pricing", "service"),
+        ("tax", "service"),
+    ]
+    hops = ch.hops()
+    assert hops[1]["frontier"] == ["cart"] and "ledger" in hops[1]["visited"]
+    assert not out.truncated
+
+
+@pytest.mark.asyncio
+async def test_a_hop_whose_labels_run_out_is_not_read_again_and_ends_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A hub whose neighbours are mostly teams: its first read (cap 3) admits one service,
+    # and the second (cap 6) finds new names the one vote the budget allows cannot label.
+    # Fails when the hop doubles again though no name can be admitted any more, when a
+    # name left unlabelled is listed, or when the walk does not say it was cut.
+    from server.memory.app import type_filter
+    from server.observability import degradations
+
+    _typed(monkeypatch)
+    monkeypatch.setattr(type_filter, "LABEL_READS_MAX", 1)
+    teams = [(f"t{i}", 19 - i) for i in range(8)]
+    ch = TypedClosureCH({"s": [("cart", 20), *teams, ("tax", 1)], "cart": [("pricing", 3)]})
+    ch.labels = {**ch.labels, **{t: "team" for t, _ in teams}}
+    with degradations.scoped():
+        out = await _closure(monkeypatch, ch, seed_entity="s", max_nodes=2, node_types=["service"])
+        degraded = degradations.current()
+    assert [(n.entity, n.entity_type) for n in out.nodes] == [("cart", "service")]
+    assert out.truncated is True
+    assert [h["cap"] for h in ch.hops()] == [3, 6]
+    assert any(d.startswith("facts.traverse: entity_types_capped") for d in degraded)
 
 
 @pytest.mark.asyncio
@@ -691,7 +858,7 @@ async def test_a_relation_not_marked_transitive_is_refused_before_the_seed_is_re
     assert refused.value.extra["reason"] == "relation_not_transitive"
     assert refused.value.extra["relation"] == "calls"
     assert str(refused.value) == (
-        "relation calls is not marked transitive in namespace n; an admin marks it with "
+        "relation calls is not marked transitive in namespace 'n'; an admin marks it with "
         "`loom ontology set calls --kind relation_verb --transitive --namespace n --apply` "
         "(namespace.register_ontology transitive=true)"
     )
@@ -710,7 +877,7 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
     retired = _index(RelationDef("calls", status="tombstoned"))
     text, name = not_transitive_text("call", "calls", retired, ns)
     assert name == "calls" and text == (
-        "relation calls is retired in namespace team a; an admin restores it with "
+        "relation calls is retired in namespace 'team a'; an admin restores it with "
         "`loom ontology restore calls --kind relation_verb --namespace 'team a' --apply`, "
         "then marks it with "
         "`loom ontology set calls --kind relation_verb --transitive --namespace 'team a' "
@@ -725,7 +892,7 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
         pending = _index(RelationDef("calls", status="pending", transitive=transitive))
         text, name = not_transitive_text("call", "calls", pending, ns)
         assert name == "calls" and text == (
-            "relation calls is pending in namespace team a; an admin accepts and marks it "
+            "relation calls is pending in namespace 'team a'; an admin accepts and marks it "
             "with `loom ontology set calls --kind relation_verb --status accepted "
             "--transitive --namespace 'team a' --apply` "
             "(namespace.register_ontology status=accepted transitive=true)"
@@ -735,6 +902,34 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
 
     text, name = not_transitive_text("call", "calls", _index(), ns)
     assert name == "calls" and text == (
-        "no relation calls in namespace team a; its relations are listed by "
+        "no relation calls in namespace 'team a'; its relations are listed by "
         "`loom ontology list --kind relation_verb --namespace 'team a'`"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("defs", "sent"),
+    [
+        ((RelationDef("calls"),), "calls"),
+        ((RelationDef("calls", status="pending"),), "calls"),
+        ((RelationDef("calls", status="tombstoned"),), "calls"),
+        ((), "audits"),
+        ((DEPENDS, RelationDef("depend_on")), "depends_on"),
+        ((RelationDef("precedes", inverse="preceded", transitive=True),), "precedes"),
+        ((OWNS,), "owns"),
+    ],
+)
+async def test_each_closure_refusal_quotes_the_namespace_it_names(
+    monkeypatch: pytest.MonkeyPatch, defs: tuple[RelationDef, ...], sent: str
+) -> None:
+    # Fails when a refusal writes the namespace bare: a name the request sent stands
+    # whole between quotes with its escapes (`quoted_name`), so a quote mark or a
+    # character that renders as nothing reads as the caller sent it.
+    _verbs(monkeypatch, *defs)
+    ns = "team's\u200bplan"
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ClosureCH(GRAPH), namespace=ns, relations=[sent])
+    assert refused.value.extra["reason"] == "relation_not_transitive"
+    assert "in namespace 'team\\x27s\\u200bplan'" in str(refused.value)
+    assert f"namespace {ns}" not in str(refused.value)

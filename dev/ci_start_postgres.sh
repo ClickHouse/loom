@@ -7,8 +7,7 @@
 #
 # A second pair beside a running one (one per worktree) takes its own names
 # and host port: LOOM_PG_CONTAINER (the standby is "<name>-standby"),
-# LOOM_PG_HOST_PORT. LOOM_PG_IMAGE picks the image (default postgres:16), which installs
-# the pg_repack extension from the PGDG repository the official images carry.
+# LOOM_PG_HOST_PORT. LOOM_PG_IMAGE picks the image (default postgres:16).
 # LOOM_PG_STANDBY=0 starts the primary alone, with no synchronous standby.
 set -euo pipefail
 
@@ -41,8 +40,6 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 docker exec "$NAME" pg_isready -U loom -d loom -h 127.0.0.1 >/dev/null
-
-bash "$(dirname "$0")/ci_pg_repack.sh" extension "$NAME"
 
 if [ "$STANDBY" = 1 ]; then
   docker exec "$NAME" psql -U loom -d loom -qc \

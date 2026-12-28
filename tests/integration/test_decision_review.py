@@ -933,16 +933,22 @@ async def _glossary_and_types(team: _Meeting) -> None:
         )
     )
     entry = _BulkSetEntry(
-        memory_key="markets", value="Payments launch in Russia first.", entities=["russia"]
+        memory_key="markets",
+        value="Payments launch in Russia first.",
+        entities=["russia"],
+        entity_types={"russia": "location"},
     )
     await handle_memory_bulk_set(
-        MemoryBulkSetInput(org=team.org, namespace=team.ns, agent="markets", entries=[entry]),
-        entity_types={"markets": {"russia": "location"}},
+        MemoryBulkSetInput(org=team.org, namespace=team.ns, agent="markets", entries=[entry])
     )
 
     async def ready() -> bool:
         types = await entity_type_rows.entity_types(
-            get_client(), org=team.org, namespace=team.ns, entities=["russia"]
+            get_client(),
+            org=team.org,
+            namespace=team.ns,
+            entities=["russia"],
+            accepted={"location"},
         )
         return types == {"russia": "location"} and "Rusk" in await glossary_terms(team.org, team.ns)
 

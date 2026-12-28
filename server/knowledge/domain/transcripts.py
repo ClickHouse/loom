@@ -464,6 +464,7 @@ def drive_export_turn_map(text: str, *, item_time: datetime | None = None) -> Tu
     title = _DRIVE_TITLE.fullmatch(text[paras[0][0] : paras[0][1]])
     attendees = text[paras[2][0] : paras[2][1]]
     participants: dict[str, Participant] = {}
+    # An export names its attendees and no account: nothing identifies them.
     for name in (n.strip() for n in attendees.split(",")):
         if name:
             participants.setdefault(normalize_name(name), Participant(name, "", ""))

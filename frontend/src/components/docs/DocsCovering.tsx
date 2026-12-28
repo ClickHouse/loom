@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -9,7 +9,7 @@ import { errorLine } from "../../lib/errorWords";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isCollectionName } from "../../lib/namespace";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { loadHref, useStore } from "../../lib/state";
 import { markTone, trustLabel } from "../../lib/trust";
 import { SkeletonText } from "../Skeleton";
@@ -17,6 +17,7 @@ import { Alert } from "../ui/Alert";
 import { Chip } from "../ui/Chip";
 import { ExternalLink } from "../ui/ExternalLink";
 import { LoadingSkeleton } from "../ui/Loading";
+import { withCode } from "../ui/withCode";
 import { DraftFromCode } from "./DraftFromCode";
 
 export type CoveringQuery = { path: string } | { symbol: string };
@@ -26,19 +27,6 @@ type Read =
   | { status: "not_supported" }
   | { status: "failed"; line: string }
   | { status: "done"; answer: KnowledgeCovering };
-
-/** A template's `code` spans as code, the rest as text. */
-function withCode(text: string): ReactNode[] {
-  return text.split("`").map((part, i) =>
-    i % 2 === 1 ? (
-      <code key={i} className="font-mono">
-        {part}
-      </code>
-    ) : (
-      part
-    ),
-  );
-}
 
 function anchorPhrase(row: CoveringRow): string {
   const a = row.anchor;
@@ -148,9 +136,7 @@ export function DocsCovering({
       } catch (err) {
         if (!live()) return;
         setRead(
-          isOpAbsentNotMissing(err)
-            ? { status: "not_supported" }
-            : { status: "failed", line: errorLine(err, { read: true }) },
+          isOpAbsent(err) ? { status: "not_supported" } : { status: "failed", line: errorLine(err, { read: true }) },
         );
       }
       if (live()) setAnswered({ place, asked, limit });

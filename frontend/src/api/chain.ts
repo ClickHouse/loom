@@ -32,17 +32,29 @@ export interface ChainRow {
 
 export interface ChainNode {
   memory_key: string;
-  /** Edges from the seed; 0 for the seed. */
+  /** Edges from the seed; 0 for the seed. A decision's current version sits one hop past
+   *  the decision with no edge between them, and each older version one hop past the
+   *  version that replaces it. */
   hop: number;
   direction: "seed" | "why" | "impact";
-  /** The node's live rows the caller reads, at most 5, newest first. */
+  /** The node's live rows the caller reads, at most 5, newest first; for a version of a
+   *  decision, the decision's row with that version's outcome as its text. */
   rows: ChainRow[];
+  /** The namespace of a decision of another scope; absent for one of the request's. */
+  namespace?: string;
+  /** The record id of one version of a decision; absent for any other node. */
+  version_id?: string;
 }
 
 export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  /** Each end's namespace and version record id, as its node names them; absent when empty. */
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author: string;
   /** When the edge was declared, else written. */
   at: string;
@@ -66,14 +78,16 @@ export interface ChainSuggestion {
 export interface MemoryChain {
   seed: string;
   seed_decision: DecisionRow | null;
-  /** Every node shown, the seed first, then by hop and key. */
+  /** Every node shown, the seed first, then by hop, key, namespace and version. */
   nodes: ChainNode[];
   /** The edges whose two ends are both shown, newest first. */
   edges: ChainEdge[];
   suggested: ChainSuggestion[];
   /** Keys reached that the caller cannot read, or that hold no live row; never named. */
   not_shown: number;
-  /** The walk stopped at 200 nodes a direction, or a hop held more edges than one read takes. */
+  /** The walk stopped at 200 nodes a direction, or the decision leg at what the walks left
+   *  of them a side, or a hop held more edges, or a node more decision links, than one read
+   *  takes. */
   cut: boolean;
 }
 

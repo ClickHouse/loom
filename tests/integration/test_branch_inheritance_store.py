@@ -8,6 +8,8 @@ LOOM_CH_HOST."""
 from __future__ import annotations
 
 import os
+import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -80,8 +82,9 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     assert await _decide(repo, org, ns, inheritance.YES)
     after = await _stored(repo, org, ns)
     # Every other column is kept: `created_at` orders the branch against a trunk added
-    # from the page, so a decision that reset it would cut the branch off that trunk.
-    rewritten = {"inherits_trunk_access", "version", "updated_at"}
+    # from the page, so a decision that reset it would cut the branch off that trunk, and
+    # `updated_at` orders the row against its directory row for the registrar.
+    rewritten = {"inherits_trunk_access", "version"}
     assert {k: v for k, v in after.items() if k not in rewritten} == {
         k: v for k, v in before.items() if k not in rewritten
     }
@@ -90,6 +93,32 @@ async def test_an_undecided_row_is_decided_once(world: Any) -> None:
     # A second decision finds no undecided row and writes nothing.
     assert not await _decide(repo, org, ns, inheritance.NO)
     assert (await _read(repo, org, ns)).inherits_trunk_access is True
+
+
+async def test_a_decision_keeps_the_time_of_a_row_written_an_hour_back(world: Any) -> None:
+    """A decision that wrote its own time would move `updated_at` whatever second the
+    case runs in."""
+    from server.code.domain import inheritance
+    from server.core import pg
+
+    if pg.enabled():
+        pytest.skip(
+            "the head sets a written row's time itself; its decision is read back in "
+            "tests/integration/test_code_repos_head_pg.py"
+        )
+    repo, org, tag = world
+    ns = f"code-inherit-time-{tag}"
+    await _add(org, ns)
+    added = await _stored(repo, org, ns)
+    await repo.insert_code_repo_row(
+        {**added, "updated_at": added["updated_at"] - timedelta(hours=1), "version": time.time_ns()}
+    )
+    before = await _stored(repo, org, ns)
+    assert before["updated_at"] == added["updated_at"] - timedelta(hours=1)
+    assert await _decide(repo, org, ns, inheritance.YES)
+    after = await _stored(repo, org, ns)
+    assert after["inherits_trunk_access"] == inheritance.YES
+    assert after["updated_at"] == before["updated_at"]
 
 
 async def test_a_branch_set_not_to_inherit_is_never_decided(world: Any) -> None:

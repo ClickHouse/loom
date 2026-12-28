@@ -7,6 +7,11 @@ import pytest
 from server.memory.domain.conflicts import intra_batch_supersessions
 
 
+def _pairs(values: list[str], types: list[str] | None = None) -> list[tuple[int, int]]:
+    """The pairs of a batch whose keys name no value."""
+    return intra_batch_supersessions(values, ["k"] * len(values), types)
+
+
 def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
     values = [
         "The capital of Soviet Union is Moscow.",
@@ -15,10 +20,10 @@ def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
         "Basketball was created in the country of Soviet Union.",
         "Alice likes tea.",
     ]
-    assert intra_batch_supersessions(values) == [(0, 2), (1, 3)]
+    assert _pairs(values) == [(0, 2), (1, 3)]
     # two subjects sharing an object inside one write are not a pair
     assert (
-        intra_batch_supersessions(
+        _pairs(
             [
                 "Basketball was created in the country of Soviet Union.",
                 "Club Nouveau was created in the country of Soviet Union.",
@@ -29,11 +34,9 @@ def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
         == []
     )
     # a different memory type never pairs
-    assert intra_batch_supersessions(
-        values, ["semantic", "semantic", "episodic", "semantic", "semantic"]
-    ) == [(1, 3)]
-    assert intra_batch_supersessions([]) == []
-    assert intra_batch_supersessions(["same", "same"]) == []
+    assert _pairs(values, ["semantic", "semantic", "episodic", "semantic", "semantic"]) == [(1, 3)]
+    assert _pairs([]) == []
+    assert _pairs(["same", "same"]) == []
 
 
 @pytest.mark.parametrize(
@@ -47,7 +50,16 @@ def test_later_row_of_a_templated_pair_supersedes_the_earlier() -> None:
     ],
 )
 def test_a_value_that_was_none_is_superseded_by_the_later_one(values: list[str]) -> None:
-    assert intra_batch_supersessions(values) == [(0, 1)]
+    assert _pairs(values) == [(0, 1)]
+
+
+def test_a_set_whose_keys_name_each_member_stays_whole() -> None:
+    members = ["peanuts", "shellfish", "eggs", "milk", "soy"]
+    values = [f"Alice is allergic to {m}" for m in members]
+    assert intra_batch_supersessions(values, [f"alice_allergy_{m}" for m in members]) == []
+    # numbered keys name no member: the later entry of each pair still replaces the earlier
+    numbered = [f"alice_allergy_{n}" for n in range(5)]
+    assert {i for i, _ in intra_batch_supersessions(values, numbered)} == {0, 1, 2, 3}
 
 
 def test_stamping_keeps_every_row_on_one_key_set() -> None:
@@ -116,12 +128,12 @@ def test_sweep_lead_in_is_stripped_from_values() -> None:
         == "The capital of Italy is Duluth."
     )
     assert (
-        strip_statement_lead_in("The user said that Thomas Arne was born in Bengaluru.")
-        == "Thomas Arne was born in Bengaluru."
+        strip_statement_lead_in("The user said that Eli Marsh was born in Bengaluru.")
+        == "Eli Marsh was born in Bengaluru."
     )
     assert (
-        strip_statement_lead_in("Thomas Arne was born in Bengaluru.")
-        == "Thomas Arne was born in Bengaluru."
+        strip_statement_lead_in("Eli Marsh was born in Bengaluru.")
+        == "Eli Marsh was born in Bengaluru."
     )
     assert strip_statement_lead_in("User stated that no.") == "User stated that no."
 
@@ -129,18 +141,18 @@ def test_sweep_lead_in_is_stripped_from_values() -> None:
 def test_two_facts_of_a_many_valued_attribute_never_pair() -> None:
     import json
 
-    assert intra_batch_supersessions(["I have a dog.", "I have a cat."]) == []
+    assert _pairs(["I have a dog.", "I have a cat."]) == []
     # The rule knows English function words only, so it reads English sentences only.
     russian = ["У меня есть собака.", "У меня есть кошка."]
-    assert intra_batch_supersessions(russian) == []
-    assert intra_batch_supersessions([json.dumps(v) for v in russian]) == []
+    assert _pairs(russian) == []
+    assert _pairs([json.dumps(v) for v in russian]) == []
     french = ["Wang Xiaoming est âgé de 28 ans.", "Wang Xiaoming est ingénieur logiciel."]
-    assert intra_batch_supersessions(french) == []
+    assert _pairs(french) == []
 
 
 def test_two_predicates_of_one_object_never_pair() -> None:
     lives_and_works = ["The user currently lives in London.", "The user currently works in London."]
-    assert intra_batch_supersessions(lives_and_works) == []
+    assert _pairs(lives_and_works) == []
 
 
 def test_a_key_written_twice_is_never_superseded_by_itself() -> None:
@@ -159,7 +171,7 @@ def test_a_key_written_twice_is_never_superseded_by_itself() -> None:
         row("cap", 2, "The capital of Soviet Union is Russellville."),
     ]
     embs = [{"memory_key": "cap", "version": v, "status": "active"} for v in (1, 2)]
-    pairs = intra_batch_supersessions([r["value"] for r in rows])
+    pairs = _pairs([r["value"] for r in rows])
     assert pairs == [(0, 1)]
     assert stamp_intra_batch_supersessions(rows, embs, pairs, datetime(2026, 1, 1)) == []
     assert [r["status"] for r in rows + embs] == ["active"] * 4

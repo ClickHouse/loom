@@ -5,11 +5,14 @@ process's: `python -P -m server.worker_main --lease-fd N --alive-fd M`, started 
 It runs the supervisor and only what the workers use: the ClickHouse client,
 the provider configuration (and the participant row a provider transition
 waits for), the event emitter, the tracker and repository registries, the
-provisioned source workers' directory and the similarity gates, with `LOOM_CELL` set the
+provisioned source workers' directory, the similarity gates, the revocation list and the
+signing keyring (the reminder pass tells from the list who can act, a crawl turn judges
+its registration's signing authority on the keyring, and the security canary signs its
+round's tokens with it), with `LOOM_CELL` set the
 cell's own rows (its passes verify tokens), and under the Postgres authority its cell
 heartbeat (`instances.start_cell_heartbeat`), whatever `LOOM_CELL` says: the row carries its
 provider participant id, by which the `loom cell` commands count it as writing from this
-Postgres. No port, no instance row, no migrations, no token state.
+Postgres. No port, no instance row, no migrations, no grant watermark, no label scope loader.
 """
 
 from __future__ import annotations
@@ -63,6 +66,11 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
         tasks = await boot.open_sealed_values()
         await get_emitter().start()
         await registry_sources.refresh_db_sources(force=True, ch=ch)
+        # The reminder pass tells who can act from this process's revocation list, a crawl
+        # turn judges its registration's signing authority on its signing keyring, and the
+        # security canary signs with that keyring: the child reads both before a pass
+        # starts and keeps both current.
+        tasks += [track(task) for task in await boot.start_token_snapshots()]
         if not get_model_work_gate().closed:
             await boot.calibrate_similarity_gates()
         tasks += [

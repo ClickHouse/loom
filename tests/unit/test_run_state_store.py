@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now_ms
+from server.tasks.app import coding_sessions
 from server.tasks.domain.run_states import merge_progress
 from server.tasks.store import run_state as store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -226,3 +227,23 @@ async def test_namespace_states_reads_one_row_past_its_bound(
     for n in range(4):
         await store.insert_state(ch, _row(f"r{n}", 1))
     assert len(await store.namespace_states(ch, ORG, [NS])) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_repository_in_too_many_namespaces_keeps_the_callers_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = _kept(tmp_path)
+    monkeypatch.setattr(coding_sessions, "get_client", lambda: ch)
+    names = [f"n{i:04d}" for i in range(store.REPO_NAMESPACES)]
+    await ch.execute(
+        "INSERT INTO loom.run_state (org, namespace, run_id, repo_id, actor) "
+        "SELECT {org:String}, arrayJoin({names:Array(String)}), 'r1', 'repo', 'human:bob@x.io'",
+        {"org": ORG, "names": names},
+    )
+    asked = (ORG, ["repo"], ["human:ana@x.io"])
+    assert await coding_sessions.repo_run_namespaces(*asked) == (names, False)
+    await store.insert_state(ch, _row("r1", 1, namespace="zz", repo_id="repo"))
+    await store.insert_state(ch, _row("r1", 1, namespace="other", repo_id="elsewhere"))
+    kept = (["zz", *names[:-1]], True)
+    assert await coding_sessions.repo_run_namespaces(*asked) == kept

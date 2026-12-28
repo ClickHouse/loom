@@ -1,9 +1,9 @@
 """Erasure of the tables derived from one item, against a running server: a user's
-erasure deletes their link, alias, facet and audit rows by whole key in every namespace
-(a mirrored item's copy and a derived namespace included), with the links naming their
-person entity; a namespace's erasure deletes its rows and leaves the namespaces around
-it; a legal hold keeps a held item's rows until its release, when the release leg
-deletes them. Each erasure's census passes, and passes again afterwards.
+erasure deletes their link, target check, alias, facet and audit rows by whole key in
+every namespace (a mirrored item's copy and a derived namespace included), with the links
+naming their person entity; a namespace's erasure deletes its rows and leaves the
+namespaces around it; a legal hold keeps a held item's rows until its release, when the
+release leg deletes them. Each erasure's census passes, and passes again afterwards.
 
 A defect these fail on: a census table whose user or namespace predicate the steps do
 not delete to zero, or that binds a parameter the census does not send; a key that keeps
@@ -36,16 +36,19 @@ from server.knowledge.domain.item_links import (
     LinkAssertion,
     Writer,
 )
+from server.knowledge.domain.link_checks import check_row
 from server.knowledge.store.item_links import alias_row, derivation_row, link_row
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 from tests.integration._versions_kept import versions_kept
+from tests.unit.item_link_rows import end_of
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 TABLES = (
     "loom.item_links",
     "loom.item_link_ends",
+    "loom.link_target_checks",
     "loom.address_aliases",
     "loom.address_alias_owners",
     "loom.document_facets",
@@ -79,6 +82,18 @@ class _Seed:
             **link_row(item, a, self._writer(user), asserted_at=_now(), version=self._next()),
             **over,
         }
+
+    def check(self, link: dict[str, Any]) -> dict[str, Any]:
+        """The target check of the link version `link`, copied from it as the pass does,
+        at its version."""
+        return check_row(
+            end_of(link),
+            source_name="tracker",
+            state="unresolved",
+            holders=(),
+            mirrored=False,
+            at=_now(),
+        )
 
     def alias(self, ns: str, owner: str, user: str) -> dict[str, Any]:
         return alias_row(
@@ -200,7 +215,11 @@ async def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
         spellings = (
             await saga_steps.folded_spellings(org, scope) if scope_type == "user_id" else None
         )
-        return _left(await census.residue_census(org, scope_type, scope, spellings=spellings))
+        return _left(
+            await census.residue_census(
+                org, scope_type, scope, contact_keys=[], spellings=spellings
+            )
+        )
 
 
 @pytest.mark.slow
@@ -231,6 +250,12 @@ async def test_a_user_and_then_a_namespace_erasure_leave_no_row_in_scope(
         parameters=params,
     ).result_rows
     assert links == [(f"{pub}~derived", "kb://d.md", "kb://a.md")]
+    checks = ch_client.query(
+        "SELECT namespace, owner_uri, to_address FROM loom.link_target_checks"
+        " WHERE org = {org:String}",
+        parameters=params,
+    ).result_rows
+    assert checks == links
     assert _count(ch_client, "loom.item_link_ends", "1", params) == 2
     for table in ("loom.document_facets", "loom.item_derivations", "loom.link_audit_labels"):
         assert _count(ch_client, table, "namespace = {pub:String}", params) == 1, table
@@ -244,6 +269,7 @@ async def test_a_user_and_then_a_namespace_erasure_leave_no_row_in_scope(
     for table in TABLES:
         assert _count(ch_client, table, "namespace = {pub:String}", params) == 0, table
     assert _count(ch_client, "loom.item_links", "1", params) == 1  # the derived namespace's
+    assert _count(ch_client, "loom.link_target_checks", "1", params) == 1
     assert await _census(org, "namespace", pub) == {}
 
 
@@ -254,18 +280,23 @@ def _seed_user(ch_client: Any, org: str, pub: str, acl: str, user: str) -> None:
     mirrored = f"kb://shared/plan.md#{uuid.uuid4()}"
     seed = _Seed(ch_client, org)
     first = seed.link(pub, "kb://a.md", "kb://b.md", user)
+    over = {**first, "user_id": "ana", "actor": "human:ana", "version": seed._next()}
+    copied = seed.link(acl, mirrored, "kb://b.md", user)
+    stays = seed.link(derived, "kb://d.md", "kb://a.md", "ana")
     seed.insert(
         "loom.item_links",
         [
             # the user's link, written over by another writer: the key goes whole
             first,
-            {**first, "user_id": "ana", "actor": "human:ana", "version": seed._next()},
-            seed.link(acl, mirrored, "kb://b.md", user),
+            over,
+            copied,
             # another writer's link to the user's person entity, and one that stays
             seed.link(derived, "kb://d.md", person_address(user), "ana"),
-            seed.link(derived, "kb://d.md", "kb://a.md", "ana"),
+            stays,
         ],
     )
+    # A check copies its link's latest version, so the overwritten link's check names ana.
+    seed.insert("loom.link_target_checks", [seed.check(r) for r in (over, copied, stays)])
     seed.insert("loom.address_aliases", [seed.alias(pub, "kb://a.md", user)])
     seed.insert(
         "loom.document_facets",
@@ -300,10 +331,9 @@ async def test_a_held_items_rows_stay_until_the_release_leg(
             content=f"Planning notes of {uri}.\n\nThey name the launch date.",
         )
     seed = _Seed(ch_client, org)
-    seed.insert(
-        "loom.item_links",
-        [seed.link(ns, held, "kb://b.md", "ana"), seed.link(ns, free, "kb://b.md", "ana")],
-    )
+    links = [seed.link(ns, held, "kb://b.md", "ana"), seed.link(ns, free, "kb://b.md", "ana")]
+    seed.insert("loom.item_links", links)
+    seed.insert("loom.link_target_checks", [seed.check(r) for r in links])
     seed.insert("loom.address_aliases", [seed.alias(ns, held, "ana"), seed.alias(ns, free, "ana")])
     seed.insert("loom.document_facets", [seed.facet(ns, held, "ana"), seed.facet(ns, free, "ana")])
     placed = ok(
@@ -323,6 +353,7 @@ async def test_a_held_items_rows_stay_until_the_release_leg(
     for table, where in (
         ("loom.item_links", owned),
         ("loom.item_link_ends", owned),
+        ("loom.link_target_checks", owned),
         ("loom.address_alias_owners", owned),
         ("loom.document_facet_items", "source_uri = {u:String}"),
     ):

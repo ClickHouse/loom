@@ -96,6 +96,18 @@ def test_a_file_the_build_cannot_use_refuses_to_start(
     assert names in str(e.value)
 
 
+def test_a_file_that_does_not_decode_refuses_naming_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A settings file saved in another encoding (UTF-16 here) is not readable YAML: fails
+    when the decode error escapes the load without the file's name."""
+    path = tmp_path / "loom.yaml"
+    path.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    monkeypatch.setenv("LOOM_SETTINGS_FILE", str(path))
+    with pytest.raises(SettingsFileError, match=f"^{re.escape(str(path))}: not readable YAML"):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
 @pytest.mark.parametrize(
     "text", ["version: 1\n", "version: 1\nsettings:\n", "version: 1\nsettings: {}\n"]
 )

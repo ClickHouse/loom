@@ -151,7 +151,7 @@ def booting(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
     monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(mig, "_run_file", statements)
-    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, **_: None)
 
     async def unfenced(ch, migrate, *, enabled, pending):
         # The provider fence has its own tests (test_boot_provider_fence.py).
@@ -165,6 +165,8 @@ def booting(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
     monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
     monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    # The moved-away check has its own tests (test_deployment_move.py).
+    monkeypatch.setattr(boot, "refuse_moved_away", AsyncMock())
     monkeypatch.setattr(boot, "run_fenced_boot_migrations", unfenced)
     monkeypatch.setattr(settings, "boot_migrate", True)
 

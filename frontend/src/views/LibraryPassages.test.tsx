@@ -1104,16 +1104,21 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(`Vector search method: ${label}.`);
   });
 
-  // Fails when an indexed namespace is scanned and the page does not say why.
+  // Fails when a namespace is scanned rather than ranked by its method and the page does
+  // not say why.
   it.each([
     ["building", "index building"],
     ["merging", "index merging"],
     ["filtered", "filtered search"],
+    ["permission", "label removals"],
     ["page_size", "large page"],
+    ["version_resolved", "past record time"],
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
-  ])("shows why an indexed namespace was scanned: %s", async (reason, words) => {
+    ["cold", "index not loaded"],
+    ["below_min_size", "below graph minimum"],
+  ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],
       vector_methods: ["brute_force"],
@@ -1289,7 +1294,7 @@ describe("LibraryPassages", () => {
     await within(dialog).findByText("Problem report filed");
     // Read and filed where the hit is, at the revision the hit cites.
     expect(sent).toEqual([
-      ["knowledge.get", { org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
+      ["knowledge.get", { include_per_item: true, org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
       [
         "knowledge.reports.submit",
         {

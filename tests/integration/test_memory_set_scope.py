@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._catalog import mcp
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity
 
@@ -104,12 +105,58 @@ async def test_a_branch_save_is_recalled_there_and_labelled_elsewhere(client, me
     assert hit["fact_scope_label"] == "(branch feat/x only)"
 
 
+async def test_a_save_that_tags_its_branch_and_repository_is_recalled_there(client, me) -> None:
+    """An MCP client without a plugin sends neither header."""
+    tags = ["branch:feat/x", REPO]
+    note = _body(me, memory_key=KEY, value=VALUE, only_for="branch", tags=tags)
+    await mcp(client, me["token"], "loom_memory_set", note, "?toolset=coding")
+    await _recalled(client, me, ON_X)
+    for line in (ON_Y, {**ON_X, "X-Loom-Repo": "repo:9999999999"}, {}):
+        assert VALUE not in await _startup(client, me, line), line
+
+
 async def test_a_session_save_follows_its_lineage(client, me) -> None:
     here, later = {"X-Loom-Lineage": "sess-a1"}, {"X-Loom-Lineage": "sess-b2"}
     await _set(client, me, here, only_for="session")
     await _recalled(client, me, here)
     assert VALUE not in await _startup(client, me, later)
     assert (await _hit(client, me, later))["fact_scope"] == "session"
+
+
+async def test_a_plugins_agent_keeps_a_memory_for_its_session_or_branch(client, me) -> None:
+    """The plugin's MCP connection names its conversation and repository, and never a
+    lineage or a branch; its prompt recall names all of them."""
+    plugin = {"X-Loom-Repo": REPO, "X-Loom-Client": "claude-code"}
+    here, later = ({**plugin, "X-Loom-Lineage": s} for s in ("sess-a1", "sess-b2"))
+
+    async def save(**fields: Any) -> dict[str, Any]:
+        client.headers.update({**plugin, "X-Loom-Conversation-Id": "sess-a1"})
+        try:
+            query = "?toolset=coding&schema_profile=plugin"
+            return await mcp(client, me["token"], "loom_memory_set", _body(me, **fields), query)
+        finally:
+            for name in (*plugin, "X-Loom-Conversation-Id"):
+                del client.headers[name]
+
+    async def recalls(text: str, line: dict[str, str]) -> bool:
+        body = _body(me, mode="task", query=text, top_k=3, only_sections=["memories"])
+        return text in (await _ok(client, "context.pack", body, line))["rendered"]
+
+    await save(memory_key=KEY, value=VALUE, only_for="session")
+    await eventually(lambda: recalls(VALUE, here), description="recalled in its session")
+    assert not await recalls(VALUE, later)
+
+    lint = "Skip the lint step until the config lands"
+    tagged = {"memory_key": "lint", "value": lint, "tags": ["branch:feat/x"]}
+    assert not (await save(**tagged, only_for="branch")).get("advisories")
+    await eventually(lambda: recalls(lint, {**later, **ON_X}), description="recalled on its branch")
+    assert not await recalls(lint, {**here, **ON_Y})
+
+    slow = "Run the slow tests by hand"
+    out = await save(memory_key="slow", value=slow, only_for="branch")
+    assert [a.split(":")[0] for a in out["advisories"]] == ["branch_unknown"]
+    await eventually(lambda: recalls(slow, here), description="kept for its session")
+    assert not await recalls(slow, {**later, **ON_X})
 
 
 async def test_a_restatement_narrows_a_rule_and_never_widens_it(client, me) -> None:
@@ -170,14 +217,15 @@ async def test_a_batch_repeat_of_a_merged_entry_meets_what_applies_everywhere(
     await _ok(client, "memory.pin", _body(me, memory_key="indent", value=rule), {})
     await _recalled(client, me, {}, rule)
     theirs = {"agent": "codex", "memory_key": "indent_on_x", "value": close}
-    await _set(client, me, ON_X, **theirs, only_for="branch")
+    await _set(client, me, ON_X, **theirs, only_for="branch", wait_for_verdict=True)
     await _recalled(client, me, ON_X, close)
     entry = {"memory_key": KEY, "value": close}
     batch = [{**entry, "only_for": "branch"}, {**entry, "sensitivity": "medium"}]
     out = await _ok(client, "memory.bulk_set", _body(me, entries=batch), ON_X)
     assert [r["conflict_verdict"] for r in out["written"]] == ["merge", "rejected"]
     assert (out["merged"], out["rejected_pinned"]) == ([KEY], [KEY])
-    r = await client.post("/v1/memory.set", json=_body(me, **entry), headers=ON_X)
+    body = _body(me, **entry, wait_for_verdict=True)
+    r = await client.post("/v1/memory.set", json=body, headers=ON_X)
     assert r.status_code == 409 and "PINNED_CONFLICT" in r.text, r.text[:400]
     assert (await _ok(client, "memory.get", _body(me, memory_key=KEY), {}))["found"] is False
 
@@ -198,7 +246,9 @@ async def test_a_decided_save_merged_into_an_idea_says_how_to_decide_it(client, 
     again; what the advisory names decides it, and says nothing of a person."""
     await _set(client, me, {}, stage="undecided", session_id="earlier", tags=["ci"])
     await _hit(client, me, {}, stage="undecided")
-    out = await _set(client, me, {}, memory_key="broker_rule", stage="decided")
+    out = await _set(
+        client, me, {}, memory_key="broker_rule", stage="decided", wait_for_verdict=True
+    )
     assert (out["conflict_verdict"], out["merged_into_key"]) == ("merge", KEY)
     assert [a.split(":")[0] for a in out["advisories"]] == ["still_undecided"]
     idea = _body(me, memory_key=KEY, session_id="earlier")

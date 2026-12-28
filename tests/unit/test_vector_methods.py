@@ -6,17 +6,27 @@ which an older build would no longer read; a method this build does not serve, o
 value it does not know, served as itself instead of as the class's scan; a stored
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
-is ready; a build the release before failed for the index cache read as failed rather
-than held; an unreadable state that serves anything but the scan; a scope that ignores the
-namespace-wide row; a class default setting that admits a method the build cannot serve,
-or one read once and kept; and a migration constant that names no file.
+is ready, or the scan served while a build keeps the graph it replaces serving; a move
+to a scan or to clusters served before its check passed, by a graph its row keeps no
+figures of, or a move checked for a scope no build checks; a class default of `ivf`
+served by clusters its searches do not read, a set of it that moves from them, or a
+cleared override checked as a move when that default serves the scan serving already; a
+build the release before failed for the index cache read as failed rather than held; an
+unreadable state that serves anything but the scan; a scope that ignores the
+namespace-wide row; a memory scope that reads the other scope's row, or a build row
+other than its own; a chunks scope that follows one memory scope alone, serves its graph
+before the chunk graph's own build is ready, serves a method other than that graph or
+its table's scan, or ranks a scope's class default that builds nothing above the other
+scope's build; a class default setting that admits a method the build cannot serve, or
+one read once and kept; and a migration constant that names no file.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 
@@ -47,9 +57,9 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
     the codecs of `CODED_TABLES`."""
     held: dict[tuple[str, str], str] = {}
 
-    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
         assert org == ORG
-        return held
+        return state.SlotValues(held)
 
     monkeypatch.setattr(state, "slot_values", slot_values)
     return held
@@ -66,19 +76,35 @@ async def _method(cls: classes.VectorClass = "documents", scope: str = "") -> me
     return await methods.method_for(ORG, NS, cls, scope, spec=state_spec(cls))
 
 
-def test_namespace_wide_documents_and_memory_keep_the_bare_names() -> None:
+def test_the_namespace_wide_scope_of_every_class_keeps_the_bare_names() -> None:
+    """Each class's slots are rows of its own state table, so no two share a name."""
     assert methods.slot("method", "documents") == "method"
     assert methods.slot("build", "memory") == "build"
     assert methods.slot("reset", "documents") == vi.RESET
     assert methods.slot("purge_due", "memory") == vi.PURGE_DUE
+    assert methods.slot("method", "code") == "method"
+    assert methods.slot("build", "conversations") == "build"
 
 
-def test_other_scopes_and_classes_are_qualified() -> None:
+def test_the_org_level_rows_keep_the_class_names() -> None:
+    assert methods.slot("discovery", "documents") == methods.DISCOVERY_SLOT == vi.DISCOVERY
+    assert methods.slot("upgrade", "documents") == methods.UPGRADE_SLOT == "upgrade/documents"
+
+
+def test_other_scopes_are_qualified() -> None:
     assert methods.slot("method", "code", "repo@main") == "method/code/repo@main"
-    assert methods.slot("method", "code") == "method/code/"
+    assert methods.slot("method", "conversations", "agent:helper") == (
+        "method/conversations/agent:helper"
+    )
     assert methods.slot("build", "memory", "private") == "build/memory/private"
     assert methods.slot("method", "documents", "feature/x") == "method/documents/feature/x"
     assert methods.slot("table", "documents") == "table/documents"
+    # The slot of the graph table an index is placed in is another than the copy's band
+    # row, `table/<class>`, and no scope's slot of any kind.
+    assert DOCUMENT_INDEX.graph_slot == "graph/documents" != methods.TABLE_SLOT
+    for cls in classes.VECTOR_CLASSES:
+        assert vi.graph_slot(cls) == f"graph/{cls}"
+        assert all(vi.graph_slot(cls) != methods.slot(k, cls) for k in get_args(methods.SlotKind))
     assert methods.slot("copy", "memory", "private") == "copy/memory"
 
 
@@ -87,8 +113,8 @@ async def test_no_row_reads_the_class_default(rows: dict[tuple[str, str], str]) 
     assert (documents.configured, documents.source) == ("hnsw", "default")
     assert (documents.serving, documents.phase, documents.reason) == (
         "codes_first",
-        "queued",
-        "not_built",
+        "below_minimum",
+        "below_min_size",
     )
     memory = await _method("memory")
     assert (memory.configured, memory.serving, memory.phase, memory.reason) == (
@@ -107,7 +133,8 @@ async def test_no_row_reads_the_class_default(rows: dict[tuple[str, str], str]) 
 
 
 async def test_brute_force_reads_as_the_scan(rows: dict[tuple[str, str], str]) -> None:
-    """A coded base column scans its codes first; a plain one scans exactly."""
+    """A coded scanned column (the documents' copy) scans its codes first; a plain one scans
+    exactly."""
     rows[(NS, "method")] = vi.BRUTE_FORCE
     coded = await _method("documents")
     assert (coded.configured, coded.serving, coded.source, coded.reason) == (
@@ -153,20 +180,108 @@ async def test_ivf_serves_documents_at_its_generation(rows: dict[tuple[str, str]
     assert (found.phase, found.generation) == ("ready", 0)
 
 
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
+async def test_an_ivf_class_default_serves_the_scan(
+    rows: dict[tuple[str, str], str], monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Searches route by no cluster for a scope that follows a class default of `ivf`:
+    the scan serves, with no generation or phase from the rows an earlier `ivf` row
+    left."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    rows.update({(NS, "method"): method, (NS, "build"): "ready", (NS, "generation"): "4"})
+    found = await _method("documents")
+    assert (found.configured, found.serving, found.source) == ("ivf", "codes_first", "default")
+    assert (found.phase, found.reason, found.generation) == ("queued", "not_built", 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "moves"), [("codes_first", False), ("exact", True), ("ivf", True)]
+)
+async def test_a_set_on_an_ivf_class_default_moves_from_the_scan(
+    monkeypatch: pytest.MonkeyPatch, method: classes.Method, moves: bool
+) -> None:
+    """A scope that follows a class default of `ivf` is served by the scan, so a set of
+    it moves from that scan, never from clusters its searches do not read: `codes_first`
+    serves at once, and the row of a move to `exact` or `ivf` names the scan as what
+    serves until its check passes."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues({(NS, vi.BUILD): vi.FAILED, (NS, "generation"): "3"})
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", method, clear=False, spec=DOCUMENT_INDEX)
+    assert (change.builds, change.moves, change.current.serving) == (True, moves, "codes_first")
+    detail, _stamps = vi.move_row(change.method, change.current.serving, change.kept)
+    assert detail == {"method": method, vi.SERVING: "codes_first"}
+
+
+@pytest.mark.parametrize(
+    ("override", "build", "move"),
+    [
+        (vi.CODES_FIRST, vi.OFF, None),
+        (vi.EXACT, vi.OFF, vi.Move(vi.IVF, vi.EXACT)),
+        (vi.IVF, vi.READY, None),
+        (vi.IVF, vi.CLUSTERING, None),
+        (vi.IVF, vi.FAILED, None),
+    ],
+)
+async def test_clearing_an_override_to_an_ivf_class_default_moves_only_off_its_scan(
+    monkeypatch: pytest.MonkeyPatch, override: str, build: str, move: vi.Move | None
+) -> None:
+    """A cleared override whose class default is `ivf` serves the scan once ready:
+    clearing an override that serves that scan changes nothing searches read, so its
+    queued row holds no move for the build to check, and clearing one that serves
+    `exact` is a move from it. Clearing an `ivf` override that its clusters serve is no
+    checked move either: the scan serves at once. One that has not failed queues no
+    build and writes its `method` row alone; a failed one's queued row names `ivf` under
+    both keys, what serves now being the target itself, and stamps no move's start.
+    Fails when a failed one is planned as a move (`Switch.moves`), which the queued row
+    it writes does not hold (`domain.move_of`)."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    written: list[tuple[str, object]] = []
+    stamps: list[list[str]] = []
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues({(NS, vi.METHOD): override, (NS, vi.BUILD): build})
+
+    async def write_build(
+        spec: Any, org: str, ns: str, value: str, *, detail: str, stamp: Any, **_: Any
+    ) -> None:
+        written.append((value, json.loads(detail)))
+        stamps.append(list(stamp))
+
+    async def write_method(spec: Any, org: str, ns: str, value: str, **_: Any) -> None:
+        written.append((vi.METHOD, value))
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    monkeypatch.setattr(state, "write_build", write_build)
+    monkeypatch.setattr(state, "write_method", write_method)
+    monkeypatch.setattr(state, "forget", lambda spec, org: None)
+    change = await methods.plan(ORG, NS, "documents", "", vi.IVF, clear=True, spec=DOCUMENT_INDEX)
+    builds = override != vi.IVF or build == vi.FAILED
+    assert (change.builds, change.serves, change.moves) == (builds, "codes_first", bool(move))
+
+    await methods.switch(ORG, NS, change, spec=DOCUMENT_INDEX, actor="admin")
+
+    if not builds:
+        assert written == [(vi.METHOD, vi.DEFAULT)]
+        return
+    (value, detail), method_row = written
+    assert isinstance(detail, dict) and method_row == (vi.METHOD, vi.DEFAULT)
+    assert (value, vi.move_of(value, detail)) == (vi.QUEUED, move)
+    if override == vi.IVF:
+        assert detail == {"method": vi.IVF, vi.SERVING: vi.IVF}
+        assert stamps == [[vi.QUEUED_AT]]
+
+
 async def test_a_method_another_class_does_not_serve_reads_as_the_scan(
     rows: dict[tuple[str, str], str],
 ) -> None:
-    rows[(NS, "method/code/")] = "ivf"
+    rows[(NS, "method")] = "ivf"
     code = await _method("code")
     assert (code.configured, code.serving, code.reason) == (
         "ivf",
-        "codes_first",
-        "method_not_served",
-    )
-    rows[(NS, "method/code/")] = "hnsw"
-    code = await _method("code")
-    assert (code.configured, code.serving, code.reason) == (
-        "hnsw",
         "codes_first",
         "method_not_served",
     )
@@ -235,16 +350,614 @@ async def test_a_build_the_release_before_failed_for_the_cache_reads_as_held(
     elif reason:
         build["detail"] = json.dumps({"reason": reason})
     read = state._State(
-        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build], frozenset({NS}), 0
+        DOCUMENT_INDEX,
+        [{"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW}, build],
+        frozenset({NS}),
+        0,
     )
 
-    async def slot_values(spec: vi.IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
         return read.values
 
     monkeypatch.setattr(state, "slot_values", slot_values)
     found = await _method("documents")
     assert (found.serving, found.phase) == ("codes_first", phase)
     assert found.reason == ("not_built" if phase == "held" else "failed")
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("value", [vi.BUILDING, vi.HELD, vi.FAILED])
+def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str) -> None:
+    """A worn index built again keeps its graph serving until the build moves its own
+    parts in: the scope serves `hnsw` with the build's phase and no reason, whether the
+    cached state read the row's detail (ClickHouse) or the flag Postgres's read selects.
+    A build whose searches scan meanwhile serves the scan."""
+    detail = {vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10, vi.GRAPH_BYTES: 10}}
+    serving = {"namespace": NS, "slot": vi.BUILD, "value": value}
+    scanning = {"namespace": "other", "slot": vi.BUILD, "value": value}
+    if store == "postgres":
+        serving |= {"reason": None, "keeps_old_graph": True}
+        scanning |= {"reason": None, "keeps_old_graph": False}
+    else:
+        serving["detail"] = json.dumps(detail)
+        scanning["detail"] = json.dumps({**detail, vi.SERVING: vi.BRUTE_FORCE})
+    method = {"slot": vi.METHOD, "value": vi.HNSW}
+    rows = [{"namespace": NS, **method}, {"namespace": "other", **method}, serving, scanning]
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS, "other"}), 0)
+    assert read.values.serving_graphs == {(NS, vi.BUILD)}
+
+    found = methods.method_from(read.values, NS, "documents")
+    assert (found.serving, found.phase, found.reason, found.table) == (
+        "hnsw",
+        value,
+        None,
+        "loom.chunk_vectors",
+    )
+    other = methods.method_from(read.values, "other", "documents")
+    assert (other.serving, other.phase, other.table) == ("codes_first", value, None)
+
+
+def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cached state is built on a request's path: a row of any other slot, a purge
+    row that lists ids or a method row, is not parsed for the graph a build keeps
+    serving, even with a detail that would say so."""
+    detail = json.dumps({vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10}})
+    rows = [
+        {"namespace": NS, "slot": slot, "value": "x", "detail": detail}
+        for slot in (vi.METHOD, vi.PURGE, vi.RESET, "build/code/repo")
+    ]
+    parsed: list[str] = []
+    loads = json.loads
+    monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
+
+    read = state._State(DOCUMENT_INDEX, rows, frozenset({NS}), 0)
+
+    assert read.values.serving_graphs == frozenset() and parsed == []
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_method_row_the_upgrade_wrote_reads_source_upgrade(store: str) -> None:
+    """Whether the cached state read the row's detail (ClickHouse) or the flag Postgres's
+    read selects. Any other writer's row is an override, a scope without a row of its own
+    takes the source of the namespace row, and the word in another slot's detail names
+    nothing."""
+    kept = {"namespace": NS, "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    admin = {"namespace": "other", "slot": vi.METHOD, "value": vi.CODES_FIRST}
+    build = {"namespace": NS, "slot": "build/documents/feature/x", "value": vi.QUEUED}
+    if store == "postgres":
+        kept |= {"reason": None, "by_upgrade": True}
+        admin |= {"reason": None, "by_upgrade": False}
+        build |= {"reason": None, "by_upgrade": False}
+    else:
+        kept["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+        admin["detail"] = "{}"
+        build["detail"] = json.dumps({vi.SOURCE: vi.UPGRADE})
+    read = state._State(DOCUMENT_INDEX, [kept, admin, build], frozenset({NS, "other"}), 0)
+    assert read.values.by_upgrade == {(NS, vi.METHOD)}
+
+    found = methods.method_from(read.values, NS, "documents")
+    assert (found.configured, found.serving, found.phase, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "upgrade",
+        None,
+    )
+    assert methods.method_from(read.values, NS, "documents", "feature/x").source == "upgrade"
+    assert methods.method_from(read.values, "other", "documents").source == "override"
+    assert methods.method_from(read.values, "new", "documents").source == "default"
+
+
+def _asking(ns: str, build: str = vi.QUEUED, *, method: str = "") -> list[dict[str, str]]:
+    """A namespace's state rows, as the cached state reads them from ClickHouse: a reset
+    and a `build` row of a graph's build, with `method` its method row's value."""
+    out = [
+        {"namespace": ns, "slot": vi.RESET, "value": "", "detail": "{}"},
+        {"namespace": ns, "slot": vi.BUILD, "value": build, "detail": '{"method": "hnsw"}'},
+    ]
+    if method:
+        out.append({"namespace": ns, "slot": vi.METHOD, "value": method, "detail": "{}"})
+    return out
+
+
+def test_a_graph_of_the_class_default_serves_once_it_is_asked_for() -> None:
+    """A namespace that follows the documents default, `hnsw`, scans below the graph
+    minimum, and past it while the discovery's row lists it waiting for its back-fill or
+    for room in the memory budget; once a reset and a graph's build ask for its graph
+    (`vi.asks_graph`), its build row gives its phase as an override's does. A cleared
+    override reads the same."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: ["past"], vi.OVER_BUDGET: ["over"]}),
+    }
+    rows = [discovery, *_asking("queued"), *_asking("ready", vi.READY, method=vi.DEFAULT)]
+    values = state.SlotValues.of_rows(rows)
+    assert (values.waiting, values.over_budget) == ({"past"}, {"over"})
+    assert values.graphs == {"queued", "ready"}
+    found = {
+        ns: methods.method_from(values, ns, "documents")
+        for ns in ("new", "past", "over", "queued", "ready")
+    }
+    assert {ns: (m.serving, m.phase, m.reason) for ns, m in found.items()} == {
+        "new": ("codes_first", "below_minimum", "below_min_size"),
+        "past": ("codes_first", "queued", "backfill_pending"),
+        "over": ("codes_first", "queued", "over_budget"),
+        "queued": ("codes_first", "queued", "not_built"),
+        "ready": ("hnsw", "ready", None),
+    }
+    assert {m.source for m in found.values()} == {"default"}
+    assert {ns: found[ns].graph_skip() for ns in ("new", "past", "over", "queued")} == {
+        "new": vi.SKIP_BELOW_MIN,
+        "past": None,
+        "over": None,
+        "queued": vi.SKIP_BUILDING,
+    }
+
+
+async def test_a_code_store_reads_no_graph_minimum(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code store that follows the documents default, `hnsw`, gets no graph from the
+    discovery whatever its size: it reads `default_not_built`, which promises no build
+    and which no search names, the discovery's row listing it or not, and a clear of the
+    default queues nothing. A derived shadow reads its own scope's scan instead
+    (`tests/unit/test_vector_search_derived_scope.py`)."""
+    ns = "crs-" + "0" * 24
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [ns], vi.OVER_BUDGET: []}),
+    }
+    for rows in ([], [discovery]):
+        values = state.SlotValues.of_rows(rows)
+        found = methods.method_from(values, ns, "documents")
+        assert (found.serving, found.phase, found.reason, found.source) == (
+            "codes_first",
+            "queued",
+            "default_not_built",
+            "default",
+        )
+        assert found.graph_skip() is None
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues()
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, ns, "documents", "", "hnsw", clear=True, spec=DOCUMENT_INDEX)
+    assert change.unbuilt_default and not change.asks_default_graph
+    assert (change.builds, change.asks_index, change.default_graph_gated) == (False,) * 3
+
+
+def test_a_build_row_with_no_reset_asks_for_no_graph_of_the_class_default() -> None:
+    """A graph's build row with no reset beside it, as a pass that wrote it behind an
+    erasure of the namespace's state leaves it, or a build row of another method's
+    build, asks for nothing: the namespace reads below the minimum."""
+    leftover = [r for r in _asking("left") if r["slot"] == vi.BUILD]
+    other = [
+        {"namespace": "ivf", "slot": vi.RESET, "value": "", "detail": "{}"},
+        {"namespace": "ivf", "slot": vi.BUILD, "value": vi.READY, "detail": "{}"},
+    ]
+    values = state.SlotValues.of_rows([*leftover, *other])
+    assert values.graphs == frozenset()
+    for ns in ("left", "ivf"):
+        assert methods.method_from(values, ns, "documents").reason == "below_min_size", ns
+
+
+def test_only_the_documents_namespace_scope_builds_its_class_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scope of another class, or a documents scope of its own, whose class default is
+    `hnsw` has no build the default begins: it reads `default_not_built`, which no search
+    names, whatever the namespace's graph."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "hnsw")
+    values = state.SlotValues.of_rows(_asking(NS, vi.READY))
+    for cls, scope in (("memory", ""), ("memory", "private"), ("documents", "feature/x")):
+        found = methods.method_from(values, NS, cls, scope)
+        assert (found.serving, found.phase, found.reason) == (
+            methods.class_scan(cls),
+            "queued",
+            "default_not_built",
+        ), (cls, scope)
+        assert found.graph_skip() is None
+    assert methods.builds_default("documents", "", "hnsw")
+    assert not methods.builds_default("documents", "", "ivf")
+    assert not methods.builds_default("documents", "feature/x", "hnsw")
+    assert not methods.builds_default("memory", "", "hnsw")
+
+
+def test_a_scope_of_the_class_default_reads_the_graph_its_namespace_build_fills(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conversation's agent scope whose own row clears its override while the class
+    default is `hnsw` reads the graph the namespace-wide `hnsw` row asks for, whose one
+    build fills its partition: it serves once that build is ready and scans while it
+    builds. With no namespace-wide `hnsw` row no build fills it."""
+    cls: classes.VectorClass = "conversations"
+    scope = "agent:helper"
+    monkeypatch.setattr(settings, f"vector_method_default_{cls}", "hnsw")
+
+    def found(method: str, build: str) -> methods.MethodState:
+        rows = {
+            (NS, methods.slot("method", cls)): method,
+            (NS, methods.slot("method", cls, scope)): vi.DEFAULT,
+            (NS, methods.slot("build", cls)): build,
+        }
+        return methods.method_from(state.SlotValues(rows), NS, cls, scope)
+
+    ready = found(vi.HNSW, vi.READY)
+    assert (ready.configured, ready.serving, ready.phase, ready.source, ready.reason) == (
+        "hnsw",
+        "hnsw",
+        "ready",
+        "default",
+        None,
+    )
+    building = found(vi.HNSW, vi.BUILDING)
+    assert (building.serving, building.phase, building.reason) == (
+        methods.class_scan(cls),
+        "building",
+        "building",
+    )
+    unbuilt = found(vi.DEFAULT, vi.READY)
+    assert (unbuilt.serving, unbuilt.reason) == (methods.class_scan(cls), "default_not_built")
+
+
+@pytest.mark.parametrize("scope", ["private", "shared"])
+def test_a_cleared_memory_scope_of_the_class_default_reads_no_graph(
+    monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """A memory scope is a build unit of its own (`MEMORY_INDEX.scopes`): with its own row
+    cleared while the class default is `hnsw`, it reads `default`, whose graph no build
+    reads, beside a namespace-wide `hnsw` row and a ready build of its own, and scans
+    with reason `default_not_built`; so does the `chunks` scope, which follows both."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "hnsw")
+    rows = {
+        (NS, methods.slot("method", "memory")): vi.HNSW,
+        (NS, methods.slot("method", "memory", "private")): vi.DEFAULT,
+        (NS, methods.slot("method", "memory", "shared")): vi.DEFAULT,
+        (NS, methods.slot("build", "memory", scope)): vi.READY,
+    }
+    for name in (scope, "chunks"):
+        found = methods.method_from(state.SlotValues(rows), NS, "memory", name)
+        assert (found.configured, found.source, found.reason) == (
+            "hnsw",
+            "default",
+            "default_not_built",
+        ), name
+        assert found.serving != "hnsw", name
+
+
+@pytest.mark.parametrize(
+    ("private", "serves"), [(vi.IVF, True), (vi.HNSW, False)], ids=["asked", "left"]
+)
+def test_a_memory_scope_of_the_class_default_ivf_reads_the_copy_only_while_asked(
+    monkeypatch: pytest.MonkeyPatch, private: str, serves: bool
+) -> None:
+    """While the class default is `ivf` and `private`'s own row says `ivf`, the namespace's
+    one `ivf` build fills its copy with both scopes' rows, and `shared`, which follows the
+    default, reads that copy once its build is ready. Once `private` leaves `ivf`, no
+    scope's row asks for the build (`domain.asks_clusters`): the writes stop copying into
+    the copy and its sweep deletes it, so `shared` scans with `default_not_built`, its
+    `build` row still `ready` until that sweep."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", vi.IVF)
+    wide = (NS, methods.slot("build", "memory"))
+    rows = {
+        (NS, methods.slot("method", "memory", "private")): private,
+        wide: vi.READY,
+        (NS, methods.slot("generation", "memory")): methods.generation_value(3, "t"),
+    }
+    values = state.SlotValues(rows, clustered=[wide])
+    assert vi.asks_clusters(MEMORY_INDEX, values, NS) is serves
+    shared = methods.method_from(values, NS, "memory", "shared")
+    assert (shared.configured, shared.source) == ("ivf", "default")
+    if serves:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            "ivf",
+            "ready",
+            None,
+            3,
+        )
+    else:
+        assert (shared.serving, shared.phase, shared.reason, shared.generation) == (
+            methods.class_scan("memory"),
+            "queued",
+            "default_not_built",
+            0,
+        )
+    assert shared.graph_skip() is None
+
+
+@pytest.mark.parametrize(
+    ("cls", "scope", "wide", "follows"),
+    [
+        ("conversations", "agent:helper", vi.HNSW, True),
+        ("conversations", "agent:helper", vi.DEFAULT, False),
+        ("memory", "private", vi.HNSW, False),
+        ("memory", "private", vi.DEFAULT, False),
+    ],
+)
+async def test_a_cleared_scope_override_follows_the_graph_its_namespace_build_fills(
+    monkeypatch: pytest.MonkeyPatch,
+    cls: classes.VectorClass,
+    scope: str,
+    wide: str,
+    follows: bool,
+) -> None:
+    """Clearing an agent scope's `exact` override while the class default and the
+    namespace-wide row are `hnsw` queues no build, since the namespace's one build fills
+    the scope's partition, and leaves the scope on that graph rather than on its scan
+    (`unbuilt_default`), so its dry run prices the graph. With no namespace-wide `hnsw`
+    row the scope stays on its scan, and so does a memory scope either way: it is a
+    build unit of its own, whose `default` no build reads. Either way only the `method`
+    row is written."""
+    monkeypatch.setattr(settings, f"vector_method_default_{cls}", "hnsw")
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues(
+            {
+                (NS, methods.slot("method", cls)): wide,
+                (NS, methods.slot("method", cls, scope)): "exact",
+            }
+        )
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    spec = state_spec(cls)
+    change = await methods.plan(ORG, NS, cls, scope, "hnsw", clear=True, spec=spec)
+    assert (change.namespace_graph, change.unbuilt_default) == (follows, not follows)
+    assert (change.builds, change.asks_index, change.writes_method) == (False, False, True)
+
+
+@pytest.mark.parametrize(
+    ("cls", "scope", "default", "builds", "asks"),
+    [
+        ("documents", "", "hnsw", True, True),
+        ("documents", "feature/x", "hnsw", False, False),
+        ("documents", "", "ivf", True, False),
+        ("memory", "", "hnsw", False, False),
+    ],
+)
+async def test_a_cleared_override_queues_only_a_built_class_default(
+    monkeypatch: pytest.MonkeyPatch,
+    cls: classes.VectorClass,
+    scope: str,
+    default: str,
+    builds: bool,
+    asks: bool,
+) -> None:
+    """Clearing an `exact` override queues the class default's graph, and asks for its
+    index, only where a build reads that default (`methods.builds_default`), whatever the
+    namespace's size. A clear to the documents default `ivf` queues the checked move a
+    set of it queues, which asks for no clusters: no build reads the word `default` as
+    clusters. Elsewhere it writes the word `default` alone, and the scope stays on its
+    class's scan."""
+    monkeypatch.setattr(settings, DEFAULTS[cls], default)
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues({(NS, methods.slot("method", cls, scope)): "exact"})
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, cls, scope, default, clear=True, spec=state_spec(cls))
+    assert (change.writes_method, change.builds, change.asks_index) == (True, builds, asks)
+    assert change.unbuilt_default is not builds
+    assert change.moves is (builds and not asks)
+
+
+@pytest.mark.parametrize("stored", ["", vi.DEFAULT])
+async def test_a_set_of_the_default_leaves_its_graph_to_the_discovery(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A documents namespace that follows the class default, `hnsw`, with no `method` row
+    or a cleared one: `default` queues no build while no graph is asked for, below the
+    graph minimum, past it while its back-fill settles or while its graph would pass the
+    memory budget, and leaves the scope on its scan (`unbuilt_default`): the discovery
+    asks for the graph past the minimum. Once a reset and a graph's build ask for it,
+    the graph is the default's, and `default` queues only a failed build again. The
+    `method` row is written only where it changes."""
+    method = [{"namespace": NS, "slot": vi.METHOD, "value": stored, "detail": "{}"}]
+    held: list[dict[str, str]] = []
+
+    def listed(key: str) -> dict[str, str]:
+        return {
+            "namespace": "",
+            "slot": vi.DISCOVERY,
+            "value": "done",
+            "detail": json.dumps({key: [NS]}),
+        }
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues.of_rows([*(method if stored else []), *held])
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    for rows, reason, builds in (
+        ([], "below_min_size", False),
+        ([listed(vi.WAITING)], "backfill_pending", False),
+        ([listed(vi.OVER_BUDGET)], "over_budget", False),
+        (_asking(NS), "not_built", False),
+        (_asking(NS, vi.FAILED), "failed", True),
+    ):
+        held[:] = rows
+        change = await methods.plan(
+            ORG, NS, "documents", "", "hnsw", clear=True, spec=DOCUMENT_INDEX
+        )
+        assert change.current.reason == reason
+        assert change.unbuilt_default is (reason in methods.UNASKED), reason
+        assert (change.builds, change.asks_index) == (builds, builds), reason
+        assert change.writes_method is (stored == ""), reason
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason", "builds"),
+    [
+        # No graph asked for: the set asks for it.
+        ([], "below_min_size", True),
+        (_asking(NS, vi.FAILED), "failed", True),
+        # The class default's graph is asked for: the row confirms the method it serves.
+        (_asking(NS), "not_built", False),
+        (_asking(NS, vi.BUILDING), "building", False),
+        (_asking(NS, vi.HELD), "not_built", False),
+        (_asking(NS, vi.READY), None, False),
+    ],
+)
+async def test_hnsw_over_the_class_defaults_graph_queues_it_only_where_none_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, str]], reason: str | None, builds: bool
+) -> None:
+    """An `hnsw` row over a documents namespace that follows the class default, `hnsw`,
+    queues the graph's build while none is asked for, and again over a failed one; over a
+    graph that is queued, building, held or ready it writes the `method` row alone, so the
+    build goes on and a ready graph keeps serving."""
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues.of_rows(rows)
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", "hnsw", clear=False, spec=DOCUMENT_INDEX)
+    assert (change.current.source, change.current.reason) == ("default", reason)
+    assert (change.builds, change.asks_index, change.writes_method) == (builds, builds, True)
+
+
+@pytest.mark.parametrize(
+    ("upgraded", "method", "clear", "writes", "builds"),
+    [
+        # The method the upgrade's row holds: the row is written again, the admin's.
+        (True, "codes_first", False, True, False),
+        (False, "codes_first", False, False, False),
+        # The class default: the word `default`, and the graph's build.
+        (True, "hnsw", True, True, True),
+    ],
+)
+async def test_a_set_over_the_upgrades_row_makes_the_choice_the_admins(
+    monkeypatch: pytest.MonkeyPatch,
+    upgraded: bool,
+    method: methods.Method,
+    clear: bool,
+    writes: bool,
+    builds: bool,
+) -> None:
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        held = {(NS, vi.METHOD): vi.CODES_FIRST}
+        return state.SlotValues(held, by_upgrade=[(NS, vi.METHOD)] if upgraded else [])
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", method, clear=clear, spec=DOCUMENT_INDEX)
+    assert (change.writes_method, change.builds, change.changed) == (writes, builds, writes)
+
+
+def _moved(
+    store: str, ns: str, value: str, target: str, serving: str, *, graph: bool = True
+) -> dict[str, object]:
+    """A `build` row of a move to `target` with `serving` serving meanwhile, as the cached
+    state reads it from `store`: ClickHouse's with its detail, Postgres's with the
+    columns its read selects. A move from `hnsw` keeps the graph's figures, unless not
+    `graph`."""
+    row: dict[str, object] = {"namespace": ns, "slot": vi.BUILD, "value": value}
+    detail = {"method": target, vi.SERVING: serving}
+    kept = serving == vi.HNSW and graph
+    if kept:
+        detail[vi.GRAPH] = {"rows": 10, vi.GRAPH_BYTES: 10}
+    if store == "postgres":
+        keeps = kept and value != vi.READY
+        return row | {
+            "reason": None,
+            "keeps_old_graph": keeps,
+            "target": target,
+            "serving": serving,
+        }
+    return row | {"detail": json.dumps(detail)}
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: str) -> None:
+    """A move of the documents namespace-wide scope to a scan or to clusters serves what
+    its row names until the row is `ready`: the graph it keeps, a scan, or clusters at
+    their generation, with the move's phase and the reason `moving`, then `failed` with
+    the method moved from still serving. Once ready the target serves."""
+    method = {"slot": vi.METHOD}
+    rows = [
+        {"namespace": "graph", **method, "value": vi.EXACT},
+        _moved(store, "graph", vi.QUEUED, vi.EXACT, vi.HNSW),
+        {"namespace": "scan", **method, "value": vi.IVF},
+        _moved(store, "scan", vi.VERIFYING, vi.IVF, vi.EXACT),
+        {"namespace": "clusters", **method, "value": vi.CODES_FIRST},
+        _moved(store, "clusters", vi.FAILED, vi.CODES_FIRST, vi.IVF),
+        {"namespace": "clusters", "slot": "generation", "value": "4"},
+        {"namespace": "scan", "slot": "generation", "value": "3"},
+        {"namespace": "done", **method, "value": vi.IVF},
+        _moved(store, "done", vi.READY, vi.IVF, vi.IVF),
+    ]
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
+
+    def served(ns: str) -> tuple[object, ...]:
+        found = methods.method_from(values, ns, "documents")
+        return found.configured, found.serving, found.phase, found.reason, found.generation
+
+    assert served("graph") == ("exact", "hnsw", "queued", "moving", 0)
+    assert methods.method_from(values, "graph", "documents").table == "loom.chunk_vectors"
+    assert served("scan") == ("ivf", "exact", "verifying", "moving", 0)
+    assert served("clusters") == ("codes_first", "ivf", "failed", "failed", 4)
+    assert served("done") == ("ivf", "ivf", "ready", None, 0)
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) -> None:
+    """A row the release before this one wrote for a set from `hnsw` to a scan names
+    `hnsw` serving and keeps no graph, which no search may read: the scan serves, as
+    the read plan finds, and the status says so."""
+    rows = [
+        {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
+        _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
+    ]
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
+    found = methods.method_from(values, NS, "documents")
+    scan = methods.class_scan("documents")
+    assert (found.serving, found.phase, found.reason, found.table) == (
+        scan,
+        "queued",
+        "moving",
+        None,
+    )
+
+
+def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:
+    """Only the documents namespace-wide scope's moves are checked: another class's
+    serves its target at once. A queued row whose target already serves, a failed build
+    set again, holds no move; nor does a row that names another method than the
+    `method` row, or a scan word that is not a method this build serves."""
+    rows = [
+        {"namespace": NS, "slot": "method/code/", "value": vi.CODES_FIRST},
+        {
+            "namespace": NS,
+            "slot": "build/code/",
+            "value": vi.QUEUED,
+            "detail": json.dumps({"method": vi.CODES_FIRST, vi.SERVING: vi.EXACT}),
+        },
+        {"namespace": "again", "slot": vi.METHOD, "value": vi.IVF},
+        _moved("clickhouse", "again", vi.QUEUED, vi.IVF, vi.IVF),
+        {"namespace": "other", "slot": vi.METHOD, "value": vi.CODES_FIRST},
+        _moved("clickhouse", "other", vi.QUEUED, vi.IVF, vi.EXACT),
+        {"namespace": "scanned", "slot": vi.METHOD, "value": vi.IVF},
+        _moved("clickhouse", "scanned", vi.FAILED, vi.IVF, vi.BRUTE_FORCE),
+    ]
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
+    assert methods.method_from(values, NS, "code").serving == "codes_first"
+    assert (NS, "build/code/") not in values.moves and ("again", vi.BUILD) not in values.moves
+    again = methods.method_from(values, "again", "documents")
+    assert (again.serving, again.reason) == ("ivf", None)
+    assert methods.method_from(values, "other", "documents").serving == "codes_first"
+    scanned = methods.method_from(values, "scanned", "documents")
+    assert (scanned.serving, scanned.phase) == (methods.class_scan("documents"), "failed")
+
+
+def test_configured_reads_a_stored_value_as_method_from_does() -> None:
+    assert methods.configured(vi.DEFAULT, "documents") == methods.class_default("documents")
+    assert methods.configured("", "memory") == methods.class_default("memory")
+    assert methods.configured(vi.BRUTE_FORCE, "documents") == methods.class_scan("documents")
+    assert methods.configured("graph9", "documents") == methods.class_scan("documents")
+    codes_state.set_coded(set())
+    assert methods.configured(vi.CODES_FIRST, "memory") == "exact"
+    assert methods.configured(vi.IVF, "documents") == "ivf"
 
 
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -282,16 +995,223 @@ async def test_a_cleared_override_reads_the_class_default_without_the_namespace_
     rows[(NS, "method")] = "exact"
     rows[(NS, "method/documents/feature/x")] = "default"
     cleared = await _method("documents", "feature/x")
-    assert (cleared.configured, cleared.source, cleared.reason) == ("hnsw", "default", "not_built")
+    assert (cleared.configured, cleared.source, cleared.reason) == (
+        "hnsw",
+        "default",
+        "default_not_built",
+    )
     rows[(NS, "method")] = "default"
     assert (await _method("documents")).source == "default"
 
 
+async def test_each_memory_scope_reads_its_own_row_beside_the_namespace_row(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """A memory scope's own row wins over the namespace-wide row, which a scope without
+    one reads and a stored `default` does not; a memory scope's graph is ready when its
+    own build is, of its partitions alone, whatever the namespace-wide `build` row says."""
+    rows.update({(NS, "method"): "exact", (NS, "method/memory/private"): vi.HNSW})
+    rows.update({(NS, "build"): vi.FAILED, (NS, "build/memory/private"): vi.READY})
+    private = await _method("memory", "private")
+    assert (private.configured, private.serving, private.source, private.table) == (
+        "hnsw",
+        "hnsw",
+        "override",
+        "loom.memory_vectors",
+    )
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.serving, shared.source) == ("exact", "exact", "override")
+    rows[(NS, "method/memory/shared")] = vi.DEFAULT
+    shared = await _method("memory", "shared")
+    assert (shared.configured, shared.source) == ("codes_first", "default")
+
+    rows.update({(NS, "build"): vi.READY, (NS, "build/memory/private"): vi.BUILDING})
+    building = await _method("memory", "private")
+    assert (building.serving, building.phase, building.reason) == (
+        "codes_first",
+        "building",
+        "building",
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), list(itertools.combinations_with_replacement(classes.CHUNKS_ORDER, 2))
+)
+def test_chunks_take_the_first_method_either_memory_scope_names(
+    first: classes.Method, second: classes.Method
+) -> None:
+    """Every pair of methods, each scope naming either: the one `CHUNKS_ORDER` lists
+    first, a graph before clusters before the codes before the full-precision scan."""
+    assert classes.CHUNKS_ORDER == ("hnsw", "ivf", "codes_first", "exact")
+    assert classes.chunks_method(first, second) == first
+    assert classes.chunks_method(second, first) == first
+
+
+async def test_the_chunks_scope_follows_the_memory_scopes(
+    rows: dict[tuple[str, str], str],
+) -> None:
+    """The chunks scope is configured with what the memory scopes name, from the source of
+    the one that names it. Its `hnsw` is the chunk graph's, which serves once the
+    graph's own `build` row says `ready` or while a build keeps it serving, its table's
+    scan until then; any other method serves that scan, whose codes the leg reads first
+    where the table has them, so an `exact` the leg does not read says
+    `method_not_served`."""
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        None,
+    )
+    rows[(NS, "method/memory/shared")] = vi.HNSW
+    chunks = await _method("memory", "chunks")
+    assert (chunks.scope, chunks.configured, chunks.serving, chunks.phase) == (
+        "chunks",
+        "hnsw",
+        "codes_first",
+        "queued",
+    )
+    assert (chunks.source, chunks.reason, chunks.table) == ("override", "not_built", None)
+    # The memory scope's own graph says nothing of the chunk graph's.
+    rows[(NS, "build/memory/shared")] = vi.READY
+    rows[(NS, "build/memory/chunks")] = vi.BUILDING
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason) == ("codes_first", "building", "building")
+    rows[(NS, "build/memory/chunks")] = vi.READY
+    chunks = await _method("memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.reason, chunks.table) == (
+        "hnsw",
+        "ready",
+        None,
+        "loom.memory_chunk_vectors",
+    )
+
+    rows.update({(NS, "method/memory/shared"): "exact", (NS, "method"): "exact"})
+    chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.source, chunks.reason) == (
+        "exact",
+        "codes_first",
+        "override",
+        "method_not_served",
+    )
+
+    codes_state.set_coded(set())
+    rows.pop((NS, "method"))
+    plain = await _method("memory", "chunks")
+    assert (plain.configured, plain.serving, plain.reason) == ("exact", "exact", None)
+
+
+async def test_a_chunk_graph_kept_by_its_build_serves(rows: dict[tuple[str, str], str]) -> None:
+    """A chunk build that keeps the graph it replaces serving (`serving_graphs`) serves
+    that graph, and a namespace with no scope row follows the namespace's own `method`
+    row, as every namespace does before the scopes' gate."""
+    rows.update({(NS, "method"): vi.HNSW, (NS, "build/memory/chunks"): vi.BUILDING})
+    held = state.SlotValues(rows, serving_graphs=[(NS, "build/memory/chunks")])
+
+    async def slot_values(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return held
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(state, "slot_values", slot_values)
+        chunks = await _method("memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.phase, chunks.reason) == (
+        "hnsw",
+        "hnsw",
+        "building",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "private", "shared"),
+    [
+        ("hnsw", vi.IVF, ""),
+        ("hnsw", "", vi.IVF),
+        ("ivf", vi.HNSW, ""),
+        ("ivf", "exact", vi.HNSW),
+        ("hnsw", vi.HNSW, vi.IVF),
+        ("codes_first", vi.IVF, ""),
+    ],
+    ids=[
+        "default-hnsw-private-ivf",
+        "default-hnsw-shared-ivf",
+        "default-ivf-private-hnsw",
+        "default-ivf-exact-hnsw",
+        "hnsw-and-ivf",
+        "default-scan-private-ivf",
+    ],
+)
+def test_the_chunks_scope_serves_what_the_chunk_build_builds(
+    monkeypatch: pytest.MonkeyPatch, default: str, private: str, shared: str
+) -> None:
+    """The chunk build follows the memory scopes' rows alone (`domain.follows_method`),
+    so a scope whose `hnsw` or `ivf` is the class default, with no row, builds nothing
+    and the chunks scope ranks it as its scan: it is configured with what the chunk
+    build builds, from the source of the scope that names it, and serves that build once
+    it is ready."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", default)
+    rows = {
+        (NS, methods.slot("method", "memory", scope)): value
+        for scope, value in (("private", private), ("shared", shared))
+        if value
+    }
+    built = vi.follows_method([private, shared])
+    assert built in (vi.HNSW, vi.IVF)
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    rows[chunk_build] = vi.READY
+    values = state.SlotValues(rows, clustered=[chunk_build] if built == vi.IVF else [])
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        built,
+        built,
+        "override",
+        None,
+    )
+
+
+def test_two_scopes_of_the_class_default_ivf_leave_the_chunks_scope_unbuilt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the chunks scope serves the chunk copy, or names no reason, while both
+    memory scopes take the class default `ivf` and no row asks for a copy: neither the
+    copy nor the chunk copy is built, so the chunks scope reads as the scopes do. The chunk
+    build stays `ready`, as the sweep leaves it when it empties the chunk copy."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    chunk_build = (NS, methods.slot("build", "memory", "chunks"))
+    values = state.SlotValues({chunk_build: vi.READY}, clustered=[chunk_build])
+    private = methods.method_from(values, NS, "memory", "private")
+    found = methods.method_from(values, NS, "memory", "chunks")
+    assert private.reason == "default_not_built"
+    assert (found.configured, found.source, found.phase, found.reason) == (
+        "ivf",
+        "default",
+        private.phase,
+        "default_not_built",
+    )
+    assert found.serving != "ivf"
+
+
+async def test_an_unreadable_state_serves_the_chunks_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unreadable(spec: vi.IndexSpec, org: str) -> None:
+        return None
+
+    monkeypatch.setattr(state, "slot_values", unreadable)
+    found = await _method("memory", "chunks")
+    assert (found.configured, found.serving, found.source, found.reason) == (
+        "codes_first",
+        "codes_first",
+        "default",
+        "state_unread",
+    )
+
+
 def test_each_class_reads_its_slots_from_its_own_state_table() -> None:
     assert state_spec("memory") is MEMORY_INDEX
-    for cls in classes.VECTOR_CLASSES:
-        if cls != "memory":
-            assert state_spec(cls) is DOCUMENT_INDEX, cls
+    assert state_spec("documents") is DOCUMENT_INDEX
+    for cls in classes.SHARED_GRAPH_CLASSES:
+        assert state_spec(cls) is classes.CLASS_INDEXES[cls], cls
 
 
 def test_the_migration_constant_names_the_file() -> None:
@@ -300,6 +1220,16 @@ def test_the_migration_constant_names_the_file() -> None:
     )
     assert named.is_file(), named
     assert "vector_class" in named.read_text()
+
+
+def test_the_default_graph_gate_names_its_file() -> None:
+    """The build, the discovery and a set over a graph of the class default wait for the
+    gate's file, no earlier than the staging table's, and a search's stamp check waits out
+    the beat below it: a renumber that misses the constant would wait on another."""
+    migrations = ROOT / "schemas" / "migrations"
+    (gate,) = migrations.glob("*_vector_default_graph_gate.sql")
+    assert gate.name == f"{vi.DEFAULT_GRAPH_MIGRATION}_vector_default_graph_gate.sql"
+    assert vi.DEFAULT_GRAPH_MIGRATION > DOCUMENT_INDEX.staging_migration
 
 
 def test_each_default_setting_admits_only_served_methods() -> None:
@@ -331,9 +1261,12 @@ def test_class_default_reads_each_setting_at_call_time(monkeypatch: pytest.Monke
 
 
 def test_the_scan_before_any_probe_follows_the_coded_tables() -> None:
-    assert methods.scan_method("chunks") == "codes_first"
+    assert methods.scan_method("chunk_ivf") == "codes_first"
     assert methods.scan_method("loom.code_chunks_prefix") == "exact"
     assert methods.scan_method("events") == "exact"
+    # a fresh install creates `chunks` plain, every vector but a mirror's and a shadow's
+    # being in the copy
+    assert methods.scan_method("chunks") == "exact"
     codes_state.set_coded({"loom.events.embedding"})
     assert methods.scan_method("events") == "codes_first"
-    assert methods.scan_method("chunks") == "exact"
+    assert methods.scan_method("chunk_ivf") == "exact"

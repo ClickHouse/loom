@@ -54,10 +54,6 @@ jobs:
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-      - name: Install the pg_repack client for the cell
-        env:
-          PG_MAJOR: "16"
-        run: bash dev/ci_pg_repack.sh client
       - name: Check native tools
         run: |
           command -v docker
@@ -128,13 +124,10 @@ jobs:
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-      - name: Install faketime and the pg_repack client
-        env:
-          PG_MAJOR: "16"
+      - name: Install faketime
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends faketime
-          bash dev/ci_pg_repack.sh client
       - name: Start Postgres
         run: bash dev/ci_start_postgres.sh
       - name: Start a local S3-compatible store with object lock

@@ -33,11 +33,16 @@ RELATION_WORDS: Final[Mapping[str, str]] = {
 }
 # not a setting: the characters of the from node's text an edge's sentence quotes
 QUOTE_CHARS: Final = 80
+# How a sentence names the type of a row copied from outside Loom, whose type its writer
+# chose (`MemoryType` is free text): a row of no kind reads as a memory, and a kind's
+# words are Loom's whatever the row.
+COPIED_TYPE: Final = "memory"
 
 
 class NodeFacts(NamedTuple):
-    """What a sentence names of one end: its key, and its newest readable row's type,
-    state (`record_kinds.state_of`) and excerpt ('' for a high row)."""
+    """What a sentence names of one end: its key, and its newest readable row's type
+    (`COPIED_TYPE` for a row copied from outside Loom), state (`record_kinds.state_of`) and
+    excerpt ('' for a high row and for a copied one, which a sentence does not quote)."""
 
     key: str
     memory_type: str
@@ -72,6 +77,19 @@ def status_words(state: record_kinds.State | None, memory_type: str) -> str:
     words = f"{state.kind}, {state.status}" if state.status else state.kind
     aside = served_label.set_aside_words(state)
     return f"{words}, {aside}" if aside else words
+
+
+def node_name(
+    key: str, *, namespace: str = "", version: str = "", said: datetime | None = None
+) -> str:
+    """How a sentence names a node: its key, `in <namespace>` for one of another namespace
+    than the request's, and for a version of a decision `as said <day>`, or `version
+    <record id>` when it states no said time: `decision:queue in eng as said 3 Dec`."""
+    name = f"{key} in {namespace}" if namespace else key
+    if not version:
+        return name
+    when = served_label.written_day(said)
+    return f"{name} as said {when}" if when else f"{name} version {version}"
 
 
 def edge_at(edge: Edge) -> datetime:

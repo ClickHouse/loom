@@ -49,6 +49,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_access as plan_app
 from server.knowledge.app import sources as app
+from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.list_order import Position
@@ -60,8 +61,9 @@ from server.live.app.broker import request_reach
 from server.observability import genai
 from server.settings import settings
 from tests.unit import test_assigned_source as assigned
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_cli_knowledge_source import UPDATE, _answers, _run
+from tests.unit.test_cli_knowledge_source import UPDATE
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
@@ -297,8 +299,8 @@ def test_the_audit_row_names_it_when_sent(fake: _Store, fleet: dict[str, Any]) -
 def test_the_cli_sends_the_age_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sent = _answers(monkeypatch, 200, {"name": "handbook"})
-    assert _run([*UPDATE, "--recheck-after-s", "900"]) == 0
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook"})
+    assert run_source([*UPDATE, "--recheck-after-s", "900"]) == 0
     assert sent == [
         {
             "op": "knowledge.source.update",
@@ -308,11 +310,11 @@ def test_the_cli_sends_the_age_alone(
             "recheck_after_s": 900,
         }
     ]
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
-    assert _run([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--include", "pdf"]) == 2
+    assert run_source([*UPDATE, "--recheck-after-s", "900", "--pause"]) == 2
     assert len(sent) == 1
     with pytest.raises(SystemExit):
-        _run([*UPDATE, "--recheck-after-s", "-1"])
+        run_source([*UPDATE, "--recheck-after-s", "-1"])
 
 
 # ---- the reads ----
@@ -415,7 +417,9 @@ class _Mirror:
             for ns, uri in pairs
         ]
 
-    async def no_groups(self, org: str, wanted: list[Any]) -> list[dict[str, Any]]:
+    async def no_groups(
+        self, org: str, wanted: list[Any], emails: frozenset[str]
+    ) -> list[dict[str, Any]]:
         return []
 
     async def mirrors(self, org: str, namespaces: list[str], **_: Any) -> dict[str, str]:
@@ -624,6 +628,40 @@ def test_a_plans_asks_wait_at_most_the_live_timeout_together(
     assert deadlines == [105.0, 115.0]
 
 
+def test_a_plan_that_follows_another_waits_what_it_left_of_the_live_timeout(
+    mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two plans of one request under a live timeout of 5 s: the first plan's ask waits
+    2 s, and the second plan follows it and checks 10 s later, so its ask ends 3 s after
+    it starts: the two plans wait the timeout once together."""
+    clock, deadlines = [100.0], []
+
+    async def recheck(
+        org: str, targets: Any, *, auth: Any, deadline: float
+    ) -> list[permission_recheck.RecheckOutcome]:
+        deadlines.append(deadline)
+        clock[0] += 2.0
+        return ["admits"] * len(targets)
+
+    monkeypatch.setattr(permission_recheck, "recheck", recheck)
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", 5.0)
+    frozen = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(plan_app, "time", frozen)
+    monkeypatch.setattr(permission_recheck, "time", frozen)
+
+    async def run() -> None:
+        first = await _plan()
+        await first.check([_candidate(1)])
+        clock[0] += 10.0  # the request's other work
+        second = await _plan()
+        second.follow([first])
+        await second.check([_candidate(2)])
+
+    with request_work.bind(request_work.RequestWork()), coverage_tally.collect():
+        asyncio.run(run())
+    assert deadlines == [105.0, 115.0]
+
+
 def test_a_check_made_while_a_copy_is_asked_about_takes_no_answer_for_it(
     mirror: _Mirror, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -789,6 +827,10 @@ async def _no_statement(*_: Any, **__: Any) -> tuple[str, dict[str, Any]]:
     return "", {}
 
 
+# Asks for the exact scan, whose one stream over the whole mirror `_Stream` stands in for.
+_QUERY = HybridSearchQuery(ORG, (NS,), "m", [1.0], 10, brute_force=True)
+
+
 def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -799,12 +841,11 @@ def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     stream = _Stream([_candidate(1), _candidate(2), _candidate(3)])
     monkeypatch.setattr(source_search.store, "candidates", stream)
     monkeypatch.setattr(source_search, "_statement", _no_statement)
-    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:
         plan = await _plan()
         upstream.probe = lambda: (stream.open, plan._checking.locked())
-        pools = await source_search.discover(plan, query, legs=("semantic",), limit=10)
+        pools = await source_search.discover(plan, _QUERY, legs=("semantic",), limit=10)
         return [item.candidate["source_uri"] for item in pools["semantic"]]
 
     with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
@@ -829,10 +870,9 @@ def _searched(monkeypatch: pytest.MonkeyPatch, *uris: str) -> tuple[list[str], d
     stream = _Stream([{**_candidate(1), "source_uri": uri} for uri in uris])
     monkeypatch.setattr(source_search.store, "candidates", stream)
     monkeypatch.setattr(source_search, "_statement", _no_statement)
-    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:
-        pools = await source_search.discover(await _plan(), query, legs=("semantic",), limit=10)
+        pools = await source_search.discover(await _plan(), _QUERY, legs=("semantic",), limit=10)
         return [item.candidate["source_uri"] for item in pools["semantic"]]
 
     with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
@@ -1107,13 +1147,12 @@ def _copy(uri: str) -> plan_app.Admitted:
     return plan_app.Admitted(NS, {"namespace": MIRROR, "source_uri": uri}, document, access)
 
 
-@pytest.mark.parametrize(("subject", "served"), [(OWNER, True), ("user:bob", False)])
-def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
-    monkeypatch: pytest.MonkeyPatch, subject: str, served: bool
-) -> None:
-    """The live re-read refuses every reader but the account's owner before any upstream
-    call, so past the age a non-owner's copy is withheld and counted with no row read, and
-    the owner's is served once the source admits it."""
+def _confirm_past_age(monkeypatch: pytest.MonkeyPatch, auth: Any, served: bool) -> None:
+    """`auth` confirms a copy of the connected source past its age: served once the source
+    admits it, with one re-read and one row read, or withheld and counted with neither.
+    A sign-in subject owns the session it reads in (`own_subject`); a token made from
+    another has no session of its own."""
+    from server.core.errors import AuthInsufficientError
     from server.knowledge.app import connected_accounts
 
     reread: list[str] = []
@@ -1122,7 +1161,12 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
         return _connected()
 
     async def own_subject(auth: Any) -> tuple[str, str]:
+        if auth.creator:
+            raise AuthInsufficientError("no sign-in session")
         return ORG, auth.subject
+
+    async def in_standing(auth: Any, subject: str) -> tuple[str, str]:
+        return ORG, subject
 
     async def rereads(item: Any, *_: Any) -> Fresh:
         reread.append(item.source_uri)
@@ -1134,6 +1178,7 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     monkeypatch.setattr(plan_app, "now", lambda: NOW)
     monkeypatch.setattr(read_item, "source", source)
     monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
+    monkeypatch.setattr(connected_accounts, "_subject_in_standing", in_standing)
     monkeypatch.setattr(fresh, "_reread", rereads)
     monkeypatch.setattr(
         permission_recheck.broker,
@@ -1158,7 +1203,7 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     monkeypatch.setattr(plan_app.documents, "page_documents", page_documents)
     copy = _copy(f"notion:page-1#{SOURCE_ID}")
     with (
-        acting_as(principal("viewer", namespaces=(NS,), subject=subject)),
+        acting_as(auth),
         request_work.bind(request_work.RequestWork()),
         coverage_tally.collect() as tally,
     ):
@@ -1167,3 +1212,39 @@ def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
     assert tally.counts() == ({} if served else {"recheck_unavailable": 1})
     assert reread == ([copy.candidate["source_uri"]] if served else [])
     assert read == ([(MIRROR, copy.candidate["source_uri"])] if served else [])
+
+
+@pytest.mark.parametrize(("subject", "served"), [(OWNER, True), ("user:bob", False)])
+def test_a_connected_sources_copy_past_the_age_reaches_its_owner_alone(
+    monkeypatch: pytest.MonkeyPatch, subject: str, served: bool
+) -> None:
+    """The live re-read refuses every reader but the account's owner before any upstream
+    call, so past the age a non-owner's copy is withheld and counted with no row read, and
+    the owner's is served once the source admits it."""
+    _confirm_past_age(monkeypatch, principal("viewer", namespaces=(NS,), subject=subject), served)
+
+
+@pytest.mark.parametrize("live_accounts", [True, False])
+def test_a_connected_sources_copy_past_the_age_reaches_its_owners_personal_agent_token(
+    monkeypatch: pytest.MonkeyPatch, live_accounts: bool
+) -> None:
+    """The owner's personal agent token reads their connected account live when it carries
+    `live_accounts` (`connected_accounts.reading_subject`), so past the age its copy is
+    asked of the source and served as the owner's session's is; without the claim it is
+    withheld and counted, as for any reader but the owner."""
+    from server.settings import settings
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    agent = principal(
+        "viewer",
+        namespaces=(NS,),
+        subject="sa:laptop",
+        creator=OWNER,
+        parents=("login-1",),
+        parent_subjects=(OWNER,),
+        parent_iats=(int(time.time()),),
+        issued_at=int(time.time()),
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+    _confirm_past_age(monkeypatch, agent, live_accounts)

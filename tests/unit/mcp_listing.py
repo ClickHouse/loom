@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -28,3 +29,9 @@ def listed_tools(
     by_name = {t["name"]: t for t in tools}
     assert len(by_name) == len(tools), [t["name"] for t in tools]
     return by_name
+
+
+def budget_tokens(obj: object) -> int:
+    """The tokens the listing budget counts `obj` as: a quarter of its compact JSON, with
+    each non-ASCII character written as an escape."""
+    return len(json.dumps(obj, separators=(",", ":"))) // 4

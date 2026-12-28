@@ -118,6 +118,103 @@ def test_every_tag_and_excluded_tags_gate_through_the_parent() -> None:
     assert params["tags"] == ["a", "b"] and params["exclude_tags"] == ["wip"]
 
 
+def test_a_packs_repositories_leave_out_the_chunks_of_the_others() -> None:
+    """Fails when a chunk of another repository's long memory stays a candidate: it would
+    take a place in the leg's limit before the pool drops it. A key one row of the pack's
+    repositories holds, and a chunk of no memory, stay."""
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+    from server.memory.domain.fact_scope import SAME_REPOSITORY_SQL
+
+    params: dict[str, Any] = {}
+    pred = _chunk_parent_pred(_q(repo_tags=("repo:0123456789",)), params)
+    assert _PARENT_NOT_IN in pred and _PARENT_IN not in pred
+    assert "c.parent_memory_key NOT IN (SELECT memory_key FROM loom.memory_embeddings" in pred
+    (elsewhere,) = _parent_reads(pred)
+    assert elsewhere.endswith(f"GROUP BY memory_key HAVING NOT max({SAME_REPOSITORY_SQL}))")
+    assert params["repo_tags"] == ["repo:0123456789"]
+    assert "repo_tags" not in _chunk_parent_pred(_q(), {})
+
+
+def test_a_read_without_private_notes_leaves_their_chunks_out() -> None:
+    """Fails when the chunks of a long private note stay candidates of a pack's search: they
+    would take the anchors and the boosts of the rows it prints before the pool drops them.
+    A chunk of no memory stays."""
+    from server.memory.app.retrieval.chunks import _CAND_CHUNKS, _chunk_parent_pred
+
+    public = "NOT arrayExists(t -> startsWith(t, 'private-to:'), tags)"
+    for chunks in ("", _CAND_CHUNKS):
+        pred = _chunk_parent_pred(_q(private_tag=""), {}, chunks)
+        assert _PARENT_NOT_IN in pred and _PARENT_IN not in pred
+        (notes,) = _parent_reads(pred)
+        assert f"c.parent_memory_key NOT IN {notes}" in pred
+        rows, _, kept = notes.partition(" GROUP BY memory_key HAVING ")
+        assert "status IN (" not in rows  # a replaced note's chunks are in the table still
+        assert kept.startswith(f"NOT (min({public}) OR max({public} AND tombstoned_at IS NULL")
+    assert "private-to:" not in _chunk_parent_pred(_q(), {})
+
+
+def _without_memory_reads(sql: str) -> str:
+    """`sql` less each subquery of `loom.memory`, which the own-row term of a table that
+    names no writer reads the writer from."""
+    head = "(SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL"
+    while (at := sql.find(head)) >= 0:
+        depth = 0
+        for end in range(at, len(sql)):
+            depth += {"(": 1, ")": -1}.get(sql[end], 0)
+            if depth == 0:
+                break
+        sql = sql[:at] + sql[end + 1 :]
+    return sql
+
+
+def test_a_parent_read_binds_the_readers_own_rows_by_its_own_tables_columns() -> None:
+    """Fails when a read of the parents over `loom.memory_embeddings`, which has no writer
+    column, binds the reader's own rows by `actor`, as the read of `loom.memory` does: the
+    statement fails, and the chunk leg is dropped from every filtered search of a reader
+    with a set read on its own rows alone."""
+    from server.core.label_scope import LabelScope
+    from server.core.naming import shadow_of
+    from server.memory.app.retrieval.chunks import _chunk_parent_pred
+
+    label = LabelScope(
+        targets=("ns",),
+        own_only={shadow_of("ns"): frozenset({12})},
+        own_actor="sa:x",
+        org="clickhouse",
+    )
+    q = _q(
+        label=label,
+        tags=["a"],
+        exclude_tags=["wip"],
+        repo_tags=("repo:0123456789",),
+        private_tag="",
+    )
+    params: dict[str, Any] = {}
+    pred = _chunk_parent_pred(q, params)
+    reads = _parent_reads(pred)
+    assert len(reads) == 4  # the required tags, the excluded, the repositories, the notes
+    for read in reads:
+        assert "actor" not in _without_memory_reads(read), read
+        assert "(agent, user_id, session_id, memory_key) IN (SELECT" in read
+    # The read of the known parents is of `loom.memory`, which names the writer.
+    assert "AND actor = {ls_o:String}" in _without_memory_reads(pred.split(_PARENT_IN)[0])
+    assert params["ls_o"] == "sa:x"
+
+
+def test_a_statement_that_names_its_chunks_tests_their_parents_alone() -> None:
+    """Fails when stage 2 or a neighbour window, which know their few parents, test the
+    tags of every key of the namespace again."""
+    from server.memory.app.retrieval.chunks import _CAND_CHUNKS, _chunk_parent_pred
+
+    q = _q(tags=["a"], exclude_tags=["wip"], repo_tags=("repo:0123456789",))
+    keyed = (
+        "memory_key IN (SELECT parent_memory_key FROM loom.memory_chunks WHERE "
+        "org = {org:String} AND namespace IN {lk_n:Array(String)} AND " + _CAND_CHUNKS + ")"
+    )
+    assert _chunk_parent_pred(q, {}, _CAND_CHUNKS).count(keyed) == 3
+    assert "loom.memory_chunks" not in _chunk_parent_pred(q, {})
+
+
 def test_excluded_tags_alone_keep_session_only_chunks() -> None:
     """A chunk with no memory parent carries no tag: an exclusion keeps it, where a
     required tag would drop it."""

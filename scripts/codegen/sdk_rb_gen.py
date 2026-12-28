@@ -14,8 +14,9 @@ Two files under `sdk/ruby/lib/clickhouse/loom/generated/`:
   `client.identity_.members_in`).
 - `errors.rb`: one `Error` subclass per server error code (`PINNED_CONFLICT` →
   `ClickHouse::Loom::PinnedConflict`), from the same sources as the errors
-  reference (`docs_reference.py`), and `ERROR_CLASSES`, the code → class map
-  `Error.from_response` reads.
+  reference (`docs_reference.py`), `ERROR_CLASSES`, the code → class map
+  `Error.from_response` reads, and `REASON_CLASSES`, each refusal reason with a class of
+  its own (`server.core.refusals`).
 
 So a new server op or error code reaches the Ruby SDK by regeneration alone.
 
@@ -42,7 +43,9 @@ from scripts.codegen.common import (  # noqa: E402
     every_agent_ops,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
@@ -237,6 +240,13 @@ def build_ops() -> str:
         *[f"        {json.dumps(name)}," for name in session_content_ops()],
         "      ].freeze",
         "",
+        "      # The writes that store content under a label the server computes: a client",
+        "      # built with require_write_labels sends one only once the server reports",
+        "      # labels enforced.",
+        "      STORES_CONTENT = [",
+        *[f"        {json.dumps(name)}," for name in stores_content_ops()],
+        "      ].freeze",
+        "",
         '      # The reads whose agent defaults to every agent\'s rows: Client#call sends "*"',
         "      # there, not the bound agent, unless the input names one.",
         "      EVERY_AGENT_OPS = [",
@@ -338,6 +348,13 @@ def build_errors() -> str:
         "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
+        "    }.freeze",
+        "",
+        "    # Each refusal reason with an error class of its own, by the class's name: an",
+        "    # answer whose code is the class's code and whose reason is listed raises that",
+        "    # class (refusals.rb).",
+        "    REASON_CLASSES = {",
+        *[f"      {json.dumps(r)} => {json.dumps(c)}," for r, c in reason_classes().items()],
         "    }.freeze",
         "  end",
         "end",

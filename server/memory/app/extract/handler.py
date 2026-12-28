@@ -8,20 +8,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg_lease
+from server.core import instances, label_scope, pg_lease
 from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.naming import SENTINEL
 from server.embedding import get_embedder
 from server.memory.api.models_bulk import (
-    REFUSED,
     MemoryBulkSetInput,
+    MemoryBulkSetOutput,
     MemoryExtractionRetryMineInput,
     MemoryExtractionRetryMineOutput,
     MemoryExtractionStatusInput,
@@ -34,10 +42,13 @@ from server.memory.api.models_bulk import (
     _BulkSetResult,
     _ExtractionQueueRow,
     _RefusedFact,
+    is_refused,
     refused_facts,
 )
-from server.memory.app import user_corrections
+from server.memory.api.models_labels import Withheld
+from server.memory.app import labels, private_echo, private_notes, user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
+from server.memory.app.bulk_labels import MEMORY_SET_FROM_MESSAGES, write_extracted
 from server.memory.app.bulk_set import (
     detect_updates_override,
     handle_memory_bulk_set,
@@ -51,10 +62,23 @@ from server.memory.app.chunk_projection import write_memory_chunks
 from server.memory.app.projection_errors import (
     record_input_projection_failure,
 )
+from server.memory.app.projection_failures import CHUNKS_APART
+from server.memory.domain import review_policy
+from server.memory.store import review_gate
 from server.observability import degradations as _degradations
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
+
+_OP = MEMORY_SET_FROM_MESSAGES
+
+# The refusal of a call sent to the queue that per-item reads attribute while a window its
+# caller queued for the session still waits there (`_after_queued_windows`).
+WINDOWS_QUEUED_TEXT = (
+    "This capture draws on restricted items read for it, so it is extracted in the request, "
+    "and an earlier window you queued for its session still waits in the extraction queue: "
+    "send it again once that window is extracted, so its facts land after that window's."
+)
 
 
 def _message_dict(m: Any) -> dict[str, Any]:
@@ -264,14 +288,17 @@ async def _set_record_from_messages(
     input: MemorySetFromMessagesInput,
     msgs: list[dict[str, Any]],
     observation_date: str | None,
-    evidence_task: asyncio.Task[list[str]],
+    evidence: _EvidenceWrite,
     record_schema: dict[str, str | list[str]],
     *,
     operator_policy: str,
+    attributed: bool,
 ) -> MemorySetFromMessagesOutput:
     """Schema mode: ONE typed record matching the caller's schema, written
     through memory.bulk_set with its evidence links and inline record
-    projection."""
+    projection. A record that per-item reads attribute (`attributed`) is settled by them
+    (`bulk_labels.write_extracted`); one stored apart for them gets no typed record, which
+    `memory_records` would serve to every reader of the namespace."""
     from server.memory.app.extract import ExtractionError, extract_typed_record_iterative
 
     belief_source_links = 0
@@ -309,6 +336,7 @@ async def _set_record_from_messages(
         user_id=input.user_id,
         session_id=input.session_id,
         run_id=input.run_id,
+        per_item_outcome=input.per_item_outcome,
         entries=[
             _BulkSetEntry(
                 memory_key=input.memory_key or "",  # checked above, before the evidence write
@@ -325,23 +353,29 @@ async def _set_record_from_messages(
             )
         ],
     )
-    bulk_input._states_scope = True
+    bulk_input._states_scope = bulk_input._extracted = True
     from server.memory.app.pipeline import drop_deleted_values
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
     kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
-    bulk_out = await handle_memory_bulk_set(bulk_input) if kept else None
+    # The fields together: a field alone is a name the record and the note may share.
+    text = " ".join(f"{name} {value}" for name, value in record.record.items())
+    [private] = await private_echo.repeated(input.org, input.namespace, [text])
+    bulk_out: MemoryBulkSetOutput | None = None
+    apart: frozenset[str] = frozenset()
+    if kept and not private:
+        bulk_out, apart = await write_extracted(bulk_input, attributed=attributed)
     results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
-    # locked key) gets no evidence, typed record or count: the message did not produce
-    # the stored row. A restatement of the stored value keeps its evidence.
-    written = [r for r in results if r.conflict_verdict not in REFUSED]
-    evidence_ids = await evidence_task
+    # locked key, a label refused) gets no evidence, typed record or count: the message did
+    # not produce the stored row. A restatement of the stored value keeps its evidence.
+    written = [r for r in results if not is_refused(r)]
+    apart_links = _apart_links(written, apart, input.user_id)
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
+    own_keys = [r.memory_key for r in written if r.memory_key not in apart]
     try:
         belief_source_links = await _link_written_memories_to_evidence(
-            input,
-            [r.memory_key for r in written],
-            evidence_ids,
+            input, own_keys, evidence_ids, apart_links=apart_links
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link failed (non-fatal): %s", e)
@@ -349,11 +383,15 @@ async def _set_record_from_messages(
             input,
             projection="memory_belief_sources",
             error=e,
-            memory_keys=[r.memory_key for r in written],
+            memory_keys=own_keys,  # a retry reads the rows of its keys under the target
             payload={"evidence_ids": evidence_ids},
         )
-    # The typed record follows the row: none for an unchanged entry (version 0).
-    if any(r.version > 0 for r in written):
+    # The typed record follows the row: none for an unchanged entry (version 0), and none
+    # for a row stored apart, which `memory_records`, keyed by namespace alone, would serve
+    # to every reader.
+    if any(r.version > 0 and r.memory_key in apart for r in written):
+        _degradations.partial("records", "projection_skipped", "record stored apart for its label")
+    elif any(r.version > 0 for r in written):
         try:
             projected = await _write_inline_record_projection(
                 input,
@@ -384,7 +422,9 @@ async def _set_record_from_messages(
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
+        applied=bulk_out.applied if bulk_out is not None else None,
         proposed=list(getattr(bulk_out, "proposed", None) or []),
+        skipped_protected=list(getattr(bulk_out, "skipped_protected", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -392,6 +432,7 @@ async def _set_record_from_messages(
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         stubbed_fields=stubbed_fields,
+        dropped_private=int(private),
         value_updates_linked=last_value_updates_linked.get(),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
@@ -399,18 +440,19 @@ async def _set_record_from_messages(
 
 
 async def _record_unextracted(
-    evidence_task: asyncio.Task[list[str]],
+    evidence: _EvidenceWrite,
     *,
     operator_policy: str,
 ) -> MemorySetFromMessagesOutput:
     """Schema mode under LOOM_LLM_PROVIDER=none: only a model writes the record, so the
-    turns are kept as evidence and nothing else is written. Record mode never runs the
-    pipeline, whose forget step would retire memories a record request does not name."""
+    turns are kept as evidence (none stored apart, which no fact links) and nothing else is
+    written. Record mode never runs the pipeline, whose forget step would retire memories a
+    record request does not name."""
     from server.memory.app.pipeline import note_extraction_skipped
 
     note_extraction_skipped()
     return MemorySetFromMessagesOutput(
-        evidence_ids=await evidence_task,
+        evidence_ids=await evidence.ids(fact_stored_apart=False),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
@@ -446,59 +488,22 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
     return steps
 
 
-async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: each entity type the model gave and relation verb outside the
-    namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). A verb is compared and named in the form triples store it, against the
-    stored form of each accepted verb's name and alias, as declared cardinality and a
-    closure read the registry. Cold (no ontology) namespaces return empty."""
-    ontology_warnings: list[str] = []
-    try:
-        from server.identity.app.namespace_ontology import load_namespace_ontology
-        from server.memory.domain.graph_quality import lemma_relation
-
-        ont = await load_namespace_ontology(input.org, input.namespace)
-        if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = set(ont.get("relation_verb", []))
-            seen_type_warnings: set[str] = set()
-            seen_verb_warnings: set[str] = set()
-            for fact in state.extracted_facts or []:
-                for t_lc in (fact.get("entity_types") or {}).values():
-                    if (
-                        accepted_types
-                        and t_lc not in accepted_types
-                        and t_lc not in seen_type_warnings
-                    ):
-                        seen_type_warnings.add(t_lc)
-                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
-                for triple in fact.get("relations") or []:
-                    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
-                        continue
-                    stored = lemma_relation(str(triple[1]))
-                    if (
-                        stored
-                        and accepted_verbs
-                        and stored not in accepted_verbs
-                        and stored not in seen_verb_warnings
-                    ):
-                        seen_verb_warnings.add(stored)
-                        ontology_warnings.append(f"relation_verb:{stored} not in accepted ontology")
-    except Exception as e:  # noqa: BLE001 — warnings are advisory
-        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
-        log.warning("ontology-warning check failed (non-fatal): %s", e)
-    return ontology_warnings
-
-
 async def _project_extraction(
     input: MemorySetFromMessagesInput,
     msgs: list[dict[str, Any]],
     state: Any,
     evidence_ids: list[str],
+    turns: _Turns,
+    *,
+    written: list[_BulkSetResult],
+    apart_links: list[tuple[str, str, str]],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary, user corrections — run together; returns the belief-source
-    links made. A memory the capture adopted is linked to the turns that decided it."""
+    links made. A memory the capture adopted is linked to the turns that decided it. The
+    chunks are stored where `turns` says. `written` is the write's result rows and
+    `apart_links` the links of those stored apart (`_apart_links`), which decided whether
+    the evidence was written."""
     # An adopted memory keeps its key: its fact's refs are filed under it.
     adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
     linked_facts = [*state.extracted_facts, *adopted_facts]
@@ -510,7 +515,8 @@ async def _project_extraction(
     evidence_refs_by_memory_key, evidence_scope_by_memory_key = _scoped_evidence_refs(
         msgs, linked_facts, evidence_ids
     )
-    written_keys = {str(w["memory_key"]) for w in state.written}
+    written_keys = {r.memory_key for r in written}
+    apart = state.apart
     scope_counts: dict[str, int] = {}
     for key, scope in evidence_scope_by_memory_key.items():
         if key in written_keys and scope != SCOPE_CITED:
@@ -520,29 +526,36 @@ async def _project_extraction(
 
         for scope, n in scope_counts.items():
             record_drop(input.org, input.namespace, "evidence.link", f"{scope}_fallback", n=n)
-    written_memory_keys = [str(w["memory_key"]) for w in state.written]
-    # A raw-turn chunk names only a served memory as its parent: a chunk hit folds onto
-    # its parent's key, which must not reach a reader for a memory still waiting for
-    # review. The chunk itself is written: raw turns are searchable whatever was kept.
-    # Under `proposed` every row written waits, and a result that wrote no row (an exact
-    # repeat folded into a waiting capture) may name a waiting one, so none is a parent.
+    # A row stored apart for its label is under the target's derived shadow and maybe its
+    # person's user: its evidence is linked there by the id its result names, and a failed
+    # link is recorded there under those ids (`_link_apart`).
+    own_keys = [r.memory_key for r in written if r.memory_key not in apart]
+    # A raw-turn chunk names only a memory served to its readers as its parent: a chunk hit
+    # folds onto its parent's key, which must not reach a reader for a memory still waiting
+    # for review, nor, from a chunk of the namespace, for one stored apart. Turns stored
+    # apart take the label of the rows stored apart, so their chunks name those rows, whose
+    # erasure purges them, and are chunked only beside their evidence rows, which those
+    # rows link (`_EvidenceWrite`). The chunk itself is written: raw turns are searchable
+    # whatever was kept. Under `proposed` every row written waits, and a result that wrote
+    # no row (an exact repeat folded into a waiting capture) may name a waiting one, so none
+    # is a parent.
+    parents = [r.memory_key for r in written if r.memory_key in apart] if turns.apart else own_keys
     waiting = set(state.proposed)
-    served_memory_keys = (
-        [] if state.propose else [k for k in written_memory_keys if k not in waiting]
-    )
+    served_memory_keys = [] if state.propose else [k for k in parents if k not in waiting]
 
     async def _project_evidence_links() -> int:
         try:
-            with traced("extract.evidence_link", written=len(state.written)):
+            with traced("extract.evidence_link", written=len(written)):
                 return int(
                     await _link_written_memories_to_evidence(
                         input,
-                        written_memory_keys,
+                        own_keys,
                         evidence_ids,
                         evidence_ids_by_memory_key=evidence_ids_by_memory_key,
                         evidence_refs_by_memory_key=evidence_refs_by_memory_key,
                         evidence_scope_by_memory_key=evidence_scope_by_memory_key,
                         known_links=[(k, mid) for k, mid, _ in state.adopted_links],
+                        apart_links=apart_links,
                     )
                     or 0
                 )
@@ -552,7 +565,7 @@ async def _project_extraction(
                 input,
                 projection="memory_belief_sources",
                 error=e,
-                memory_keys=written_memory_keys,
+                memory_keys=own_keys,
                 payload={"evidence_ids": evidence_ids},
             )
             return 0
@@ -562,22 +575,30 @@ async def _project_extraction(
     # so backgrounding risks a query landing before they embed (read-your-
     # write gap). Fail-open.
     async def _project_chunks() -> None:
+        if turns.apart and not evidence_ids:
+            return
         try:
             with traced("extract.chunks_write", messages=len(msgs)):
                 await write_memory_chunks(
-                    input,
+                    turns.input,
                     msgs,
                     parent_memory_keys=served_memory_keys,
                     evidence_ids=evidence_ids,
+                    label=turns.label,
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
+            payload: dict[str, Any] = {"message_count": len(msgs)}
+            if turns.apart:
+                # The shadow holds other captures' turns of the session under other labels:
+                # the retry chunks this call's turns alone, by their ids.
+                payload |= {**(turns.label or {}), "evidence_ids": evidence_ids}
             await record_input_projection_failure(
-                input,
-                projection="memory_chunks",
+                turns.input,
+                projection=CHUNKS_APART if turns.apart else "memory_chunks",
                 error=e,
-                memory_keys=written_memory_keys,
-                payload={"message_count": len(msgs)},
+                memory_keys=parents,
+                payload=payload,
             )
 
     # The committed facts, rather than the raw transcript, determine the digest.
@@ -591,7 +612,7 @@ async def _project_extraction(
                 input,
                 projection="session_summaries",
                 error=e,
-                memory_keys=written_memory_keys,
+                memory_keys=own_keys,
                 payload={"message_count": len(msgs)},
             )
 
@@ -675,10 +696,17 @@ async def handle_memory_set_from_messages(
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
     kept = await _without_removed_turns(input) if input.source_class is not None else input
+    kept = kept and await _without_private_echoes(kept)
     if kept is None:
         return MemorySetFromMessagesOutput(ignored_args=ignored)
-    out = await _set_from_messages(kept, rule_agent, learnings_on)
+    with labels.one_call():  # one read of the run evidence for the queue and every fact
+        out = await _set_from_messages(kept, rule_agent, learnings_on, replayed)
     out.ignored_args = [*out.ignored_args, *ignored]
+    if out.dropped_private:
+        # Told to a caller who reads the notes, as every count of them is.
+        reach = partial(private_notes.reach, input.org, input.namespace)
+        if await private_notes.beside(_OP, reach, None) is None:
+            out.dropped_private = 0
     return out
 
 
@@ -711,6 +739,34 @@ async def _without_removed_turns(
     return input.model_copy(update={"messages": kept, "last_messages": context})
 
 
+async def _without_private_echoes(
+    input: MemorySetFromMessagesInput,
+) -> MemorySetFromMessagesInput | None:
+    """`input` without what its turns, and the texts of the session's Loom calls, repeat of
+    the private notes of the session's person, and without the keys the team does not
+    hold; None when no message is left. Before anything is stored or queued, and again on a
+    replay, for a note saved in between."""
+    org, team = input.org, input.namespace
+    # The keys too: the notes of a caller they are not shown to are not split from the team's.
+    texts = (input.messages, input.last_messages, input.session_values, input.served_keys)
+    cut = await private_echo.unechoed(org, team, texts)
+    if cut is texts:
+        return input
+    messages, context, values, served = cut
+    messages = [m for m in messages if m.content]
+    if not messages:
+        return None
+    keys = await private_notes.split_keys(_OP, org, team, served)
+    return input.model_copy(
+        update={
+            "messages": messages,
+            "last_messages": [m for m in context if m.content],
+            "session_values": values,
+            "served_keys": keys.team,
+        }
+    )
+
+
 async def _without_capture_review(
     input: MemorySetFromMessagesInput,
 ) -> tuple[MemorySetFromMessagesInput, list[str]]:
@@ -735,6 +791,7 @@ async def _set_from_messages(
     input: MemorySetFromMessagesInput,
     rule_agent: str,
     learnings_on: bool,
+    replayed: bool,
 ) -> MemorySetFromMessagesOutput:
     """Extract memorable facts from raw messages and bulk-write them (or queue them).
 
@@ -743,7 +800,8 @@ async def _set_from_messages(
     there is no extractor: the pipeline runs with an extract step that asks no model
     (`pipeline._step_llm_extract`), a record request keeps its turns and writes nothing
     else (`_record_unextracted`), and a deferred request is queued and replayed the same
-    way.
+    way. `replayed` marks the queue's replay of a window for the pipeline
+    (`WorkflowState.queued`).
     """
     detect_updates_override.set(input.detect_updates)
     last_value_updates_linked.set(0)
@@ -756,12 +814,10 @@ async def _set_from_messages(
         input.model_dump(),
         transcript_content(input.model_dump()),
     )
-    if input.defer:
-        return await _enqueue_deferred(input, rule_agent)
-    if _deferred_by_allowlist(input):
-        out = await _enqueue_deferred(input, rule_agent)
-        out.deferred_by = "allowlist"
-        return out
+    queued_by = _queued_by(input)
+    attribution = await _attribution(input, queued_by)
+    if queued_by and not attribution.apart:
+        return await _deferred(input, rule_agent, queued_by)
     from server.memory.app import extraction_policy
 
     # The operator's policy, never the request's. Read before anything is
@@ -793,22 +849,22 @@ async def _set_from_messages(
                 "message": "memory_key is required when record_schema is set",
             },
         )
-    # The pipeline never reads the evidence ids; the write runs beside it and is awaited
-    # where the ids are first used.
-    evidence_task = create_deferred_task(_source_evidence_ids(input, msgs, observation_date))
+    turns = await _turns(input, attribution)
+    evidence = _EvidenceWrite.start(turns, msgs, observation_date)
 
     # Schema mode: ONE typed record matching the caller's schema, which only a model
     # writes, so under LOOM_LLM_PROVIDER=none the request keeps its evidence alone.
     if input.record_schema is not None:
         if settings.llm_disabled():
-            return await _record_unextracted(evidence_task, operator_policy=operator_policy)
+            return await _record_unextracted(evidence, operator_policy=operator_policy)
         return await _set_record_from_messages(
             input,
             msgs,
             observation_date,
-            evidence_task,
+            evidence,
             input.record_schema,
             operator_policy=operator_policy,
+            attributed=attribution.apart,
         )
 
     # Pipeline DAG: each step mutates a shared WorkflowState. Default is
@@ -834,11 +890,14 @@ async def _set_from_messages(
         max_tokens=input.max_tokens,
         extra_tags=list(input.extra_tags or []),
         source_class=input.source_class,
+        queued=replayed,
         valid_at=input.valid_at,
         rule_agent=rule_agent,
         agent_learnings=learnings_on,
         propose=input.proposed,
         expire_before=input.expire_offered_before,
+        per_item_outcome=input.per_item_outcome,
+        attributed=attribution.apart,
         **_extract_request_pins(input),
     )
     try:
@@ -858,19 +917,22 @@ async def _set_from_messages(
             "set_from_messages: hash-deduped %d facts (already in namespace)",
             state.skipped_dedup,
         )
-    evidence_ids = await evidence_task
+    written = [_BulkSetResult.model_validate(w) for w in state.written]
+    apart_links = _apart_links(written, state.apart, input.user_id)
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     _ing_clock.mark("evidence_write")  # only what the pipeline did not cover
-    belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
+    belief_source_links = await _project_extraction(
+        input, msgs, state, evidence_ids, turns, written=written, apart_links=apart_links
+    )
     _ing_clock.mark("projections")
 
-    ontology_warnings = await _ontology_warnings(input, state)
-    _ing_clock.mark("ontology")
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
     return MemorySetFromMessagesOutput(
-        written=[_BulkSetResult.model_validate(w) for w in state.written],
+        written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
+        applied=state.applied,
         proposed=list(state.proposed),
         tokens_in=state.tokens_in,
         tokens_out=state.tokens_out,
@@ -880,14 +942,18 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        # Once a key: a forget request names one the batch then writes a replacement under.
+        skipped_protected=list(dict.fromkeys(state.skipped_protected)),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
         adopted=state.adopted,
+        dropped_private=state.dropped_private,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
-        ontology_warnings=ontology_warnings,
+        ontology_notes=write_notes.wire(state.ontology_notes),
+        ontology_warnings=write_notes.warning_texts(state.ontology_notes),
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         pipeline_errors=list(state.errors),
@@ -897,6 +963,203 @@ async def _set_from_messages(
         under_operator_policy=bool(operator_policy),
         **_extract_cache_fields(state),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Turns:
+    """Where a call stores what it stores from its turns, their evidence rows and raw-turn
+    chunks: under `input`'s namespace and user, a chunk with the label columns `label`
+    (`label_scope.DEPENDENT_COLUMNS`; None for a chunk of the namespace itself); nowhere
+    when `held`."""
+
+    input: MemorySetFromMessagesInput
+    label: dict[str, Any] | None = None
+    held: bool = False
+
+    @property
+    def apart(self) -> bool:
+        """Whether the turns are kept from the target's readers: stored in its derived
+        shadow, or held, which stores no evidence row of them and so no chunk
+        (`_EvidenceWrite.ids`)."""
+        return self.label is not None or self.held
+
+
+@dataclass(frozen=True, slots=True)
+class _EvidenceWrite:
+    """The call's evidence write, as its `turns` say where (`start`), read where the ids are
+    first used, once the facts are written (`ids`). The write of turns stored in the target
+    runs beside the pipeline, which never reads the ids (`begun`); turns kept apart wait for
+    the facts."""
+
+    turns: _Turns
+    write: Callable[[], Awaitable[list[str]]]
+    begun: asyncio.Task[list[str]] | None
+
+    @classmethod
+    def start(
+        cls, turns: _Turns, msgs: list[dict[str, Any]], observation_date: str | None
+    ) -> _EvidenceWrite:
+        write = partial(_source_evidence_ids, turns.input, msgs, observation_date)
+        return cls(turns, write, None if turns.apart else create_deferred_task(write()))
+
+    async def ids(self, *, fact_stored_apart: bool) -> list[str]:
+        """The call's evidence ids. Turns stored apart are written only once a fact is stored
+        apart beside them, which links them; with none, the call notes
+        `memory_evidence: projection_skipped`. Held turns are written nowhere, as `_turns`
+        noted. A person erasure of a fact takes the turns it links
+        (`derived_erasure.purge_turns`), those another fact of the call links too: that fact
+        keeps its links, with no turn text."""
+        if self.begun is not None:
+            return await self.begun
+        if self.turns.held:
+            return []
+        if not fact_stored_apart:
+            _degradations.partial("memory_evidence", "projection_skipped", "no fact stored apart")
+            return []
+        return await self.write()
+
+
+async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribution) -> _Turns:
+    """Where the call stores its turns (`_Turns`). A call per-item reads attribute stores
+    them in the target's derived shadow (`labels.store_namespace`), as its label stores a
+    fact: under its user (`attribution.user_id`), a chunk with its label. A fact whose own
+    label settles otherwise can be stored under another user, so a person erasure binds a
+    chunk to its turn's evidence row (`apart_turns`). That label set is stored first
+    (`labels.record_write`), so no chunk is stored without it, whatever the facts' writes
+    store; its 503 is `retryable`, since nothing is stored yet. Until every live replica
+    erases such turns (`label_scope.CAPTURE_TURNS_MIGRATION`), the call holds them, stores
+    none and notes `memory_evidence: projection_skipped`: an older replica's session or
+    person erasure would leave them behind and pass its census. Any other call stores them
+    in the target under the request's identity."""
+    if not attribution.apart:
+        return _Turns(input)
+    if not await instances.fleet_at_cached(label_scope.CAPTURE_TURNS_MIGRATION):
+        _degradations.partial("memory_evidence", "projection_skipped", "a live replica is older")
+        return _Turns(input, held=True)
+    from server.memory.app.provenance import writer_actor
+
+    label = attribution.label
+    try:
+        await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
+    except BackendUnavailableError as e:
+        e.extra.setdefault("retryable", True)
+        raise
+    where = {"namespace": labels.store_namespace(input.namespace, label)}
+    stored = input.model_copy(update={**where, "user_id": attribution.user_id})
+    columns = label_scope.carried(labels.label_columns(label), label_scope.DEPENDENT_COLUMNS)
+    return _Turns(stored, columns)
+
+
+async def _attribution(input: MemorySetFromMessagesInput, queued_by: str) -> labels.Attribution:
+    """What the request's per-item reads make of its facts (`labels.attribution_of`), read
+    before the queue and anything stored: the queue's replay runs without the request's
+    token, so it could neither attribute a write to those reads nor answer it, and an
+    outcome that refuses every fact refuses the call before a model call or an evidence row.
+    The facts' labels reuse this read and outcome (`one_call`). A capture they attribute is
+    refused there too where a review would hold its facts (`_refuse_held_apart`) and, sent
+    to the queue (`queued_by`), while a window its caller queued for the session waits there
+    (`_after_queued_windows`). Their 503s (`derivation_pending`, `rollout_incomplete`, an
+    unread review rule or queue) are `retryable`, though the op is not idempotent, since
+    nothing is stored yet; one held for good by reads a run lost (`run_incomplete`) keeps
+    its `retryable: false`."""
+    ctx = labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        _OP,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
+    try:
+        attribution = await labels.attribution_of(ctx)
+        if attribution.apart:
+            await _refuse_held_apart(input, attribution.user_id)
+            if queued_by:
+                await _after_queued_windows(input)
+    except (BackendUnavailableError, OverloadedError) as e:
+        e.extra.setdefault("retryable", True)
+        raise
+    return attribution
+
+
+async def _refuse_held_apart(input: MemorySetFromMessagesInput, user_id: str) -> None:
+    """403 `review_required` for a capture whose facts are stored apart, under `user_id`,
+    where a review would hold them: one sent with `proposed`, and one the target's review
+    rule holds for its writer. No reviewer of the target may read what such a fact was
+    drawn from, so none is held, and every resend would pay for the model and store the
+    turns again to store no fact. A fact kept under its person is outside the rule.
+    `memory.set` refuses fact by fact under the rule and lets a restatement of the fact its
+    key holds through (`write._review_outcome`); this refuses the whole capture before the
+    model is asked, so a restatement is refused with the rest, though it would add no
+    content."""
+    if input.proposed:
+        raise AuthInsufficientError(review_policy.CAPTURE_HELD_APART, reason="review_required")
+    rule = await review_gate.writer_rule(
+        get_client(), input.org, input.namespace, user_id, input.session_id
+    )
+    if review_policy.rule_on(rule):
+        raise AuthInsufficientError(review_policy.CAPTURE_UNDER_RULE, reason="review_required")
+
+
+async def _deferred(
+    input: MemorySetFromMessagesInput, rule_agent: str, queued_by: str
+) -> MemorySetFromMessagesOutput:
+    """The queue's answer to a call that `defer` or the operator's allowlist sends to the
+    queue (`queued_by`, `_queued_by`). A call that per-item reads attribute is never
+    queued: it is extracted in the request, after the windows its caller already queued
+    for the session (`_attribution`)."""
+    out = await _enqueue_deferred(input, rule_agent)
+    out.deferred_by = queued_by
+    return out
+
+
+def _queued_by(input: MemorySetFromMessagesInput) -> str:
+    """What sends a call to the queue: `flag` for `defer`, `allowlist` for the operator's
+    deferral list (`_deferred_by_allowlist`), '' for neither."""
+    return "flag" if input.defer else "allowlist" if _deferred_by_allowlist(input) else ""
+
+
+async def _after_queued_windows(input: MemorySetFromMessagesInput) -> None:
+    """503 `OVERLOADED` (`windows_queued`) for a call sent to the queue that per-item reads
+    attribute, which is extracted in the request, while a window its caller queued for the
+    session still waits in the queue: a later window's facts are compared against the
+    earlier ones', so they land after them, as a queued call's would. Only the caller's own
+    windows count, so the answer reveals no other principal's. Nothing is stored before
+    it, so it is retryable after the queue's cadence."""
+    from server.memory.app import extraction_queue
+    from server.memory.app.provenance import writer_actor
+    from server.settings import settings
+
+    if await extraction_queue.session_waiting(
+        input.org,
+        input.namespace,
+        input.agent,
+        input.user_id,
+        input.session_id,
+        enqueued_by=writer_actor(),
+    ):
+        raise OverloadedError(
+            WINDOWS_QUEUED_TEXT,
+            reason="windows_queued",
+            retry_after_s=settings.extraction_queue_interval_seconds,
+            retryable=True,
+        )
+
+
+def _apart_links(
+    written: Iterable[_BulkSetResult], apart: frozenset[str], user_id: str
+) -> list[tuple[str, str, str]]:
+    """`(memory_key, memory_id, user)` of each written row stored apart with a memory id,
+    linked by that id (`apart_links`); its user is its kept user, else `user_id`."""
+    return [
+        (r.memory_key, r.memory_id, _kept_user(r.withheld) or user_id)
+        for r in written
+        if r.memory_key in apart and r.memory_id
+    ]
+
+
+def _kept_user(withheld: Withheld | None) -> str:
+    """The user a result row's answer keeps it for (`withheld.kept_in`); '' for none."""
+    return withheld.kept_in.user_id if withheld is not None and withheld.kept_in else ""
 
 
 def _observe_task_result(task: asyncio.Task[Any]) -> None:
@@ -958,6 +1221,7 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
     return {
         "coverage_sweep": getattr(input, "coverage_sweep", None),
         "llm_cache": getattr(input, "llm_cache", None),
+        "extract_profile": getattr(input, "extract_profile", None),
         # What the session's Loom calls carried, clipped.
         "session_values": [
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v

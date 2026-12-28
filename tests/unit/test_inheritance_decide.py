@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -98,6 +99,8 @@ class _World:
         monkeypatch.setattr(nc, "restricted_set", self._restricted_set)
         monkeypatch.setattr(inheritance_decide, "namespace_row", self._directory_row)
         monkeypatch.setattr(inheritance_decide, "CodeRepo", lambda _ch=None: self.store)
+        # The trunk's registry row is read through `repo_registry.live_row`, off this store.
+        monkeypatch.setattr("server.code.store.index.CodeRepo", lambda _ch=None: self.store)
         monkeypatch.setattr(inheritance_decide.leases, "cluster_lease", self._lease)
         monkeypatch.setattr(inheritance_decide, "accounts_change", self._claim)
         monkeypatch.setattr(inheritance_decide.audit, "emit", self._emit)
@@ -122,7 +125,7 @@ class _World:
             ns: (ns in self.restricted, False, self.policies.get(ns))
             for ns in {*self.policies, *self.restricted}
         }
-        return nc._kept(org, rules, None)
+        return nc._kept(org, rules, None, time.monotonic())
 
     async def _directory_row(self, org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
         if namespace in self.now:
@@ -486,7 +489,7 @@ def journal(monkeypatch: pytest.MonkeyPatch) -> _Journal:
     monkeypatch.setattr(governance_journal, "record", found.record)
     monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
     monkeypatch.setattr(governance_journal, "_held", HELD)
-    monkeypatch.setattr(governance_journal, "_stored", _stored)
+    monkeypatch.setattr(governance_journal, "stored_rows", _stored)
     return found
 
 

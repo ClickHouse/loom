@@ -24,6 +24,7 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
 from server.core import governance_journal, grant_cache, leases
+from server.core.governance_fields import UNREAD
 from server.core.logging_config import request_id_var
 from server.observability import audit
 from server.settings import settings
@@ -85,12 +86,18 @@ class _World:
             raise RuntimeError("the write did not land")
         (row,) = rows
         held = kw["stored"]
-        added = set(row["audience_grants"]) - set(held[0]["audience_grants"] if held else ())
+        # The records the write journals, as `governed_write` builds them.
+        _, widening = governance_journal._changes(
+            table,
+            [(held[0] if held else None, row)],
+            actor="ada@example.com",
+            default=UNREAD,
+        )
         self.journal.append(
             {
                 "table": table,
                 "request_id": request_id_var.get(),
-                "widening": bool(added),
+                "widening": widening,
                 "to": list(row["audience_grants"]),
             }
         )
@@ -182,6 +189,10 @@ def test_two_replicas_at_once_write_audit_and_journal_the_change_once(
     # the journal's change id is the configuration change's, the same on any retry
     change = record["subject"]["change"]
     assert world.journal[0]["request_id"] == f"code_repo_audience:acme:app:{change}"
+    # journalled under the configuration and its generation, which a restore reports as
+    # made again by the configuration
+    (recorded,) = world.journal[0]["widening"]
+    assert (recorded.actor, recorded.config_generation) == ("config:code_repos", "2")
     assert ac._done and world.outcomes.count("applied") == 1
 
 
@@ -213,7 +224,7 @@ def test_a_change_at_the_same_generation_applies_only_its_narrowing_and_drifts(
     _configure(monkeypatch, 5, _entry("app", ("group:eng", "group:ops")))
     asyncio.run(ac.apply_once())
     assert store.stored(world.rows["app"]).grants == ("group:eng",)
-    assert [j["widening"] for j in world.journal] == [False]
+    assert [bool(j["widening"]) for j in world.journal] == [False]
     assert ac.drift() == ["acme/app"] and "drift" in world.outcomes
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
@@ -235,7 +246,7 @@ def test_a_newer_generation_with_the_stored_value_takes_the_row_so_an_older_one_
     stored = store.stored(world.rows["app"])
     assert (stored.grants, stored.generation) == (("group:eng",), 5)
     # the same list again: no audit row, and the journal sees no grant added
-    assert world.audits == [] and [j["widening"] for j in world.journal] == [False]
+    assert world.audits == [] and [bool(j["widening"]) for j in world.journal] == [False]
     # a pod of release 4, which set another value, comes up late
     _replica()
     _configure(monkeypatch, 4, _entry("app", ("group:ops",)))
@@ -313,6 +324,22 @@ def test_a_maintainers_value_is_kept_until_the_configuration_sets_the_key(
     assert world.journal == [] and store.stored(world.rows["app"]).source == "op"
 
 
+# The readiness line for one entry whose `audience_grants` cannot be used.
+_UNUSABLE = (
+    "code repo audience grants: 1 entries have audience_grants that cannot be used; an "
+    "entry that is served is served with none (see the log)"
+)
+
+
+def _publish(monkeypatch: pytest.MonkeyPatch, errors: dict[str, str]) -> None:
+    """Publish `errors` as the loader does, in a process that recorded and logged none:
+    the test's end puts back what the module held."""
+    monkeypatch.setattr(repos, "_config_errors", {})
+    monkeypatch.setattr(repos, "_config_errors_logged", set())
+    monkeypatch.setattr(repos, "_config_evaluated", False)
+    repos._publish_config_errors(errors)
+
+
 def test_public_on_a_restricted_entry_serves_none_and_says_so(
     monkeypatch: pytest.MonkeyPatch, world: _World
 ) -> None:
@@ -337,10 +364,46 @@ def test_public_on_a_restricted_entry_serves_none_and_says_so(
         c for c in repos._configured_from_env(settings, errors) if c.namespace == "code-vault"
     ]
     assert cfg.audience_grants == ()
-    monkeypatch.setattr(repos, "_config_errors", {})
-    repos._publish_config_errors(errors)
-    assert any("public" in m for m in repos.config_errors_for("code-vault"))
+    _publish(monkeypatch, errors)
+    assert "public" in repos._config_errors["audience_public_restricted:code-vault"]
     check = ac.readiness_check()
     ok, why = check.ok, check.reason
     assert not ok
-    assert why == "code repo audience grants: 1 entries served with none (see the log)"
+    assert why == _UNUSABLE
+
+
+def test_an_entry_the_loader_skips_is_counted_for_its_unusable_audience_grants(
+    monkeypatch: pytest.MonkeyPatch, world: _World
+) -> None:
+    """Fails when the readiness line says every entry it counts is served: the loader
+    records an entry's unusable `audience_grants` before a later check skips the entry."""
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        json.dumps(
+            [
+                {"org": "acme", "namespace": "code-up", "repo": "acme/widgets"},
+                # A fork derives its upstream's clone directory, so the loader skips it.
+                {
+                    "org": "acme",
+                    "namespace": "code-fork",
+                    "repo": "other/widgets",
+                    "audience_grants": "group:eng",
+                },
+            ]
+        ),
+    )
+    errors: dict[str, str] = {}
+    served = repos._configured_from_env(settings, errors)
+    assert [c.namespace for c in served] == ["code-up"]
+    assert set(errors) == {"audience_grants:code-fork", "git_dir:code-fork"}
+    # True of an entry that is not served: the line says only what becomes of the value.
+    assert errors["audience_grants:code-fork"] == (
+        "code repo code-fork: audience_grants audience_grants_spelling: its audience_grants "
+        "are not used"
+    )
+    _publish(monkeypatch, errors)
+    check = ac.readiness_check()
+    assert not check.ok
+    assert check.reason == _UNUSABLE

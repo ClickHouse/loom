@@ -911,16 +911,17 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
     asked: list[tuple[list[str], list[str]]] = []
     typed: list[dict[str, Any]] = []
 
-    def vote(mid: str) -> dict[str, Any]:
+    def vote(mid: str, entity_type: str = "org", typed_at: int = 0) -> dict[str, Any]:
         return {
             "entity": "beta",
-            "entity_type": "org",
+            "entity_type": entity_type,
             "id": mid,
             "sha": "s",
             "user_id": "u",
             "agent": "ag",
             "session_id": "-",
             "memory_key": f"k/{mid}",
+            "typed_at": datetime(2026, 1, 1, 0, 0, typed_at),
         }
 
     async def insert_rederived(ch: Any, table: Any, **kw: Any) -> None:
@@ -930,7 +931,9 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
         ch: Any, *, org: str, namespace: str, names: list[str], ids: list[str]
     ) -> list[dict[str, Any]]:
         asked.append((names, ids))
-        return [vote("1"), vote("2")]  # value 2 names beta itself: its vote stays
+        # Value 2 names beta itself: its vote stays. Value 1's later clear is copied with
+        # its `typed_at`, so it stays the latest typing under the new name.
+        return [vote("1"), vote("1", "", 1), vote("2")]
 
     async def insert_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
         typed.extend(rows)
@@ -941,19 +944,20 @@ async def test_type_votes_follow_the_rederived_name(monkeypatch) -> None:
     deadline = time.monotonic() + 900
     await app._Pass(None, WALKING, deadline)._insert(EDGES, "o", "n", ["1", "2"], page, deadline)
     assert asked == [(["beta"], ["1", "2"])]
+    copy = {
+        "entity": "alpha",
+        "user_id": "u",
+        "agent": "ag",
+        "session_id": "-",
+        "memory_key": "k/1",
+        "org": "o",
+        "namespace": "n",
+        "memory_id": "1",
+        "content_sha256": "s",
+    }
     assert typed == [
-        {
-            "entity": "alpha",
-            "entity_type": "org",
-            "user_id": "u",
-            "agent": "ag",
-            "session_id": "-",
-            "memory_key": "k/1",
-            "org": "o",
-            "namespace": "n",
-            "memory_id": "1",
-            "content_sha256": "s",
-        }
+        {**copy, "entity_type": "org", "typed_at": datetime(2026, 1, 1)},
+        {**copy, "entity_type": "", "typed_at": datetime(2026, 1, 1, 0, 0, 1)},
     ]
 
 

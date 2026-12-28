@@ -5,9 +5,9 @@ takes the op's body type and sends every field. A hand-written client method
 (`agent.memory`, `agent.knowledge`, ...) builds the body from its own keyword
 parameters, so a field added to an op's input reaches it only when someone adds
 a parameter. This census lists, for every op a hand-written method posts through
-a `/v1/<op>` string literal, the input fields none of those methods can send,
-and fails when the list differs from `sdk_py_field_census.json` beside this
-file.
+a `/v1/<op>` string literal or a module-level name bound to one, the input
+fields none of those methods can send, and fails when the list differs from
+`sdk_py_field_census.json` beside this file.
 
 What the census cannot see:
 
@@ -29,10 +29,13 @@ from pathlib import Path
 from typing import get_type_hints
 
 from loom import ops
+from loom.client import OpsClient
 
-from scripts.codegen.op_reach_census import _SDK_DIR, _files, _sdk_index
+from scripts.codegen.op_reach_census import _SDK_DIR, _files, sdk_index
+from scripts.codegen.sdk_py_client_gen import split_op
 from scripts.gates import ratchet
 from server.core.paths import REPO_ROOT
+from server.operations.registry import ALL_OPERATIONS
 
 BASELINE = REPO_ROOT / "tests/unit/sdk_py_field_census.json"
 
@@ -110,7 +113,7 @@ def missing_rows(
 ) -> set[str]:
     """One `<op>::<field>` for every input field of an op that no hand-written
     method posting the op can send."""
-    classes, _ = _sdk_index(root)
+    classes, _ = sdk_index(root)
     sendable: dict[str, set[str]] = {}
     forwarded: set[str] = set()
     package = root / _SDK_DIR
@@ -178,9 +181,22 @@ def test_the_baseline_lists_every_field_no_hand_written_method_can_send() -> Non
     """Fails when an op gains an input field no hand-written method can send, or when
     a row outlives the field or the gap it records."""
     # An index that finds nothing would pass against an emptied baseline.
-    assert _sdk_index(REPO_ROOT)[0]["MemoryClient"]["set"] == {"memory.set"}
+    assert sdk_index(REPO_ROOT)[0]["MemoryClient"]["set"] == {"memory.set"}
     message = difference(missing_rows(REPO_ROOT), set(ratchet.load_baseline(BASELINE)))
     assert not message, message
+
+
+def test_pinned_ops_are_reached() -> None:
+    """Every op with a contract is in the op table with that contract and has a method on
+    `agent.client`, which sends every field of its body: no field of a stable op waits on a
+    hand-written parameter."""
+    groups = get_type_hints(OpsClient)
+    pinned = [op for op in ALL_OPERATIONS if op.contract]
+    assert pinned
+    for op in pinned:
+        assert ops.OPS[op.name].contract == op.contract, op.name
+        group, method = split_op(op.name)
+        assert callable(getattr(groups[group], method, None)), op.name
 
 
 def test_the_baseline_is_in_the_form_write_baseline_writes(tmp_path: Path) -> None:

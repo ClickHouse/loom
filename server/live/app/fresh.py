@@ -5,21 +5,28 @@ none was read (`FreshUnavailable`).
 `item_of` names the copy a document row is (`FreshItem`), or None for a row no reader
 can re-read. `verify` reads it:
 
-- the caller's role on the source's namespace is checked first, so a namespace the caller
-  may not read says nothing of its sources;
+- the caller's role on the source's namespace is checked before the registry is read, so
+  a namespace the caller may not read says nothing of its sources and reads
+  `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
-  under the owner's own account; any other source, a kind with no reader, an address its
-  reader does not bind, a copy of an earlier source of the same name and a shared
-  source's mirrored copy of a kind whose reader reads no access list read `no_binding`;
+  under the owner's own account: a connected source whose owner no longer has standing,
+  or one read other than in its owner's own sign-in session or under their personal
+  agent token signed with `live_accounts` (`connected_accounts.reading_subject`), reads
+  `not_permitted`;
+- a source neither shared nor connected, a kind with no reader, an address its reader
+  does not bind, a copy of an earlier source of the same name and a shared source's
+  mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
-  audience (`LiveReach.narrowed`) answers them `not_permitted`;
-- a source its admin paused reads `unavailable`, and its upstream is not read. The pause
-  is judged after every refusal above, so a caller refused for an unpaused source is
-  refused alike for a paused one and learns nothing of the pause;
+  audience other than the caller or the person it reads as (`LiveReach.narrowed`)
+  answers them `not_permitted`;
 - a copy one of the source's active exclusion rules removes, judged on the copy as
   stored, reads `excluded`, and its upstream is not read: like the sync gate, a fresh
   read applies a rule from its save, a rule whose change is still pending included.
   Rules that cannot be read answer `unavailable`;
+- a source its admin paused reads `unavailable`, and its upstream is not read. The pause
+  is judged after every answer above, none of which reads the upstream, so a caller
+  refused for an unpaused source is refused alike for a paused one and learns nothing
+  of the pause, and an excluded copy reads `excluded` paused or not;
 - a copy in a mirror is shown only when the item's current access list, as read now,
   admits the caller. A list that leaves the caller out reads `no_access` and nothing
   else. A list the reader did not read, access evidence that cannot be read, and a
@@ -207,8 +214,9 @@ async def verify(
 async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
-    neither shared nor connected; `not_permitted` for a connected source the caller does
-    not own."""
+    neither shared nor connected; `not_permitted` for a connected source whose owner no
+    longer has standing, or one read other than in its owner's own sign-in session or
+    under their personal agent token signed with `live_accounts`."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -222,7 +230,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
         return FreshUnavailable(reason="no_binding")
     if src.credential_mode == "connected":
         try:
-            _, subject = await connected_accounts.own_subject(current_auth())
+            _, subject = await connected_accounts.reading_subject(current_auth())
         except (AuthInsufficientError, ValidationError):
             return FreshUnavailable(reason="not_permitted")
         if subject != src.owner_subject:
@@ -239,15 +247,12 @@ async def _reread(
     audit_namespace: str,
 ) -> Fresh | FreshUnavailable:
     """`item` re-read upstream in one `verify` leg, on the budget `src`'s sync turns draw
-    on. With nothing read: `unavailable` when `src`'s admin paused it, `excluded` when one
-    of `src`'s exclusion rules removes the copy. `verify` calls it only once every one of
-    its refusals has passed, so the pause is told only to a caller an unpaused source
-    would be read for."""
+    on. With nothing read: `excluded` when one of `src`'s exclusion rules removes the
+    copy, else `unavailable` when `src`'s admin paused it. `verify` calls it only once
+    every one of its refusals has passed, so the pause is told only to a caller an
+    unpaused source would be read for, of a copy no rule removes."""
     from server.knowledge.app import read_item, source_draw
 
-    if src.paused:
-        # A paused source starts no live read.
-        return _done(item, FreshUnavailable(reason="unavailable"))
     try:
         excluded = await read_item.excluded(src, item.source_uri)
     except Exception as e:  # noqa: BLE001 — rules that cannot be read refuse the read, as they block a sync turn
@@ -255,6 +260,10 @@ async def _reread(
         return _done(item, FreshUnavailable(reason="unavailable"))
     if excluded:
         return _done(item, FreshUnavailable(reason="excluded"))
+    if src.paused:
+        # A paused source starts no live read. Judged after the rules, which read only
+        # what Loom stored, so an excluded copy reads `excluded` as for an unpaused one.
+        return _done(item, FreshUnavailable(reason="unavailable"))
     box: list[ItemRead] = []
 
     async def runner(leg: Leg, ctx: LegContext) -> EngineAnswer:
@@ -307,8 +316,8 @@ async def _reread(
     )
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
-        return _done(item, _unavailable(res))
-    return _done(item, _fresh(item, box[0]), src=src)
+        return _done(item, unavailable_of(res))
+    return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
 def _failure(got: ReadUnavailable) -> LegFailure:
@@ -356,27 +365,41 @@ async def _admitted(
         src.source_id,
         access,
         reader=reach.reader,
+        bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
+        evidence=src.group_evidence,
     )
     if admits is None:
         raise LegFailure("unavailable", "reach_unverified", breaker=False)
     return read if admits else read_item.ItemRead(state="no_access")
 
 
-def _unavailable(res: LegResult) -> FreshUnavailable:
+# Why the broker skips a leg that no retry runs: whom it would run as, or the audience.
+_NOT_PERMITTED_SKIPS: Final = frozenset({"identity", "owner", "audience"})
+
+
+def unavailable_of(res: LegResult) -> FreshUnavailable:
+    """Why a fresh read whose leg ended `res` without an answer read nothing:
+    `rate_limited` with the wait, `deadline` for a leg cut off, `not_permitted` for one
+    the caller's reach refused or skipped for whom it runs as or the audience, and
+    `unavailable` for any other."""
     if res.state == "rate_limited":
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in _NOT_PERMITTED_SKIPS):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 
 
-def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
+async def _fresh(item: FreshItem, src: KnowledgeSource, read: ItemRead) -> Fresh | FreshUnavailable:
     """The answer of a reader that read `read`, a mirrored copy's as the caller may see
-    it (`_admitted`)."""
+    it (`_admitted`). With no revision to compare, the text is compared as the sync
+    stores it: without the boilerplate the source's profile strips
+    (`source_profile.strip_text`, its rules held a minute)."""
+    from server.knowledge.app import source_profile
+
     if read.state == "unknown":
         return FreshUnavailable(reason="unavailable")
     if read.state == "no_access":
@@ -386,7 +409,8 @@ def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
     elif read.revision and item.stored_revision:
         changed = read.revision != item.stored_revision
     elif read.text is not None and item.stored_sha256:
-        changed = sha256_text(read.text) != item.stored_sha256
+        stored = await source_profile.strip_text(src, read.text, cached=True)
+        changed = sha256_text(stored) != item.stored_sha256
     else:
         changed = False
     return Fresh(

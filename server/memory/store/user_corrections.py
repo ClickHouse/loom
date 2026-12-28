@@ -78,7 +78,8 @@ async def corrections(
     return await (ch or _default_client()).query_all(
         f"""
         SELECT event_id, observed_at, session_id, author, subject, claim, instruction,
-               excerpt, memory_key, served, stated_key, msg_id, dismissed, group_key
+               excerpt, memory_key, served, stated_key, msg_id, dismissed, group_key,
+               source_class
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'correction'
           {by_author}
@@ -133,10 +134,10 @@ async def open_offers(
     """`author`'s open offers, newest correction first, at most 20: the groups corrected
     in two or more sessions (dismissed corrections left out), never accepted, and
     corrected again since their last decline. Each with its count of sessions, the
-    subject, text, stated key and repository of its newest correction, and the version
-    of its newest decline an undecline rewrote (`reopened`, 0 for none). The stated key
-    is the newest correction's, '' included: the group of memory K also holds the
-    corrections that say K is wrong."""
+    subject, text, stated key, repository and class of its newest correction, and the
+    version of its newest decline an undecline rewrote (`reopened`, 0 for none). The
+    stated key is the newest correction's, '' included: the group of memory K also holds
+    the corrections that say K is wrong."""
     live = "kind = 'correction' AND dismissed = 0"
     return await (ch or _default_client()).query_all(
         f"""
@@ -150,7 +151,8 @@ async def open_offers(
                argMaxIf(claim, observed_at, {live}) AS claim,
                argMaxIf(instruction, observed_at, {live}) AS instruction,
                argMaxIf(stated_key, observed_at, {live}) AS stated_key,
-               argMaxIf(repo_tag, observed_at, {live}) AS repo_tag
+               argMaxIf(repo_tag, observed_at, {live}) AS repo_tag,
+               argMaxIf(source_class, observed_at, {live}) AS source_class
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND kind IN ('correction', 'decline', 'accept') AND author = {{author:String}}

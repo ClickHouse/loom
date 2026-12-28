@@ -12,6 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::client::{pacing_delay, request_id, send};
+use crate::error::delegation_required;
 use crate::session_protection::{decode_answer, Unchecked};
 use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client, Error};
 
@@ -346,9 +347,6 @@ impl Client {
             };
             let (status, headers, mut response) =
                 sent.map_err(|error| transport(error, metadata.clone()))?;
-            if status.as_u16() == 401 {
-                self.auth.reject(&token);
-            }
             if status.as_u16() < 400 {
                 log::info!(target: "clickhouse_loom", "{route} status={} elapsed_ms={} attempts={attempts} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                 return Ok(CallResult {
@@ -356,8 +354,10 @@ impl Client {
                     metadata,
                 });
             }
-            // While the refusal's body is read, a dropped request marks the store.
+            // While the refusal's body is read, a dropped request marks the store and, for
+            // a 401, sets the token aside.
             let mut unchecked = Unchecked::armed(self.protection.as_ref());
+            let mut rejection = self.auth.rejection(&token, status.as_u16() == 401);
             let body = async {
                 Ok::<_, CallFailure>(if let Some(limit) = stream_limit {
                     // Headers and the entire error body share one response budget.
@@ -402,6 +402,11 @@ impl Client {
             }
             .await;
             unchecked.disarm();
+            // A consent only the person can give: a renewed token cannot pass it.
+            if body.as_deref().is_ok_and(delegation_required) {
+                rejection.keep();
+            }
+            drop(rejection);
             // Checked before the body is read as an error or the request is resent.
             let withheld = match &body {
                 Ok(bytes) => self.observed(status.as_u16(), bytes).await.err(),
@@ -415,7 +420,7 @@ impl Client {
                 });
             }
             let bytes = body?;
-            if status.as_u16() == 401 && !refreshed {
+            if status.as_u16() == 401 && !refreshed && !delegation_required(&bytes) {
                 refreshed = true;
                 match before_deadline(self.auth.refresh(&token), deadline).await {
                     Ok(Some(token)) => {

@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -50,7 +51,8 @@ class Pin(NamedTuple):
     every: bool = False
 
 
-_TOP_JSON = r'^  "version": "(?P<v>[^"]+)",$'
+# A JSON manifest's own version: its top-level key, whether or not another key follows.
+TOP_JSON = r'^  "version": "(?P<v>[^"]+)",?$'
 # npm's lockfile names the package's own version twice: at the top and as packages[""].
 _LOCK_ROOT = r'"packages": \{\n    "": \{\n      "name": "[^"]+",\n      "version": "(?P<v>[^"]+)"'
 _PROJECT = r'^version = "(?P<v>[^"]+)"$'
@@ -70,24 +72,24 @@ SERVER = Pin("server/__init__.py", r'^__version__ = "(?P<v>[^"]+)"$')
 FOLLOWERS = [
     Pin("pyproject.toml", _PROJECT),
     Pin("uv.lock", r'^name = "clickhouse-loom-server"\nversion = "(?P<v>[^"]+)"$'),
-    Pin("server.json", _TOP_JSON),
+    Pin("server.json", TOP_JSON),
     Pin("sdk/python/pyproject.toml", _PROJECT),
     # Loom Lite's package and the server release it installs.
     Pin("lite/pyproject.toml", _PROJECT),
-    Pin("lite/npm/package.json", _TOP_JSON),
+    Pin("lite/npm/package.json", TOP_JSON),
     Pin("lite/pyproject.toml", r'"clickhouse-loom-server\[[a-z0-9,-]+\]==(?P<v>[^"]+)"'),
     Pin("sdk/python/loom/_version.py", r'^__version__ = "(?P<v>[^"]+)"$'),
-    Pin("sdk/typescript/package.json", _TOP_JSON),
-    Pin("sdk/typescript/package-lock.json", _TOP_JSON),
+    Pin("sdk/typescript/package.json", TOP_JSON),
+    Pin("sdk/typescript/package-lock.json", TOP_JSON),
     Pin("sdk/typescript/package-lock.json", _LOCK_ROOT),
     Pin("sdk/typescript/src/version.ts", r'^export const SDK_VERSION = "(?P<v>[^"]+)";$'),
-    Pin("frontend/package.json", _TOP_JSON),
-    Pin("frontend/package-lock.json", _TOP_JSON),
+    Pin("frontend/package.json", TOP_JSON),
+    Pin("frontend/package-lock.json", TOP_JSON),
     Pin("frontend/package-lock.json", _LOCK_ROOT),
-    Pin(".claude-plugin/plugin.json", _TOP_JSON),
-    Pin(".cursor-plugin/plugin.json", _TOP_JSON),
-    Pin("plugin.json", _TOP_JSON),
-    Pin("gemini-extension.json", _TOP_JSON),
+    Pin(".claude-plugin/plugin.json", TOP_JSON),
+    Pin(".cursor-plugin/plugin.json", TOP_JSON),
+    Pin("plugin.json", TOP_JSON),
+    Pin("gemini-extension.json", TOP_JSON),
     Pin("skills/loom/SKILL.md", _SKILL),
     *_BUNDLES,
     Pin("deploy/helm/loom/Chart.yaml", r'^appVersion: "(?P<v>[^"]+)"$'),
@@ -104,13 +106,19 @@ FOLLOWERS = [
 ]
 PINS = [SERVER, *FOLLOWERS]
 CHART = Pin("deploy/helm/loom/Chart.yaml", r"^version: (?P<v>\S+)$")
+
+
+def entry_pin(client: str) -> Pin:
+    """Where `server/core/client_build.py` gives `client` its per-item entry, read from
+    that file's source: the release workflow's python3 cannot import it."""
+    return Pin("server/core/client_build.py", rf'^\s*"{re.escape(client)}": "(?P<v>[^"]+)",$')
+
+
 # The first version of each client that carries the server's version to serve the
-# per-item read defaults (`server/core/client_build.py`), read from that file's source:
-# the release workflow's python3 cannot import it. A release below an entry would ship a
-# client the server serves as an earlier release's.
+# per-item read defaults. A release below an entry would ship a client the server serves
+# as an earlier release's.
 ENTRIES = {
-    client: Pin("server/core/client_build.py", rf'^\s*"{client}": "(?P<v>[^"]+)",$')
-    for client in ("loom-py", "loom-ts")
+    client: entry_pin(client) for client in ("loom-cli", "loom-dashboard", "loom-py", "loom-ts")
 }
 
 
@@ -273,16 +281,26 @@ def _version_of(tag: str) -> str:
 UNRELEASED = frozenset({"v1.4.0"})
 
 
+def released_final(tag: str) -> bool:
+    """`tag` is a final release that published: no candidate, and not UNRELEASED."""
+    return bool(FINAL.fullmatch(_version_of(tag))) and tag not in UNRELEASED
+
+
+def highest_final(tags: Iterable[str], below: str | None = None) -> str | None:
+    """The highest of `tags` that is a final release that published (`released_final`),
+    below the version `below` when one is given; None where none is."""
+    finals = [t for t in tags if released_final(t)]
+    if below is not None:
+        finals = [t for t in finals if parse(_version_of(t)) < parse(below)]
+    return max(finals, key=lambda t: parse(_version_of(t)), default=None)
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
     """The highest final v* tag below `version` that was released (not UNRELEASED)."""
-    listed = _git(root, "tag", "--list", "v*")
-    finals = [
-        t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t)) and t not in UNRELEASED
-    ]
-    older = [t for t in finals if parse(_version_of(t)) < parse(version)]
-    if not older:
+    found = highest_final(_git(root, "tag", "--list", "v*").stdout.split(), below=version)
+    if found is None:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")
-    return max(older, key=lambda t: parse(_version_of(t)))
+    return found
 
 
 def _candidate_number(tag: str) -> int:

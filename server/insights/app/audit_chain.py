@@ -1,7 +1,8 @@
 """What the audit verifier and `loom compliance verify-chain` both do with a checkpoint:
 recount its two streams, check its note against the audit key's history and classify the
 window (`server/insights/domain/audit_chain.py`), and sign a newly sealed one. Notes are
-signed and checked with `server.core.audit_keys` and nothing else."""
+signed and checked through `audit_signing` alone, which reads the key history from the
+governance journal when a journal store is configured."""
 
 from __future__ import annotations
 
@@ -10,8 +11,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from server.core import audit_keys
 from server.core.repo_base import _CHClient
+from server.insights.app import audit_signing
 from server.insights.domain import audit_chain as chain
 from server.insights.domain.audit_checkpoints import Checkpoint
 from server.insights.store import audit as audit_repo
@@ -20,10 +21,11 @@ log = logging.getLogger(__name__)
 
 
 async def public_keys() -> dict[str, str] | None:
-    """The verifier key of every audit key, retired ones included, by key id; None when
-    the key history cannot be read, which leaves every note unchecked."""
+    """The verifier key of every audit key of the history (`audit_signing.history`),
+    retired ones included, by key id; None when the history cannot be read, which leaves
+    every note unchecked."""
     try:
-        return dict(await audit_keys.public_keys())
+        return {e.kid: e.vkey for e in await audit_signing.history()}
     except Exception as e:  # noqa: BLE001 — an unread history is reported, never a break
         log.warning("audit chain: the audit key history read failed: %s", type(e).__name__)
         return None
@@ -40,26 +42,25 @@ def signature(cp: Checkpoint, seq: int, keys: Mapping[str, str] | None) -> chain
     vkey = keys.get(cp.key_id)
     ok = (
         vkey is not None
-        and audit_keys.verify_note(cp.note, [vkey])
+        and audit_signing.verifies(cp.note, vkey)
         and chain.note_body(cp.note) == chain.note_text(cp, seq)
     )
     return "ok" if ok else "bad"
 
 
 async def sign(cp: Checkpoint, seq: int) -> Checkpoint:
-    """`cp` with a note signed by the active audit key, which is read once so the stored
-    key id is the key that signed; `cp` unsigned when the key is not available."""
+    """`cp` with a note signed by the active audit key, its key id the key that signed;
+    `cp` unsigned when the key is not available (`audit_signing.sign`)."""
     try:
-        key = await audit_keys.active()
-        note = await audit_keys.sign_note(chain.note_text(cp, seq), kids=[key.kid])
-    except (audit_keys.AuditKeyUnavailable, audit_keys.AuditKeyGone) as e:
+        note, kid = await audit_signing.sign(chain.note_text(cp, seq))
+    except (audit_signing.AuditKeyUnavailable, audit_signing.AuditKeyGone) as e:
         log.warning(
             "audit chain: window %s sealed unsigned: %s",
             cp.window_start.isoformat(),
             type(e).__name__,
         )
         return cp
-    return replace(cp, note=note, key_id=key.kid)
+    return replace(cp, note=note, key_id=kid)
 
 
 @dataclass(frozen=True)

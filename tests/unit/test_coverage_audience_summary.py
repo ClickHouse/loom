@@ -16,6 +16,7 @@ from server.core.read_envelope import (
     ABSENCE_SENTENCE,
     LegCoverage,
     SourceCoverage,
+    WithheldReason,
     audience_marked,
     present_coverage,
 )
@@ -145,23 +146,30 @@ def test_a_fan_out_that_lost_a_namespace_reads_no_leg_whole() -> None:
     assert [leg.state for leg in whole.legs] == ["searched", "searched", "searched", "skipped"]
 
 
-def test_a_narrowed_summary_gives_no_count_of_what_the_audience_withheld() -> None:
+@pytest.mark.parametrize(
+    ("reason", "words"),
+    [("audience", "not readable by the audience"), ("label", "labelled for other readers")],
+)
+def test_a_narrowed_summary_gives_no_count_of_what_the_audience_withheld(
+    reason: WithheldReason, words: str
+) -> None:
     """The count stays in `withheld` and keeps the answer incomplete; the summary keeps
     the other counts and the sources the audience reads, and states it only outside a
-    narrowed read."""
+    narrowed read: the candidates the audience cut, and the rows it withheld for their
+    label."""
     legs = [LegCoverage(leg="knowledge", state="searched", hits=2)]
     behind = [SourceCoverage(name="Wiki", kind="gdrive", state="behind")]
-    withheld = {"audience": 3, "stale_copy": 2}
+    withheld: dict[WithheldReason, int] = {reason: 3, "stale_copy": 2}
     cov = present_coverage(
         legs, sources=behind, withheld=withheld, empty=False, view="full", narrowed=True
     )
     assert cov.complete is False and cov.withheld == withheld
     assert [leg.state for leg in cov.legs] == ["searched"]
-    assert "3" not in cov.summary and "not readable by the audience" not in cov.summary
+    assert "3" not in cov.summary and words not in cov.summary
     assert "2 stale copies" in cov.summary and "Wiki" in cov.summary
     assert cov.summary.endswith(ABSENCE_SENTENCE)
     named = present_coverage(legs, withheld=withheld, empty=False, view="full")
-    assert "3 not readable by the audience" in named.summary
+    assert f"3 {words}" in named.summary
 
 
 def test_an_audience_that_cost_no_candidate_leaves_the_answer_complete() -> None:
@@ -260,7 +268,7 @@ def test_a_pack_keeps_its_knowledge_leg_searched_when_its_reads_counted(
     st = context_pack._PackState(input, dict(context_pack._DEFAULT_SECTION_TOKENS[input.mode]))
     st.sources = []
     st.tally.withheld["audience"] = {("s", "doc/1")}
-    st.tally.audience_uncounted = uncounted
+    st.tally.uncounted = uncounted
     cov = context_pack._pack_coverage(st, empty=False)
     states = {leg.leg: (leg.state, leg.reason) for leg in cov.legs}
     assert states["knowledge"] == (("partial", "audience") if uncounted else ("searched", None))
@@ -272,3 +280,23 @@ def test_a_pack_keeps_its_knowledge_leg_searched_when_its_reads_counted(
     assert others and all(state == ("partial", "audience") for state in others)
     assert cov.withheld == {"audience": 1} and cov.complete is False
     assert "1" not in cov.summary
+
+
+def test_a_namespace_withheld_for_its_label_is_counted_and_an_audience_cut_is_not() -> None:
+    """A namespace cut because the audience does not read its default label's namespaces
+    counts under `withheld.labelled_namespace`, apart from a section's rows under
+    `withheld.label`; one the audience alone does not read only marks the legs."""
+    leg = LegCoverage(leg="memory", state="searched")
+    results = [SectionResult("memory", None, leg, withheld={"label": 2})]
+    group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group):
+        reach.note_withheld("team", "labelled_namespace")
+        reach.note_withheld("col-k")
+        counted = reach.withheld_counts()
+        cov = fanout._coverage(results, {}, {}, cut=reach.audience_cut(), withheld=counted)
+    assert counted == {"labelled_namespace": 1}
+    assert cov.withheld == {"labelled_namespace": 1, "label": 2}
+    assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "audience")]
+    shown = present_coverage(cov.legs, withheld=cov.withheld, empty=False, view="full")
+    counts = "2 labelled for other readers, 1 namespace labelled for other readers"
+    assert shown.complete is False and counts in shown.summary

@@ -151,6 +151,20 @@ def test_stored_index_errors_scip_errors_and_details_are_cut_on_read() -> None:
     assert shown("bootstrap_stage", reason) == '{"reason": "git clone failed"}'
     assert shown("last_refresh_at", reason) == reason
     assert shown("scip_commit", "b1f0c0de-batch") == "b1f0c0de-batch"  # as stored
+    # A remote loses the user info of its URL under its own key and in the bootstrap
+    # stage's detail; another key's value or detail is as stored.
+    from server.code.domain.index.state import shown_value
+
+    held, cut = "https://ci:EXAMPLE-NOT-A-SECRET@git.example/x.git", "https://git.example/x.git"
+    assert shown_value("repo_remote", held) == cut
+    assert shown_value("repo_branch", held) == held
+    assert shown("bootstrap_stage", f'{{"remote": "{held}"}}') == f'{{"remote": "{cut}"}}'
+    assert shown("last_refresh_at", f'{{"remote": "{held}"}}') == f'{{"remote": "{held}"}}'
+    both = f'{{"reason": "fatal: /srv/loom/x.git", "remote": "{held}"}}'
+    assert shown("bootstrap_stage", both) == (
+        f'{{"reason": "git clone failed", "remote": "{cut}"}}'
+    )
+    assert shown("bootstrap_stage", '{"remote": 7}') == '{"remote": 7}'  # no text to read
 
 
 async def test_code_index_errors_cuts_a_row_an_older_build_wrote(monkeypatch) -> None:

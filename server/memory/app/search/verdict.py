@@ -12,7 +12,7 @@ from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.context_block import NEWEST_OF_KEY, NEWEST_OF_KEY_LIFT
 from server.memory.domain.search_sql import agent_filter_note
-from server.memory.domain.search_types import TIER_COMPONENTS
+from server.memory.domain.search_types import REPLACED_LIFT, TIER_COMPONENTS
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -196,6 +196,10 @@ def _calibrate_final_hits(
         _settings.memory_search_abstain_threshold,
         run.ns_calibration,
     )
+    # The tail can be much longer than the candidates checked for a
+    # replacement. A parked result carries the original similarity warning.
+    if getattr(input, "paging", False):
+        _flag_below_threshold(ctx.page_tail, abstain_threshold)
     from server.memory.domain.retrieval_calibration import calibrate_retrieval
 
     # KNOWN ISSUE, deliberately not fixed here. The first row of `gate_order` (the served rank
@@ -214,7 +218,9 @@ def _calibrate_final_hits(
     # One list for every gate below: the served rows in fused order (a reranker's moves
     # undone among them).
     gated = gate_order(final_hits)
-    second_similarity = 1.0 - gated[1].distance if len(gated) > 1 else 0.0
+    # A replaced fact seated behind the one that replaced it is no rival of the first row.
+    second = next((h for h in gated[1:] if REPLACED_LIFT not in h.score_components), None)
+    second_similarity = 1.0 - second.distance if second else 0.0
     calibration = calibrate_retrieval(
         top_similarity=_gate_top_sim(gated) or 0.0,
         second_similarity=second_similarity,
@@ -246,18 +252,26 @@ async def _verdict_after_guidance(
     verdict_hits: list[_MemorySearchHit],
     final_hits: list[_MemorySearchHit],
     evidence_support_count: int,
+    *,
+    name_changed: bool = False,
 ) -> tuple[RetrievalCalibration, tuple[bool, str, str]]:
     # Prefer the original relevance order when it still has a served hit.
     served_ids = {id(hit) for hit in final_hits}
     retained = [hit for hit in verdict_hits if id(hit) in served_ids]
-    if evidence_support_count and len(retained) < len(verdict_hits):
+    if name_changed:
+        # Include newly admitted rows, before display preferences move them.
+        ranked = {id(hit) for hit in (*verdict_hits, *ctx.final_hits)} & served_ids
+        retained = [hit for hit in ctx.reader_order or final_hits if id(hit) in ranked]
+    if not retained:
+        retained = [hit for hit in final_hits if not hit.governed]
+    if (evidence_support_count or name_changed) and {id(h) for h in retained} != {
+        id(h) for h in verdict_hits
+    }:
         try:
             evidence_support_count = await _evidence_support_count(ctx.input, retained)
         except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
             degradations.partial("memory.search", "evidence_support_unread", e)
             evidence_support_count = 0
-    if not retained:
-        retained = [hit for hit in final_hits if not hit.governed]
     ctx.actual_work.pop("below_threshold_hits", None)
     calibration, abstain_verdict = _calibrate_final_hits(ctx, run, retained, evidence_support_count)
     governed_count = sum(1 for hit in final_hits if hit.governed)

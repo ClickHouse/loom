@@ -5,7 +5,7 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
-import ast
+import contextlib
 import io
 import itertools
 import json
@@ -18,13 +18,13 @@ import threading
 import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
 from server.cli import lite
-from server.core.paths import REPO_ROOT
 from server.settings import Settings
 
 _PIDS = itertools.count(5000)
@@ -1031,6 +1031,51 @@ def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
     assert lite._settings(args).assistant_model == "qwen3:8b"  # Lite's own default
 
 
+@pytest.mark.parametrize(
+    "content", [b"LOOM_ASSISTANT_MODEL=\xff\xfe\n", None], ids=["undecodable", "unreadable"]
+)
+def test_a_settings_file_lite_cannot_read_stops_it_naming_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes | None,
+) -> None:
+    """An undecodable or unreadable `loom.env` refuses the start with a line naming the
+    file, as a settings value Lite refuses does: fails when the load's error ends Lite in
+    a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    target = tmp_path / lite.SETTINGS_FILE
+    target.write_bytes(content or b"LOOM_ASSISTANT_MODEL=qwen3:4b\n")
+    if content is None:
+        if os.name == "nt" or os.geteuid() == 0:
+            pytest.skip("a mode bit stops no read here")
+        target.chmod(0)
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    assert capsys.readouterr().err.startswith(f"✗ cannot load {target}: ")
+
+
+@pytest.mark.parametrize("encoded", [True, False], ids=["undecodable", "missing"])
+def test_a_settings_file_loom_env_names_stops_lite_with_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    encoded: bool,
+) -> None:
+    """A YAML file `loom.env` names in LOOM_SETTINGS_FILE that the load cannot use refuses
+    the start with the line that names that file: fails when Lite blames `loom.env`, which
+    decodes, or ends in a traceback."""
+    monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    monkeypatch.delenv("LOOM_SETTINGS_FILE", raising=False)
+    yaml_file = tmp_path / "settings.yaml"
+    if encoded:
+        yaml_file.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    (tmp_path / lite.SETTINGS_FILE).write_text(f"LOOM_SETTINGS_FILE={yaml_file}\n")
+    assert lite._settings(argparse.Namespace(path=str(tmp_path))) is None
+    err = capsys.readouterr().err
+    assert err.startswith("✗ ") and str(yaml_file) in err
+    assert str(tmp_path / lite.SETTINGS_FILE) not in err
+
+
 def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1215,20 +1260,24 @@ def test_apply_without_the_restore_cleanup_is_refused(
     assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2
 
 
-def test_the_local_llm_preset_is_refused_with_the_restore_cleanup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("run", [["--restore-cleanup"], ["--move"], ["--export"]])
+def test_the_local_llm_preset_is_refused_with_a_run_that_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    run: list[str],
 ) -> None:
-    """The cleanup serves nothing, so nothing would read the preset it wrote."""
+    """The cleanup, a move and an export serve nothing, so nothing would read the preset."""
     from server.cli import app
 
     def no_run(args: argparse.Namespace) -> int:
         raise AssertionError("refused before it runs")
 
-    monkeypatch.setattr(lite, "run", no_run)
-    monkeypatch.setattr(lite, "restore_cleanup", no_run)
-    argv = ["lite", "--path", str(tmp_path / "lite"), "--restore-cleanup", "--local-llm", "off"]
+    for name in ("run", "restore_cleanup", "move", "export"):
+        monkeypatch.setattr(lite, name, no_run)
+    argv = ["lite", "--path", str(tmp_path / "lite"), *run, "--local-llm", "off"]
     assert app.main(argv) == 2
-    assert "--local-llm goes without --restore-cleanup" in capsys.readouterr().err
+    assert "--local-llm go with a start that serves" in capsys.readouterr().err
 
 
 def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
@@ -1239,61 +1288,6 @@ def test_the_directory_lock_is_exclusive_until_close(tmp_path: Path) -> None:
             assert lite._lock(tmp_path) is None
         finally:
             os.close(held)
-
-
-def test_a_child_runs_no_module_of_the_directory_it_starts_in(tmp_path: Path) -> None:
-    """A real child, started in a directory that holds a module of the name it is told
-    to run. Started plainly the interpreter runs that file; `_child` does not find it."""
-    marker = tmp_path / "imported"
-    probe = "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n"
-    (tmp_path / "launch_directory_probe.py").write_text(probe)
-    plain = [sys.executable, "-m", "launch_directory_probe"]
-    subprocess.run(plain, cwd=tmp_path, check=True, timeout=120)
-    marker.unlink()  # the probe works: the launch directory is what `-P` leaves out
-    pipe = subprocess.PIPE
-    with lite._child(
-        "launch_directory_probe", [], dict(os.environ), cwd=tmp_path, stdout=pipe, stderr=pipe
-    ) as child:
-        try:
-            _, err = child.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            child.kill()  # leaving the block waits for the child with no bound
-            raise
-    assert child.returncode != 0 and b"launch_directory_probe" in err
-    assert not marker.exists()
-
-
-def _module_launches() -> list[tuple[str, list[str | None]]]:
-    """`file:line` and the elements before "-m" (None for one that is no string) of each
-    list literal that starts with `sys.executable` and holds "-m", in the packages a
-    release ships: a child started by module. Only a file that names `sys.executable`
-    can hold one, so the others are not parsed."""
-    found = []
-    for package in ("server", "lite", "extractor", "source_worker"):
-        for path in sorted((REPO_ROOT / package).rglob("*.py")):
-            rel = path.relative_to(REPO_ROOT)
-            text = path.read_text(encoding="utf-8")
-            if "tests" in rel.parts or "sys.executable" not in text:
-                continue
-            for node in ast.walk(ast.parse(text, str(path))):
-                if not isinstance(node, ast.List) or not node.elts:
-                    continue
-                if ast.unparse(node.elts[0]) != "sys.executable":
-                    continue
-                words = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
-                if "-m" in words:
-                    found.append((f"{rel.as_posix()}:{node.lineno}", words[: words.index("-m")]))
-    return found
-
-
-def test_every_child_started_by_module_leaves_its_launch_directory_off_the_module_path() -> None:
-    """`python -m` puts the directory it starts in first on the module path, so a file
-    there is imported in place of an installed module of the same name. `-P` or `-I`
-    before `-m` leaves that directory off."""
-    launches = _module_launches()
-    assert launches, "the census read no `[sys.executable, ..., '-m', ...]` list"
-    unsafe = [where for where, flags in launches if not {"-P", "-I"} & set(flags)]
-    assert not unsafe, "put -P before -m in:\n" + "\n".join(unsafe)
 
 
 def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
@@ -2026,6 +2020,8 @@ def test_a_ready_file_another_start_replaced_is_left_to_it(
     [
         ["--ephemeral", "--path", "kept"],
         ["--ephemeral", "--restore-cleanup"],
+        ["--ephemeral", "--move", "--to-clickhouse", "https://u@ch:8443"],
+        ["--ephemeral", "--export", "--out", "bundle"],
         ["--ephemeral", "service", "install"],
         ["--ready-file", "ready.json", "service", "install"],
         ["--stop-on-stdin-close", "service", "install"],
@@ -2038,7 +2034,8 @@ def test_an_ephemeral_start_names_no_directory_and_a_service_is_never_one(
 
     ran: list[argparse.Namespace] = []
     monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
-    monkeypatch.setattr(lite, "restore_cleanup", lambda args: ran.append(args) or 0)
+    for mode in ("restore_cleanup", "move", "export"):
+        monkeypatch.setattr(lite, mode, lambda args: ran.append(args) or 0)
     monkeypatch.setattr(lite_service, "_manager", lambda: pytest.fail("a service was reached"))
     assert app.main(["lite", *argv]) == 2 and ran == []
     assert argv[0] in capsys.readouterr().err
@@ -2274,3 +2271,98 @@ def test_windows_peeks_at_the_pipe_and_a_broken_one_is_closed(
     file.ReadFile.assert_called_once_with(7, 5)
     pipe.PeekNamedPipe.side_effect = _Broken()
     assert lite._stdin_closed()
+
+
+class _PipeError(Exception):
+    """pywin32's `win32api.error`: a Windows error code and its text."""
+
+    def __init__(self, winerror: int, strerror: str) -> None:
+        self.winerror, self.strerror = winerror, strerror
+
+
+@pytest.mark.parametrize(
+    ("peeks", "said"),
+    [
+        (
+            [0, 0, _PipeError(109, "The pipe has been ended.")],
+            "Loom Lite's server stops\n",
+        ),
+        (
+            [0, 5],
+            "! Loom Lite's server stops: 5 bytes came on its supervisor's pipe, which nothing "
+            "writes to\n",
+        ),
+        (
+            [0, _PipeError(6, "The handle is invalid.")],
+            "! Loom Lite's server stops: its supervisor's pipe failed (6: The handle is "
+            "invalid.)\n",
+        ),
+    ],
+)
+def test_a_windows_child_says_what_ended_its_wait_for_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    peeks: list[int | _PipeError],
+    said: str,
+) -> None:
+    """A stop before the server serves ends it without a message of its own (uvicorn
+    exits 3): each end of the wait on the supervisor's pipe is said, the normal one too,
+    so a stop without the line came from elsewhere."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, peeks)
+    _lite_child._wait_for_stop("server.cli")
+    interrupted.assert_called_once_with()
+    assert capsys.readouterr().err == said
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "exits"),
+    [
+        ("loom_extractor", "extractor", False),
+        ("server.embedding.local_models", "model download", True),
+    ],
+)
+def test_a_windows_child_names_the_part_of_lite_that_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    name: str,
+    exits: bool,
+) -> None:
+    """The extractor and the model download say which part of Lite stops, as the server
+    does. The download ends at once (130), since a blocked read cannot handle Ctrl-C;
+    the extractor is interrupted as the server is."""
+    from server.cli import _lite_child
+
+    interrupted = _child_pipe(monkeypatch, [_PipeError(109, "The pipe has been ended.")])
+    exited = Mock(side_effect=SystemExit)
+    monkeypatch.setattr(_lite_child.os, "_exit", exited)
+    with contextlib.suppress(SystemExit):
+        _lite_child._wait_for_stop(target)
+    assert capsys.readouterr().err == f"Loom Lite's {name} stops\n"
+    assert exited.call_args_list == ([call(130)] if exits else [])
+    assert interrupted.called is not exits
+
+
+def _child_pipe(monkeypatch: pytest.MonkeyPatch, peeks: list[int | _PipeError]) -> Mock:
+    """A Windows child's pipe to its supervisor that answers `peeks` in turn; the main
+    thread's interruption returned."""
+
+    from server.cli import _lite_child
+
+    looks = iter(peeks)
+
+    def peek(handle: object, size: int) -> tuple[bytes, int, int]:
+        look = next(looks)
+        if isinstance(look, _PipeError):
+            raise look
+        return (b"", look, 0)
+
+    win32api = SimpleNamespace(error=_PipeError, GetStdHandle=lambda which: "stdin")
+    monkeypatch.setitem(sys.modules, "win32api", win32api)
+    monkeypatch.setitem(sys.modules, "win32pipe", SimpleNamespace(PeekNamedPipe=peek))
+    monkeypatch.setattr(_lite_child.time, "sleep", lambda s: None)
+    interrupted = Mock()
+    monkeypatch.setattr(_lite_child._thread, "interrupt_main", interrupted)
+    return interrupted

@@ -3,18 +3,22 @@
 `LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
 (one per end of each link, as its view writes them, the newest version of each key
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
-document heads, the reader's reach, the mirrored sources it is admitted to and the source
-kinds. `install` patches them in. `end_rows` keeps each key's order, its position and
-its `as_of` terms as the statement does (with `last_first`, it sends each page's rows
-last first, an order a `UNION ALL` may send them in), and records every page it answers;
-`head_columns` records the addresses of each read, and `source_kinds` the names and ids
-of each. The plan admits a copy for as long as it is in `admitted`, so a proof checked
-after it leaves fails.
+document heads, the reader's reach, the mirrored sources it is admitted to, the source
+kinds and the extractor versions the reader's scope serves strong (none unless a test sets
+`downgraded`), every other `extractor:` row served as a lead. `install` patches them in,
+and `install_cause_read` the bisect's cause read too.
+`end_rows` keeps each key's order, its position and its `as_of` terms as the statement
+does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
+send them in), and records every page it answers; `head_columns` records the addresses of
+each read, and `source_kinds` the names and ids of each. The plan admits a copy for as
+long as it is in `admitted`, so a proof checked after it leaves fails; search and listing
+show the reader every admitted copy but those in `unlisted`, and `confirmed` records the
+copies the plan was asked to confirm.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -26,9 +30,10 @@ from server.auth.fanout import Split
 from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import item_links_read
+from server.knowledge.app import item_links_read, link_audits
+from server.knowledge.app.item_links_read import Downgraded, StrongOnly
 from server.knowledge.app.source_access import Admitted
-from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.addresses import canonical, key, parse_decision_address
 from server.knowledge.domain.item_links import (
     DIRECTION_CODE,
     EPOCH,
@@ -39,10 +44,16 @@ from server.knowledge.domain.item_links import (
     RowPosition,
 )
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app.decision_ends import DecisionEnd
 
 ORG = "acme"
 AT = datetime(2026, 12, 1, 12, 0)
 FOLLOW_MAX = 200  # the pages `LinkWorld.follow` reads before it fails as never ending
+
+
+async def _every_replica(_migration: int) -> bool:
+    """The fleet gate with every replica past the migration."""
+    return True
 
 
 @dataclass
@@ -56,7 +67,8 @@ class Head:
     revision: int = 1
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
-    source_class: str = ""
+    # A writer's own document, unless a case gives it another class or none.
+    source_class: str = "asserted"
     actor: str = ""
 
     def row(self) -> dict[str, Any]:
@@ -92,8 +104,9 @@ class Page:
 @dataclass
 class LinkWorld:
     """The stores of one org. `reach` holds the namespaces the reader reads, `withheld`
-    the documents there it may not read, and `admitted` the mirrored copies
-    `(mirror, source_uri)` its plan admits."""
+    the documents there it may not read, `admitted` the mirrored copies
+    `(mirror, source_uri)` its plan admits, and `unlisted` those of them search and
+    listing do not show the reader."""
 
     reach: set[str] = field(default_factory=lambda: {"pub"})
     withheld: set[tuple[str, str]] = field(default_factory=set)
@@ -105,6 +118,9 @@ class LinkWorld:
     aliases: list[dict[str, Any]] = field(default_factory=list)
     mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
     admitted: set[tuple[str, str]] = field(default_factory=set)
+    unlisted: set[tuple[str, str]] = field(default_factory=set)
+    # the copies the plan was asked to confirm, in order
+    confirmed: list[tuple[str, str]] = field(default_factory=list)
     marked: bool = False
     last_first: bool = False
     kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
@@ -114,6 +130,22 @@ class LinkWorld:
     alias_reads: int = 0
     # Each namespace's relation registry; one not named here reads the seed's.
     registries: dict[str, relations.RelationIndex] = field(default_factory=dict)
+    downgraded: Downgraded = StrongOnly(frozenset())
+    # the owner namespaces each scope asked the extractors' serving state for
+    downgrade_reads: list[list[str]] = field(default_factory=list)
+
+    # entity address -> how it resolves; any other is unresolved
+    entities: dict[str, Any] = field(default_factory=dict)
+    # the mentions of each `entity_read.resolve_links` call
+    entity_calls: list[list[Any]] = field(default_factory=list)
+    # record address -> the namespace of the record a read of it serves the reader
+    records: dict[str, str] = field(default_factory=dict)
+    # record address -> the live call its kind binds; any other binds none
+    live: dict[str, Any] = field(default_factory=dict)
+    # the addresses of each `entity_read.live_calls` call
+    live_reads: list[list[str]] = field(default_factory=list)
+    # decision address -> the namespace that stores it and its title; any other names none
+    decisions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -203,6 +235,16 @@ class LinkWorld:
 
     # --- the stores, as a links read calls them ---------------------------------------
 
+    def _served(self, r: EndRow) -> EndRow:
+        """`r` at the authority the scope's rule serves it at: a lead when an extractor
+        version the scope does not let serve strong links asserts it."""
+        strong = isinstance(self.downgraded, StrongOnly) and (
+            (r.namespace, r.asserter) in self.downgraded.pairs
+        )
+        if not r.asserter.startswith("extractor:") or strong:
+            return r
+        return r._replace(authority="lead")
+
     async def end_rows(
         self,
         org: str,
@@ -216,19 +258,24 @@ class LinkWorld:
         per_end: int,
         at: datetime | None = None,
         valid_at: datetime | None = None,
+        skip: Sequence[str] = (),
         ch: Any = None,
     ) -> list[EndRow]:
-        assert org == ORG and terms.served == "if(0, 'lead', toString(authority))"
+        # The read binds its scope's rule, by which the rows below are served.
+        scope: Any = SimpleNamespace(downgraded=self.downgraded)
+        strong = item_links_read.authority_terms(scope, "strong")
+        assert org == ORG and terms in (strong, item_links_read.authority_terms(scope, "all"))
         out: list[EndRow] = []
         for k in keys:
             rows = sorted(
                 (
-                    r
+                    self._served(r)
                     for rk, r in self.ends.items()
                     if r.end_key == k
                     and r.namespace in owners
                     and self._live(rk, r, at)
                     and _holds(r, valid_at)
+                    and r.relation not in skip
                 ),
                 key=_row_key,
             )
@@ -236,7 +283,10 @@ class LinkWorld:
                 rows = [r for r in rows if (r.relation, r.direction) in set(pairs)]
             elif direction != "both":
                 rows = [r for r in rows if r.direction == direction]
-            if terms.where:  # the strong rule with nothing downgraded
+            # a decision relation's row only as decision lineage asserted it
+            reserved, lineage = terms.params["reserved_relations"], terms.params["lineage_asserter"]
+            rows = [r for r in rows if r.relation not in reserved or r.asserter == lineage]
+            if terms == strong:
                 rows = [r for r in rows if r.authority == "strong"]
             past = after.get(k)
             if isinstance(past, LinkPosition):
@@ -289,16 +339,26 @@ class LinkWorld:
         return [k for k in self.kinds if (k[0], k[1]) in set(names) or k[2] in set(ids)]
 
     async def prepare(self, org: str, namespaces: list[str], **_: Any) -> Any:
-        async def check(candidates: list[dict[str, Any]]) -> list[Admitted]:
+        def stored(item: Admitted) -> tuple[str, str]:
+            return (item.candidate["namespace"], item.candidate["source_uri"])
+
+        async def check(candidates: list[dict[str, Any]], *, live: bool = True) -> list[Admitted]:
+            """The copies the plan admits; it confirms none itself."""
             return [
                 Admitted(c["namespace"], c, self.heads[(c["namespace"], c["source_uri"])].row())
                 for c in candidates
                 if (c["namespace"], c["source_uri"]) in self.admitted
             ]
 
+        async def confirm(items: list[Admitted]) -> list[Admitted]:
+            self.confirmed += [stored(item) for item in items]
+            return items
+
         return SimpleNamespace(
             sources=dict(self.mirror_sources),
             check=check,
+            confirm=confirm,
+            discoverable=lambda item: stored(item) not in self.unlisted,
             marked=self.marked,
             failed=False,
             unread=False,
@@ -321,14 +381,39 @@ class LinkWorld:
         """Patch the stores and the caller of a links read with this world's."""
         read = item_links_read
 
-        async def every_replica(_migration: int) -> bool:
-            return True
-
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
-        monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        async def downgrade_for(org: str, namespaces: Iterable[str]) -> Downgraded:
+            self.downgrade_reads.append(list(namespaces))
+            return self.downgraded
+
+        async def resolve_links(org: str, links: Sequence[Any]) -> list[Any]:
+            self.entity_calls.append(list(links))
+            return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
+
+        monkeypatch.setattr(read, "fleet_at_cached", _every_replica)
+
+        async def live_calls(org: str, addresses: Sequence[str]) -> dict[str, Any]:
+            self.live_reads.append(list(addresses))
+            return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
+
+        async def resolve_decisions(
+            org: str, namespaces: Collection[str], addresses: Iterable[str]
+        ) -> dict[str, DecisionEnd | None]:
+            return {
+                a: DecisionEnd(*self.decisions[a], "derived")
+                if a in self.decisions and self.decisions[a][0] in namespaces
+                else None
+                for a in addresses
+                if parse_decision_address(a) is not None
+            }
+
+        monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
+        monkeypatch.setattr(read.entity_read, "live_calls", live_calls)
+        monkeypatch.setattr(read.decision_ends, "resolve", resolve_decisions)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
+        monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
         monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)
@@ -340,6 +425,16 @@ class LinkWorld:
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)
         monkeypatch.setattr(read.store, "alias_rows", self.alias_rows)
         monkeypatch.setattr(read.store, "owned_alias_addresses", self.owned_alias_addresses)
+
+    def install_cause_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`install`, and the bisect's cause read (`bisect_causes`) on this world: the
+        relation registry whose derived rule names it skips, and every replica reading the
+        link tables."""
+        from server.code.app import bisect_causes
+
+        self.install(monkeypatch)
+        monkeypatch.setattr(bisect_causes, "load_relations", self.load_relations)
+        monkeypatch.setattr(bisect_causes, "fleet_at_cached", _every_replica)
 
     # --- a read -------------------------------------------------------------------------
 
@@ -388,7 +483,8 @@ class LinkWorld:
             links=links,
         )
         readable = [(n, u) for n, u in named if n == ns or n in self.reach]
-        return _dumped(await item_links_read.read_item_links(inp, readable, call={}), room)
+        walk = await item_links_read.read_item_links(inp, readable, call={}, records={})
+        return _dumped(walk, room)
 
     async def call(self, arguments: Mapping[str, Any], *, room: Any = None) -> dict[str, Any]:
         """The graph a `next` call answers."""

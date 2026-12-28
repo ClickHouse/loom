@@ -21,7 +21,7 @@ from server.core import request_work
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError
-from server.knowledge.app import hidden_reads, source_documents, source_publication
+from server.knowledge.app import field_masking, hidden_reads, source_documents, source_publication
 from server.knowledge.app.download_routes import _HEAD_BYTES, _headers
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_documents import CheckedDocument
@@ -83,6 +83,15 @@ class _HiddenOriginal(Exception):
     """The original holds text hidden from agents and the caller is no person."""
 
 
+class _ClassedOriginal(Exception):
+    """The copy holds a value of a field class the caller's access does not include, which
+    its original's bytes cannot mask."""
+
+    def __init__(self, masking: field_masking.ItemMasking) -> None:
+        super().__init__()
+        self.masking = masking
+
+
 @dataclass
 class _Opened:
     head: bytes
@@ -112,6 +121,7 @@ class CheckedDownload(StreamingResponse):
         *,
         inline: bool,
         person: bool,
+        masking: field_masking.ItemMasking | None = None,
     ) -> None:
         super().__init__(())
         self.plan = plan
@@ -119,6 +129,8 @@ class CheckedDownload(StreamingResponse):
         self.public_uri = public_uri
         self.inline = inline
         self.person = person  # whether the caller reads the hidden passages
+        # The copy's field-class masking, read while the request's access was bound.
+        self.masking = masking
         self._began = False
         self._publication = source_publication.retain_document(plan, document)
 
@@ -132,18 +144,22 @@ class CheckedDownload(StreamingResponse):
         # served: hidden_text.served
         await self._require_current()
         doc = self.document.row
+        masking = self.masking
         if not doc.blob_path:
-            text, omitted = doc.content, 0
+            text, omitted, title = doc.content, 0, doc.title
             if not self.person:
                 served = hidden_reads.served(
                     doc.content, doc.hidden_json, doc.hidden_visible, op="knowledge.download"
                 )
                 text, omitted = served.text, served.omitted
+            if masking is not None:
+                text, title = masking.text(text), masking.text(title)
+                masking.record("download")
             data = text.encode("utf-8")
             return _Opened(
                 data,
                 len(data),
-                text_download_filename(doc.title, self.public_uri),
+                text_download_filename(title, self.public_uri),
                 "text/markdown",
                 "text",
                 _prefixed(data),
@@ -151,6 +167,8 @@ class CheckedDownload(StreamingResponse):
             )
         if not self.person and hidden_text.holds_hidden_text(doc.hidden_json, doc.hidden_visible):
             raise _HiddenOriginal
+        if masking is not None and masking.value_classes:
+            raise _ClassedOriginal(masking)
         stored = await blobs.locate(self.plan.org, doc.namespace, doc.blob_path)
         await self._require_current()
         if stored is None:
@@ -215,6 +233,8 @@ class CheckedDownload(StreamingResponse):
                     mark_notes.refusal_text("download_hidden"),
                     reason="include_hidden_person_only",
                 ) from None
+            except _ClassedOriginal as e:
+                raise field_masking.original_refused(e.masking) from None
             except _Gone:
                 raise HTTPException(
                     status_code=410,

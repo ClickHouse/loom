@@ -40,8 +40,10 @@ def _planned(
     concept = okf_bundle.Concept(
         id=path or f"ops/{memory_key}", type="note", title="", description=""
     )
+    # Every write of a concept has a value, which the import orders its writes by.
     payload = {"memory_key": memory_key, "memory_type": "semantic", "tags": []}
-    payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
+    payload |= {"value": f"{memory_key} holds", "agent": "okf-sync"}
+    payload |= {"user_id": "-", "session_id": "-"}
     return concept, payload | body
 
 
@@ -49,7 +51,7 @@ async def _imported(handler: Any, *planned: tuple[okf_bundle.Concept, dict[str, 
     """The counts of an import of `planned` into a target that answers through `handler`."""
     c = _client(handler)
     try:
-        return await okf._import_concepts(c, "o", _ARGS, list(planned), {}, [])
+        return await okf._import_concepts(c, "o", _ARGS, list(planned), {}, {}, [])
     finally:
         await c.close()
 

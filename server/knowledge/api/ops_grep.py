@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from server.knowledge.api.models_grep import KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app.grep import handle_knowledge_grep
+from server.knowledge.app.read_receipts import receipted_knowledge_grep
 from server.operations.base import Operation, Role
 
 knowledge_grep = Operation(
@@ -11,7 +11,7 @@ knowledge_grep = Operation(
     maturity="experimental",
     input_model=KnowledgeGrepInput,
     output_model=KnowledgeGrepOutput,
-    handler=handle_knowledge_grep,
+    handler=receipted_knowledge_grep,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

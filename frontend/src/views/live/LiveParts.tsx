@@ -5,7 +5,7 @@
  */
 import type { LiveCheckItem, LiveHeaderChange, LiveSpecDiff } from "../../api/live";
 import { Chip } from "../../components/ui";
-import { diffRows, HOSTS_LINE } from "../../lib/liveSources";
+import { catalogueChangeLines, diffRows, HOSTS_LINE } from "../../lib/liveSources";
 
 /** Each check by its number: passed or failed in words as well as by its mark, its
  *  sentence, what it concerns, and for a failed one the statement that fixes it. */
@@ -63,23 +63,25 @@ function HeaderBlock({ header }: { header: LiveHeaderChange }) {
 }
 
 /** What approving a spec changes, operation by operation: who may run it and what it runs
- *  first, with its value before and after; then a changed card text and the hosts it lets
- *  the org's live calls reach. */
+ *  first, with its value before and after; then a changed card text, the entity catalogues
+ *  it adds, changes or removes, and the hosts it lets the org's live calls reach. */
 export function SpecDiffView({
   diff,
   hostsAdded,
   empty = null,
 }: {
-  diff: Pick<LiveSpecDiff, "changes" | "header">;
+  diff: Pick<LiveSpecDiff, "changes" | "header" | "catalogue_changes">;
   hostsAdded: readonly string[];
   /** What shows in place of the operations when there are none. */
   empty?: string | null;
 }) {
   const blocks = diffRows(diff);
+  const catalogues = catalogueChangeLines(diff.catalogue_changes);
+  const changed = blocks.length > 0 || diff.header !== null || catalogues.length > 0;
   return (
     <div className="space-y-3">
-      {blocks.length === 0 && !diff.header && empty && <p className="m-0 text-sm">{empty}</p>}
-      {(blocks.length > 0 || diff.header) && (
+      {!changed && empty && <p className="m-0 text-sm">{empty}</p>}
+      {changed && (
         <ul aria-label="Changes" className="m-0 list-none space-y-3 p-0">
           {blocks.map((b) => (
             <li key={b.id} className="space-y-1">
@@ -119,6 +121,16 @@ export function SpecDiffView({
             </li>
           ))}
           {diff.header && <HeaderBlock header={diff.header} />}
+          {catalogues.map((c) => (
+            <li key={`catalogue-${c.operation}`} className="space-y-1">
+              <div className="text-sm font-medium break-words">{c.line}</div>
+              {c.fields.map((f) => (
+                <div key={f} className="font-mono text-xs break-words">
+                  {f}
+                </div>
+              ))}
+            </li>
+          ))}
         </ul>
       )}
       {hostsAdded.length > 0 && (

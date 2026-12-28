@@ -320,18 +320,25 @@ def _store_fault(
 
 
 def _reconcile(monkeypatch: pytest.MonkeyPatch, st: journal_store.JournalStore) -> list[Any]:
-    """`loom reconcile` set to run on `st`, its steps recorded rather than run."""
+    """`loom reconcile` set to run on `st`, the steps after the journal's recorded rather
+    than run."""
     from server.cli import restore as cli_restore
 
     reached: list[Any] = []
 
-    async def reconcile(*a: Any, **k: Any) -> int:
+    async def step(*a: Any, **k: Any) -> int:
         reached.append(a)
         return 0
 
+    async def no_refusal(*a: Any, **k: Any) -> str:
+        return ""
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(journal_store, "configured", lambda: st.kind)
     monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st)
-    monkeypatch.setattr(cli_restore, "reconcile", reconcile)
+    monkeypatch.setattr(cli_restore, "_refusal", no_refusal)
+    monkeypatch.setattr(cli_restore, "_reconcile", step)
+    monkeypatch.setattr(cli_restore, "_applied", step)
     monkeypatch.setattr(cli_restore, "run_connected", lambda go, org_free: asyncio.run(go(None)))
     return reached
 
@@ -339,7 +346,13 @@ def _reconcile(monkeypatch: pytest.MonkeyPatch, st: journal_store.JournalStore) 
 def _reconcile_args() -> argparse.Namespace:
     point = (T0 + timedelta(days=1)).isoformat()
     return argparse.Namespace(
-        restored="clickhouse", point=point, dry_run=True, allow_live=False, json=False
+        restored="clickhouse",
+        point=[point],
+        report=None,
+        journal_read_only=False,
+        dry_run=True,
+        allow_live=False,
+        json=False,
     )
 
 
@@ -368,8 +381,8 @@ def test_reconcile_exits_4_on_a_fault_the_store_shows_and_applies_nothing(
     assert cli_restore._cmd_reconcile(_reconcile_args()) == 4
     assert reached == []
     err = capsys.readouterr().err
-    assert "the governance journal does not verify; nothing was applied" in err
-    assert "could not be read" not in err
+    assert "fails verification" in err and "nothing was applied" in err
+    assert "unreachable" not in err
 
 
 def test_reconcile_exits_2_on_a_journal_it_cannot_read_and_applies_nothing(
@@ -383,7 +396,7 @@ def test_reconcile_exits_2_on_a_journal_it_cannot_read_and_applies_nothing(
     reached = _reconcile(monkeypatch, reader)
     assert cli_restore._cmd_reconcile(_reconcile_args()) == 2
     assert reached == []
-    assert "could not be read: bucket unreachable" in capsys.readouterr().err
+    assert "was not read: bucket unreachable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -417,18 +430,22 @@ def test_a_control_record_that_does_not_state_its_keys_fails_rather_than_raises(
 
 
 def test_reconcile_names_a_control_record_that_does_not_state_its_keys(
-    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ring: AuditKeyRing, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when such a record raises out of `loom reconcile` with a traceback: it exits
     4, naming the record, and applies nothing."""
-    from server.cli import restore as cli_restore
+    from server.cli import journal_replay
 
     st = _chain(ring, 2)
     key = f"seq/{1:020d}"
     st.tamper(key, st.objects[key].replace(b'"current_kid"', b'"current_kix"', 1))
-    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: st.twin(read_only=True))
-    assert asyncio.run(cli_restore.verify_journal(T0 + timedelta(days=1))) == 4
-    assert "governance journal record 1: no_genesis" in capsys.readouterr().err
+    points = journal_replay.parse_points([(T0 + timedelta(days=1)).isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store=st.kind)
+    run = journal_replay.JournalRun(points, report, st.twin(read_only=True))
+    assert asyncio.run(run.prepare("clickhouse")) == 4
+    err = capsys.readouterr().err
+    assert "governance journal record 1 fails verification: no_genesis" in err
+    assert run.records == [] and not report.recovery_target_met
 
 
 def test_a_deleted_record_is_a_gap_and_swapped_records_break_the_hash(

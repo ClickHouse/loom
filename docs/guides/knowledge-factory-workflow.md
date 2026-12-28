@@ -171,7 +171,7 @@ The stage opens one MCP session on `/mcp` under an id of its own and calls each
 operation by name: the `loom_search` tool for the search and `loom_op` for the rest.
 The reader opens a run, is served the published definition, reads the procedure and its
 personal request by key, writes the report on week 2's numbers, and closes the run with
-the keys it relied on. The report must equal the fresh run's. The run is not graded.
+the keys it used. The report must equal the fresh run's. The run is not graded.
 
 The stage then checks three things:
 
@@ -244,7 +244,7 @@ python sdk/python/examples/knowledge_factory.py run --result kf-result.json \
 The example makes every ledger call, every write and every check itself, and the
 reviewer and the grader stay scripted. For each turn it opens a run with `run.begin`,
 starts the command once, and closes the run with `run.complete`, which reports the keys
-the command says it relied on. The curator's turn is the last step of `investigation`,
+the command says it used. The curator's turn is the last step of `investigation`,
 in a run of its own. Its answer is the text of the correction's later attempts and of
 the publication.
 
@@ -340,8 +340,7 @@ stage in an agent run. It is recorded under its stage's `agent_observations` wit
 
 - `run_1_grade_is_fail`, `run_2_grade_is_pass` and
   `control_unaffected_by_the_correction`: the reports the command wrote.
-- `run_N_credit_counts` and `run_N_evidence_read`: the keys the command says it relied
-  on.
+- `run_N_credit_counts` and `run_N_evidence_read`: the keys the command says it used.
 - `run_N_revision_recorded`, `run_N_served_the_published_copy`,
   `run_1_listed_failed_under_the_reported_revision`,
   `reported_revision_names_the_report`,
@@ -423,7 +422,7 @@ one with the stand-in.
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Publication needs `admin` on the namespace                  | Enforced: `memory.promote` and `knowledge.corrections.apply` answer 403 to a `writer`                                                                                                                                                                                                                                                                                                                         | The curator's and the reporter's accept of the plan                                                                                                                                     |
 | An approval names the exact text                            | Enforced: `approved_sha256` is the `plan_sha256` the reviewer read, else 409 `PRECONDITION_FAILED` with `current_sha256`                                                                                                                                                                                                                                                                                      | Reads the plan again after a 409 and accepts the hash of that read                                                                                                                      |
-| A plan does not replace a revision its author did not read  | Enforced: an item names its target's `version` and `content_sha256`, and a close or an accept on a target that moved is refused ([change plans](../architecture/corrections.md#change-plans))                                                                                                                                                                                                                 | The plan's item names the revision the curator read                                                                                                                                     |
+| A plan does not replace content its author did not read     | Enforced: an item names its target's `content_sha256`, and a close or an accept on a row that holds other content is refused ([change plans](../architecture/corrections.md#change-plans))                                                                                                                                                                                                                    | The plan's item names the revision the curator read                                                                                                                                     |
 | The approver of a definition is a person                    | Enforced for a plan: `knowledge.corrections.apply` answers 403 to a service account. Enforced where the namespace requires independent review: `memory.promote` answers 403 to a service account; not enforced elsewhere                                                                                                                                                                                      | Preflight requires a person's token for the reviewer, which also sends the first `memory.promote`                                                                                       |
 | The approver is not the author                              | Enforced for a plan: 403 with the reason `actor` to the caller who prepared it ([who accepts](../architecture/corrections.md#who-accepts)). Not enforced for `memory.promote`                                                                                                                                                                                                                                 | The curator prepares the plan and the reviewer accepts it; the result shows author and approver                                                                                         |
 | A `writer` does not decide a proposal it did not capture    | Enforced: `memory.proposal_decide` answers 403 to a `writer` in a namespace that is not its own; where the namespace is its own (every namespace of a server without sign-in) it decides only the session memories it wrote, and any other key answers `not_writer`                                                                                                                                           | The curator's rejection decides nothing                                                                                                                                                 |
@@ -507,7 +506,7 @@ explains when a definition is governed and how a query matches its term.
    and account count rest on the procedure row: both runs read the same revision of it
    and both get that part right.
 9. Evidence is three objects per run and none fills in for another: what `run.get`
-   reports Loom returned (`returned`), what the client reported it relied on
+   reports Loom returned (`returned`), what the client reported it used
    (`client_reported`), and the grade with the caller Loom recorded (`graded`). Where
    `run.get` reports the keys the labelled search returned, the check fails unless
    `returned` holds the definition's key.
@@ -772,7 +771,7 @@ the server keeps the search trace log (`LOOM_SEARCH_TRACE_LOG_ENABLED`); it then
 the keys the run's labelled search returned, and the run's evidence check fails when the
 definition's key is not among them once the wait is spent. `recalled: -1` on `run.get`
 means that it holds no count, not zero
-([runs](../features/runs.md#recalled-is-not-relied-on)).
+([runs](../features/runs.md#served-is-not-used)).
 
 ## Coverage
 
@@ -924,7 +923,7 @@ them runs in the agent host. In the example a script plays every part.
 
 | Part                                   | The host                                                                                                                                                          | Loom                                                                                                                                                                                                           |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The reporting agent, on a schedule     | Starts each run, labels its reads with it, reports what it relied on                                                                                              | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                                                                                                 |
+| The reporting agent, on a schedule     | Starts each run, labels its reads with it, reports what it used                                                                                                   | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                                                                                                 |
 | The report of a problem                | Files it against the revision the agent read, with the run as evidence; maintainers work the queue                                                                | `knowledge.reports.submit`, `knowledge.reports.list`, `knowledge.reports.update` ([knowledge reports](../architecture/knowledge-reports.md))                                                                   |
 | The sweep that finds work              | Lists failed and ungraded runs, and questions no source answered                                                                                                  | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on                                                                                                       |
 | The sweep of failed grades by revision | For a key with failed runs, reads which revision each graded run was served, and the reports each revision names                                                  | `run.revision_runs` with `kind` and `key`: `runs_listed`, `grades`, and for an administrator `reports` ([what an item's revisions were served to](../features/runs.md#what-an-items-revisions-were-served-to)) |
@@ -1025,7 +1024,7 @@ On each surface:
 - **A run with no receipt fails.** The example needs a deployment that writes read
   receipts: a report that lists no version for the definition ends the run `failed`.
 - **A key's grade counts span its revisions.** Grades are counted against each key a
-  run relied on, so the key's counts hold run 1's failure after the correction
+  run used, so the key's counts hold run 1's failure after the correction
   ([graded runs](../features/runs.md#graded-runs)). Which revision each graded run was
   served is a read of its own, `run.revision_runs`, which the `evidence` stage makes.
   It lists a run under a revision only where the run's labelled read left a receipt.
@@ -1051,7 +1050,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `run.revision_runs`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `run.revision_runs`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
 
 ## Related
 

@@ -26,6 +26,7 @@ from server.auth import authz, bearer, consent
 from server.auth.jwt import AuthInfo, mint_token, verify_token
 from server.identity.app import me_routes
 from server.identity.domain.grants import PendingGrant
+from server.operations.base import grant_rank
 from server.settings import settings
 from tests.unit.delegation_tokens import delegation_token
 
@@ -181,10 +182,23 @@ async def test_the_approvals_list_names_only_the_requests_the_token_decides(
 ) -> None:
     """Ada administers all three namespaces; the token is admin only in `support`, so the
     requests on `wiki` (viewer) and `billing` (outside the consent) are not read, and a
-    token admin nowhere reads none."""
+    token admin nowhere reads none. The gate `grants.approve` checks admits the token as
+    `support`'s admin, so its request is listed."""
+    from server.auth import delegation
+    from server.core import grant_cache
     from server.identity.api.models_grants import GrantsPendingForMeInput
     from server.identity.app import grants
     from server.identity.store import grants as grants_repo
+
+    async def _active(org: str, person: str) -> bool:
+        return True
+
+    async def _ada_administers(org: str, subject: str) -> grant_cache.GrantMap:
+        held = ("support", "wiki", "billing") if subject == "ada" else ()
+        return grant_cache.GrantMap(ranks=dict.fromkeys(held, grant_rank("admin")))
+
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(grant_cache, "_read", _ada_administers)
 
     def _request(namespace: str) -> PendingGrant:
         at = datetime(2026, 9, 18)

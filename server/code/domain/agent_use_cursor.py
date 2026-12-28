@@ -1,4 +1,4 @@
-"""The cursors of the agent-use reads that page: a position in the read's order and the
+"""The cursors of the agent-use and session reads that page: a position in the read's order and the
 end of the window page 1 read, in the envelope that binds them to the request's filters
 (`server.core.cursor_envelope`). Pure: no I/O.
 
@@ -7,10 +7,10 @@ holds a position, never a scope: the namespaces and the sessions a page may read
 worked out from the token on every page, so a forged position reads nothing its caller
 could not.
 
-`code.agent_sessions` pages by keyset: `"at"`, the last listed session's last activity in
-milliseconds, and `"sid"`, its id, the two columns its statement orders by.
-`code.session_timeline` pages by offset: `"o"`, the index of the next step in the one
-order a timeline's steps are merged in each time they are read.
+`code.agent_sessions` and `session.list` page by keyset: `"at"`, the last listed session's
+last activity in milliseconds, and `"sid"`, its id, the two columns their statements order
+by. `code.session_timeline` and `session.receipt` page by offset: `"o"`, the index of the
+next step or read in the one order they are put in each time they are read.
 """
 
 from __future__ import annotations
@@ -82,7 +82,8 @@ class Offset:
     until: datetime
 
 
-# An issued offset is below the timeline's STEP_CAP steps.
+# An issued offset is below STEP_CAP: the most steps a timeline holds, and the most servings
+# (`receipt_reads.SERVINGS_MAX`), so reads, of a receipt. Raise both together.
 _OFFSET = {"o": whole_to(STEP_CAP), "until": whole_to(_LAST_MS)}
 
 

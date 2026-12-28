@@ -221,7 +221,6 @@ def test_replication_waits_for_primary_tcp_after_temporary_socket_ready(tmp_path
             super().__init__(tmp_path, tmp_path, "fixture", {"run_id": "123"})
             self.tcp_attempts = 0
             self.tcp_ready = False
-            self.repack = False
 
         def _clickhouse_ready(self, port):
             return True
@@ -237,15 +236,10 @@ def test_replication_waits_for_primary_tcp_after_temporary_socket_ready(tmp_path
                     raise RuntimeError("simulated TCP startup refusal")
                 self.tcp_ready = True
                 return "127.0.0.1:5432 - accepting connections"
-            if argv[:2] == ("bash", str(tmp_path / "dev/ci_pg_repack.sh")):
-                assert self.tcp_ready and argv[2:] == ("extension", "pg-primary")
-                self.repack = True
-                return ""
             if "psql" in argv:
                 query = argv[-1]
                 if query == "SELECT 1":
                     return "1"  # The temporary init server accepts Unix sockets only.
-                assert self.repack, "Configure the cell template before replication"
                 assert self.tcp_ready, "Replication configuration raced the temporary init server"
                 return "sync" if "SELECT sync_state" in query else ""
             return "1" if "clickhouse-client" in argv else "network-id"
@@ -482,14 +476,14 @@ def keeper_config_case(tmp_path, monkeypatch):
     ("role", "statement"),
     [
         ("ch_schema", "CREATE DATABASE `bench_schema` ENGINE=Atomic"),
-        ("pg_cell", """CREATE DATABASE "bench_cell" ENCODING 'UTF8' TEMPLATE template1"""),
+        ("pg_cell", """CREATE DATABASE "bench_cell" ENCODING 'UTF8' TEMPLATE template0"""),
         (
             "pg_directory",
             """CREATE DATABASE "bench_directory" ENCODING 'UTF8' TEMPLATE template0""",
         ),
     ],
 )
-async def test_owned_stores_use_the_keeper_config_and_only_the_cell_copies_pg_repack(
+async def test_owned_stores_use_the_keeper_config_and_copy_template0(
     keeper_config_case, monkeypatch, role, statement
 ):
     from contextlib import asynccontextmanager

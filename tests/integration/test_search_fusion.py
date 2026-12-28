@@ -144,7 +144,8 @@ async def test_search_query_with_no_preference_serves_the_order_of_knowledge_sea
         "harbour.md": f"The {word} harbour master logs each {word} arrival.",
         "pier.md": f"The {word} pier is closed on {word} days with a {word} gale.",
     }
-    same = {"dedupe": False, "literal": "off", "top_k": 10}
+    # The two ops default to different lexical weights, so the request names one.
+    same = {"dedupe": False, "literal": "off", "lexical_weight": 0.5, "top_k": 10}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await write_docs(c, org, docs)
         ranked = await search_docs(c, org, word, search_mode="hybrid", **same)

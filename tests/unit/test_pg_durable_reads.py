@@ -43,9 +43,9 @@ _NOT_READS = {
     },
     "pg_documents": {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
-        "complete_own", "drop_unbacked", "claim_due", "failed", "release", "drop_version",
+        "complete_own", "claim_due", "failed", "release", "drop_version", "drop_purged",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
-        "release_held",
+        "release_held", "hold_tombstones", "follow_clickhouse", "copy_texts",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
     # the token it returns; `expire` is one autocommit delete.
@@ -63,10 +63,12 @@ _NOT_READS = {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
         "purge_writer_heads", "close", "closed_now", "write", "write_anonymous", "retire",
     },
-    # What Postgres can store, and the boot's copy and the reconcile's repair, each in its
-    # own transaction, whose reads decide only that transaction's writes.
+    # What Postgres can store, and the boot's copy, the reconcile's repair and the
+    # relabel's store of a head's published label, each in its own transaction, whose
+    # reads decide only that transaction's writes.
     "records_copy": {
         "storable_head", "storable_field", "copy_heads", "copy_fields", "republish",
+        "store_published",
     },
 }  # fmt: skip
 
@@ -94,6 +96,8 @@ _CALLERS = {
     "gauge; sends nothing",
     "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
     "sends nothing",
+    "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
+    "and dates a beat it compares; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",
@@ -107,7 +111,12 @@ _CALLERS = {
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
+    "server/knowledge/app/pg_delivery.py": "reads a claimed delivery's key again to open "
+    "the row its claim locked, which is all it sends: the rotation that sealed that row "
+    "committed before the claim did",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
+    "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
+    "each page's copy and strip run in their own transaction; sends nothing",
     "server/knowledge/store/blobs.py": "keeps originals a commit owes; deletes none of them",
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
@@ -119,6 +128,9 @@ _CALLERS = {
     "the served revision and version, never content, and may name a revision a failover "
     "loses; a document review's row names the head's version and hash, never content, "
     "and may name a revision a failover loses",
+    "server/knowledge/store/legal_holds.py": "the source names of the heads committed at an "
+    "address widen which documents a legal hold keeps from a purge or an erasure; sends "
+    "nothing",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -133,10 +145,16 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
-    "its key unconfirmed for a later pass",
+    "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
+    "read, and a head written since answers a contention",
+    "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
+    "tombstones and redactions, which commit; its residue check counts what a key still "
+    "holds and sends nothing",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
+    "server/memory/app/dedup.py": "the barrier only withholds a duplicate group's bulk "
+    "review while ClickHouse trails the heads; a preview to the caller, sends nothing",
     "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
     "ClickHouse deletes their links",
     "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
@@ -152,34 +170,37 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
-    "server/memory/app/records.py": "the heads `memory.record.query` serves (sends nothing); "
-    "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
-    "rows were read from ClickHouse, and commits the head it rewrites first",
-    "server/memory/app/records_boot.py": "the reconcile's heads are sent again, and the "
-    "records no head holds closed, only through its own commit, which reads the keys' heads "
-    "again under their locks",
+    "server/memory/app/records.py": "the heads `memory.record.query` serves (sends "
+    "nothing); a record rewrite's Postgres step only leaves records out of its ClickHouse "
+    "insert, whose rows were read from ClickHouse, and commits the head it rewrites first",
+    "server/memory/app/records_boot.py": "the reconcile's and the relabel's heads are sent "
+    "again, and the records no head holds closed, only through its own commit, which reads "
+    "the keys' heads again under their locks; the relabel stores a head's published label "
+    "only while the head is still the version read",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
-    "not serve, and dates the rest; sends nothing",
+    "not serve, and dates and classes the rest for the hit; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
-    "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
+    "server/memory/app/search/pg_validation.py": "filters what a search serves; "
+    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
+    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
     "server/memory/app/speaker_decisions.py": "a speaker erasure's residue check counts "
     "what the decision keys still hold; sends nothing",
-    "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
-    "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "
     "are read durably before it writes or deletes ClickHouse links",
+    "server/memory/store/conflict_candidates.py": "the pinned heads a write is judged on: "
+    "a refusal before its commit, or the write, which commits",
     "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
     "texts an allowed pair records before `conflicts.resolve` writes the pair again",
     "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "
@@ -189,16 +210,23 @@ _CALLERS = {
     "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
+    "server/memory/store/lookups.py": "the classes of a chunk's parent rows: the class a "
+    "served chunk names, and whether memory.ask holds it out of its answer; sends nothing",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
     "serves a key's history; sends nothing",
     "server/memory/store/pg_publish.py": "the policy generations a commit holds, which it "
     "rechecks; a writer's wait reads its own deliveries and sends nothing",
+    "server/memory/store/private_notes.py": "the heads a private save and a move are judged on: "
+    "a refusal before the commit, or the write, which commits; a move sent again and a get of "
+    "a note are answered from them and send nothing",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
     "served version and hash, never content, and may name a revision a failover loses; "
     "the heads read for use guidance filter what a search, a file lookup and a stack "
     "serve and feed the guidance on the answer, and send nothing; "
     "the pending heads of a proposal decision feed a write, which commits over the "
     "versions read",
+    "server/memory/store/record_query.py": "the records whose head hides them, which a "
+    "record history and a record query at a past time drop; sends nothing",
     "server/memory/store/records.py": "the heads of a key, of a decision and of a run to "
     "the caller; `live_writer_record` filters a request's read, which commits through "
     "`memory.set`",

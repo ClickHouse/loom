@@ -56,6 +56,7 @@ from server.core.naming import DECLARED_ID
 from server.knowledge.api.models_knowledge import KNOWLEDGE_HIT_FIELDS, DocumentAnswer
 from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS
 from server.operations.base import Operation
+from server.operations.read_projection import wire_names
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import keep_coverage, mcp_op_result
 from server.transport.mcp_op import _purpose, op_of
@@ -565,6 +566,21 @@ class McpError(Exception):
     """A JSON-RPC error answer."""
 
 
+def mcp_text(result: Mapping[str, Any]) -> str:
+    """The text blocks of an MCP tool result, one a line."""
+    return "\n".join(
+        str(c.get("text") or "") for c in result.get("content") or [] if c.get("type") == "text"
+    )
+
+
+def mcp_error(op: str, code: str, text: str, trace: dict[str, Any]) -> ToolOutcome:
+    """A failed MCP call as the model reads it: the start of `text`, kept with `code` in
+    the call's trace."""
+    excerpt = text[:ERROR_EXCERPT_CHARS]
+    trace.update(error_code=code, excerpt=excerpt)
+    return ToolOutcome(excerpt or f"{op or 'call'} failed", is_error=True, op=op, trace=trace)
+
+
 class McpSession:
     """One MCP connection to the plugin endpoint, opened as Claude Code opens it.
     `endpoint_query` and `headers` mount another client's profile in place of the
@@ -700,7 +716,7 @@ ABLATIONS: Final[Mapping[str, Ablation]] = {
 ANSWER_FIELDS: Final[Mapping[str, frozenset[str]]] = {
     "search.query": SEARCH_HIT_FIELDS,
     "knowledge.search": KNOWLEDGE_HIT_FIELDS,
-    "knowledge.get": frozenset(DocumentAnswer.model_fields),
+    "knowledge.get": wire_names(DocumentAnswer),
 }
 # The ops each switched field reaches. Every op that takes `search_mode` ranks by it, the
 # conversation searches and an ask as well as the read surface's searches. `format` and
@@ -1147,21 +1163,17 @@ class McpDispatcher:
         try:
             result = await self.session.rpc("tools/call", params)
         except McpError as e:
-            return self._error(op_name, "jsonrpc", str(e), trace), None
+            return mcp_error(op_name, "jsonrpc", str(e), trace), None
         except httpx.HTTPStatusError as e:
-            return self._error(op_name, str(e.response.status_code), e.response.text, trace), None
+            return mcp_error(op_name, str(e.response.status_code), e.response.text, trace), None
         except (httpx.HTTPError, ValueError) as e:
-            return self._error(op_name, "transport", f"{type(e).__name__}: {e}", trace), None
+            return mcp_error(op_name, "transport", f"{type(e).__name__}: {e}", trace), None
         structured = result.get("structuredContent")
         ignored = structured.get("ignored_args") if isinstance(structured, dict) else None
         if isinstance(ignored, list) and ignored:
             trace["ignored_args"] = [str(a) for a in ignored]
         if result.get("isError") or structured is None:
-            text = "\n".join(
-                str(c.get("text") or "")
-                for c in result.get("content") or []
-                if c.get("type") == "text"
-            )
+            text = mcp_text(result)
             if result.get("isError"):
                 # A validation refusal names its fields; one the dispatcher forced, at
                 # the top level or on each item of a list, is the harness's fault, never
@@ -1171,7 +1183,7 @@ class McpDispatcher:
                 trace["forced_field_refused"] = any(
                     loc[: len(path)] == path for loc in _loc_paths(errors) for path in forced
                 )
-                return self._error(op_name, "isError", text, trace), None
+                return mcp_error(op_name, "isError", text, trace), None
             return ToolOutcome(text, is_error=False, op=op_name, trace=trace), None
         outcome = ToolOutcome(
             as_claude_code_json(structured), is_error=False, op=op_name, trace=trace
@@ -1188,11 +1200,6 @@ class McpDispatcher:
         if "namespace_scope" in fields:
             forced["namespace_scope"] = "this"
         return forced
-
-    def _error(self, op: str, code: str, text: str, trace: dict[str, Any]) -> ToolOutcome:
-        excerpt = text[:ERROR_EXCERPT_CHARS]
-        trace.update(error_code=code, excerpt=excerpt)
-        return ToolOutcome(excerpt or f"{op or 'call'} failed", is_error=True, op=op, trace=trace)
 
 
 class SearchedDispatcher:

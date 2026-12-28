@@ -24,7 +24,7 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
 from server.operations.reply_shape import ReplyResume
 
@@ -43,7 +43,7 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     # A badge needs the numbers, not the rows. With count_only the answer is `total`,
     # `open_conflicts` and `proposals` and no row (no value column read).
     count_only: bool = False
-    # With count_only, count now instead of reading the minute-long cache; default off.
+    # Read rows with sequential consistency or, with count_only, skip the minute-long cache.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The Memories view marks cards that have a
     # conflict and needs only the keys. With keys_only the answer is `keys`
@@ -53,6 +53,19 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     # unknown name is a 422); unset, every field. Every row keeps `memory_key` and
     # `sensitivity`. Every list operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
+
+
+class _ClaimOrder(BaseModel):
+    """Times used to check whether a suggested update can be accepted in bulk.
+
+    Decimal nanoseconds keep adjacent revisions distinct. Two facts dated to the
+    same day need a person to decide."""
+
+    effective_ns: str
+    asserted_ns: str
+    dated_day: str = ""
+    # Latest restore of this value after retirement by each visible peer.
+    restored: dict[str, str] = Field(default_factory=dict)
 
 
 class _ConflictRow(ProjectedRow, DecisionTrustOptional):
@@ -66,6 +79,10 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     # The row's value; null for a high row, whose value is read by key (memory.get).
     value: dict[Any, Any] | list[Any] | str | int | float | bool | None
     version: int
+    # The same version as decimal text for clients whose JSON numbers lose precision.
+    version_text: str = ""
+    # Absent for a row without a visible peer, a protected row or an unavailable history.
+    claim_order: _ClaimOrder | None = None
     pinned: bool
     created_at: datetime
     conflict_with: list[str]
@@ -111,6 +128,8 @@ class ConflictsListOutput(AudienceEcho):
     # The version of the last row the page listed, in `rows` or left out: pass it as
     # `before_version` for the next page; null on the last page.
     next_before_version: int | None = None
+    # The same cursor as decimal text for readers whose JSON numbers lose precision.
+    next_version_cursor: str | None = None
     # The live conflicted rows of the namespace; set on a count_only call.
     total: int | None = None
     # The open conflicts in the same scope, as a person decides them: two conflicted rows
@@ -159,7 +178,7 @@ class ConflictsResolveInput(BaseModel):
     # Why; appended to the `source_trace` of the rows it supersedes or tombstones and
     # stored on allowlist rows (first 512 characters). Required for an allow of two
     # definitions and for a confirm.
-    reason: str = ""
+    reason: Annotated[str, LEDGER_WITHHELD] = ""
     # Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first
     # 128 characters); not checked against the token. Unused by `allow` and `confirm`,
     # which record the token's actor, and then named in `ignored_args`.
@@ -190,6 +209,8 @@ class ConflictsResolveOutput(BaseModel):
     # Every memory id this call superseded, tombstoned or reactivated; empty for an allow
     # of two definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
+    # The conflicted version the write settled for each affected memory ID, as decimal text.
+    affected_versions: dict[str, str] = Field(default_factory=dict)
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
     # The namespace's conflicted rows under the caller's read scope, counted after the
@@ -234,6 +255,10 @@ class ConflictsBulkAcceptOutput(BaseModel):
     resolved: int
     stale: int
     failed: int
+    # The failed items that name a memory a person pinned or verified, which only a person's
+    # own call retires while the namespace's `memory_protection` is on (`reason`
+    # `memory_protected`).
+    skipped_protected: int = 0
 
 
 class ConflictsProposeRevisionInput(ReplyResume, PerItemInput, AudienceInput):

@@ -339,6 +339,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             listing=lambda: mcp_listing(None, None),
             reads_by_address=lambda: True,
             fenced_structured=False,
+            source=None,
         )
         with (
             patch("server.knowledge.app.mcp_worker_live_op.protected_live_read", read),

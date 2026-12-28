@@ -12,6 +12,8 @@ import pytest
 
 from server.auth.jwt import AuthInfo
 from server.memory.app import capture_review
+from server.memory.app.labels import Attribution
+from server.memory.domain.labels import LabelSet
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
 from tests.unit.proposal_caller import own_namespace
@@ -178,7 +180,19 @@ def _capture_request(**fields: Any) -> Any:
     return MemorySetFromMessagesInput(**{**body, **fields})
 
 
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.fixture
+def no_item_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The request's per-item reads attribute nothing, as for a caller that read no
+    restricted item: a deferred capture is queued."""
+    from server.memory.app.extract import handler
+
+    async def none(ctx: Any) -> Attribution:
+        return Attribution(LabelSet((), (), "person", "person"), ctx.user_id)
+
+    monkeypatch.setattr(handler.labels, "attribution_of", none)
+
+
+@pytest.mark.usefixtures("no_blacklisted_values", "no_item_reads")
 @pytest.mark.parametrize("own", [True, False], ids=["own", "shared"])
 async def test_capture_review_is_settled_when_the_request_arrives(
     monkeypatch: pytest.MonkeyPatch, own: bool
@@ -206,7 +220,7 @@ async def test_capture_review_is_settled_when_the_request_arrives(
     assert out.ignored_args == ([] if own else ["proposed"])
 
 
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.usefixtures("no_blacklisted_values", "no_item_reads")
 @pytest.mark.parametrize("own", [True, False], ids=["own", "shared"])
 async def test_an_offer_time_alone_is_settled_when_the_request_arrives(
     monkeypatch: pytest.MonkeyPatch, own: bool
@@ -247,7 +261,7 @@ async def test_a_capture_without_review_reads_no_ownership(monkeypatch: pytest.M
 
     seen: list[Any] = []
 
-    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+    async def extract(input: Any, rule_agent: str, learnings_on: bool, replayed: bool) -> Any:
         seen.append(input)
         return MemorySetFromMessagesOutput()
 

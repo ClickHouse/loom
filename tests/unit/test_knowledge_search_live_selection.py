@@ -50,6 +50,9 @@ _FILTER_VALUES = {
     "contains": "error-42",
     "sources": ["team-wiki"],
     "kinds": ["web"],
+    "linked_to": {"address": "docs/runbook.md"},
+    "not_linked": {"relations": ["fixes"], "direction": "in"},
+    "facets": {"component": "billing"},
 }
 
 
@@ -152,6 +155,7 @@ async def test_naming_sources_runs_the_leg_with_the_namespaces_the_request_reads
                 "content": "text",
                 "source": {"namespace": "team", "name": "drive"},
                 "source_class": "external",
+                "audience_label": "personal",
             }
         ],
         "sources": [

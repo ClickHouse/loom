@@ -33,6 +33,14 @@ class AuditListInput(ReplyResume):
     # None: every namespace the caller may read; naming one it cannot read gives an empty page.
     namespace: str | None = None
     event_type: str | None = None  # exact match
+    resolver_memory_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=500,
+        fail_fast=True,
+        description="Only conflict resolver rows whose judged memory is one of these IDs,"
+        " up to 500. Omit for every event.",
+    )
     actor: list[Annotated[str, Field(min_length=1, max_length=512)]] | None = Field(
         default=None,
         min_length=1,
@@ -99,11 +107,15 @@ class AuditListRow(ProjectedRow):
     # `erasure.abandoned` `last_error` an older build wrote with the driver's text is
     # cut to the step and the error's kind. A `memory.copy_rule.run` row's counts of
     # the rule's source namespace are withheld from a caller who does not read that
-    # source, and the subject then carries `source_counts: "withheld"`. `row_hash`
-    # covers the stored row, not the returned one: the stored subject, and for a
-    # `mirror` row the mirror's own name, which no answer carries.
+    # source, and the subject then carries `source_counts: "withheld"`. The labels of the
+    # labelled rows a subject names (`row_labels`) are never returned, and a row whose
+    # labels the caller's label scope does not admit is not listed. `row_hash` covers the
+    # stored row, not the returned one: the stored subject, and for a `mirror` row the
+    # mirror's own name, which no answer carries.
     subject: str
     request_id: str
+    # '' beside a subject that leaves a name, a count or an error's text out; a row
+    # answered without its labels alone keeps the stored hash.
     row_hash: str
     # True for a row `mirror_purges` added: a purge in one of the namespace's mirrors,
     # answered under `namespace`, the namespace that mirror holds documents of.

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 def register_bot_cli(sub: Any) -> None:
-    from server.auth import machines, oauth
+    from server.auth import machines
     from server.core.principals import READS_AS_MAX_LABELS
 
     p_bot = sub.add_parser(
@@ -29,7 +29,8 @@ def register_bot_cli(sub: Any) -> None:
     p_create = bot.add_parser(
         "create",
         help="Register a bot: its namespaces, and a key (--generate-key or --public-key) "
-        "and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; "
+        "and/or a CI trust (--issuer, --audience, --claim), or a public client that holds "
+        "neither (--public-client, --client-id-url). Its tokens are for sa:<name>; "
         "with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and "
         "its own namespace <name>-<agent>. Exits 2 when it is refused, with nothing saved, "
         "and 3 when it failed once the save may have begun: the key file stays, and the "
@@ -131,22 +132,7 @@ def register_bot_cli(sub: Any) -> None:
         action="store_true",
         help="Answer audience: refuse this bot's calls that answer content and name no audience",
     )
-    p_create.add_argument(
-        "--delegation",
-        choices=["consented"],
-        default="",
-        help="It may ask people for consent to read as them, through a link it sends each; "
-        "it needs a key and at least one --redirect-uri",
-    )
-    p_create.add_argument(
-        "--redirect-uri",
-        action="append",
-        default=[],
-        metavar="URL",
-        help="With --delegation: where a person who answers is sent back, an https URL "
-        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
-        "exactly",
-    )
+    _add_delegation_args(p_create)
     p_create.add_argument(
         "--reads-as",
         action="append",
@@ -170,6 +156,24 @@ def register_bot_cli(sub: Any) -> None:
         "principals it maps to there and how many of the source's copies each list names",
     )
     p_create.add_argument(
+        "--companion-writer",
+        default="",
+        metavar="NAME",
+        help="The bot of the same org that writes what this bot reads: a read-only bot's "
+        "reads are then recorded, so the companion's writes can be labelled from them",
+    )
+    p_create.add_argument(
+        "--declares-derivation",
+        action="store_true",
+        help="The bot declares what each of its writes derives from",
+    )
+    p_create.add_argument(
+        "--isolates-contexts",
+        action="store_true",
+        help="The bot's host keeps the people and audiences it reads for apart: each write "
+        "is attributed to the per-item reads made for its own delegating person and audience",
+    )
+    p_create.add_argument(
         "--replace",
         action="store_true",
         help="Replace a bot of the same name; its earlier tokens end",
@@ -189,6 +193,49 @@ def register_bot_cli(sub: Any) -> None:
     )
     p_disable.add_argument("--name", required=True)
     p_disable.set_defaults(func=_cmd_disable)
+
+
+def _add_delegation_args(p_create: Any) -> None:
+    """The flags of a bot that reads as the people who approve it: a delegating bot's
+    and a public client's."""
+    from server.auth import oauth
+
+    p_create.add_argument(
+        "--delegation",
+        choices=["consented"],
+        default="",
+        help="It may ask people for consent to read as them, through a link it sends each; "
+        "it needs a key and at least one --redirect-uri",
+    )
+    p_create.add_argument(
+        "--redirect-uri",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="With --delegation: where a person who answers is sent back, an https URL "
+        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
+        "exactly",
+    )
+    p_create.add_argument(
+        "--public-client",
+        action="store_true",
+        help="A client on a person's device that holds no key: it reads as each person who "
+        "signs in and approves it; needs --client-id-url, and takes no key or CI trust",
+    )
+    p_create.add_argument(
+        "--client-id-url",
+        default="",
+        metavar="URL",
+        help="With --public-client: the https URL of its client ID metadata document, "
+        "fetched only from a host in outbound_hosts_allowlist and compared as given",
+    )
+
+
+# What `--isolates-contexts` costs, printed when a bot is created with it.
+ISOLATES_CONTEXTS_COST = (
+    "Writes are attributed only within the delegating person and audience that read; "
+    "declare it only for a bot whose host keeps those contexts apart."
+)
 
 
 def _fail(message: str, code: int = 2) -> int:
@@ -229,6 +276,11 @@ def _bot_from_args(args: argparse.Namespace) -> tuple[bytes, Machine]:
         redirect_uris=args.redirect_uri,
         reads_as=args.reads_as,
         audience_groups=args.audience_groups,
+        companion_writer=args.companion_writer,
+        declares_derivation=args.declares_derivation,
+        isolates_contexts=args.isolates_contexts,
+        public_client=args.public_client,
+        client_id_url=args.client_id_url,
     )
     return private, bot
 
@@ -240,7 +292,13 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
     from server.settings import settings
 
     subject = machines.subject(args.name)
-    print(f"bot {args.name}: tokens for {subject} in {args.org}")
+    if bot["public_client"]:
+        print(
+            f"bot {args.name}: client_id {bot['client_id_url']} in {args.org}; "
+            "its tokens read as each person who approves it"
+        )
+    else:
+        print(f"bot {args.name}: tokens for {subject} in {args.org}")
     if bot.get("platform_admin", False):
         print("  ! platform_admin: its tokens act in every org")
     if bot["public_keys"]:
@@ -250,6 +308,8 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
         print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
     if flags := bot_flags.label(bot_flags.from_row(bot)):
         print(f"  flags: {flags}")
+    if bot["isolates_contexts"]:
+        print(f"  ! isolates_contexts: {ISOLATES_CONTEXTS_COST}")
     if bot["delegation"]:
         print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
     if bot["reads_as"]:
@@ -274,8 +334,9 @@ def _cmd_create(args: argparse.Namespace) -> int:
 
 def _create(args: argparse.Namespace) -> int:
     from server.auth import revocation
+    from server.auth.client_metadata import ClientIdUrlTaken, ClientMetadataRefused
     from server.auth.grant_claims import NotClaimed
-    from server.core.errors import GrantBusyError
+    from server.core.errors import GrantBusyError, OverloadedError
     from server.identity.app import account_admin
 
     try:
@@ -309,7 +370,14 @@ def _create(args: argparse.Namespace) -> int:
             kept = f"; its key stays in {args.generate_key}" if args.generate_key else ""
             return _fail(f"{e}{kept}: run this again with {again}", 3)  # not a refusal's 2
         # Anything else came before the save: the key is worth nothing.
-        except (ValueError, GrantBusyError, NotClaimed) as e:
+        except (
+            ValueError,
+            GrantBusyError,
+            NotClaimed,
+            OverloadedError,
+            ClientMetadataRefused,
+            ClientIdUrlTaken,
+        ) as e:
             _drop(args.generate_key)
             return _fail(str(e))
         except Exception:
@@ -377,14 +445,15 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> int:
         for r in await machines.listed():
+            row_flags = bot_flags.from_row(r)
             proofs = ["key"] * bool(r["has_key"]) + [f"CI {r['issuer']}"] * bool(r["issuer"])
             proofs += [f"agents by {r['agent_claim']}"] * bool(r["agent_claim"])
+            proofs += [f"client {row_flags.client_id_url}"] * row_flags.public_client
             ttl = int(r["max_access_token_s"])
             limit = f"  max access token {ttl} s" * (ttl != machines.TOKEN_TTL)
             state = "active" if r["active"] else "disabled"
             roles = ", ".join(f"{ns}={role}" for ns, role in r["ns_roles"])
             roles = "platform_admin (every org)" if r.get("platform_admin") else roles
-            row_flags = bot_flags.from_row(r)
             flags = bot_flags.label(row_flags)
             labels = ", ".join(row_flags.reads_as)
             groups = ", ".join(row_flags.audience_groups)

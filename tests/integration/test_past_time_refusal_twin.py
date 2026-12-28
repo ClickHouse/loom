@@ -3,13 +3,16 @@
 A read of the past probes the refusal scopes of all its users in two statements
 (`ledger_and_sizes`, `refused_sized`). The write fence's own match, one scope at a time
 (`refused_values`), is the reference: for every user and scope the two must agree, or a
-read serves a text its writer deleted, or withholds one nobody did.
+read serves a text its writer deleted, or withholds one nobody did. A write that names
+the rows a deletion refuses (`refused_rows`) matches them through the same probe, and
+must name the rows the fence refuses alone.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -27,6 +30,18 @@ _NAMESPACE_WIDE = (
 )
 _EVERYWHERE = "carol left the company"
 _RECORD = {"pin": 4411, "door": "east"}
+_TEXTS: list[Any] = [
+    _SHORT,
+    f"remember that the {_SHORT} until friday",
+    f"a note: {_LONG}, and nothing else",
+    _RECORD,
+    {"note": "a record that holds another", "inner": _RECORD},
+    f"the policy says {_NAMESPACE_WIDE} without exception",
+    f"hr wrote that {_EVERYWHERE} last week",
+    "a text nobody deleted, of about the same length as the others here",
+    "short",
+]
+_USERS = ("alice", "bob", "carol", "dave")
 
 
 @pytest.fixture
@@ -46,6 +61,17 @@ async def _delete(ch: Any, org: str, user: str, value: Any, **scope: Any) -> Non
     await refusals.record_clickhouse(ch, [row], **scope)
 
 
+async def _deletions(ch: Any, org: str) -> None:
+    """A deletion of each kind in the scopes of four users: alice's point deletions, an
+    erasure of bob's rows, the namespace's own, and carol's everywhere. dave has none."""
+    await _delete(ch, org, "alice", _SHORT)
+    await _delete(ch, org, "alice", _LONG)
+    await _delete(ch, org, "bob", _RECORD, scope_kind="erased_identity")
+    await _delete(ch, org, "bob", _LONG, scope_kind="erased_identity")
+    await _delete(ch, org, "-", _NAMESPACE_WIDE, scope_kind="namespace")
+    await _delete(ch, org, "carol", _EVERYWHERE, scope_kind="user_id", scope_value="carol")
+
+
 async def test_the_probe_of_many_users_agrees_with_each_users_own(
     store_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -60,26 +86,11 @@ async def test_the_probe_of_many_users_agrees_with_each_users_own(
     monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
     org = unique_org("refusal-twin")
     ch = store_client
-    await _delete(ch, org, "alice", _SHORT)
-    await _delete(ch, org, "alice", _LONG)
-    await _delete(ch, org, "bob", _RECORD, scope_kind="erased_identity")
-    await _delete(ch, org, "bob", _LONG, scope_kind="erased_identity")
-    await _delete(ch, org, "-", _NAMESPACE_WIDE, scope_kind="namespace")
-    await _delete(ch, org, "carol", _EVERYWHERE, scope_kind="user_id", scope_value="carol")
-    texts: list[Any] = [
-        _SHORT,
-        f"remember that the {_SHORT} until friday",
-        f"a note: {_LONG}, and nothing else",
-        _RECORD,
-        {"note": "a record that holds another", "inner": _RECORD},
-        f"the policy says {_NAMESPACE_WIDE} without exception",
-        f"hr wrote that {_EVERYWHERE} last week",
-        "a text nobody deleted, of about the same length as the others here",
-        "short",
-    ]
+    await _deletions(ch, org)
+    texts = _TEXTS
     reads = [
         (user, erasure_only, [value])
-        for user in ("alice", "bob", "carol", "dave")
+        for user in _USERS
         for erasure_only in (False, True)
         for value in texts
     ]
@@ -118,3 +129,52 @@ async def test_the_probe_of_many_users_agrees_with_each_users_own(
     assert {("carol", False, 6), ("carol", True, 6)} <= refused
     assert {n for user, _, n in refused if user == "dave"} == {5}
     assert grouped[-2:] == [True, False]
+
+
+async def test_the_rows_a_write_names_are_the_rows_the_fence_refuses_alone(
+    store_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same deletions, and one write that holds every text under each user, as a live
+    row and as a retired one. Fails when `refused_rows`, which matches the rows of a
+    group that refuses in one batch over sizes it reads in a statement of its own, names
+    a row the write fence admits alone or leaves out one it refuses alone: a caller
+    would drop a value nobody deleted, or send again a batch the fence refuses whole."""
+    from server.core import pg
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals
+
+    if pg.enabled():
+        pytest.skip("the ClickHouse authority's case")
+    monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
+    org = unique_org("refusal-twin")
+    ch = store_client
+    await _deletions(ch, org)
+    states: list[dict[str, Any]] = [{}, {"tombstoned_at": datetime(2030, 1, 1)}]
+    rows = [
+        refusals.content_policy_row({"org": org, "namespace": NS, "user_id": user, **state}, value)
+        for user in _USERS
+        for state in states
+        for value in _TEXTS
+    ]
+    alone = []
+    for at, row in enumerate(rows):
+        try:
+            await refusals.check_clickhouse(ch, [row])
+        except ValidationError as e:
+            assert e.extra == {"reason": "forgotten"}
+            alone.append(at)
+    # By user, live then retired, the texts refused: a point deletion keeps the history
+    # of the row it deleted, an erasure's refusal and a wider scope's hold in both.
+    refused = [
+        ("alice", [0, 1, 2, 5], [5]),
+        ("bob", [2, 3, 4, 5], [2, 3, 4, 5]),
+        ("carol", [5, 6], [5, 6]),
+        ("dave", [5], [5]),
+    ]
+    expected = [
+        (_USERS.index(user) * 2 + retired) * len(_TEXTS) + text
+        for user, *by_state in refused
+        for retired, held in enumerate(by_state)
+        for text in held
+    ]
+    assert await refusals.refused_rows(ch, rows) == alone == expected

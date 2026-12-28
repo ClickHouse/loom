@@ -33,7 +33,9 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     every_agent_ops,
     past_time_ops,
+    reason_classes,
     session_content_ops,
+    stores_content_ops,
 )
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
@@ -256,6 +258,8 @@ class Emitter:
         unsigned = unsigned or schema.get("x-loom-go-uint64", False)
         if "$ref" in schema:
             return self.names[_ref_key(schema["$ref"])]
+        if "oneOf" in schema and all(set(m) == {"$ref"} for m in schema["oneOf"]):
+            return _RAW  # a union of models: the caller decodes the branch it holds
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
             # A UInt64 that also takes a decimal string for JavaScript: Go's uint64 is exact.
@@ -295,7 +299,11 @@ class Emitter:
         if props and extra == {}:
             # typed fields on an open object: a map keeps every key and map indexing
             return f"map[string]{_RAW}"
-        if "patternProperties" in schema or (props and isinstance(extra, dict)):
+        patterned = schema.get("patternProperties", {})
+        if not props and len(patterned) == 1 and extra is True:
+            # keys of one pattern, which the server checks: a map of their one value type
+            return f"map[string]{self.render(next(iter(patterned.values())))}"
+        if patterned or (props and isinstance(extra, dict)):
             raise ValueError(f"unsupported Go object schema: {schema}")
         if not props:
             if extra is False or ("properties" in schema and "additionalProperties" not in schema):
@@ -438,6 +446,13 @@ def build_sources() -> tuple[str, str]:
         "// session protection store reads anything but clean.\n"
         "var sessionContentOperations = map[string]bool{\n" + session_content + "\n}\n"
     )
+    stores_content = "\n".join(f"{json.dumps(name)}: true," for name in stores_content_ops())
+    client += (
+        "\n// Operations that store content under a label the server computes: a client\n"
+        "// built with RequireWriteLabels sends one only once the server reports labels\n"
+        "// enforced.\n"
+        "var storesContentOperations = map[string]bool{\n" + stores_content + "\n}\n"
+    )
     asked = "\n".join(
         f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '
         f"block: {json.dumps(block)}}},"
@@ -460,6 +475,12 @@ def build_sources() -> tuple[str, str]:
         "// (empty when ignored_args alone tells). A field of each entries item is written\n"
         "// entries[].<name>.\n"
         "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
+    )
+    reasons = "\n".join(f"{json.dumps(r)}: {json.dumps(c)}," for r, c in reason_classes().items())
+    client += (
+        "\n// Each refusal reason with an error class of its own, by the class's name: an\n"
+        "// answer whose code is the class's code and whose reason is listed sets Error.Class.\n"
+        "var reasonClasses = map[string]string{\n" + reasons + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

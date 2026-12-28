@@ -5,6 +5,7 @@ the log. CH-free."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -12,6 +13,7 @@ from server.identity.domain.relations import index
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
+from server.tracker.domain.scope import ReadScope
 from server.tracker.store.source import base
 
 _DRIVER_TEXT = "Code: 210. Connection refused (ch-internal-7:9440) SELECT * FROM loom.namespaces"
@@ -32,8 +34,17 @@ class _Gate:
     async def refresh_sources(self) -> None:
         return None
 
-    def credential_configured(self, credential: str) -> bool:
+    async def active_binding(self, cfg: Any) -> Any:
+        return cfg
+
+    def configured(self, cfg: Any) -> bool:
         return True
+
+    async def read_scope(self, cfg: Any) -> ReadScope:
+        return ReadScope(digest=cfg.scope_key)
+
+    async def edges(self, source: Any, refs: Any, rel_types: Any) -> list[dict[str, Any]]:
+        return []
 
     async def ensure_contract(self, cfg) -> None:
         if self.contract is not None:
@@ -54,6 +65,7 @@ def _source() -> base.SourceBase:
     src = base.SourceBase("o", "tracker-x")
     src.cfg = SimpleNamespace(  # type: ignore[assignment]
         credential="c",
+        store="external",
         restricted=True,
         database="d",
         repos=(),
@@ -122,7 +134,9 @@ async def test_a_source_check_that_cannot_reach_names_the_kind(monkeypatch) -> N
     monkeypatch.setattr(tsources, "_require_same_org", lambda org: None)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", _refresh)
     monkeypatch.setattr(dsources, "key_for", lambda org, name: name)
-    monkeypatch.setattr(dsources, "endpoint", lambda name: NS(database="qa"))
+    monkeypatch.setattr(
+        dsources, "endpoint", lambda name: NS(database="qa", store="external", store_spec_json="")
+    )
     monkeypatch.setattr(dsources, "credential_configured", lambda name: True)
     monkeypatch.setattr(tsources.contract, "check", _check)
     out = await tsources.handle_tracker_source_check(TrackerSourceCheckInput(org="o", name="qa"))

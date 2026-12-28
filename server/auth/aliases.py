@@ -21,6 +21,14 @@ the grant folds (`server.identity.store.grants`: `grants.list`, its member count
 person but let only the rows the gate reads set the person's role. Where reaching
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
+A reader that matches a grant row's subject against a subject's spellings takes
+them through `grant_spellings`, which leaves the reserved subject `public` to
+the public principal, or through `account_grant_spellings` where its key is
+always an account. A reader that asks the gate about an account's grants names it
+by `account_grant_subjects`, since the gate reads the name `public` as the public
+principal. A reader keyed by an account reads the account's own spellings
+(`account_spellings`): the directory ties the name `public` to an account that
+keeps it as its address too, which is another account.
 
 A person's verified aliases (`server.auth.alias_rows`: an address an org admin entered
 and the person proved by signing in with it) name the person as a verified email does,
@@ -39,31 +47,34 @@ at its TTL, while every change of an alias moves the grants watermark, which dro
 grant maps everywhere within `acl_watermark_poll_seconds` (`alias_rows.write`).
 
 Reads are cached per (org, subject) for `grant_cache_ttl_seconds` from the read's
-start, the bound other processes see a grant change within: the auth context, the
-login widening and the restricted gate each ask once per request. A change to a
-row's spellings calls `invalidate`, and a link or an unlink of an email or a
-change of an alias `invalidate_org`; each clears this process's entries only and
-bumps the org's `generation`, which other caches of the org's people key on.
+start, the bound other processes see a grant change within: the auth context and
+the restricted gate each ask once per request. A change to a row's spellings calls
+`invalidate`, and a link or an unlink of an email or a change of an alias
+`invalidate_org`; each clears this process's entries only and bumps the org's
+`generation`, which other caches of the org's people key on.
 `canonical_subject`, which picks the subject a grant is written under, reads
 the directory itself, `alias_holders` reads the persons a list of addresses, and the
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
-person's included, in at most three statements.
+person's included, in at most three statements. `account_handle` reads an active account by
+its handle alone, as stored, whatever its email.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Collection, Iterable
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
 from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
-from server.core.principals import account_address_refusal, has_aliases, is_public
+from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import alias_max_cap
@@ -76,6 +87,10 @@ _CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
 )
 # Bumped by each invalidation of an org: a read in flight across one is not kept.
 _GENERATION: dict[str, int] = {}
+# The cache's reads running, by (org, subject, `_GENERATION`): a miss joins the read of its
+# subject begun since the org's last invalidation rather than sending its own. Other
+# requests may await a read, so it runs outside its starter's best-effort claim and cut.
+_READS: SingleFlight[tuple[str, str, int], list[str]] = SingleFlight()
 
 
 def lowered(subjects: Iterable[str]) -> list[str]:
@@ -84,11 +99,95 @@ def lowered(subjects: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(s.lower() for s in subjects))
 
 
+def grant_spellings(subject: str, tied: Iterable[str]) -> list[str]:
+    """Of `tied`, the spellings a read ties to `subject`, those whose grant rows are
+    `subject`'s, in order: what a reader matches a grant row's subject against where its
+    key can be the public principal itself, as the caller of a request, the gate's subject
+    and a grant row's stored subject can. A row under `public` is the public principal's
+    alone, as the gate's grant map ranks it (`grant_cache._read`), and an account made
+    before that name was reserved ties it to its person. So `public` is left out for every
+    other subject, and the public principal's rows are those under its own subject, never
+    the ones under that person's email: `public` as its rows store it, whatever case or
+    padding `subject` spells it with. The tie itself keeps `public`: it still names the
+    person's accounts, the rows they wrote and the tokens they made, and a revocation or
+    an erasure reaches it."""
+    if is_public(subject):
+        return [PUBLIC]
+    return account_grant_spellings(tied)
+
+
+def account_grant_spellings(tied: Iterable[str]) -> list[str]:
+    """Of `tied`, the spellings of an account (`account_spellings`), those whose grant
+    rows are the account's, in order: every one but `public`, whatever the key. For a
+    reader keyed by an account and never by the public principal: a connected account's or
+    a source's owner, a delegated token's creator, a consent's person, an invitation
+    link's maker, a copy rule's owner, a subject of `direct_roles`, the creator a service
+    account inherits from, an account naming a revoked address, the person an audience or
+    an access explanation names. Such a key is `public` itself for an account stored under
+    that handle, and the rows under it are still the public principal's: the account's
+    grants are the rows under its other spellings, and with no other spelling the list is
+    empty and it holds none."""
+    return [s for s in tied if not is_public(s)]
+
+
+async def account_grant_subjects(
+    org: str, account: str, *, tied: Iterable[str] | None = None
+) -> list[str]:
+    """The subjects a reader asks the gate about (`authz.subject_grant_role`,
+    `authz.grant_role_for`, `authz.claims_reach`, `grant_cache.grant_map`) for the grants
+    of `account`, a key that is always an account and never the public principal: an
+    invitation link's maker, a source's owner, a copy rule's owner, the person an audience
+    or an access explanation names by their login handle. The gate reads the name `public`
+    as the public principal, so a key of that name is not passed to it. Any other account
+    is asked about as itself, with no read here: the gate ties its spellings as it ties a
+    caller's. The account stored under the handle `public` is asked about under each
+    address of its own rows (`account_grant_spellings`), which the gate reads as that
+    person, the rows under `public` left out; with no address the list is empty and the
+    account holds no grant. `tied` is the account's spellings where the reader read them
+    itself (`account_spellings`); else they are read here, the handle alone after a
+    failed read, which is noted."""
+    if not is_public(account):
+        return [account]
+    return account_grant_spellings(await account_spellings(org, account) if tied is None else tied)
+
+
+async def account_spellings(
+    org: str, account: str, *, fresh: bool = False, ch: object | None = None
+) -> list[str]:
+    """`account` first, then the other spellings of the account stored under that login
+    handle, for a reader keyed by an account: `subject_aliases`, or with `fresh`
+    `verified_spellings`, for every handle but `public`. The directory ties the name
+    `public` to the accounts stored under that handle and to an account that keeps
+    `public` as its address, which is another account: the spellings of the account
+    under the handle are the handle and the addresses of its own rows, read past another
+    process's write. With `fresh` a failed read raises; without, it is noted and leaves
+    the handle alone."""
+    if not is_public(account):
+        read = verified_spellings if fresh else subject_aliases
+        return await (read(org, account) if ch is None else read(org, account, ch=ch))
+    if fresh:
+        return await _own_spellings(org, account, ch)
+    return await _or_alone(org, account, lambda: _own_spellings(org, account, ch))
+
+
+async def _own_spellings(org: str, account: str, ch: object | None) -> list[str]:
+    """`account`, the handle `public`, then the addresses of the active accounts stored
+    under it, of the rows the directory ties to the name. Raises when the directory
+    cannot be read."""
+    rows, _ = await _verified_rows(org, account, ch, with_aliases=False)
+    return _tied(account, [r for r in rows if is_public(str(r.get("owner_email") or ""))])
+
+
 async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject` first, then the other spelling(s) the directory ties to it;
     the subject alone when the read fails or nothing is tied to it."""
+    return await _or_alone(org, subject, lambda: aliases_of(org, subject, ch=ch))
+
+
+async def _or_alone(org: str, subject: str, read: Callable[[], Awaitable[list[str]]]) -> list[str]:
+    """What `read` answers; `subject` alone, logged and noted, when the read fails."""
     try:
-        return await aliases_of(org, subject, ch=ch)
+        return await read()
     except Exception:
         log.warning(
             "aliases: lookup failed for %s in %s; subject stands alone",
@@ -102,23 +201,64 @@ async def subject_aliases(org: str, subject: str, *, ch: object | None = None) -
 
 async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject_aliases`, cached the same way, raising when the directory cannot be read:
-    for a caller that must not take a failed read for a subject nothing is tied to."""
+    for a caller that must not take a failed read for a subject nothing is tied to. Misses
+    of a subject at the same time share one read (`_READS`); one that fails raises for each
+    of them and leaves nothing cached."""
     if not has_aliases(subject):
         return [subject] if subject else []
-    key = (org, subject)
-    hit = _CACHE.get(key)
+    hit = _CACHE.get((org, subject))
     if hit is not None:
         return list(hit)
-    started = time.monotonic()
+    from server.core.ch import shared_context
+
     generation = _GENERATION.get(org, 0)
+    out = await _READS.run(
+        (org, subject, generation),
+        lambda: _read_and_keep(org, subject, ch, generation),
+        context=shared_context(),
+    )
+    return list(out)
+
+
+async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
+    started = time.monotonic()
     out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
-        _CACHE.put(key, tuple(out), started=started)
+        _CACHE.put((org, subject), tuple(out), started=started)
     return out
 
 
 # The accounts one subject's tie reads: its handle's, and those whose verified email it is.
 TIE_ROWS = 8  # not a setting: a bound on what one subject matches, not a policy
+# Whether a tie read that returns `TIE_ROWS` accounts raises (`whole_ties`).
+_WHOLE_TIES: ContextVar[bool] = ContextVar("aliases_whole_ties", default=False)
+
+
+class TieCut(Exception):
+    """A tie read inside `whole_ties` returned `TIE_ROWS` accounts: the store may hold
+    more, and the read does not say which it left out."""
+
+    def __init__(self) -> None:
+        super().__init__(f"a subject's tie read returned its bound of {TIE_ROWS} accounts")
+
+
+@contextmanager
+def whole_ties() -> Iterator[None]:
+    """Every read of one subject's tie this block sends to the store (`_rows`) raises
+    `TieCut` when it returns `TIE_ROWS` accounts, for a reader that checks a revocation
+    under each spelling it reads: the statement takes any `TIE_ROWS` of the accounts that
+    name the subject, so past the bound a spelling is left out and its key goes unchecked.
+    A read that returns exactly the bound raises too, since it cannot tell a subject of
+    that many accounts from one of more. The read of a list of keys (`verified_ties`)
+    checks no bound. A caller reads with `fresh=True` (`account_spellings`): a cached
+    answer (`aliases_of`) raises nothing, and `subject_aliases` takes a raise for a
+    failed read. Sign-up and sign-in tie a subject to an account or two, and nothing in
+    the store holds the count under the bound."""
+    token = _WHOLE_TIES.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE_TIES.reset(token)
 
 
 async def _rows(
@@ -129,24 +269,39 @@ async def _rows(
     verified: bool = True,
     conn: Any = None,
     with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
-    by a verified email only, unless `verified` is False. Under Postgres from the
-    registry's and the links' heads, on `conn` when a Postgres transaction passes one.
-    With `with_aliases`, the same statement answers the verified aliases at `subject`'s
-    address, of `subject`, or of a person those accounts are, from the store the accounts
-    come from, each with `alias` set (`owner_email` its person, `contact_email` its
-    address): an alias ties only once `alias_rows.admitted` keeps it."""
+    by a verified email only, unless `verified` is False, and active ones only, unless
+    `active_only` is False. Under Postgres from the registry's and the links' heads, on
+    `conn` when a Postgres transaction passes one. With `with_aliases`, the same statement
+    answers the verified aliases at `subject`'s address, of `subject`, or of a person
+    those accounts are, from the store the accounts come from, each with `alias` set
+    (`owner_email` its person, `contact_email` its address): an alias ties only once
+    `alias_rows.admitted` keeps it."""
     from server.core import pg
 
     if pg.enabled():
         rows = await _rows_in_postgres(
-            org, subject, verified=verified, conn=conn, with_aliases=with_aliases
+            org,
+            subject,
+            verified=verified,
+            conn=conn,
+            with_aliases=with_aliases,
+            active_only=active_only,
         )
     else:
         rows = await _rows_in_clickhouse(
-            org, subject, ch, verified=verified, with_aliases=with_aliases
+            org,
+            subject,
+            ch,
+            verified=verified,
+            with_aliases=with_aliases,
+            active_only=active_only,
         )
+    # Counted before the filter below: a row it drops took a place of the bound too.
+    if _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
+        raise TieCut
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
@@ -154,15 +309,22 @@ async def _rows(
 
 
 async def _rows_in_clickhouse(
-    org: str, subject: str, ch: object | None, *, verified: bool, with_aliases: bool = False
+    org: str,
+    subject: str,
+    ch: object | None,
+    *,
+    verified: bool,
+    with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
     client = ch or get_client()
     only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
+    only_active = "AND ifNull(active, true) = true" if active_only else ""
     tie = f"""
         FROM loom.namespaces FINAL
-        WHERE org = {{org:String}} AND ifNull(active, true) = true
+        WHERE org = {{org:String}} {only_active}
           AND contact_email != '' {only_verified}
           AND (lower({{sub:String}}) = lower(owner_email)
                OR lower({{sub:String}}) = lower(contact_email))"""
@@ -187,16 +349,23 @@ async def _rows_in_clickhouse(
 
 
 async def _rows_in_postgres(
-    org: str, subject: str, *, verified: bool, conn: Any = None, with_aliases: bool = False
+    org: str,
+    subject: str,
+    *,
+    verified: bool,
+    conn: Any = None,
+    with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     from server.auth import pg_alias_rows
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import equals, folded
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
+    only_active = "AND n.active" if active_only else ""
     tie = (
         "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
-        f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
+        f" WHERE n.org = $1 {only_active} AND n.contact_email <> '' {only_verified}"
         f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
         f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT {TIE_ROWS}"
     )
@@ -416,41 +585,85 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
     return min(owners, key=lambda o: ("@" in o, o), default=None)
 
 
+async def account_handle(org: str, name: str) -> str | None:
+    """The login handle (`owner_email`), as stored, of the active account whose handle is
+    `name` in any case, verified or not, with or without a contact email: the user id an
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Read past another replica's write; raises when the directory cannot be read."""
+    from server.core import pg
+    from server.core.ch import get_client, own_write_reads
+    from server.core.pg_registry import folded_or_wide, select
+
+    low = name.lower()
+    if pg.enabled():
+        where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
+        rows = await select(("owner_email",), where, org, low)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
+                " WHERE org = {org:String} AND ifNull(active, true) = true"
+                f" AND lowerUTF8(owner_email) = {{low:String}} LIMIT {TIE_ROWS}",
+                params={"org": org, "low": low},
+            )
+    # `folded_or_wide` reads back a handle wider than its folding, for this fold to judge.
+    handles = (str(r["owner_email"]) for r in rows)
+    return min((h for h in handles if h.lower() == low), default=None)
+
+
 async def verified_tie(
-    org: str, subject: str, *, ch: object | None = None, with_aliases: bool = True
+    org: str,
+    subject: str,
+    *,
+    ch: object | None = None,
+    with_aliases: bool = True,
+    include_inactive: bool = False,
 ) -> tuple[list[str], bool]:
     """`subject` and every spelling naming the same person, the verified aliases too
     (`_verified_rows`) unless `with_aliases` is False, and whether an active account is
     `subject` by its handle or its verified email (a login handle that is itself an email
-    counts), or a person holds it as a verified alias. Read past a link or release another
-    process just made; raises when the directory cannot be read."""
-    rows, held = await _verified_rows(org, subject, ch, with_aliases=with_aliases)
+    counts), or a person holds it as a verified alias. `include_inactive` reads a
+    deactivated account as an active one, for a caller that keys a departed person. Read
+    past a link or release another process just made; raises when the directory cannot be
+    read."""
+    rows, held = await _verified_rows(
+        org, subject, ch, with_aliases=with_aliases, include_inactive=include_inactive
+    )
     return _tied(subject, rows + held), bool(rows or held)
 
 
 async def _verified_rows(
-    org: str, subject: str, ch: object | None, *, with_aliases: bool = True
+    org: str,
+    subject: str,
+    ch: object | None,
+    *,
+    with_aliases: bool = True,
+    include_inactive: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The accounts a verified email ties `subject` to, and, with `with_aliases`, the
     verified aliases at its address, of it, or of a person those accounts are that tie
     their person (`alias_rows.admitted`), as account rows (`owner_email` the handle as the
     account stores it, `contact_email` the address): one statement, and a second only when
-    it finds an alias. Decision statements, read past a link or release another process
-    just made; none for a subject with no aliases. Raises when the directory cannot be
-    read."""
+    it finds an alias. Active accounts only, unless `include_inactive`. Decision
+    statements, read past a link or release another process just made; none for a subject
+    with no aliases. Raises when the directory cannot be read."""
     from server.auth import alias_rows
     from server.core.ch import decision_reads, get_client, own_write_reads
 
     if not has_aliases(subject):
         return [], []
     with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, with_aliases=with_aliases)
+        rows = await _rows(
+            org, subject, ch, with_aliases=with_aliases, active_only=not include_inactive
+        )
         found = list(
             dict.fromkeys(
                 (str(r["owner_email"]), str(r["contact_email"])) for r in rows if r.get("alias")
             )
         )
-        kept = await alias_rows.admitted(org, found, ch or get_client())
+        kept = await alias_rows.admitted(
+            org, found, ch or get_client(), include_inactive=include_inactive
+        )
     accounts = [r for r in rows if not r.get("alias")]
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
@@ -462,7 +675,11 @@ def tie_key(subject: str) -> str:
 
 
 async def verified_ties(
-    org: str, subjects: Collection[str], *, ch: object | None = None
+    org: str,
+    subjects: Collection[str],
+    *,
+    ch: object | None = None,
+    include_inactive: bool = False,
 ) -> dict[str, list[str]]:
     """Each of `subjects` that names one person, mapped to the person's spellings. An
     active account by its handle or its verified email, as given, maps to itself first,
@@ -475,8 +692,10 @@ async def verified_ties(
     one for the handles found that were not asked. A subject that two accounts or two persons
     hold is left out, as `login_handle` reads it: the person may be either, so neither
     one's spellings answer for them. A subject that names nobody, one with no aliases and
-    one no store holds are left out too. Read past a link or release another process just
-    made; raises when the directory cannot be read."""
+    one no store holds are left out too. `include_inactive` reads a deactivated account as
+    an active one, as `verified_tie` does, for a caller that keys departed people. Read past
+    a link or release another process just made; raises when the directory cannot be
+    read."""
     from server.auth import alias_rows
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
@@ -489,16 +708,20 @@ async def verified_ties(
         return {}
     # An alias is an email address, kept lower-cased as `str.lower()` lowers it.
     addresses = sorted({s.lower() for spelled in asked.values() for s in spelled if "@" in s})
-    tied, found = await _tie_rows(org, list(asked), ch, addresses)
+    tied, found = await _tie_rows(
+        org, list(asked), ch, addresses, include_inactive=include_inactive
+    )
     with own_write_reads(), decision_reads():
-        kept = await alias_rows.admitted(org, found, ch or get_client())
+        kept = await alias_rows.admitted(
+            org, found, ch or get_client(), include_inactive=include_inactive
+        )
     holders: dict[str, set[str]] = {}  # an alias's address -> its persons' handles
     for (_, address), handle in kept.items():
         holders.setdefault(address, set()).add(handle)
     owners = {_owner_key(r) for rows in tied.values() for r in rows}
     owners |= {tie_key(h) for held in holders.values() for h in held}
     if unasked := sorted(o for o in owners - tied.keys() if has_aliases(o)):
-        tied |= (await _tie_rows(org, unasked, ch))[0]
+        tied |= (await _tie_rows(org, unasked, ch, include_inactive=include_inactive))[0]
 
     def account(key: str) -> list[dict[str, Any]] | None:
         """The rows of the one account `key` ties: those that tie it, then the account's
@@ -542,23 +765,29 @@ async def _tie_rows(
     *,
     granted_on: list[str] | None = None,
     fresh: bool = True,
+    include_inactive: bool = False,
 ) -> tuple[dict[str, list[dict[str, Any]]], list[tuple[str, str]]]:
     """The accounts tying each of `keys` (each a `tie_key`) by a verified email, as `_rows`
     reads them, in one decision statement: each key that has one mapped to its rows, at
-    most `TIE_ROWS` a key, so a key that many accounts share crowds out no other. With
-    `addresses` (lower-cased), or `granted_on` (namespaces whose granted addresses are read
-    in the statement), the same statement answers the verified aliases at each, as
-    (person, address) pairs, which tie only once `alias_rows.admitted` keeps them. No
-    statement when there is nothing to read. With `fresh`, read past another replica's
-    write."""
+    most `TIE_ROWS` a key, so a key that many accounts share crowds out no other. Active
+    accounts only, unless `include_inactive`. With `addresses` (lower-cased), or
+    `granted_on` (namespaces whose granted addresses are read in the statement), the same
+    statement answers the verified aliases at each, as (person, address) pairs, which tie
+    only once `alias_rows.admitted` keeps them. No statement when there is nothing to read.
+    With `fresh`, read past another replica's write."""
     from server.core import pg
     from server.core.ch import decision_reads, own_write_reads
 
+    active_only = not include_inactive
     with own_write_reads() if fresh else nullcontext(), decision_reads():
         if pg.enabled():
-            rows = await _ties_in_postgres(org, keys, addresses or [], granted_on or [])
+            rows = await _ties_in_postgres(
+                org, keys, addresses or [], granted_on or [], active_only=active_only
+            )
         else:
-            rows = await _ties_in_clickhouse(org, keys, addresses or [], ch, granted_on or [])
+            rows = await _ties_in_clickhouse(
+                org, keys, addresses or [], ch, granted_on or [], active_only=active_only
+            )
     found: dict[str, list[dict[str, Any]]] = {}
     held: list[tuple[str, str]] = []
     for r in rows:
@@ -572,7 +801,13 @@ async def _tie_rows(
 
 
 async def _ties_in_clickhouse(
-    org: str, keys: list[str], addresses: list[str], ch: object | None, granted_on: list[str]
+    org: str,
+    keys: list[str],
+    addresses: list[str],
+    ch: object | None,
+    granted_on: list[str],
+    *,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     """The accounts `_rows` reads for each of `keys` (each a `tie_key`), each pair once a
     key, keyed by the `tie_key` it matched, and the verified aliases at each of
@@ -586,6 +821,7 @@ async def _ties_in_clickhouse(
     branches: list[str] = []
     params: dict[str, Any] = {"org": org}
     if keys:
+        only_active = "AND ifNull(active, true) = true" if active_only else ""
         by_owner, by_keys = ch_params.one_of("lower(owner_email)", keys, "keys")
         by_contact, _ = ch_params.one_of("lower(contact_email)", keys, "keys")
         by_key, _ = ch_params.one_of("tie_key", keys, "keys")
@@ -595,7 +831,7 @@ async def _ties_in_clickhouse(
             SELECT arrayJoin([lower(owner_email), lower(contact_email)]) AS tie_key,
                    owner_email, contact_email
             FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND ifNull(active, true) = true
+            WHERE org = {{org:String}} {only_active}
               AND contact_email != '' AND {VERIFIED_EMAIL_SQL}
               AND ({by_owner} OR {by_contact}))
         WHERE {by_key}
@@ -628,7 +864,12 @@ async def _ties_in_clickhouse(
 
 
 async def _ties_in_postgres(
-    org: str, keys: list[str], addresses: list[str], granted_on: list[str]
+    org: str,
+    keys: list[str],
+    addresses: list[str],
+    granted_on: list[str],
+    *,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     """`_ties_in_clickhouse` from the registry's, the links' and the aliases' heads, one
     indexed read a key and an address, and the grants' head for the addresses granted on
@@ -640,13 +881,14 @@ async def _ties_in_postgres(
     branches: list[str] = []
     args: list[Any] = [org]
     if keys:
+        only_active = "AND n.active" if active_only else ""
         args.append(keys)
         branches.append(
             "SELECT k.tie_key, t.owner_email, t.contact_email, false AS alias"
             " FROM unnest($2::text[]) AS k(tie_key)"
             " CROSS JOIN LATERAL (SELECT DISTINCT n.owner_email, n.contact_email"
             " FROM loom.namespaces AS n"
-            f" WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
+            f" WHERE n.org = $1 {only_active} AND n.contact_email <> ''"
             f" AND {pg_grants.VERIFIED_EMAIL}"
             f" AND ({equals(folded('n.owner_email'), 'k.tie_key')}"
             f" OR {equals(folded('n.contact_email'), 'k.tie_key')}) LIMIT {TIE_ROWS}) AS t"
@@ -762,10 +1004,16 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "TieCut",
+    "account_grant_spellings",
+    "account_grant_subjects",
+    "account_handle",
+    "account_spellings",
     "alias_holder",
     "aliases_of",
     "canonical_subject",
     "generation",
+    "grant_spellings",
     "held_by_loom_principal",
     "invalidate",
     "invalidate_org",
@@ -778,4 +1026,5 @@ __all__ = [
     "verified_spellings",
     "verified_tie",
     "verified_ties",
+    "whole_ties",
 ]

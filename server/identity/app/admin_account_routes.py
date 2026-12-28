@@ -4,21 +4,25 @@ listing also answers an org admin, for its own org."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any, NamedTuple
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
+from server.auth import (
+    agents,
+    bot_flags,
+    client_metadata,
+    machines,
+    oauth,
+    revocation,
+    subject_revocation,
+)
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.auth.org_view import OrgWideView
-from server.core import bot_quota
-from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
@@ -29,7 +33,7 @@ from server.core.principals import (
     revocation_refusal,
 )
 from server.identity.app import account_admin, bot_view
-from server.identity.store import bot_activity, bot_use
+from server.identity.store import bot_use
 from server.insights.app.admin_routes import (
     admit_org,
     admits_found_row,
@@ -107,10 +111,10 @@ _BOT_ACTS_IN_EVERY_ORG = (
     "for: register it as a person every org admits, or run `loom bot create --platform-admin` "
     "on the host"
 )
-_REVOCATION_HOLDS_IN_EVERY_ORG = (
-    "a subject's revocation holds in every org, and an org refuses the subject this token "
-    "acts for: send it as a caller every org admits, or run `loom revoke-token --subject` "
-    "on the host"
+_REVOKING_ASKS_EVERY_ORG = (
+    "a subject's revocation also refuses its tokens that act in every org, so every org must "
+    "admit the caller, and an org refuses the subject this token acts for: send it as a "
+    "caller every org admits, or run `loom revoke-token --subject --org` on the host"
 )
 
 
@@ -285,6 +289,11 @@ class BotInput(_Input):
     delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # A client on a person's device that holds no key and reads as each person who signs in
+    # and approves it; it needs client_id_url.
+    public_client: bool = False
+    # The public client's client ID: the https URL of its metadata document, compared as given.
+    client_id_url: str = Field("", max_length=client_metadata.URL_MAX)
     # Identity labels a namespace admin may map, on a mirrored source, to principals its
     # lists name; read from the bot's row, never its token.
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
@@ -292,6 +301,13 @@ class BotInput(_Input):
     audience_groups: list[str] = Field([], max_length=account_admin.MAX_AUDIENCE_GROUPS)
     # Save nothing: answer what `reads_as` would read as (`_reads_as_dry_run`).
     dry_run: bool = False
+    # The bot that writes what this one reads: a read-only bot's reads are then recorded.
+    companion_writer: str = Field("", max_length=128)
+    # The bot declares what each of its writes derives from.
+    declares_derivation: bool = False
+    # Its host keeps the people and audiences it reads for apart: a write is attributed to
+    # the per-item reads made for its own delegating person and audience alone.
+    isolates_contexts: bool = False
     replace: bool = False
     # Over a saved bot (replace, or a disabled one of the name): drop the flags and
     # attributes it carries that this body leaves out, which a save over it otherwise
@@ -330,9 +346,26 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     `delegation: consented` with `redirect_uris` registers a bot that asks people for
     consent to read as them; it needs a key, and a platform-admin or grants-only bot
     answers 422. A save answers 422 while people's consents to the bot are not ended in
-    an org it changes: the org of a delegating bot it moves, creates again after a
-    disable or saves without delegation, and the org it turns delegation on in. A
-    disable there revokes them.
+    an org it changes: the org of a bot that reads as people, delegating or a public
+    client, it moves, creates again after a disable or saves reading as people another
+    way or not at all, and the org it starts reading as people in. A disable there
+    revokes them.
+
+    `public_client` with `client_id_url` registers a client on a person's device that
+    holds no key: a key, a CI trust, an agent claim, platform_admin or grants-only answers
+    422. Its client ID metadata document is fetched, only from a host in
+    `outbound_hosts_allowlist`, and verified first: a refusal answers 422
+    `CLIENT_METADATA_REFUSED` with its `reason`, and another active bot of the org that
+    registers the URL answers 409 `CLIENT_ID_URL_TAKEN` naming it; nothing is saved.
+
+    A bot with `companion_writer` or `declares_derivation` is registered once every
+    replica records a run's reads, and answers 503 `OVERLOADED`, reason
+    `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
+    the org answers 422. A bot with `isolates_contexts` is registered by a platform admin
+    signed in as a person (403 `AUTH_INSUFFICIENT` for a service account's token) once
+    every replica records per-item reads, and answers 503 `rollout_incomplete` before:
+    its writes are then attributed to the per-item reads made for their own delegating
+    person and audience alone, which lets more readers read them.
 
     With `dry_run` nothing is saved and no other field is checked: the answer is what the
     `reads_as` labels would read as (`_reads_as_dry_run`)."""
@@ -345,6 +378,9 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
         # successor: a leaked token would become a permanent one.
         _only_a_person(info, "a platform-admin bot is registered", "loom bot create")
         await _in_every_org(info, _BOT_ACTS_IN_EVERY_ORG)
+    if input.isolates_contexts:
+        # It narrows which reads label the bot's writes, so more readers read them.
+        _only_a_person(info, "a bot that keeps contexts apart is registered", "loom bot create")
     if input.generate_key and input.public_key_pem:
         raise _invalid(ValueError("give a public key or ask for one to be generated, not both"))
     private, public = machines.generate_key() if input.generate_key else (b"", b"")
@@ -372,6 +408,11 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             redirect_uris=input.redirect_uris,
             reads_as=input.reads_as,
             audience_groups=input.audience_groups,
+            companion_writer=input.companion_writer,
+            declares_derivation=input.declares_derivation,
+            isolates_contexts=input.isolates_contexts,
+            public_client=input.public_client,
+            client_id_url=input.client_id_url,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -379,7 +420,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     admitted = await account_admin.admit_bot_move(input.name, input.org, _admit(info))
     flags = bot_flags.from_row(bot)
     answer: dict[str, Any] = {
-        "client_id": input.name,
+        # A public client's OAuth client_id is its URL: its tokens read as each person.
+        "client_id": input.client_id_url if input.public_client else input.name,
         "subject": machines.subject(input.name),
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),
@@ -456,7 +498,8 @@ async def bots_list(
     roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience
     groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`),
     its use over the last day (`use`) and whether it answered people it could not match to
-    a Loom account over the last 30 days (`answers_unmapped`).
+    a Loom account over the last 30 days (`answers_unmapped`). A public client also says so
+    (`public_client`) and names its `client_id_url`.
 
     Org admins list their own org's bots, platform admins every org they are admitted
     in, or the one org the body names (403 `AUTH_INSUFFICIENT` for an org admin naming
@@ -487,136 +530,13 @@ async def bots_list(
         # The registry read has no limit, so no page is cut before the orgs are decided.
         readable = set(await admitted_orgs(info, (r["org"] for r in rows)))
         rows = [r for r in rows if r["org"] in readable]
-    flags = {r["name"]: bot_flags.from_row(r) for r in rows}
-    by_org: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
-        by_org.setdefault(r["org"], []).append(r)
-    reads = await _org_reads(info, by_org, flags)
+    bots = await account_admin.listed_bots(info, rows)
     return {
         "bot_flags": await bot_flags.state(),
         "use_window_s": bot_use.WINDOW_S,
-        "use_unread": any(read.use is None for read in reads.values()),
-        "bots": [_listed(info, r, flags[r["name"]], reads[r["org"]]) for r in rows],
-    }
-
-
-class _OrgRead(NamedTuple):
-    """What one org's bots are cut by and shown with, read for one listing."""
-
-    view: OrgWideView | None
-    mapped: source_reads_as.MappedSources
-    use: dict[str, dict[str, Any]] | None  # None: the ledger was not read
-    unmapped: dict[str, bool]  # each bot's `answers_unmapped`; a bot left out lists null
-
-
-# Orgs whose reads one listing runs at once; each reads its view, then its mappings, its
-# use and its unmapped answers together.
-# not a setting: one request's fan-out; the ClickHouse pool bounds the total.
-_ORG_READS_AT_ONCE = 8
-
-
-async def _org_reads(
-    info: AuthInfo | None,
-    by_org: dict[str, list[dict[str, Any]]],
-    flags: dict[str, bot_flags.BotFlags],
-) -> dict[str, _OrgRead]:
-    """Each org's view and what it cuts. The first read that fails raises (a view that
-    cannot be read: 503) once the reads still running have stopped, so no partial list is
-    answered and no read outlives the request."""
-
-    async def read(org: str, rows: list[dict[str, Any]]) -> _OrgRead:
-        view = await bot_view.view_for(info, org)
-        hidden, scope, scope_params = bot_view.cut_of(view)
-        bots = [r["name"] for r in rows]
-        labels = sorted({label for name in bots for label in flags[name].reads_as})
-        # Tasks awaited together, so each result keeps its own type.
-        mapped = asyncio.ensure_future(
-            source_reads_as.mapped_sources(
-                org, labels, hidden=hidden, scope=scope, scope_params=scope_params
-            )
-        )
-        use = asyncio.ensure_future(
-            bot_use.use_in_view(org, bots, hidden=hidden, scope=scope, scope_params=scope_params)
-        )
-        unmapped = asyncio.ensure_future(_answers_unmapped(org, rows, view))
-        await gather_or_cancel(mapped, use, unmapped)
-        return _OrgRead(view, mapped.result(), use.result(), unmapped.result())
-
-    done = await bounded_gather(
-        _ORG_READS_AT_ONCE, [read(org, rows) for org, rows in by_org.items()]
-    )
-    return dict(zip(by_org, done, strict=True))
-
-
-async def _answers_unmapped(
-    org: str, rows: list[dict[str, Any]], view: OrgWideView | None
-) -> dict[str, bool]:
-    """Each bot's `answers_unmapped`, by name: whether an `assistant.ask` answer of the bot
-    (the op or the chat route) in a namespace of its own roles that `view` reaches is filed
-    under an unmapped person.
-    Left out, so null: every bot when the ledger cannot be read, and a bot with a role on
-    `*`, whose rows span the org, which no read bounds."""
-    own = {
-        r["name"]: {ns for ns, _ in r["ns_roles"] if bot_view.in_view(ns, view)}
-        for r in rows
-        if all(ns != "*" for ns, _ in r["ns_roles"])  # a `*` bot is left out
-    }
-    namespaces = sorted({ns for spaces in own.values() for ns in spaces})
-    subjects = {name: machines.subject(name) for name in own}
-    found = await bot_activity.bots_answering_unmapped(org, list(subjects.values()), namespaces)
-    if found is None:
-        return {}
-    return {
-        name: any((subjects[name], ns) in found for ns in spaces) for name, spaces in own.items()
-    }
-
-
-def _listed(
-    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead
-) -> dict[str, Any]:
-    """One listed bot, its per-namespace fields cut to the reader's view."""
-    roles = bot_view.roles_in_view(info, r["ns_roles"], read.view)
-    return {
-        "name": r["name"],
-        "org": r["org"],
-        "active": bool(r["active"]),
-        "namespace_roles": [f"{ns}={role}" for ns, role in roles],
-        "key": bool(r["has_key"]),
-        "issuer": r["issuer"],
-        "audience": r["audience"],
-        "claims": dict(r["claims"]),
-        "agent_claim": r["agent_claim"],
-        "jwks_uri": r["jwks_uri"],
-        "max_token_s": int(r["max_token_s"]),
-        "max_agents": int(r["max_agents"]),
-        "max_access_token_s": int(r["max_access_token_s"]),
-        "platform_admin": bool(r.get("platform_admin", 0)),
-        "flags": bot_flags.flags_out(flags, row=True),
-        "label": bot_flags.label(flags),
-        "audience_groups": list(flags.audience_groups),
-        "redirect_uris": list(flags.redirect_uris),
-        "reads_as": read.mapped.for_labels(flags.reads_as),
-        "reads_as_complete": read.mapped.complete,
-        "quota": _quota_out(r["org"], r["name"]),
-        # A bot with no ledger row in the reader's view over the window used nothing.
-        "use": (
-            None if read.use is None else read.use.get(r["name"], {"requests": 0, "cost_usd": 0.0})
-        ),
-        "answers_unmapped": read.unmapped.get(r["name"]),
-        "updated_by": r["updated_by"],
-    }
-
-
-def _quota_out(org: str, name: str) -> dict[str, Any]:
-    """The bot's own quota as set (`own`: one is set), the same for every reader: no use
-    figure, which is bot-wide and counted apart on each replica."""
-    quota = bot_quota.quota_for(org, name)
-    return {
-        "rate_per_s": quota.rate_per_s,
-        "burst": quota.burst,
-        "daily_requests": quota.daily_requests,
-        "daily_cost_usd": quota.daily_cost_usd,
-        "own": quota != bot_quota.DEFAULT,
+        # A bot's use is null exactly when its org's ledger was not read.
+        "use_unread": any(b["use"] is None for b in bots),
+        "bots": bots,
     }
 
 
@@ -673,8 +593,14 @@ class RevokeSubjectInput(_Input):
 
 @router.post("/v1/admin/revoke_subject")
 async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, Any]:
-    """Revoke every token and sign-in session of a subject, in every org and for
-    good, and list the tokens it made revoked (see `loom revoke-token --subject`).
+    """Revoke every token and sign-in session of a subject in `org`, for good, and list the
+    tokens it made there revoked (see `loom revoke-token --subject`). A subject name is
+    unique only within an org, so the same name's account in another org keeps working:
+    revoking a person in every org is one request per org. A token of no one org (`*`) is
+    refused by its subject's revocation in any org. An `sa:` subject (a bot, its agents, a
+    token's own) is unique in the deployment and is revoked by its name alone. An `org` of
+    `-` or one this deployment does not know answers 422, since a revocation there would
+    refuse no token (`subject_revocation.unknown_org_refusal`).
 
     Outright by default; with `issued_before`, only those issued before it on any
     replica (to its next second, plus the clock skew replicas may have; an
@@ -687,13 +613,12 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
     by those subjects that the revocation ends, so a repeat answers the same.
 
-    A subject's own revocation and its cutoff name no org, so they are written with
-    auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every subject and `issued_before` that
-    are valid (422 otherwise), in a body whose org is active here and admits the caller,
-    and the orgs or a decision that cannot be read answer 503. An end user's key names
-    its org, so it is decided in that org alone and revoked alone, with no spelling of
-    the directory.
+    A subject is revoked with auth off, or for a caller every org admits
+    (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
+    every subject and `issued_before` that are valid (422 otherwise), in a body whose org
+    is active here and admits the caller, and the orgs or a decision that cannot be read
+    answer 503. An end user's key names its org, so it is decided in that org alone and
+    revoked alone, with no spelling of the directory.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()
@@ -710,7 +635,9 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     if problem:
         raise _invalid(ValueError(problem))
     if not end_user_org:
-        await _in_every_org(info, _REVOCATION_HOLDS_IN_EVERY_ORG)
+        await _in_every_org(info, _REVOKING_ASKS_EVERY_ORG)
+        if problem := await subject_revocation.unknown_org_refusal(org, subject):
+            raise _invalid(ValueError(problem))
     # Taken once: an instant ahead of the server is clamped to its clock.
     at = None if input.issued_before is None else subject_revocation.cutoff(input.issued_before)
     if end_user_org:
@@ -753,11 +680,12 @@ async def revocations(
 ) -> dict[str, Any]:
     """The unexpired revocations the caller may read, newest first, at most `limit`
     (1000 by default); `?subject=` narrows them to one subject's own row, an operator
-    cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to
-    those written since (see `loom revoke-token --list`).
+    cutoff's, SCIM's, and its revocations and cutoffs in one org, org admin removals and
+    org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`).
 
-    A row that names an org (an org admin removal there, an org's own SCIM revocation, or
-    a revocation of one of its end users, `<org>/user:<id>`) is left out when the subject
+    A row that names an org (a revocation or cutoff in that org alone, an org admin removal
+    there, an org's own SCIM revocation, or a revocation of one of its end users,
+    `<org>/user:<id>`) is left out when the subject
     the token acts for is refused in that org, before `limit` is applied. So is a row of a
     registered bot (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its
     own key, an operator cutoff's or SCIM's, and a row such a bot or agent revoked (its

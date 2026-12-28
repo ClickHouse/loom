@@ -306,14 +306,10 @@ class _Stop(Exception):
     """Ends an upsert once it reaches `prepare_text`."""
 
 
-@pytest.mark.parametrize(
-    ("stamp", "rewrite", "kept"), [(STAMP, False, True), (None, True, True), (None, False, False)]
-)
-def test_only_an_internal_rewrite_keeps_the_heads_kind(
-    monkeypatch: pytest.MonkeyPatch, stamp: dict[str, str] | None, rewrite: bool, kept: bool
-) -> None:
-    """An upsert that carries its stamp or says it rewrites keeps the head's kind and
-    class; a caller's upsert decides them from its writer, read once for the write."""
+def _upsert_args(
+    monkeypatch: pytest.MonkeyPatch, stamp: dict[str, str] | None, rewrite: bool
+) -> tuple[dict[str, Any], list[str]]:
+    """What an upsert hands `prepare_text`, and the actors its writer's kind was read for."""
     seen: dict[str, Any] = {}
     reads: list[str] = []
 
@@ -341,7 +337,39 @@ def test_only_an_internal_rewrite_keeps_the_heads_kind(
         asyncio.run(
             writes.handle_knowledge_upsert(body, stamp=stamp, rewrite=rewrite, screened=screened)
         )
+    return seen, reads
+
+
+@pytest.mark.parametrize(
+    ("stamp", "rewrite", "kept"),
+    [(STAMP, True, True), (None, True, True), (STAMP, False, False), (None, False, False)],
+)
+def test_only_an_internal_rewrite_keeps_the_heads_kind(
+    monkeypatch: pytest.MonkeyPatch, stamp: dict[str, str] | None, rewrite: bool, kept: bool
+) -> None:
+    """An upsert that says it rewrites keeps the head's kind and class, whatever stamp it
+    carries; any other upsert decides them from its writer, read once for the write."""
+    seen, reads = _upsert_args(monkeypatch, stamp, rewrite)
     assert (seen["keep_kind"], seen["writer_kind"], len(reads)) == (kept, "person", 1)
+
+
+def test_a_person_labelled_upsert_stores_the_class_it_sends_over_a_live_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write whose label names a person is stamped as that person, which is no rewrite:
+    over a live head of another class it stores the class its body sends, as a write
+    without the label does."""
+    person = {**STAMP, "user_id": "p1"}
+    seen, _ = _upsert_args(monkeypatch, person, rewrite=False)
+    head = _head(author_kind="bot", evidence_class="inferred")
+    for body in (
+        _body(evidence_class="firsthand"),
+        _body(content="other", evidence_class="firsthand"),
+    ):
+        plan = writes._plan(
+            head, body, person, kind=seen["writer_kind"], keep_kind=seen["keep_kind"]
+        )
+        assert plan.evidence_class == "firsthand", body.content
 
 
 @pytest.mark.parametrize(

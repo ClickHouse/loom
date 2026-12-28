@@ -20,9 +20,10 @@ no code pointers, print their own shorter block, for the code index, with the
 `loom-setup` skill, and write it with `--write`
 ([the instruction block](claude-code.md#the-instruction-block)); the block on this page
 is for every other client, and for Claude Code or Codex connected without the plugin. It
-names the tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
-`loom install --client <name> --toolset coding` for the clients it covers, else
-`?toolset=coding` on the URL ([MCP clients](mcp-clients.md)).
+uses memory and code tools together. Use `loom install --client <name> --toolset coding`
+or add `?toolset=coding&schema_profile=compact` to the MCP URL. If you
+[bind the connection to a repository](mcp-clients.md#bind-a-client-to-a-repository),
+use `schema_profile=standard` to keep both sets of tools listed.
 
 ## The block
 
@@ -444,8 +445,8 @@ namespace and on a connection that routes writes:
    it read in `inspected`. Loom reads each under the agent's token and keeps the revision
    read.
 3. `knowledge.corrections.close` ends the correction with a `result`. The result
-   `awaiting_review` carries the `plan`: each item revises one row at the version the
-   agent read, or adds a row under a key that holds none.
+   `awaiting_review` carries the `plan`: each item revises one row that holds the
+   content the agent read, or adds a row under a key that holds none.
 
 An item needs evidence of what is right: a quote the
 [citation check](../knowledge.md#checking-a-quote) finds in a shared document of the
@@ -465,7 +466,7 @@ shared memory waits for a person or is refused:
 
 - `memory.set` under a key that holds no accepted fact is stored as a proposal. The
   answer has `status: "proposed"` and its `advisories` begin with a line whose code is
-  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  `review_required`. The fact is served once an admin accepts it, and a second write
   of the key revises the same proposal, so the agent does not write it again under
   another key.
 - `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and

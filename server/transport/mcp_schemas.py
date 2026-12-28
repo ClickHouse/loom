@@ -17,14 +17,23 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
+from server.operations.base import (
+    mcp_hidden_names,
+    nested_unmarked,
+    strip_titles,
+    without_keywords,
+    without_properties,
+)
 from server.transport.arg_check import asks_namespace
+from server.transport.mcp_runs import CLAIM_RUN_OPS
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
 
 # The fields an MCP answer fences under any key: on a record copied from outside Loom, or
-# on any. A field fenced only on a record under one key (`UNTRUSTED_FIELDS_UNDER`,
-# `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) shares its name with fields that are not, so it
+# on any. A field fenced only on a record under one key or pair of keys
+# (`UNTRUSTED_FIELDS_UNDER`, `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+# `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`) shares its name with fields that are not, so it
 # keeps its schema here and sets no length bound (`tests/unit/test_untrusted_fence.py`).
 _FENCED_NAMES = frozenset({*UNTRUSTED_TEXT_FIELDS, *UNTRUSTED_ANY_CLASS_FIELDS})
 
@@ -96,35 +105,6 @@ def _leaf_widen_integer(node: dict[str, Any]) -> dict[str, Any] | None:
     if node.get("type") == "integer" and "anyOf" not in node:
         return {**node, "type": ["integer", "string"]}
     return None
-
-
-def _without_keywords(
-    schema: Any, keywords: frozenset[str], *, _in_properties: bool = False
-) -> Any:
-    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
-    a field NAME, so a model with a field called ``title`` (``task.create``) or
-    ``required`` keeps it — only the keyword goes."""
-    if isinstance(schema, dict):
-        return {
-            k: _without_keywords(v, keywords, _in_properties=(k == "properties"))
-            for k, v in schema.items()
-            if _in_properties or k not in keywords
-        }
-    if isinstance(schema, list):
-        return [_without_keywords(v, keywords) for v in schema]
-    return schema
-
-
-_TITLE = frozenset({"title"})
-
-
-def strip_titles(schema: Any) -> Any:
-    """Drop pydantic's auto-generated per-field `title` keys everywhere.
-
-    694 of them across the roster ("Top K", "User Id", …) — pure token
-    noise for an LLM that already sees the property name. Field semantics
-    live in `description`; titles carry nothing."""
-    return _without_keywords(schema, _TITLE)
 
 
 # A continuation as an MCP result names it (`next_render.render_nexts`): `{tool,
@@ -233,7 +213,7 @@ def _structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
     schema: Any = model_schema(model)
     for leaf in (*_SCHEMA_LEAF_RULES, _leaf_served_next):
         schema = _walk_schema(schema, leaf)
-    out: dict[str, Any] = _without_keywords(
+    out: dict[str, Any] = without_keywords(
         collapse_nullable(schema, keep_null=True), _OUTPUT_DROPPED
     )
     return out
@@ -288,6 +268,9 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
        (`arg_check.asks_namespace`: a tracker op's names a tracker index):
        the server fills it, and strict-schema LLMs otherwise refuse or guess
        nonsense values.
+    3. ``run_id`` removed from ``required`` on the ops that take the run the connection
+       claims (`mcp_runs.CLAIM_RUN_OPS`), so a client that checks a call against the
+       schema sends one without it.
 
     The wire-level fields stay accepted by the server — purely a schema
     shape change to keep the LLM's surface narrow.
@@ -300,8 +283,12 @@ def _strip_org_from_input_schema(schema: Any, op_name: str) -> Any:
         out["properties"] = {k: v for k, v in props.items() if k not in _HIDDEN_IDENTITY_PROPS}
     req = out.get("required")
     if isinstance(req, list):
-        filled = () if asks_namespace(op_name) else ("namespace",)
-        out["required"] = [r for r in req if r not in (*_HIDDEN_IDENTITY_PROPS, *filled)]
+        filled = {*_HIDDEN_IDENTITY_PROPS}
+        if not asks_namespace(op_name):
+            filled.add("namespace")
+        if op_name in CLAIM_RUN_OPS:
+            filled.add("run_id")
+        out["required"] = [r for r in req if r not in filled]
     return out
 
 
@@ -335,42 +322,6 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
 }
 
 
-def _marked_hidden(schema: dict[str, Any]) -> frozenset[str]:
-    """Top-level properties carrying `MCP_HIDDEN`."""
-    props = schema.get("properties")
-    if not isinstance(props, dict):
-        return frozenset()
-    return frozenset(k for k, v in props.items() if isinstance(v, dict) and v.get("x-mcp-hidden"))
-
-
-def _without(schema: dict[str, Any], hidden: frozenset[str]) -> dict[str, Any]:
-    """`schema` without the properties `hidden` names."""
-    out = dict(schema)
-    props = out.get("properties")
-    if isinstance(props, dict):
-        out["properties"] = {k: v for k, v in props.items() if k not in hidden}
-    req = out.get("required")
-    if isinstance(req, list):
-        out["required"] = [r for r in req if r not in hidden]
-    return out
-
-
-def _nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
-    """`schema` with each nested model in `$defs` stripped of its fields marked
-    `MCP_HIDDEN`, as the top level is."""
-    defs = schema.get("$defs")
-    if not isinstance(defs, dict):
-        return schema
-    marked = {name: _marked_hidden(body) for name, body in defs.items() if isinstance(body, dict)}
-    if not any(marked.values()):
-        return schema
-    stripped = {
-        name: _without(body, marked[name]) if marked.get(name) else body
-        for name, body in defs.items()
-    }
-    return {**schema, "$defs": stripped}
-
-
 def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """Hide the op's dashboard-only input fields (`_HIDDEN_OP_PROPS`) from
     its MCP schema.
@@ -384,12 +335,12 @@ def _strip_blob_fields_from_knowledge(op_name: str, schema: Any) -> Any:
     """
     if not isinstance(schema, dict):
         return schema
-    schema = _nested_unmarked(schema)
-    marked = _marked_hidden(schema)
+    schema = nested_unmarked(schema)
+    marked = mcp_hidden_names(schema)
     hidden = (_HIDDEN_OP_PROPS.get(op_name) or frozenset()) | marked
     if not hidden:
         return schema
-    return _without_unused_defs(_without(schema, hidden))
+    return _without_unused_defs(without_properties(schema, hidden))
 
 
 def _refs(node: Any) -> set[str]:

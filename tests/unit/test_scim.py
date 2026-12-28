@@ -1219,6 +1219,75 @@ async def test_a_deleted_user_is_gone_but_stays_deactivated(world) -> None:
     assert again["id"] == uid and again["active"] and world.ours["lee"] is not None
 
 
+_ENTRIES = [
+    {"value": "lee@example.com", "type": "work", "primary": True},
+    {"value": "lee.desk@example.com", "type": "work"},
+]
+
+
+async def _deletable_with_entries(world) -> str:
+    world.person("lee@example.com", "lee")
+    world.table.tokens.append(_saved_token("laptop", "lee"))
+    made = await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    return str(made["id"])
+
+
+async def test_a_delete_records_the_entries_once_the_user_is_out_then_clears_them(
+    world, monkeypatch
+) -> None:
+    """Fails when a SCIM DELETE keeps the user's entries in clear, or records them in the
+    address history before the deprovisioning ends, which a ClickHouse outage under the
+    Postgres authority would then stop."""
+    uid = await _deletable_with_entries(world)
+    recorded: list[tuple[str, list[str]]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        row = world.table.newest(uid)
+        assert row is not None and row["deleted"] and not row["active"]
+        assert world.table.live_tokens() == []
+        recorded.append((org, list(addresses)))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert await scim.delete(uid)
+    assert recorded == [("", ["lee.desk@example.com", "lee@example.com"])]
+    row = world.table.newest(uid)
+    assert row is not None and row["email"] == "lee@example.com"
+    assert scim.emails_of(row) == [] and row["addresses"] == []
+
+
+async def test_a_failed_record_keeps_the_entries_for_the_retried_delete(world, monkeypatch) -> None:
+    """Fails when a failed record of the address history clears the entries, which no
+    store then holds, or undoes the deprovisioning."""
+    uid = await _deletable_with_entries(world)
+
+    async def unreachable(org: str, addresses: Any) -> None:
+        raise RuntimeError("history unreachable")
+
+    monkeypatch.setattr(scim, "_recorder", unreachable)
+    with pytest.raises(RuntimeError, match="history unreachable"):
+        await scim.delete(uid)
+    row = world.table.newest(uid)
+    assert row is not None and row["deleted"] and scim.emails_of(row) == _ENTRIES
+    assert await scim.get(uid) is None and world.table.live_tokens() == []
+    recorded: list[list[str]] = []
+
+    async def record(org: str, addresses: Any) -> None:
+        recorded.append(list(addresses))
+
+    monkeypatch.setattr(scim, "_recorder", record)
+    assert not await scim.delete(uid)  # the provider retries: 404, and the entries go
+    assert recorded == [["lee.desk@example.com", "lee@example.com"]]
+    assert scim.emails_of(world.table.newest(uid) or {}) == []
+
+
+async def test_a_user_created_again_before_the_clearing_keeps_its_entries(world) -> None:
+    uid = await _deletable_with_entries(world)
+    await scim.delete(uid)
+    await scim.create("lee@example.com", "lee@example.com", active=True, emails=_ENTRIES)
+    await scim._clear_entries(uid, "")
+    assert scim.emails_of(world.table.newest(uid) or {}) == _ENTRIES
+
+
 async def test_a_retried_delete_finishes_the_token_list_and_still_answers_404(world) -> None:
     world.person("lee@example.com", "lee")
     world.table.tokens.append(_saved_token("laptop", "lee"))
@@ -2212,13 +2281,6 @@ def test_a_null_emails_is_unassigned(client: TestClient, world) -> None:
     uid = client.post("/scim/v2/Users", json={"userName": "lee@example.com"}).json()["id"]
     r = _patch(client, uid, {"op": "replace", "path": "emails", "value": None})
     assert r.status_code == 200 and r.json()["emails"] == []
-
-
-async def test_a_delete_clears_the_other_addresses(world) -> None:
-    home = {"value": "lee@home.example", "type": "home", "primary": False}
-    row = await scim.create("lee@example.com", "lee@example.com", active=True, emails=[home])
-    await scim.delete(row["id"])
-    assert scim.emails_of(world.table.newest(row["id"]) or {}) == []
 
 
 _OFF = {"op": "replace", "path": "active", "value": False}

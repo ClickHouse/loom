@@ -6,24 +6,31 @@ this process on a server that requires a token: an org admin's pages over two na
 sources never; a cursor read back for another org or the other table refused; a namespace
 admin refused and a platform admin listed; a standing registration's live leg out of the
 caller's scope left out; the first page's totals and the state and kind filters within the
-same scope; a kind filter matching each row by the kind it shows; and a registration whose
-breaker three failing `live.query` calls opened in this process, listed open with its
-outcomes by another server process on the same stores."""
+same scope; a kind filter matching each row by the kind it shows; a backfill whose documents
+done, estimate and write rate read alike on the namespace's list, the org-wide list and
+`loom knowledge source list --progress` given the list's answer, the org-wide list refused
+to a namespace admin; and a registration whose breaker three failing `live.query` calls
+opened in this process, listed open with its outcomes by another server process on the
+same stores."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import dataclasses
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._live_targets import live_targets  # noqa: F401 — fixture reuse
 from tests.integration._resources import grant_rows, seed_namespaces, unique_org
@@ -47,12 +54,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     token, in this process, beside this process's ClickHouse client."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
-    from fastapi import FastAPI
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -60,10 +67,10 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -343,6 +350,116 @@ async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(
     assert listed.status_code == 200, listed.text[:400]
     assert (w["a"], "alpha") in _names(listed.json())
     assert MIRROR not in listed.text
+
+
+async def test_a_backfill_reads_alike_on_both_lists_and_the_cli(
+    served: Any,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """During a backfill, the source's namespace list and the org-wide list as an org admin
+    answer the same documents done, estimate and write rate, and no complete listing yet;
+    `loom knowledge source list --progress`, given the namespace list's answer, sends that
+    list's request and prints the same figures. A namespace admin who is no org admin is
+    refused the org-wide list and reads the same figures from the namespace's list."""
+    from server.cli import knowledge_source as cli
+    from server.knowledge.domain import source_passes as passes
+    from server.knowledge.store import source_passes as passes_store
+    from server.knowledge.store import sources as store
+
+    w = await _world(ch_client)
+    org, ns = w["org"], w["a"]
+    now = datetime.now(UTC).replace(microsecond=0)
+    started = now - timedelta(minutes=50)
+    listing = passes.ListingProgress(started.isoformat(), "", None, 4_000, 120_000)
+    detail = {"status": "ok", "last_synced_at": now.isoformat(), passes.LISTING: listing.stored()}
+    await store.write_state(org, ns, "alpha", source_id=w["alpha"], state_value="", detail=detail)
+    # The backfill's pass so far: a partial one, which the write rate counts.
+    await passes_store.insert(
+        [
+            passes.PassRecord(
+                org=org,
+                namespace=ns,
+                source_id=w["alpha"],
+                home_namespace=ns,
+                source_name="alpha",
+                pass_id=uuid.uuid4().hex,
+                actor="worker:knowledge-source-sync",
+                engine="native",
+                trigger="schedule",
+                full=True,
+                complete=False,
+                status="partial",
+                started_at=started,
+                ended_at=now - timedelta(minutes=5),
+                listed=4_000,
+                written=1_210,
+            )
+        ]
+    )
+
+    def figures(progress: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            progress["documents_done"],
+            progress["documents_total_estimate"],
+            progress["rate_per_hour"],
+        )
+
+    async def listed(bearer: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        r = await served.post(
+            "/v1/knowledge.source.list",
+            json={"org": org, "namespace": ns},
+            headers={"Authorization": f"Bearer {bearer}"},
+            timeout=60.0,
+        )
+        assert r.status_code == 200, r.text[:400]
+        [entry] = [s for s in r.json()["sources"] if s["name"] == "alpha"]
+        return r.json(), entry
+
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+    answer, entry = await listed(admin)
+    org_wide = await _list(served, admin, {"org": org})
+    assert org_wide.status_code == 200, org_wide.text[:400]
+    [row] = [r for r in org_wide.json()["sources"] if r["name"] == "alpha"]
+    assert figures(row["progress"]) == figures(entry["progress"]) == (4_000, 120_000, 1_210)
+    assert row["progress"]["listing_ended_at"] == entry["progress"]["listing_ended_at"] == ""
+    assert row["first_full_at"] == entry["sync"]["first_full_at"] == ""
+    assert row["last_good_pass"] == entry["last_good_pass"] == []
+
+    # The CLI words the list's answer: the same refresh, read once. The served app runs
+    # in-process with no listening port, so the CLI is handed the answer the list gave.
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+        sent.append((op, body))
+        return 200, answer
+
+    monkeypatch.setattr(cli, "connect", lambda args: (admin, "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    argv = ["source", "list", "--namespace", ns, "--org", org, "--progress"]
+    args = parser.parse_args([*argv, "--server-url", "http://test", "--token", admin])
+    assert args.func(args) == 0
+    assert sent == [("knowledge.source.list", {"org": org, "namespace": ns})]
+    [printed] = [
+        re.split(r"\s{2,}", line)
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("alpha ")
+    ]
+    assert printed[2:6] == ["—", "—", "4,000 of ~120,000 documents so far", "1,210"]
+
+    ns_admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="na@example.com")
+    refused = await _list(served, ns_admin, {"org": org})
+    assert refused.status_code == 403, refused.text[:400]
+    assert "alpha" not in refused.text
+    _, own = await listed(ns_admin)
+    assert figures(own["progress"]) == figures(row["progress"])
 
 
 async def test_knowledge_source_list_org_out_of_reach_answers_as_missing(

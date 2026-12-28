@@ -25,10 +25,12 @@ hold. Its model calls are attributed to the mirror."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import functools
+import itertools
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from operator import itemgetter
 from typing import Any, Literal
@@ -41,14 +43,16 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
     document_effects,
     document_gate,
+    mirror_access_sets,
     mirrors,
     private_sync,
     source_claims,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, parts
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
@@ -72,6 +76,11 @@ _HELD_BACK = {
 }
 # List rewrites read and written in one round trip each.
 REWRITE_BATCH = 100  # not a setting: a bound on one statement's size
+# A cycle's member reads stop with three quarters of the budget they began in left: a chat
+# turn's share, or what was left of the pass for a tracker turn.
+MEMBERS_SHARE_LEFT = 0.75  # not a setting: the rest is the other legs of the turn
+# Stored lists `refresh_lists` reads in one round trip, before it compares and writes them.
+LISTS_READ_BATCH = 5_000  # not a setting: a bound on one read's addresses
 _ROUTE = "knowledge.source.sync"
 # Why a changed list was left as it was for the next turn to write.
 _Unwritten = Literal["not_ours", "busy"]
@@ -88,7 +97,8 @@ def unwritten_note(unwritten: set[_Unwritten]) -> str:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List every file of a mirrored source, bring every stored copy's list up to date,
-    then write its new and changed files and retire the gone ones. `state` is the
+    then write its new and changed files and retire the gone ones, and keep the mirror's
+    access sets (`mirror_access_sets.upkeep`). `state` is the
     namespace row, which holds only the source's sync request; the turn's own state is
     under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
     again as the listing reaches them (`sync.rolling_turn`), and the versions below each
@@ -114,17 +124,77 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.mirror = mirror
     src = dataclasses.replace(src, mirror=mirror)
     await sync.rolling_turn(src, detail, result)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         async with sync.purging(src, result):
             await _in_mirror(src, opened, detail, started, run, result)
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
     return result
+
+
+@contextlib.asynccontextmanager
+async def charged_to_mirror(
+    org: str, mirror: str, worker: str, *, source_id: str
+) -> AsyncIterator[None]:
+    """`worker`'s work for a source in its mirror: its spend booked to the mirror's private
+    ledger under the source (`private_sync.mirror_costs`), and the worker's identity the
+    mirror's before anything is written."""
+    async with private_sync.mirror_costs(org, mirror, worker, source_id=source_id):
+        set_worker_identity(worker, org=org, namespace=mirror)
+        yield
+
+
+@contextlib.asynccontextmanager
+async def in_mirror(
+    src: KnowledgeSource, state: Mapping[str, str]
+) -> AsyncIterator[tuple[KnowledgeSource, dict[str, Any], str]]:
+    """A mirrored source's turn in its namespace's mirror, made under the sources lease
+    when the namespace has none: `src` naming the mirror, the turn's own state from under
+    it with the sync request of `state`, the namespace row (`_with_request`), and the
+    stamp of its last complete listing kept there (`sync._write_mirrored_state`). Its
+    model calls are attributed to the mirror and the worker identity is the mirror's
+    before anything is written. A turn that ends without an error keeps the mirror's
+    access sets (`mirror_access_sets.upkeep`). SourceGone for a source removed
+    meanwhile."""
+    await sync.require_current(src)
+    current = functools.partial(sync.require_current, src)
+    mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=current)
+    own = await sync.mirror_state(src, mirror)
+    detail = _with_request(json_object(own.get("detail", "")), json_object(state.get("detail", "")))
+    src = dataclasses.replace(src, mirror=mirror)
+    async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
+        yield src, detail, own.get("state_value", "")
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
+
+
+async def save_own_detail(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:
+    """Merge `changes` into the turn's own state under `src.mirror` now, every other key
+    kept, under the namespace's sources lease as every write of a source's state:
+    insurance against a crash, which the turn's end records again. SourceGone for a
+    source removed or replaced meanwhile."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        await sync.require_current(src)
+        with sequential_reads():
+            own = await sync.mirror_state(src, src.mirror)
+        await store.write_state(
+            src.org,
+            src.mirror,
+            src.source_id,
+            source_id=src.source_id,
+            state_value=own.get("state_value", ""),
+            detail=json_object(own.get("detail", "")) | dict(changes),
+        )
 
 
 async def own_state(src: KnowledgeSource, mirror: str, asked: dict[str, Any]) -> dict[str, Any]:
     """The turn's state from under `mirror` ({} without one), with the namespace row's
-    sync request, a retry request's classes included."""
+    sync request `asked` (`_with_request`)."""
     own = json_object((await sync.mirror_state(src, mirror)).get("detail", "")) if mirror else {}
+    return _with_request(own, asked)
+
+
+def _with_request(own: dict[str, Any], asked: Mapping[str, Any]) -> dict[str, Any]:
+    """The turn's own state `own` with the sync request of the namespace row's `asked`, a
+    retry request's classes included."""
     return own | {k: asked[k] for k in sync.REQUEST_KEYS if k in asked}
 
 
@@ -151,6 +221,7 @@ async def _in_mirror(
     owed = await documents.publications_owed(src.org, src.mirror, suffix)
     with sequential_reads():  # a replica behind the last turn would show an older list
         copies = await store.every_copy(src.org, *home(src))
+    await sync.mark_refetch(src, copies)
     cycle = ListsCycle.of(detail)
     try:
         all_written, stopped_at = await _refresh_lists(
@@ -186,7 +257,7 @@ async def _in_mirror(
 
 async def write_listing(
     src: KnowledgeSource,
-    cycle: ListsCycle,
+    cycle: ListsCycle | None,
     result: sync.TurnResult,
     *,
     owed: str,
@@ -195,17 +266,15 @@ async def write_listing(
     """Write the listing row with `vouched`, the start the turn's list reads vouch for,
     unless a publication was owed when the copies were read (`owed`, from
     `documents.publications_owed`) or is now: a copy whose head was owed was not among
-    those read and kept its list, so the row and the cycle stay as they were."""
+    those read and kept its list, so the row and the cycle stay as they were. A source
+    that reads each copy's list once, when it writes the copy, has no cycle."""
     # Parked at the end outranks owed at the read (that head was not among the copies).
     suffix = mirror_uri_suffix(src.source_id)
     held_back = await documents.publications_owed(src.org, src.mirror, suffix) or owed
     if held_back:
-        cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
-        why = _HELD_BACK[held_back]
-        if result.error:  # the state shows the error alone: the note goes with it
-            result.error = f"{why}; {result.error}"
-        else:
-            note(result, why, first=True)
+        if cycle is not None:
+            cycle.keep(result)  # the lists read count for nothing: the cycle stays as it was
+        lead(result, _HELD_BACK[held_back])
         return
     if vouched is None:
         return  # the cycle goes on from its cursor in the next turn
@@ -220,15 +289,18 @@ class ListsCycle:
     """Where the lists' reads stand across turns: a source with more lists to read than
     one turn can read goes on from `cursor` (a copy's address, or a chat channel's id)
     in the next, and the cycle's listing row carries `since`, the start of the turn that
-    began it."""
+    began it. `pending` is a start the reads vouched for that no listing row carried yet,
+    because the rest of that turn did not let it (`advance`'s `vouches`)."""
 
     cursor: str
     since: str
+    pending: str = ""
 
     @classmethod
     def of(cls, detail: dict[str, Any]) -> ListsCycle:
         cursor, since = str(detail.get("lists_cursor") or ""), str(detail.get("lists_since") or "")
-        return cls(cursor, since) if cursor and since else cls("", "")
+        pending = str(detail.get("lists_pending") or "")
+        return cls(cursor, since, pending) if cursor and since else cls("", "", pending)
 
     def rotated[T](self, items: Sequence[T], key: Callable[[T], str]) -> list[T]:
         """The items from the cursor on, then those before it (they are in `key`
@@ -238,11 +310,18 @@ class ListsCycle:
         ]
 
     def advance(
-        self, started: datetime, stopped_at: str | None, result: sync.TurnResult
+        self,
+        started: datetime,
+        stopped_at: str | None,
+        result: sync.TurnResult,
+        *,
+        vouches: bool = True,
     ) -> datetime | None:
         """Record where the next turn goes on, and return the start a listing row
         may carry: this turn's when it read every list, the cycle's when it read the
-        rest of the cycle's, else None."""
+        rest of the cycle's, else the older one `pending` holds, if any. A turn whose
+        other reads do not let it vouch (`vouches` False) returns None and keeps that
+        start pending, so the next turn that may vouch carries it."""
         start = started.isoformat()
         if stopped_at is None:
             nxt, vouched = ListsCycle("", ""), started
@@ -250,11 +329,17 @@ class ListsCycle:
             nxt, vouched = ListsCycle(stopped_at, start), datetime.fromisoformat(self.since)
         else:
             nxt, vouched = ListsCycle(stopped_at, self.since or start), None
+        if vouched is None and self.pending:
+            vouched = datetime.fromisoformat(self.pending)
+        if not vouches and vouched is not None:
+            nxt, vouched = dataclasses.replace(nxt, pending=vouched.isoformat()), None
         nxt.keep(result)
         return vouched
 
     def keep(self, result: sync.TurnResult) -> None:
-        result.kind_state.update(lists_cursor=self.cursor, lists_since=self.since)
+        result.kind_state.update(
+            lists_cursor=self.cursor, lists_since=self.since, lists_pending=self.pending
+        )
 
 
 def _address(src: KnowledgeSource, f: dict[str, Any]) -> str:
@@ -272,6 +357,16 @@ def note(result: sync.TurnResult, text: str, *, first: bool = False) -> None:
     if text not in result.note:
         notes = [text, result.note] if first else [result.note, text]
         result.note = "; ".join(filter(None, notes))
+
+
+def lead(result: sync.TurnResult, text: str) -> None:
+    """Put `text` ahead of the turn's error, once, which the state shows alone; with no
+    error, first among its notes, which the state shows after the turn's marks and its
+    held-back counts (`TurnResult.state_error`)."""
+    if not result.error:
+        note(result, text, first=True)
+    elif text not in result.error:
+        result.error = f"{text}; {result.error}"
 
 
 async def _refresh_lists(
@@ -294,14 +389,18 @@ async def _refresh_lists(
     now = time.monotonic()
     lists_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
     for start in range(0, len(copies), REWRITE_BATCH):
-        batch = copies[start : start + REWRITE_BATCH]
-        held = {c["source_uri"]: c["access_json"] for c in batch}
-        revision = {c["source_uri"]: c["source_revision"] for c in batch}
-        held |= await documents.committed_lists(src.org, src.mirror, list(held))
+        by_uri = {c["source_uri"]: c for c in copies[start : start + REWRITE_BATCH]}
+        # Each copy's list and the parts its text holds, as the commit the refresh rewrites
+        # holds them: one ClickHouse has not published yet included.
+        held = {
+            uri: documents.CommittedList(c["access_json"], c.get("parts_inline", ""))
+            for uri, c in by_uri.items()
+        }
+        held |= await documents.committed_lists_with_parts(src.org, src.mirror, list(held))
         changed: dict[str, access_list.AccessList] = {}
         try:
-            for uri in held:
-                f = listed.get(uri)
+            for uri, head in held.items():
+                copy, f = by_uri[uri], listed.get(uri)
                 if f is None and not whole:
                     continue  # an incomplete search may have missed it: it keeps its list
                 if f is not None and "permissions" not in f and lists_budget.exhausted():
@@ -311,14 +410,22 @@ async def _refresh_lists(
                     # the full interval do not wait on a source's lists fitting one turn.
                     stopped_at = stopped_at or uri
                     continue
-                access = (
+                read = (
                     access_list.UNREAD if f is None else await _source_access(src, token, f, result)
                 )
-                stored = access_list.from_json(held[uri])
-                if f is not None and revision[uri] != str(f.get("modifiedTime") or ""):
+                stored = access_list.from_json(head.access_json)
+                access = read
+                if f is not None and copy["source_revision"] != str(f.get("modifiedTime") or ""):
                     # The copy is behind the file: its text was shared under the old
                     # list, so only a narrowing reaches it; the content write widens.
                     access = access_list.common(stored, access)
+                if f is not None and head.parts_inline:
+                    narrowed = _comment_readers_only(src, f, read, access)
+                    if narrowed is not None:
+                        # The file is fetched again, whose write places the comments for
+                        # the new lists.
+                        access = narrowed
+                        copy[sync.REFETCH_KEY] = "1"
                 if stored != access:
                     changed[uri] = access
         except _Refused:
@@ -333,22 +440,47 @@ async def _refresh_lists(
     return all_written, stopped_at
 
 
+def _comment_readers_only(
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    read: access_list.AccessList,
+    access: access_list.AccessList,
+) -> access_list.AccessList | None:
+    """`access` kept to who also reads the file's comments, for a copy whose text holds
+    them, placed for the lists it was written with; None while a write under the file's
+    list (`read`) would keep them inline (`parts.inline`, the write's own rule), so the
+    copy keeps `access`."""
+    comments = drive_access(src, f.get("permissions"), comments=True)
+    if parts.inline(comments, read):
+        return None
+    return access_list.common(access, comments)
+
+
 async def _source_access(
     src: KnowledgeSource, token: Credential, f: dict[str, Any], result: sync.TurnResult
 ) -> access_list.AccessList:
-    access = await _file_access(token, f, result)
+    await _read_permissions(token, f, result)
+    return drive_access(src, f.get("permissions"))
+
+
+def drive_access(
+    src: KnowledgeSource, permissions: list[dict[str, Any]] | None, *, comments: bool = False
+) -> access_list.AccessList:
+    """Who reads the source's copy of a file whose permission list is `permissions`
+    (`unread` when the store gave none), or with `comments` the file's comments: the list,
+    which a connected source reads through its owner's own account, so the owner too
+    (`access_list.owned_by`)."""
+    access = access_list.from_drive_permissions(permissions, comments=comments)
     if src.credential_mode != "connected":
         return access
     return access_list.owned_by(access, src.owner_subject)
 
 
-async def _file_access(
-    token: Credential, f: dict[str, Any], result: sync.TurnResult
-) -> access_list.AccessList:
-    """The file's permission list. The listing leaves it out for a shared drive's files
-    and for one the account may not share, so it is read then and kept on `f`. A file
-    the store will not say for, or whose read failed, reads `unread`. _Refused when the
-    store refused the account."""
+async def _read_permissions(token: Credential, f: dict[str, Any], result: sync.TurnResult) -> None:
+    """The file's permission list, kept on `f`. The listing leaves it out for a shared
+    drive's files and for one the account may not share, so it is read then. A file the
+    store will not say for, or whose read failed, keeps None. _Refused when the store
+    refused the account."""
     if "permissions" not in f:
         pass_context.check_stop()
         try:
@@ -363,7 +495,43 @@ async def _file_access(
             if f["permissions"] is None:  # a 403 (a Viewer account) or a file gone since
                 note(result, "permissions: the store gave no list for a file")
         await asyncio.sleep(PERMISSIONS_PACE_S)
-    return access_list.from_drive_permissions(f.get("permissions"))
+
+
+async def refresh_lists(
+    src: KnowledgeSource,
+    copies: Iterable[dict[str, str]],
+    list_of: Callable[[dict[str, str]], access_list.AccessList | None],
+    behind: Callable[[dict[str, str]], bool] | None = None,
+    *,
+    held_origins: bool = False,
+) -> set[_Unwritten]:
+    """Bring each of `copies`, as `store.every_copy` reads them, to the list `list_of`
+    gives it (None leaves it as it is), compared with the one the storage authority holds,
+    read `LISTS_READ_BATCH` at a time. A copy `behind` finds behind its item takes only
+    the entries both lists hold: its text was shared under the old list, and the content
+    write widens it. With `held_origins`, a list names an origin only where the held one
+    names the same. Each changed list is written with no embedding (`write_lists`);
+    answers why some stay as they were for the next turn, none when every one was
+    written."""
+    wanted = [(c, target) for c in copies if (target := list_of(c)) is not None]
+    unwritten: set[_Unwritten] = set()
+    for batch in itertools.batched(wanted, LISTS_READ_BATCH):
+        held = await documents.committed_lists(
+            src.org, src.mirror, [c["source_uri"] for c, _ in batch]
+        )
+        changed: dict[str, access_list.AccessList] = {}
+        for c, current in batch:
+            uri = c["source_uri"]
+            previous = access_list.from_json(held.get(uri, c["access_json"]))
+            if behind is not None and behind(c):
+                current = access_list.common(previous, current)
+            if held_origins and current.origin != previous.origin:
+                current = dataclasses.replace(current, origin="")
+            if current != previous:
+                changed[uri] = current
+        if changed:
+            unwritten |= await write_lists(src, changed)
+    return unwritten
 
 
 async def write_lists(
@@ -432,11 +600,19 @@ async def _rewrite_lists(
 
 
 __all__ = [
+    "LISTS_READ_BATCH",
+    "MEMBERS_SHARE_LEFT",
     "PERMISSIONS_PACE_S",
     "REWRITE_BATCH",
     "ListsCycle",
+    "charged_to_mirror",
+    "drive_access",
+    "in_mirror",
+    "lead",
     "note",
     "own_state",
+    "refresh_lists",
+    "save_own_detail",
     "turn",
     "unwritten_note",
     "write_listing",

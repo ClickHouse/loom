@@ -239,7 +239,7 @@ async def _search(
         (),
     )
     output = (await app.run_checked_search(request, ReadPlan(ORG))).output
-    output.coverage = app._covered(request.input, output)
+    output.coverage = app._covered(request.input, output, None)
     return output
 
 

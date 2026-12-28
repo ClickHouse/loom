@@ -244,6 +244,7 @@ def test_a_deleted_document_and_its_chunks_come_back(monkeypatch: pytest.MonkeyP
             "revision": 3,
             "deleted_at": _AT.replace(tzinfo=UTC).isoformat(),
             "restored_version": row["version"],
+            "row_labels": [],  # the document is not labelled
         }
     ]
     assert w.order == ["record", "unretire"] and w.notes == []

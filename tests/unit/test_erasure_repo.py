@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import class_timeout_s
 from server.erasure.store import census as erasure_census
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
@@ -13,6 +14,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store.predicates import STEWARD_OR_ACTOR, label_actors
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
@@ -25,9 +27,12 @@ class StubCH:
         # (needle, rows): the rows a read whose SQL holds the needle gets
         self.reads: list[tuple[str, list[dict[str, Any]]]] = []
         self.read_calls: list[tuple[str, dict[str, Any]]] = []
+        # The deadline each `query_one` read is sent under.
+        self.deadlines: list[float] = []
 
     async def query_one(self, sql, params=None):
         self.query_one_calls.append((sql, params or {}))
+        self.deadlines.append(class_timeout_s("read"))
         return self.query_one_returns.pop(0) if self.query_one_returns else None
 
     async def execute(self, sql, params=None):
@@ -102,18 +107,33 @@ async def test_tombstone_memory_by_user_filters_by_uid() -> None:
 
 
 @pytest.mark.asyncio
-async def test_scrub_events_by_user_no_final_clause() -> None:
+async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPatch) -> None:
     """agent_events is MergeTree (append-only) — must NOT use FINAL on
-    the count, that would be a syntax error."""
+    the count, that would be a syntax error. Each stream's count reads the `args` of
+    every row of the org, so it is sent under the DDL class's deadline, as the mutation
+    after it is."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
     ch = StubCH()
     # Each stream's count; the spend rollup holds no row of the user.
     ch.query_one_returns.extend([{"n": 7}, {"n": 3}])
     spellings = ["alice", "alice@example.com"]
-    assert await memory_steps.scrub_events_by_user("clickhouse", "alice", spellings, ch=ch) == 10
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("clickhouse", "alice", spellings, ["alice"], ch=ch) == 10
+    assert ch.deadlines[:2] == [300.0, 300.0]
     *mutations, (wait, _) = ch.execute_calls
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
     audience = (
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+    )
+    # The end of the column terms: the audience, then the `subject` and the
+    # `impersonated_by` that name the user under the entry list.
+    by_column = (
+        f"OR subject = {{p:String}} OR {audience} "
+        "OR (NOT startsWith(subject, 'user:') "
+        "AND has({naming:Array(String)}, lowerUTF8(subject))) "
+        "OR ((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
+        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by))))"
     )
     for table, (sel_sql, sel_params), (mut_sql, mut_params) in zip(
         ("loom.agent_events", "loom.agent_events_private"),
@@ -127,12 +147,14 @@ async def test_scrub_events_by_user_no_final_clause() -> None:
             f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} "
             "OR subject = {p:String}, '<erased>', user_id)"
         )
-        # The audience is matched under every spelling, in the count and the mutation.
-        assert f"OR subject = {{p:String}} OR {audience})" in sel_sql
+        # The audience is matched under every spelling and the two columns under the
+        # entry list, in the count and the mutation.
+        assert by_column in sel_sql
         assert f"audience = if({audience}, '<erased>', audience)" in mut_sql
-        assert f"OR subject = {{p:String}} OR {audience})" in mut_sql
+        assert by_column in mut_sql
         for params in (sel_params, mut_params):
             assert (params["p"], params["spellings"]) == ("user:alice", spellings)
+            assert params["naming"] == ["alice"]
 
 
 @pytest.mark.asyncio
@@ -697,7 +719,7 @@ async def test_events_scrub_erases_the_audience_that_names_the_user(
 
     # The spend rollup's step needs its refreshable view.
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
-    assert await memory_steps.scrub_events_by_user("o", "ana", ["ana"], ch=kept) == 3  # type: ignore[arg-type]
+    assert await memory_steps.scrub_events_by_user("o", "ana", ["ana"], ["ana"], ch=kept) == 3  # type: ignore[arg-type]
     columns = "request_id, user_id, subject, audience, memory_key"
     rows = await kept.query_all(
         f"SELECT * FROM (SELECT {columns} FROM loom.agent_events UNION ALL "
@@ -740,10 +762,19 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id, user_id.lower(), "ana"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"ana"} for name in names}  # one account holds each spelling
+
+    async def naming(org: str, user_id: str, spellings: list[str]) -> list[str]:
+        return [user_id.lower()]
+
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
 
     monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
+    # The audience is matched by the user's spellings, whatever the entry list holds.
+    monkeypatch.setattr(saga_steps, "naming_spellings", naming)
     monkeypatch.setattr(memory_steps, "_default_client", lambda: kept)
     monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
     assert await saga_steps._step_scrub_events_by_user("o", "Ana@Example.com") == 3

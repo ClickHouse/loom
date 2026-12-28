@@ -34,18 +34,19 @@ from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
 from server.auth.fanout import named_scope
 from server.code.app.repo_scope import repo_cut_in_scope, repo_namespace_in_scope
-from server.core.errors import ValidationError
+from server.core.errors import ScopeTooLargeError, ValidationError
 from server.core.evidence import is_card_ref, is_hit_ref
 from server.core.past_time import Instants
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_knowledge import CITATION_PRIOR_RECENT
 from server.knowledge.app import permission_recheck, repo_docs
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
 from server.knowledge.domain.session_refs import parse_ref
-from server.memory.api.models_loom_search import SearchInput, SectionName
+from server.memory.api.models_loom_search import SearchInput, SectionName, memory_filter
 from server.memory.app import past_time
 from server.memory.app.loom_search.sections import SearchPlan, Seen, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
@@ -68,6 +69,9 @@ SOURCES_WITHOUT_SECTION: Final = (
     "sources and kinds filter the knowledge, catalog and live sections; add knowledge or "
     "catalog to sections or leave sources and kinds out."
 )
+CITATION_PRIOR_BY_DATE: Final = (
+    f"{CITATION_PRIOR_RECENT} or with a query of no word, which lists by date."
+)
 # The knowledge options `search.query` passes to its knowledge section as sent.
 PASSTHROUGH: Final = (
     "search_mode",
@@ -81,6 +85,11 @@ PASSTHROUGH: Final = (
     "brute_force",
     "rerank",
     "snippet_chars",
+    "linked_to",
+    "not_linked",
+    "facets",
+    "facet_counts",
+    "facet_values",
 )
 
 
@@ -121,6 +130,7 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "page": input.page.strip(),
             "bodies": input.bodies == "unit",
             "reviewed_only": input.reviewed_only,
+            "entity_type": input.entity_type is not None,
             "since": input.since is not None,
             "until": input.until is not None,
             # The literal filters read today's chunks.
@@ -128,9 +138,12 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "match": input.match == "all",
             "uri_prefix": bool(input.uri_prefix),
             "sections": input.sections is not None and not answering & set(input.sections),
-            # The source filters read today's registry, and a listing by date today's rows.
+            # The source filters read today's registry, the link filters today's links,
+            # and a listing by date today's rows.
             "sources": bool(input.sources),
             "kinds": bool(input.kinds),
+            "linked_to": input.linked_to is not None,
+            "not_linked": input.not_linked is not None,
             "date": input.date == "created",
             "order": order == "recent",
             # A recheck asks the source whether the caller reads the item now.
@@ -142,6 +155,8 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "source_classes": validity and bool(input.source_classes),
             "formats": validity and bool(input.formats),
             "block_types": validity and bool(input.block_types),
+            # The citation prior reads today's citations.
+            "citation_prior": input.citation_prior > 0,
         },
     )
 
@@ -159,9 +174,12 @@ class ServedOrder(NamedTuple):
 def served_order(input: SearchInput) -> ServedOrder:
     """The order `input` is served in (`search_order.order_for`), a word being any run of
     letters or digits of the query, as a search by date matches it
-    (`search_order.recent_words`)."""
+    (`search_order.recent_words`). An order by date refuses a citation prior, which
+    reorders by relevance."""
     words = recent_words(input.query)
     order, applied = order_for(tokens=words, filters=listing_filters(input), requested=input.order)
+    if input.citation_prior > 0 and order == "recent":
+        raise ValidationError(CITATION_PRIOR_BY_DATE, field="citation_prior")
     return ServedOrder(order, applied, not words)
 
 
@@ -230,13 +248,15 @@ async def build_plan(
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
     with no readable tracker namespace has no tracker corpus, so the section is not
-    listed. Under `reviewed_only`, a narrowed read, a literal or document filter
-    (`plan_filters`) or a time field the search is not prepared, so no discovery tells
-    whether the caller reads one: the section is listed and reports itself skipped. The
+    listed. Under `reviewed_only` or `entity_type`, a narrowed read, a literal or document
+    filter (`plan_filters`) or a time field the search is not prepared, so no discovery
+    tells whether the caller reads one: the section is listed and reports itself skipped. The
     knowledge scope and source access are prepared after the consent is narrowed,
     unless the knowledge section does not run; at a record time the knowledge section
     reads the addressed namespace's passages then, and what that read cannot honour is
-    refused here."""
+    refused here. The link filters and facets are compiled before the knowledge scope is
+    prepared (`compile_links`, `compile_facets`), so a filter or facet they refuse refuses
+    the request."""
     from server.knowledge.app import past_time as knowledge_past
     from server.knowledge.app.knowledge_search import resolve_scope
 
@@ -247,9 +267,10 @@ async def build_plan(
     instants = instants_asked(input, order)
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags
-    # or a later page the live sources are not asked, nor under `reviewed_only`.
+    # or a later page the live sources are not asked, nor when the memory section alone
+    # answers.
     if input.live and not (
-        input.reviewed_only
+        memory_filter(input) is not None
         or date_window.asked(input)
         or input.page.strip()
         or input.tags
@@ -296,7 +317,7 @@ async def build_plan(
     filters = plan_filters(input)
     # The knowledge section's renderer reads the served value from its input. A search
     # whose knowledge section does not render rechecks nothing, so it names no clamp.
-    renders = "knowledge" in sections and not input.reviewed_only
+    renders = "knowledge" in sections and memory_filter(input) is None
     rechecks, recheck_applied = permission_recheck.clamp(
         input.recheck_permissions if renders else 0
     )
@@ -316,7 +337,10 @@ async def build_plan(
     # section is skipped (`filter_skip`, `order_skip`, `time_skip`): no discovery.
     skips_tracker = filters or sourced or order == "recent" or instants is not None
     prepared = (
-        reads and "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+        reads
+        and "tracker" in sections
+        and memory_filter(input) is None
+        and not (narrowed or skips_tracker)
     )
     tracker = await _tracker(input) if prepared else None
     if prepared and tracker is None:
@@ -326,13 +350,13 @@ async def build_plan(
     # A named set's every readable name is read, each section up to its own cap.
     if reads:
         await _narrow_consent(input.org, read if names is None else names, repo_namespace, tracker)
-    # The knowledge plane records no review by another person: under `reviewed_only` its
-    # section is skipped, and no scope is resolved for it. At another time it reads the
-    # addressed namespace alone, as `knowledge_at` asks.
+    # The knowledge plane records no review by another person and no entity type: under
+    # `reviewed_only` or `entity_type` its section is skipped, and no scope is resolved for
+    # it. At another time it reads the addressed namespace alone, as `knowledge_at` asks.
     knowledge = None
-    if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
+    if reads and "knowledge" in sections and memory_filter(input) is None and instants is None:
         with named_scope(input.org, names):
-            knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
+            knowledge = await _linked_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
         input.live_deadline_ms if "live" in sections else None
     )
@@ -373,6 +397,26 @@ async def build_plan(
         instants=instants,
         knowledge_at=knowledge_at,
     )
+
+
+def memory_address(addressed: str, names: Sequence[str] | None, read: Sequence[str]) -> str:
+    """The address a named memory search uses both to park a page and to read it.
+    The addressed namespace is eligible only within the memory leg's limit."""
+    if names and addressed not in read:
+        return names[0]
+    return addressed
+
+
+async def page_address(input: SearchInput, named: Named) -> str | None:
+    """An agent continues from its home even if it searched a team alone. Use
+    the same readable names and limit as the first page, before reading a blob."""
+    names = named.readable
+    if names is None:
+        return input.namespace
+    if not names:
+        return None
+    read, _, _ = await _fanout(input, names, None)
+    return memory_address(input.namespace, names, read)
 
 
 async def _fanout(
@@ -519,8 +563,51 @@ def knowledge_input(
         rewrite=input.rewrite,
         known_as_of=known_as_of,
         recheck_permissions=recheck_permissions,
+        # The one hit field the search reads only when named; the transport projects the rest.
+        fields=["facets"] if "facets" in (input.fields or ()) else None,
         **{name: getattr(input, name) for name in PASSTHROUGH},
     )
+
+
+async def _linked_knowledge(
+    input: KnowledgeSearchInput, repo_namespace: str, scope: SearchScope | None
+) -> tuple[repo_docs.RepoSearchRequest | Exception, ReadPlan]:
+    """`_prepare_knowledge`, with `input`'s link filters and facets compiled onto it first,
+    outside the preparation, whose error only the knowledge section would report: a
+    filter or facet they refuse refuses the request, as on knowledge.search. Fields to
+    count sent with no filter (`facet_counts` alone) filter nothing, so the other
+    sections serve beside them: a read of the scope or of the declared fields that fails,
+    or a scope past a read's bound, leaves the knowledge section unavailable, as a failed
+    preparation does, and only a field they refuse refuses the request (`_refused`). The
+    search reads the scope they were compiled over."""
+    from server.knowledge.app.knowledge_search import (
+        compile_facets,
+        compile_links,
+        faceted,
+        link_filtered,
+        resolve_scope,
+    )
+
+    links, facets = link_filtered(input), faceted(input)
+    if not (links or facets):
+        return await _prepare_knowledge(input, repo_namespace, scope)
+    try:
+        scope = scope or await resolve_scope(input)
+        if links:
+            await compile_links(input, scope=scope)
+        if facets:
+            await compile_facets(input, scope=scope)
+    except Exception as error:  # fields to count alone leave the other sections available
+        if links or input.facets or _refused(error):
+            raise
+        return error, ReadPlan(input.org)
+    return await _prepare_knowledge(input, repo_namespace, scope)
+
+
+def _refused(error: Exception) -> bool:
+    """Whether `error` refuses what the request sent rather than the scope it reads: a
+    ValidationError, but not a scope past a read's bound (`ScopeTooLargeError`)."""
+    return isinstance(error, ValidationError) and not isinstance(error, ScopeTooLargeError)
 
 
 async def _prepare_knowledge(

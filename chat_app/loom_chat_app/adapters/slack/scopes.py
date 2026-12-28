@@ -20,7 +20,13 @@ from loom_chat_app.adapters.slack.calls import METHODS, Method
 
 # Each event the app subscribes to, with the bot scopes it needs.
 EVENTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {"app_mention": frozenset({"app_mentions:read"}), "message.im": frozenset({"im:history"})}
+    {
+        "agent_session_stopped": frozenset(),
+        "app_home_opened": frozenset(),
+        "app_mention": frozenset({"app_mentions:read"}),
+        "assistant_thread_started": frozenset({"assistant:write"}),
+        "message.im": frozenset({"im:history"}),
+    }
 )
 PACKAGE_DIR: Final = Path(__file__).parent
 
@@ -32,19 +38,22 @@ def load_manifest() -> dict[str, Any]:
 
 
 def called_methods(package_dir: Path = PACKAGE_DIR) -> set[str]:
-    """The methods the adapter's code calls: the first argument of every `.call("…")`."""
+    """The methods the adapter's code calls: the first argument of every `.call("…")`
+    and `.call_now("…")`. A call that names its method any other way raises
+    `ValueError`, since the check could not hold that method to `METHODS`."""
     found: set[str] = set()
     for path in package_dir.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (
+            if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "call"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
+                and node.func.attr in {"call", "call_now"}
             ):
-                found.add(node.args[0].value)
+                continue
+            method = node.args[0] if node.args else None
+            if not (isinstance(method, ast.Constant) and isinstance(method.value, str)):
+                raise ValueError(f"{path.name}:{node.lineno}: a call names no method as written")
+            found.add(method.value)
     return found
 
 
@@ -76,4 +85,7 @@ def scope_problems(
         problems.append(f"manifest events differ: {sorted(subscribed)} != {sorted(events)}")
     if "apps.connections.open" in called and settings.get("socket_mode_enabled") is not True:
         problems.append("socket mode off while apps.connections.open is called")
+    # The app's buttons and dialogs, the Stop button included, come back as interactions.
+    if (settings.get("interactivity") or {}).get("is_enabled") is not True:
+        problems.append("interactivity off while the app posts buttons")
     return problems

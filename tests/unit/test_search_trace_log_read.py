@@ -81,6 +81,20 @@ async def test_search_trace_log_maps_rows_and_filters(monkeypatch):
     assert fake.params["h"] == 6
 
 
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [("asserted", ""), ("derived", ""), ("external", "external"), ("", "imported")],
+)
+async def test_a_row_names_the_class_of_a_copied_query(monkeypatch, stored, served):
+    """The log stores the class of each query: a copied one, and one logged before the log
+    stored a class, are named so their text is fenced; a caller's own query names none."""
+    fake = _FakeCH([_ROW | {"source_class": stored}])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [r.source_class for r in out.rows] == [served]
+    assert "source_class" in fake.sql
+
+
 def _as(monkeypatch, subject: str, *, admin: bool) -> None:
     from server.auth import authz
     from server.auth.context import set_current_auth

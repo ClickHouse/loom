@@ -49,6 +49,7 @@ from server.core.llm_provider import (
     KEY_ENV_BY_PROVIDER,
     resolve_llm_provider,
 )
+from server.observability.instance import LITE_LABEL_PREFIX
 
 # Under the data directory: the root secret the server signs with and, with auth off,
 # seals the keys saved in the dashboard with (kept with the data it decrypts); the
@@ -84,14 +85,16 @@ _PORT_PICKS = 3  # not a setting: a bound on this command's own retry
 
 def _running(url: str) -> dict[str, Any] | None:
     """The health body of a Loom answering at `url`, or None."""
-    _, body = _http_get_json(f"{url}/v1/health", timeout=2.0)
+    # longer than the bound of the route's ClickHouse ping (`readiness_check_timeout_s`)
+    _, body = _http_get_json(f"{url}/v1/health", timeout=3.0)
     return body if body is not None and "status" in body else None
 
 
 def _readiness(url: str) -> tuple[bool, list[str]]:
     """Whether the server at `url` serves (`/v1/health/ready` answers 200, the
     criterion a load balancer reads), and the required checks it still fails."""
-    status, body = _http_get_json(f"{url}/v1/health/ready", timeout=2.0)
+    # longer than a readiness check's bound (`readiness_check_timeout_s`)
+    status, body = _http_get_json(f"{url}/v1/health/ready", timeout=3.0)
     failing = (body or {}).get("failing")
     return status == 200, [str(f) for f in failing] if isinstance(failing, list) else []
 
@@ -282,9 +285,8 @@ def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
     """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
-    # -P: `python -m` puts the directory it starts in first on the module path, and that
-    # is wherever `loom lite` was run. A file there must not stand in for an installed
-    # module of the same name.
+    # -P: without it the child imports from the directory it starts in (where `loom lite` was run,
+    # or the drive root for the extractor), where a file would stand in for an installed module.
     command = [sys.executable, "-P", "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
@@ -455,16 +457,25 @@ def _take_stop_signals() -> None:
 
 
 def _settings(args: argparse.Namespace) -> Any:
-    """Lite's settings, or None once a refused one is reported."""
+    """Lite's settings, or None once a load it refused, or a file it could not use, is
+    reported."""
     from pydantic import ValidationError
 
     from server.settings import Settings
+    from server.settings._file import SettingsFileError
 
     data = _data(args)
+    env_file = _env_file(data)
     try:
-        return Settings(_env_file=_env_file(data), storage="chdb", chdb_path=str(data))
+        return Settings(_env_file=env_file, storage="chdb", chdb_path=str(data))
     except ValidationError as e:
         print(f"✗ {e.errors()[0]['msg']}", file=sys.stderr)
+        return None
+    except SettingsFileError as e:  # the YAML file LOOM_SETTINGS_FILE names, named in `e`
+        print(f"✗ {e}", file=sys.stderr)
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
         return None
 
 
@@ -570,21 +581,72 @@ def _no_sealing_root(settings: Any, data: Path) -> str:
 
 
 def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
-    return {"LOOM_INSTANCE_LABEL": f"lite:{port}", **env}
+    return {"LOOM_INSTANCE_LABEL": f"{LITE_LABEL_PREFIX}{port}", **env}
 
 
 def restore_cleanup(args: argparse.Namespace) -> int:
     """`loom lite --restore-cleanup`: on a stopped Lite's data directory, apply this
-    release's migrations, then `loom restore-cleanup` (with `--apply` when given), each a
-    child under the settings and key the server would get. The cleanup runs on the
-    schema it was written for, so a dry run migrates the copy too, as its next start
-    would. Nothing is served."""
+    release's migrations, then `loom restore-cleanup` (with `--apply` when given). The
+    cleanup runs on the schema it was written for, so a dry run migrates the copy too, as
+    its next start would. Nothing is served."""
+    cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
+    return _under_lite(args, [["migrate"], cleanup])
+
+
+def move(args: argparse.Namespace) -> int:
+    """`loom lite --move`: `loom deployment move` from a stopped Lite's data directory to a
+    ClickHouse server, with Postgres beside it or not (docs/operations/deployment-moves.md).
+    A dry run unless `--apply`. Nothing is served; in the directory only the record that it
+    moved changes, and the roll-ups of the refreshes that come due when the engine opens.
+    With `--release-source`, that record is set released, so the directory serves again;
+    with `--abandon`, a move that stopped part way is forgotten (a dry run unless
+    `--apply`)."""
+    if args.release_source:
+        return _under_lite(args, [["deployment", "move", "--release-source"]])
+    if args.abandon:
+        return _under_lite(args, [["deployment", "move", "--abandon", *_applied(args)]])
+    if not args.to_clickhouse:
+        print("✗ loom lite --move needs --to-clickhouse URL", file=sys.stderr)
+        return 2
+    step = ["deployment", "move", "--to-clickhouse", args.to_clickhouse]
+    if args.to_postgres:
+        step += ["--to-postgres", args.to_postgres]
+    if args.forget_deleted_orgs:
+        step += ["--forget-deleted-orgs"]
+    return _under_lite(args, [step + _applied(args)])
+
+
+def _applied(args: argparse.Namespace) -> list[str]:
+    return ["--apply"] if args.apply else []
+
+
+def export(args: argparse.Namespace) -> int:
+    """`loom lite --export`: write a stopped Lite's orgs (its own by default) into a bundle
+    directory, for `loom instance merge --from-bundle` or `loom instance import` on another
+    Loom Lite: a bundle imports only into a deployment of its own type
+    (docs/operations/consolidation.md). This release's migrations apply first,
+    as its next start would apply them; nothing else in the directory changes."""
+    if not args.out:
+        print("✗ loom lite --export needs --out DIR", file=sys.stderr)
+        return 2
+    settings = _settings(args)
+    if settings is None:
+        return 2
+    step = ["instance", "export", "--out", args.out]
+    step += [f"--org={org}" for org in args.orgs or [settings.self_signup_org]]
+    step += [f"--namespace={ns}" for ns in args.namespaces or ()]
+    return _under_lite(args, [["migrate"], step])
+
+
+def _under_lite(args: argparse.Namespace, steps: list[list[str]]) -> int:
+    """Run each `loom` command in turn, as a child under the settings and key Lite's server
+    would get, while this process holds the stopped data directory's lock."""
     settings = _settings(args)
     if settings is None:
         return 2
     data = Path(settings.chdb_path).expanduser().resolve()
     # Every Lite start leaves metadata/; a directory without it would get a new, empty
-    # store that the cleanup finds nothing in.
+    # store that the command finds nothing in.
     if not (data / "metadata").is_dir():
         print(f"✗ {data} is not a Loom Lite data directory", file=sys.stderr)
         return 2
@@ -594,7 +656,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
             print(f"✗ another loom lite holds {data}: stop it first", file=sys.stderr)
             return 1
         if settings.jwt_secret_is_dev_default() and not (data / SECRET_FILE).exists():
-            # A new key would open none of the credentials the cleanup revokes.
+            # A new key would open none of the credentials the dashboard saved.
             print(
                 f"✗ {data} has no {SECRET_FILE}: restore it with the directory, or set the "
                 "LOOM_JWT_SECRET it was written with",
@@ -602,8 +664,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
             )
             return 2
         env = _labelled(_server_env(settings, data), port_of(args))
-        cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
-        for step in (["migrate"], cleanup):
+        for step in steps:
             command = [sys.executable, "-P", "-m", "server.cli", *step]
             done = subprocess.run(command, env=env, check=False)
             if done.returncode:

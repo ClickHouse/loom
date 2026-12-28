@@ -20,8 +20,9 @@ from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
-from server.memory.store import pg_memory
-from tests.unit.memory_rows import CONTENT_KEY, sealed
+from server.memory.store import pg_memory, reads
+from server.memory.store.rows import Identity
+from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 NUL = "a\x00b"
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s")
@@ -124,6 +125,35 @@ async def test_heads_for_identity_narrows_each_named_axis(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_heads_for_identity_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.bulk_get`'s heads of a shadow set a collection limit refuses the reader
+    (`LabelScope.own_only`) are read on the rows the reader wrote: the set is bound once,
+    beside the reader as the head's writer, so another writer's head of it is not read, as
+    on ClickHouse. Fails when the statement names no writer column, which reads none."""
+    from server.core import label_scope
+
+    shadow = "n~derived"
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), ["k"], scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert args.count([13]) == 1
+    name, sets, writer = (f"${args.index(value) + 1}" for value in (shadow, [13], "sa:x"))
+    assert (
+        f"(namespace = {name}::text AND (row->>'label_set_id')::numeric = ANY({sets}::numeric[])"
+        f" AND row->>'actor' = {writer}::text)"
+    ) in sql
+
+
+@pytest.mark.asyncio
 async def test_heads_for_identity_reads_nothing_for_unstorable_text(fake: _PG) -> None:
     assert (
         await pg_memory.heads_for_identity(("o", "n", "a", "u", "s"), [NUL], scope=OWN_USER) == {}
@@ -150,6 +180,21 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
     await pg_memory.live_heads_in("o", "n")
     sql, args = fake.only()
     assert args == ("o", "n", 1000) and "user_id =" not in sql and ") >" not in sql
+
+
+@pytest.mark.asyncio
+async def test_the_kept_heads_of_a_shadow_are_one_count(fake: _PG) -> None:
+    """Fails when the count reads a head that is gone, or one whose entry only starts as a
+    person's or only ends as a kept one: `reads.kept_row_count` counts neither."""
+    fake.rows = [{"count": 2}]
+    assert await pg_memory.kept_head_count("o", "n~derived") == 2
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", "user:", "#kept", len("#kept"))
+    assert "tombstoned_at' IS NULL" in sql
+    assert "starts_with(e.entry, $3) AND right(e.entry, $5) = $4" in sql
+    fake.calls.clear()
+    assert await pg_memory.kept_head_count(NUL, "n~derived") == 0
+    assert fake.calls == []
 
 
 @pytest.mark.asyncio
@@ -235,13 +280,21 @@ async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
             "memory_id": mid,
             "content": _sealed(value="v"),
             "content_key": CONTENT_KEY,
+            "reach_removed": ["m#0:everyone"],
+            "input_namespaces": ["n#1"],
+            "label_set_id": None,
         }
     ]
-    heads = await pg_memory.parked_heads("o", "n", after=("n", 3), limit=10)
-    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v")]
+    heads = await pg_memory.parked_heads("o", ["n", "n~derived"], after=("n", 3), limit=10)
+    # With the label columns the sweep judges the head by (`label_scope.admits`), the
+    # entries a capped shadow's head is judged by among them.
+    assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v", 0, ("m#0:everyone",), ("n#1",))]
     sql, args = fake.only()
-    assert args == ("o", 10, "n", "n", 3)
-    assert "d.namespace = $3" in sql and "(d.namespace, d.seq) > ($4, $5::bigint)" in sql
+    for column in ("reach_removed", "input_namespaces", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert args == ("o", 10, ["n", "n~derived"], "n", 3)
+    assert "d.namespace = ANY($3::text[])" in sql
+    assert "(d.namespace, d.seq) > ($4, $5::bigint)" in sql
 
 
 @pytest.mark.asyncio
@@ -249,7 +302,7 @@ async def test_parked_heads_of_an_org_read_every_namespace(fake: _PG) -> None:
     await pg_memory.parked_heads("o", None, after=None, limit=10)
     sql, args = fake.only()
     assert args == ("o", 10) and "d.namespace =" not in sql
-    assert await pg_memory.parked_heads("o", NUL, after=None, limit=10) == []
+    assert await pg_memory.parked_heads("o", [NUL], after=None, limit=10) == []
     assert await pg_memory.parked_heads(NUL, None, after=None, limit=10) == []
 
 
@@ -401,7 +454,8 @@ async def test_active_heads_by_ids_pick_among_the_active_copies(fake: _PG) -> No
     head = pg_memory.HEAD_COLUMNS
     assert sql.startswith(f"SELECT DISTINCT ON (namespace, memory_id) {head} FROM")
     assert "IS NULL AND coalesce(row->>'status', 'active') = 'active' ORDER BY" in sql
-    assert "JOIN" not in sql  # no usage counters: a canonical serves none
+    # No usage counters: a canonical serves none (the head columns join a key to its wrap).
+    assert "JOIN" not in sql.removeprefix(f"SELECT DISTINCT ON (namespace, memory_id) {head}")
 
 
 @pytest.mark.asyncio
@@ -588,6 +642,34 @@ async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> N
 
 
 @pytest.mark.asyncio
+async def test_live_heads_read_the_readers_own_heads_of_a_set_a_limit_refuses(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow set whose items' lists admit the reader and a collection limit refuses is
+    read on the reader's own rows (`LabelScope.own_only`): the statement binds the reader
+    as its heads' writer, and its heads are answered as read, as on ClickHouse
+    (`test_namespaces_of_id`)."""
+    from server.core import label_scope
+    from server.memory.store import IdHead
+
+    shadow, mid = "n~derived", uuid.uuid4()
+    scope = LabelScope(
+        targets=("n",), org="o", own_only={shadow: frozenset({13})}, own_actor="sa:x"
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [_id_head(shadow, mid, label_set_id=13)]
+    heads = await reads.live_heads("o", [str(mid)], ["n"], strong=False)
+    assert heads == [IdHead(shadow, str(mid), None, "active", False, label_set_id=13)]
+    sql, args = fake.only()
+    assert [13] in args and "sa:x" in args and "row->>'actor' = $" in sql
+
+
+@pytest.mark.asyncio
 async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
     assert (
         await pg_memory.key_heads_across_sessions("o", "n", "a", "u", [NUL], scope=OWN_USER) == []
@@ -616,6 +698,36 @@ async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> Non
     await pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE)
     sql, args = fake.only()
     assert args == ("o", "n", ["k"]) and "status" not in sql
+
+
+async def test_the_proposal_guard_reads_both_names_through_the_label_scope(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proposal guard's one statement: whether any identity's live head of the key in
+    an accepted status is one the request reads, under the target or a shadow label set it
+    may read, without a removal it does not hold. A key Postgres cannot store is held by no
+    head, and nothing is sent."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.memory.domain.temporal_sql import LIVE_STATUSES
+
+    shadow = naming.shadow_of("n")
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"n": ("r9#0",)}, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    fake.rows = [{"exists": True}]
+    assert await pg_memory.holds_readable_fact("o", "n", "k") is True
+    sql, args = fake.only()
+    assert sql.startswith("SELECT EXISTS (SELECT 1 FROM loom.memory_current WHERE org = $1")
+    assert args == ("o", "k", list(LIVE_STATUSES), ["n"], shadow, [7], ["r9#0"])
+    assert "user_id" not in sql
+    fake.rows, fake.calls = [{"exists": False}], []
+    assert await pg_memory.holds_readable_fact("o", "n", "k") is False
+    fake.calls.clear()
+    assert await pg_memory.holds_readable_fact("o", "n", NUL) is False
+    assert fake.calls == []
 
 
 async def test_live_sibling_heads_bind_the_suffix_and_each_base_once(fake: _PG) -> None:
@@ -662,6 +774,20 @@ async def test_head_versions_answer_by_identity_and_never_bind_an_unstorable_key
     fake.calls.clear()
     assert await pg_memory.head_versions([("o", "n", "a", "u", "s", NUL)]) == {}
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_consolidated_heads_read_every_label_column_a_head_is_judged_by(
+    fake: _PG,
+) -> None:
+    """Fails when a summary's entries are left out: in a capped shadow a head is judged by
+    the entries its request holds (`label_scope.admits`), so a summary the caller reads
+    would be judged unread."""
+    await pg_memory.consolidated_heads("o", ["n", "n~derived"], "k")
+    sql, args = fake.only()
+    for column in ("input_namespaces", "reach_removed", "label_set_id"):
+        assert f"'{column}'" in sql and f" AS {column}" in sql, column
+    assert args == ("o", ["n", "n~derived"], "src:k")
 
 
 @pytest.mark.asyncio
@@ -984,15 +1110,49 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
     when a deleted head counts: a key every identity of the namespace holds costs one
     index entry, not one head per identity."""
     fake.rows = [{"memory_key": "a"}]
-    assert await pg_memory.live_keys("o", "n", ["a", "b", NUL], deleted=deleted) == {"a"}
+    assert await pg_memory.live_keys("o", ["n"], ["a", "b", NUL], deleted=deleted) == {"a"}
     sql, args = fake.only()
-    assert args == ("o", "n", ["a", "b"])
+    assert args == ("o", ["n"], ["a", "b"])
     assert sql == (
         "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
-        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
+        "AND c.namespace = ANY($2::text[]) "
         f"AND c.memory_key = w.memory_key{test})"
     )
     fake.calls.clear()
-    assert await pg_memory.live_keys("o", "n", [NUL], deleted=deleted) == set()
-    assert await pg_memory.live_keys(NUL, "n", ["a"], deleted=deleted) == set()
+    assert await pg_memory.live_keys("o", ["n"], [NUL], deleted=deleted) == set()
+    assert await pg_memory.live_keys(NUL, ["n"], ["a"], deleted=deleted) == set()
     assert fake.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authority(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the authority's head loses a label column on its way to the label: a
+    cited memory's namespaces would then leave the write's label, which reads too open."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    head = projection_row(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="s",
+        memory_key="k",
+        input_namespaces=["finance"],
+        reach_removed=["legal#2:public"],
+    )
+    fake.rows = [_record(head)]
+    identity = Identity(org="o", namespace="n", agent="a", user_id="u", session_id="s")
+    rows = await reads.label_heads_by_keys(identity, ["k"], scope=WHOLE_NAMESPACE)
+    assert rows == [
+        {
+            "memory_key": "k",
+            "namespace": "n",
+            "label_set_id": 0,
+            "input_namespaces": ["finance"],
+            "reach_removed": ["legal#2:public"],
+        }
+    ]
+    sql, args = fake.only()
+    assert args[1] == ["k"] and "tombstoned_at' IS NULL" in sql

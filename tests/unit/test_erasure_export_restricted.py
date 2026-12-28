@@ -25,19 +25,20 @@ from tests.unit.clickhouse_local import CLICKHOUSE, FieldBoundCH, ddl, run
 from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
-# The handler's memory read, which the `exports` fixture replaces.
+# The handler's memory and audit reads, which the `exports` fixture replaces.
 _EXPORT_MEMORY = h._export_memory
+_EXPORT_AUDIT_LOG = h._export_audit_log
 
 
 @pytest.fixture
 def exports(monkeypatch):
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": PRIV, "value": "SECRET"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
-    async def _empty(org, scope_type, scope_value, *, limit, shown):
-        return ([], 0, False)
+    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
+        return [], None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
     monkeypatch.setattr(h, "_export_knowledge", _empty)
@@ -52,6 +53,11 @@ def exports(monkeypatch):
     monkeypatch.setattr(h.erasure_exports, "export_conversation_threads", _no_threads)
     monkeypatch.setattr(h, "_export_agent_events", _empty)
     monkeypatch.setattr(h, "_export_audit_log", _empty)
+
+    async def _no_receipts(x, after):
+        return [], None
+
+    monkeypatch.setattr(h, "_receipts_page", _no_receipts)
 
     async def _emit(**kw):
         return "h"
@@ -130,10 +136,10 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
         repos, "config_entry", lambda o, ns: closed if (o, ns) == (ORG, "code-closed") else None
     )
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": "code-closed", "value": "X"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
     export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
@@ -151,48 +157,59 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("signed_in", "scope_type", "scope_value"),
+    ("caller", "scope_type", "scope_value", "left_out"),
     [
-        (True, "user_id", "u1"),
-        (True, "namespace_list", f'["{STD}", "payroll"]'),
-        (True, "namespace", "-"),
-        (False, "user_id", "u1"),
-        (False, "namespace_list", f'["{STD}", "payroll"]'),
-        (False, "namespace", "payroll"),
-        (False, "namespace", "-"),
+        ("stranger", "user_id", "u1", True),
+        ("stranger", "namespace_list", f'["{STD}", "payroll"]', True),
+        ("stranger", "namespace", "-", True),
+        ("holder", "user_id", "u1", False),
+        ("holder", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "user_id", "u1", False),
+        ("off", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "namespace", "payroll", False),
+        ("off", "namespace", "-", False),
     ],
 )
-async def test_an_export_leaves_out_a_namespace_with_a_default_label(
-    signed_in: bool, scope_type: str, scope_value: str, exports, monkeypatch
+async def test_an_export_leaves_out_a_namespace_whose_label_the_caller_does_not_hold(
+    caller: str, scope_type: str, scope_value: str, left_out: bool, exports, monkeypatch
 ) -> None:
-    """The gate refuses a namespace whose settings carry a default label to every caller,
-    and only a namespace export signed in names it to the gate: every other export, and
-    every export with auth off, leaves its rows out by name."""
-    from server.auth import namespace_labels
+    """The gate refuses a namespace whose default label the request does not hold, and an
+    export leaves its rows out by name for such a caller: an org admin who does not read
+    `hr`, which the label names. One who reads it, and every export with auth off, which
+    reads every namespace, carries them."""
+    from server.auth import authz, namespace_labels
     from server.core import grant_cache
 
     async def load(org: str) -> namespace_labels._OrgState:
         return namespace_labels._state_of([{"namespace": "payroll", "default_label": ["hr"]}])
 
+    real = authz.claims_reach
+
+    async def claims_reach(auth, org: str, namespace: str, *a):
+        if namespace == "hr":
+            return caller == "holder"
+        return await real(auth, org, namespace, *a)
+
     hidden: list[tuple[str, ...]] = []
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         hidden.append(shown.hidden)
         rows = [{"namespace": STD, "value": "ok"}, {"namespace": "payroll", "value": "SECRET"}]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     grant_cache.clear()
     monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
     monkeypatch.setattr(h, "_export_memory", _mem)
-    set_current_auth(_admin("*", role=Role.ORG_ADMIN) if signed_in else None)
+    set_current_auth(None if caller == "off" else _admin("*", role=Role.ORG_ADMIN))
     out = await h.handle_erasure_export(
         ErasureExportInput(
             org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@x"
         )
     )
-    assert "payroll" in hidden[0]
-    assert "SECRET" not in str(out.memory.rows)
+    assert ("payroll" in hidden[0]) is left_out
+    assert ("SECRET" in str(out.memory.rows)) is not left_out
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -251,24 +268,26 @@ async def test_a_list_export_shows_no_row_of_a_namespace_hidden_from_the_caller(
 async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, monkeypatch) -> None:
     """An admin of the destination who does not read `vault` exports the ledger and audit
     rows of copies made from it. Fails when either section names `vault`, in a copy's
-    arguments, a run's answer or an audit subject, or blanks a source the caller reads."""
+    arguments, a run's answer or an audit subject, when a copy's row keeps the digest of
+    the arguments that named it, or when a source the caller reads, or the digest beside
+    it, is blank."""
     import json
 
     def ledger(op, **args):
-        return {"operation": op, "namespace": STD, "args": args}
+        return {"operation": op, "namespace": STD, "args": {**args, "_sha256": "0f" * 8}}
 
     copied = ledger("memory.copy_to", from_namespace="vault", memory_key="k")
     ran = ledger("memory.copy_rule.run", out_from_namespace="vault", rule_id="r")
     own = ledger("memory.copy_to", from_namespace=STD, memory_key="k")
 
-    async def _events(org, scope_type, scope_value, *, limit, shown):
-        return [copied, ran, own], 3, False
+    async def _events(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+        return [copied, ran, own], None
 
     subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
-        return rows, 1, False
+        return rows, None
 
     monkeypatch.setattr(h, "_export_agent_events", _events)
     monkeypatch.setattr(h, "_export_audit_log", _audit)
@@ -276,14 +295,104 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
     out = await h.handle_erasure_export(
         ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
     )
+    # The digest of a call's arguments covers the source the call named, so it is blank
+    # beside a blank `from_namespace`; a run's call names a rule and no source.
     assert [r["args"] for r in out.agent_events.rows] == [
-        {"from_namespace": "", "memory_key": "k"},
-        {"out_from_namespace": "", "rule_id": "r"},
-        {"from_namespace": STD, "memory_key": "k"},
+        {"from_namespace": "", "memory_key": "k", "_sha256": ""},
+        {"out_from_namespace": "", "rule_id": "r", "_sha256": "0f" * 8},
+        {"from_namespace": STD, "memory_key": "k", "_sha256": "0f" * 8},
     ]
     [audited] = out.audit_log.rows
     assert json.loads(str(audited["subject"])) == {**subject, "from_namespace": ""}
     assert "vault" not in out.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_user_export_matches_the_user_id_in_the_subject_the_caller_is_answered(
+    exports, monkeypatch
+) -> None:
+    """A user's export matches the user id as a substring of an audit row's subject, and
+    a copy's row names its source only to a reader of it. The user id here is part of the
+    name of a restricted namespace the org admin holds no grant on. Fails when the row of
+    a copy from that namespace is served to that caller or takes a place on the page, or
+    when it is left out for a caller who reads the namespace."""
+    import json
+
+    def audited(n, event_type, subject):
+        return {"namespace": STD, "event_type": event_type, "ts": datetime(2026, 2, 1),
+                "request_id": f"a{n}", "subject": json.dumps(subject, sort_keys=True)}  # fmt: skip
+
+    copy = {"from_namespace": PRIV, "to_namespace": STD, "memory_key": "k"}
+    own = {"memory_key": "k", "user_id": "ops"}
+    stored = [
+        audited(0, "memory.copy_to", copy),
+        audited(1, "memory.set", own),
+        audited(2, "memory.set", own),
+    ]
+
+    async def _audit(org, needle, *, limit, shown, after, as_of):
+        return [
+            r
+            for r in stored
+            if needle in r["subject"]
+            and (after is None or store_exports.AUDIT_KEY.of(r) > tuple(after))
+        ][:limit]
+
+    monkeypatch.setattr(h, "_export_audit_log", _EXPORT_AUDIT_LOG)
+    monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
+    request = ErasureExportInput(
+        org=ORG, scope_type="user_id", scope_value="ops", requester="ops@x", section_limit=2
+    )
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a1", "a2"]
+    assert out.audit_log.next is None and PRIV not in out.model_dump_json()
+    exports[(ORG, PRIV, "ops@x")] = Role.VIEWER
+    set_current_auth(_admin(PRIV, role=Role.ORG_ADMIN))
+    out = await h.handle_erasure_export(request)
+    assert [r["request_id"] for r in out.audit_log.rows] == ["a0", "a1"]
+    assert json.loads(str(out.audit_log.rows[0]["subject"])) == copy
+    assert out.audit_log.next is not None
+
+
+@pytest.mark.asyncio
+async def test_an_export_serves_and_counts_only_the_audit_rows_its_label_scope_admits(
+    exports, monkeypatch
+) -> None:
+    """An audit row that names a row of the derived shadow, which the caller's label scope
+    does not read, is neither exported nor counted, and the row served carries no labels.
+    Fails when the count is the rows read rather than those served."""
+    import json
+
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    label = {
+        "namespace": f"{STD}~derived",
+        "input_namespaces": ["r1#0"],
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    subjects = [
+        json.dumps({"memory_key": "plan", "row_labels": [label]}),
+        json.dumps({"memory_key": "plain"}),
+    ]
+
+    async def _audit(org, scope_type, scope_value, *, limit, shown, **_page):
+        rows = [{"event_type": "memory.set", "namespace": STD, "subject": s} for s in subjects]
+        return rows, None
+
+    async def _no_shadow(org, targets):
+        return LabelScope(targets=(STD,))
+
+    monkeypatch.setattr(h, "_export_audit_log", _audit)
+    monkeypatch.setattr(label_scope, "_loader", _no_shadow)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    assert out.counts["audit_log"] == out.audit_log.count == 1
+    assert [json.loads(str(r["subject"])) for r in out.audit_log.rows] == [{"memory_key": "plain"}]
 
 
 @pytest.mark.asyncio
@@ -298,8 +407,8 @@ async def test_an_export_names_a_forks_original_only_to_a_reader_of_it(
         args = {"from_namespace": original, "name": "deploy"}
         return {"operation": "skill.fork", "namespace": STD, "args": args}
 
-    async def _events(org, scope_type, scope_value, *, limit, shown):
-        return [forked("vault"), forked("handbook")], 2, False
+    async def _events(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+        return [forked("vault"), forked("handbook")], None
 
     monkeypatch.setattr(h, "_export_agent_events", _events)
     set_current_auth(_admin(STD, "handbook"))
@@ -340,9 +449,9 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
 
     read: list[Shown] = []
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         read.append(shown)
-        return [], 0, False
+        return [], None
 
     monkeypatch.setattr(h, "_export_audit_log", _audit)
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-team"]))
@@ -389,7 +498,7 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
     async def _mem(*_a, shown, **_k):
         rows = [row(STD, "plain", ""), row(STD, "vault", "high"), row(PRIV, "hidden", "high")]
         kept = [r for r in rows if _visible(shown, r["namespace"])]
-        return kept, len(kept), False
+        return kept, None
 
     audited: list[tuple[str, list[str]]] = []
 
@@ -409,6 +518,57 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_the_audit_row_of_a_high_row_carrying_a_removal_takes_its_label(
+    exports, monkeypatch
+) -> None:
+    """The export reads each memory row with its label columns: the `memory.sensitive_read`
+    subject of a high row that carries a removal holds its label, so a reader the removal
+    leaves out is not listed it, that of a plain high row holds none, and no served row
+    carries the columns."""
+    removal = "finance#0:default_label"
+
+    def row(key: str, reach_removed: list[str]) -> dict:
+        return {
+            "namespace": STD,
+            "memory_key": key,
+            "memory_id": f"id-{key}",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": reach_removed,
+        }
+
+    async def _mem(*_a, shown, **_k):
+        return [row("plain", []), row("removed", [removal])], None
+
+    audited: list[dict] = []
+
+    async def _emit_many(event, **kw):
+        audited.extend(kw["subjects"])
+
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    set_current_auth(_admin(STD))
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="namespace", scope_value=STD, requester="ops@x")
+    )
+    label = {
+        "namespace": STD,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert audited == [
+        {"memory_key": "plain", "memory_id": "id-plain", "version": 1, "row_labels": []},
+        {"memory_key": "removed", "memory_id": "id-removed", "version": 1, "row_labels": [label]},
+    ]
+    assert all("reach_removed" not in r and "label_set_id" not in r for r in out.memory.rows)
+    assert all("input_namespaces" not in r for r in out.memory.rows)
+
+
+@pytest.mark.asyncio
 async def test_a_user_export_carries_their_personal_collection_and_no_other_unread_one(
     exports, monkeypatch
 ) -> None:
@@ -416,10 +576,10 @@ async def test_a_user_export_carries_their_personal_collection_and_no_other_unre
 
     mine, theirs = personal_name(ORG, "user:u1"), personal_name(ORG, "user:u2")
 
-    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _mem(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None):
         rows = [{"namespace": ns, "value": ns} for ns in (STD, mine, theirs, "col-hr")]
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
-        return kept, len(kept), False
+        return kept, None
 
     async def _readable(auth, org):
         return []
@@ -445,7 +605,7 @@ async def test_a_user_export_carries_their_conversation_rows_and_audits_the_high
     seen_as_of: list[datetime] = []
 
     async def _conversations(
-        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown
+        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown, after
     ):
         assert scope_type == "user_id" and scope_value == "u1" and include_tombstoned
         assert max_bytes == h.settings.erasure_export_conversation_max_bytes
@@ -459,7 +619,9 @@ async def test_a_user_export_carries_their_conversation_rows_and_audits_the_high
         ]
         return [r for r in stored if _visible(shown, r["namespace"])][:limit], False
 
-    async def _threads(org, scope_type, scope_value, *, include_tombstoned, limit, shown):
+    async def _threads(
+        org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None
+    ):
         thread = {"namespace": STD, "agent": "bot", "metadata": "{}"}
         return [
             {**thread, "thread_id": "t1", "title": "Renewal"},
@@ -510,7 +672,7 @@ async def test_a_namespace_export_marks_conversations_truncated_past_the_byte_bu
     budget the section says so, though it holds fewer rows than `section_limit`."""
 
     async def _conversations(
-        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown
+        org, scope_type, scope_value, *, include_tombstoned, limit, max_bytes, as_of, shown, after
     ):
         assert (scope_type, scope_value, limit) == ("namespace", STD, 10)
         return [_turn(STD, "m-1", "first")], True
@@ -524,6 +686,7 @@ async def test_a_namespace_export_marks_conversations_truncated_past_the_byte_bu
     )
     assert [r["msg_id"] for r in out.conversations.rows] == ["m-1"]
     assert out.counts["conversations"] == 1 and out.conversations.truncated
+    assert out.conversations.next is not None and out.conversations.next.arguments["cursor"]
 
 
 @pytest.mark.asyncio
@@ -549,6 +712,7 @@ def _turn(ns: str, msg_id: str, content: str, *, saved: bool = False, reasoning:
         "namespace": ns,
         "agent": "bot",
         "thread_id": "t1",
+        "ts": datetime(2026, 1, 2, 3, 4, 5),
         "msg_id": msg_id,
         "content": content,
         "reasoning": reasoning,
@@ -816,10 +980,10 @@ def test_a_turn_written_between_the_size_pass_and_the_text_read_is_not_served() 
 
     class _Racing:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
+            if "rows_read" in sql:
                 return [
-                    {**key("t1", 1, "m1"), "bytes_before": 0},
-                    {**key("t9", 1, "m9"), "bytes_before": 6},
+                    {**key("t1", 1, "m1"), "rows_read": 2},
+                    {**key("t9", 1, "m9"), "rows_read": 2},
                 ]
             # A turn appended to t1 meanwhile sorts before t9's and takes its place.
             assert params["kept"] == 2
@@ -856,8 +1020,8 @@ def test_two_measured_copies_of_one_turn_are_both_served() -> None:
 
     class _Twice:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                return [{**turn, "bytes_before": 0}, {**turn, "bytes_before": 6}]
+            if "rows_read" in sql:
+                return [{**turn, "rows_read": 2}, {**turn, "rows_read": 2}]
             assert params["kept"] == 2
             return [{**turn, "is_saved": True}, {**turn, "is_saved": False}]
 
@@ -892,9 +1056,9 @@ def test_the_turns_stop_at_the_row_limit_without_reading_the_next_ones_text() ->
 
     class _Full:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                assert params["lim"] == 3
-                return [{**turn(m), "bytes_before": 0} for m in ("m1", "m2", "m3")]
+            if "rows_read" in sql:
+                assert params["lim"] == 3 and "WITH TIES" in sql
+                return [{**turn(m), "rows_read": 3} for m in ("m1", "m2", "m3")]
             assert params["kept"] == 2 and params["last_mid"] == "m2"
             return [turn("m1"), turn("m2")]
 
@@ -914,17 +1078,15 @@ def test_the_turns_stop_at_the_row_limit_without_reading_the_next_ones_text() ->
 
 
 def test_an_uncounted_copy_that_ties_on_the_last_key_is_not_served() -> None:
-    """Two copies of one turn share its sort key; when the text read returns the copy the
-    size pass left out, it is dropped by its size and the section says rows are missing."""
+    """Two copies of one turn share its sort key; when the text read returns a copy the
+    size pass never measured (written meanwhile), it is dropped by its size and the
+    section says rows are missing."""
     key = {"namespace": STD, "thread_id": "t1", "ts": datetime(2026, 1, 1), "msg_id": "m1"}
 
     class _Tie:
         async def query_all(self, sql, params=None, **_k):
-            if "bytes_before_previous" in sql:
-                return [
-                    {**key, "row_bytes": 6, "bytes_before": 0},
-                    {**key, "row_bytes": 999, "bytes_before": 6},
-                ]
+            if "rows_read" in sql:
+                return [{**key, "row_bytes": 6, "rows_read": 1}]
             return [{**key, "row_bytes": 999, "content": "huge"}]
 
     got, left_out = asyncio.run(
@@ -940,6 +1102,132 @@ def test_an_uncounted_copy_that_ties_on_the_last_key_is_not_served() -> None:
         )
     )
     assert got == [] and left_out
+
+
+def test_a_page_keeps_a_turns_copies_together() -> None:
+    """The copies of one turn tie on the key the next page reads past: a page that cannot
+    hold them all ends before them, and one turn with more copies than a page is served
+    whole."""
+
+    def copy(msg: str, n: int) -> dict:
+        ts = datetime(2026, 1, 1)
+        row = {"namespace": STD, "thread_id": "t1", "ts": ts, "msg_id": msg, "row_bytes": n}
+        return {**row, "rows_read": 3}
+
+    class _Copies:
+        def __init__(self, sizes: list[dict]) -> None:
+            self.sizes = sizes
+            self.kept = 0
+
+        async def query_all(self, sql, params=None, **_k):
+            if "rows_read" in sql:
+                return self.sizes
+            self.kept = params["kept"]
+            return [{k: v for k, v in r.items() if k != "rows_read"} for r in self.sizes]
+
+    def read(sizes: list[dict], limit: int) -> tuple[list[str], bool, int]:
+        ch = _Copies(sizes)
+        got, more = asyncio.run(
+            store_exports.export_conversations(
+                ORG,
+                "namespace",
+                STD,
+                include_tombstoned=True,
+                limit=limit,
+                max_bytes=100,
+                as_of=_AS_OF,
+                ch=ch,
+            )
+        )
+        return [r["msg_id"] for r in got], more, ch.kept
+
+    # m1's two copies do not fit beside m0: the page ends before them.
+    assert read([copy("m0", 6), copy("m1", 6), copy("m1", 7)], 2) == (["m0"], True, 1)
+    # Three copies of m1 on a page of two: all three, and another page may follow.
+    assert read([copy("m1", 6), copy("m1", 7), copy("m1", 8)], 2) == (["m1"] * 3, True, 3)
+
+
+def test_a_copy_pushed_out_of_the_text_read_leaves_its_turn_to_the_next_page() -> None:
+    """A tombstone of an earlier turn of the page, written between the two statements,
+    pushes the last copy of the page's last turn out of the text read: the page ends
+    before that turn, so the next page, read past the last turn served, holds both its
+    copies and none is lost."""
+
+    def copy(msg: str, n: int) -> dict:
+        ts = datetime(2026, 1, 1)
+        return {"namespace": STD, "thread_id": "t1", "ts": ts, "msg_id": msg, "row_bytes": n}
+
+    class _Pushed:
+        async def query_all(self, sql, params=None, **_k):
+            if "rows_read" in sql:
+                return [
+                    {**r, "rows_read": 3} for r in (copy("m0", 6), copy("m1", 6), copy("m1", 7))
+                ]
+            assert params["kept"] == 3
+            # m0's tombstone, written meanwhile, takes the place of m1's second copy.
+            return [copy("m0", 6), {**copy("m0", 6), "tombstone": True}, copy("m1", 6)]
+
+    got, more = asyncio.run(
+        store_exports.export_conversations(
+            ORG,
+            "namespace",
+            STD,
+            include_tombstoned=True,
+            limit=10,
+            max_bytes=100,
+            as_of=_AS_OF,
+            ch=_Pushed(),
+        )
+    )
+    assert [r["msg_id"] for r in got] == ["m0"] and "tombstone" not in got[0] and more
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("limit", "max_bytes"), [(1, 1000), (2, 1000), (10, 1)])
+def test_a_walk_serves_each_copy_of_a_turn_once(limit: int, max_bytes: int) -> None:
+    """Run on clickhouse-local: a turn written twice (a tombstone beside the row) is read
+    with both copies on one page, whatever the page's rows or bytes, and the walk past
+    each page's last key serves every row once."""
+    copies = [
+        _TURNS,
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, user_id, ts, is_saved, saved_at, tombstoned_at) VALUES"
+        f" ('{ORG}', '{STD}', 'bot', 't1', 'm-turn', 'user', 'bbbb', 'u1',"
+        " '2026-01-01 00:00:02.500', false, NULL, '2026-01-04 00:00:00')",
+    ]
+
+    class _Local:
+        async def query_all(self, sql, params=None, **_k):
+            rows = run([ddl("conversations"), *copies], sql, params)
+            return [{**r, "ts": datetime.fromisoformat(r["ts"])} if "ts" in r else r for r in rows]
+
+    served: list[tuple[str, bool]] = []
+    after = None
+    for _ in range(10):
+        got, more = asyncio.run(
+            store_exports.export_conversations(
+                ORG,
+                "user_id",
+                "u1",
+                include_tombstoned=True,
+                limit=limit,
+                max_bytes=max_bytes,
+                as_of=_AS_OF,
+                shown=_NO_COLLECTIONS,
+                after=after,
+                ch=_Local(),
+            )
+        )
+        served += [(r["msg_id"], r["tombstoned_at"] is not None) for r in got]
+        if not more:
+            break
+        after = store_exports.CONVERSATION_KEY.of(got[-1])
+    assert sorted(served) == [
+        ("m-gone", True),
+        ("m-saved", False),
+        ("m-turn", False),
+        ("m-turn", True),
+    ]
 
 
 def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatch) -> None:
@@ -986,18 +1274,18 @@ def test_under_postgres_the_memory_section_reads_the_authoritys_heads(monkeypatc
     monkeypatch.setattr(pg, "fetch", _fetch)
     monkeypatch.setattr(store_exports, "export_memory", _no_clickhouse)
     shown = Shown(hidden=(PRIV,), collections=("col-a",))
-    kept, count, truncated = asyncio.run(
+    kept, after = asyncio.run(
         h._export_memory(ORG, "user_id", "u", include_tombstoned=False, limit=1, shown=shown)
     )
-    assert (count, truncated) == (1, False)
+    assert len(kept) == 1 and after is None
     assert kept[0]["value"] == '"v"' and kept[0]["version"] == 7
     assert kept[0]["created_at"] == datetime(2026, 1, 2, 3, 4, 5)
     assert kept[0]["tombstoned_at"] is None
     [(sql, args)] = seen
     assert "FROM loom.memory_current" in sql and "user_id = $2" in sql
     assert "row->>'tombstoned_at' IS NULL" in sql
-    # No mirror, code store or derived shadow is exported.
-    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived)$'" in sql
+    # No mirror, code store, derived shadow or the org layer is exported.
+    assert "namespace !~ '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'" in sql
     assert args == (ORG, "u", 2, [PRIV], "col-", ["col-a"])
 
 

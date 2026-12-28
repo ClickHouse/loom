@@ -130,6 +130,47 @@ async def test_a_folder_pages_with_its_cursor(control_plane_url: str) -> None:
         assert r.json()["detail"]["code"] == "CURSOR_ORDER_CHANGED", r.text
 
 
+async def test_a_scheme_address_is_listed_under_its_first_folder(control_plane_url: str) -> None:
+    """The top lists `doc://kb/policy.md` under `doc://kb/`, a prefix that ends inside
+    `doc://` lists the same entries, and `doc://kb/` holds the document and its
+    subfolder; read one entry a page, the top's entries are those of one page. Fails
+    when a '/' of `doc://` ends a folder, so the top answers `doc:/`, or when a page
+    boundary passes an entry."""
+    org = unique_org("browse-scheme")
+    uris = ("doc://kb/policy.md", "doc://kb/hr/leave.md", "doc://ops/x.md", "docs/a.md")
+    expected = [(NS, "doc://kb/", 2), (NS, "doc://ops/", 1), (NS, "docs/", 1)]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        for uri in uris:
+            await _op(
+                c, "knowledge.add", org, source_uri=uri, title=uri, content=f"The text of {uri}."
+            )
+        top = await _op(c, "knowledge.list", org, delimiter="/")
+        assert (_uris(top), _prefixes(top)) == ([], expected)
+        for prefix in ("doc:", "doc:/", "doc://"):
+            under = await _op(c, "knowledge.list", org, uri_prefix=[prefix], delimiter="/")
+            assert (_uris(under), _prefixes(under)) == ([], expected[:2]), prefix
+        folder = await _op(c, "knowledge.list", org, uri_prefix=["doc://kb/"], delimiter="/")
+        assert _uris(folder) == ["doc://kb/policy.md"]
+        assert _prefixes(folder) == [(NS, "doc://kb/hr/", 1)]
+
+        paged: list[tuple[str, str, int]] = []
+        cursor = None
+        for _ in range(10):
+            page = await _op(
+                c,
+                "knowledge.list",
+                org,
+                delimiter="/",
+                limit=1,
+                **({"cursor": cursor} if cursor else {}),
+            )
+            paged += _prefixes(page)
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        assert paged == expected
+
+
 async def test_get_lines_reads_a_range_and_the_line_count(control_plane_url: str) -> None:
     """Lines 2-3 of a five-line text with carriage returns are its second and third
     lines without them, with `line_count` 5 as on the whole read, and a `range` naming

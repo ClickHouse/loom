@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import request_work
 from server.memory.api.models_demonstrate import (
     DemonstrationRow,
     MemoryDemonstrateInput,
     MemoryDemonstrateOutput,
 )
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.domain.provenance import copied_of, hits_copied_class
 
 
 async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
@@ -29,6 +31,8 @@ async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemo
     search = await handle_memory_search(_example_search(input, per_key_fetch(want)))
     # one vote per example, however many sessions it was written in
     hits = one_per_key(list(search.results or []), input.namespace, want)
+    for h in hits:
+        request_work.note_served(str(getattr(h, "namespace", "") or input.namespace))
     if not hits:
         return MemoryDemonstrateOutput(
             query=input.query,
@@ -53,6 +57,7 @@ async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemo
         few_shot_block=svc.few_shot_block(demos, max_chars=input.max_block_chars),
         examined=len(hits),
         labelled=len(demos),
+        source_class=_copied(demos),
     )
     out._hits = used
     return out
@@ -95,6 +100,8 @@ def _labelled(
                 text=str(getattr(h, "content_excerpt", "") or ""),
                 label=label,
                 similarity=float(getattr(h, "similarity", 0.0) or 0.0),
+                # a chunk or digest hit's '' is Loom's own text, a row's names no class
+                source_class=hits_copied_class([h]),
             )
         )
         used.append(h)
@@ -106,10 +113,21 @@ def _labelled(
 def _rows(demos: list[Any]) -> list[DemonstrationRow]:
     return [
         DemonstrationRow(
-            memory_key=d.memory_key, text=d.text, label=d.label, similarity=d.similarity
+            memory_key=d.memory_key,
+            text=d.text,
+            label=d.label,
+            similarity=d.similarity,
+            source_class=d.source_class,
         )
         for d in demos
     ]
+
+
+def _copied(demos: list[Any]) -> str:
+    """The answer's class: the strictest class of a copied example (`copied_of`), since the
+    vote and the predicted label are drawn from every example; '' when none is. An
+    example's '' is Loom's own text, so only the copied classes are passed."""
+    return copied_of(*(d.source_class for d in demos if d.source_class))
 
 
 async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
@@ -142,6 +160,7 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
         few_shot_block=svc.few_shot_block(demos, max_chars=input.max_block_chars),
         examined=len(page.hits),
         labelled=len(demos),
+        source_class=_copied(demos),
     )
     out._hits = used
     out._page_notes = page.notes

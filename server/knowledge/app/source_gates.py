@@ -11,21 +11,28 @@ is sent, through the option's own `OptionSpec.gate`. A credential's form is gate
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.auth import machines
 from server.clients import linear
 from server.core import ch
 from server.knowledge.domain import kinds, recording_scope
+from server.knowledge.domain.access_list import LIST_ORIGIN_MIGRATION
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
     GDRIVE_FORMATS,
     GDRIVE_FORMATS_MIGRATION,
+    GDRIVE_MEDIA_KINDS,
+    GITHUB_BOARDS_MIGRATION,
     GITHUB_SOURCE_MIGRATION,
     KIND_OPTIONS_MIGRATION,
     LINEAR_APP_CREDENTIAL_MIGRATION,
     LINEAR_ISSUES_MIGRATION,
+    MIRRORED_ACCESS,
+    NOTION_EXCLUSIONS,
+    NOTION_WORKSPACE_MIGRATION,
     SLACK_BACKFILL_MIGRATION,
     SLACK_FOLLOW_MIGRATION,
     SLACK_NAME_RULES_MIGRATION,
@@ -52,17 +59,26 @@ def gate_of(
     items: Sequence[Mapping[str, Any]],
     kind_options: Mapping[str, Any],
     config: Mapping[str, Any],
+    *,
+    access: str | None = None,
 ) -> int:
     """The highest migration the shapes a call would write need; 0 for none. `items` and
     `config` are the source's after the call (held ones included: a removal opens no
-    gate) and `kind_options` the option keys it sends."""
-    gates = [0]
+    gate), `kind_options` the option keys it sends and `access` the access an add sends,
+    of which MIRRORED_ACCESS waits: an older build stores the source for every reader of
+    the namespace."""
+    gates = [LIST_ORIGIN_MIGRATION if access == MIRRORED_ACCESS else 0]
     if kind == "github":
         gates.append(GITHUB_SOURCE_MIGRATION)
+        if any(i.get("boards") for i in items):
+            # `board_rules` waits through its option's own gate, below.
+            gates.append(GITHUB_BOARDS_MIGRATION)
     if kind == "linear" and any(
         i.get("type") in ("team", "workspace") or "include" in i for i in items
     ):
         gates.append(LINEAR_ISSUES_MIGRATION)
+    if kind == "notion" and any(i.get("type") in ("workspace", *NOTION_EXCLUSIONS) for i in items):
+        gates.append(NOTION_WORKSPACE_MIGRATION)
     if kind == "slack":
         gates.append(SLACK_SOURCE_MIGRATION)
         days = config.get("backfill_days")
@@ -75,8 +91,12 @@ def gate_of(
     if kind != "recording" and not fits_id_list(kind, [dict(i) for i in items]):
         # Stored with the legacy `kind` empty, which a build without items lists as none.
         gates.append(ITEMS_MIGRATION)
-    if kind == "gdrive" and _drive_formats(items, config):
+    if kind == "gdrive" and _drive_names(items, config, GDRIVE_FORMATS):
         gates.append(GDRIVE_FORMATS_MIGRATION)
+    if kind == "gdrive" and _drive_names(items, config, GDRIVE_MEDIA_KINDS):
+        # An older build's listing fails on a kind it does not know, and it transcribes
+        # nothing of a source's.
+        gates.append(SOURCE_MEDIA_MIGRATION)
     if kind == "recording" and not recording_scope.is_id_list(config):
         # A build before the scope reads any other config as an id list.
         gates.append(recording_scope.gate_of(config))
@@ -96,12 +116,14 @@ def credential_gate(kind: str, credential: str) -> int:
     return 0
 
 
-def _drive_formats(items: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> bool:
+def _drive_names(
+    items: Sequence[Mapping[str, Any]], config: Mapping[str, Any], kinds_of: Collection[str]
+) -> bool:
     """Whether a Drive source's `include` or a filter's `kinds` names a file kind of
-    GDRIVE_FORMATS."""
+    `kinds_of`."""
     named = [*(config.get("include") or ())]
     named.extend(k for i in items if i.get("type") == "filter" for k in i.get("kinds") or ())
-    return not GDRIVE_FORMATS.isdisjoint(named)
+    return any(k in kinds_of for k in named)
 
 
 __all__ = ["ITEMS_MIGRATION", "credential_gate", "gate_of", "require_fleet"]

@@ -5,6 +5,13 @@ and the option it recommends. The question waits as a task of kind `question` in
 `questions-` inbox; a person's answer is recorded as a decision in the inbox's owner
 namespace, and an earlier decision a person made on the same question settles a new one
 without asking. Dismissing a question is `task.cancel`.
+
+A question asked, or an answer given, after a per-item read is stored by the per-item
+rule (`per_item_outcome`): a question kept for its person reaches that person, every agent
+that acts for them, and its asker; a labelled one the readers its items admit. An answer
+that carries items stays on the question instead of a decision, read as
+`answered_privately` by every reader that does not act for its answerer when it was kept,
+and by every reader its items refuse.
 """
 
 from __future__ import annotations
@@ -16,9 +23,10 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.tasks.api.models_task import MAX_WAIT_SECONDS, _Caller
 from server.tasks.domain.questions import QuestionStatus
 
@@ -46,23 +54,27 @@ class QuestionLinks(BaseModel):
     )
 
 
-class QuestionAskInput(_Caller, PerItemInput, AudienceInput):
+class QuestionAskInput(_Caller, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Ask, or with `question_id` read a question asked before and wait for its answer."""
 
     # The asking run; '' takes the run the X-Loom-Run-Id header claims in this namespace.
     run_id: str = Field(default="", max_length=128)
-    # The question, required when asking; credentials in it are masked.
-    question: str = Field(default="", max_length=1000)
+    # The question, required when asking; credentials in it are masked. It, the context,
+    # the options, the reason and the links are stored masked, and the reason becomes an
+    # answer's reasoning, so the ledger row keeps only their lengths.
+    question: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1000)
     # What the person needs to know to answer.
-    context: str = Field(default="", max_length=2000)
+    context: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
     # Two to six options, each with an id unique in the question.
-    options: list[QuestionOption] = Field(default_factory=list, max_length=6)
+    options: Annotated[list[QuestionOption], LEDGER_WITHHELD] = Field(
+        default_factory=list, max_length=6
+    )
     # The id of the option you recommend; required when asking.
     recommended: str = Field(default="", max_length=40)
     # Why you recommend it; an answer that takes it records this reason.
-    recommended_reason: str = Field(default="", max_length=500)
+    recommended_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=500)
     # Files, a pull request and pages the question is about.
-    links: QuestionLinks = Field(default_factory=QuestionLinks)
+    links: Annotated[QuestionLinks, LEDGER_WITHHELD] = Field(default_factory=QuestionLinks)
     # Asking: the inbox to ask in, a name starting with `questions-`; '' asks in the run
     # namespace's default inbox. Polling: the answer's `inbox`, where the question is read.
     to: str = Field(default="", max_length=128)
@@ -81,21 +93,24 @@ class QuestionAskInput(_Caller, PerItemInput, AudienceInput):
 
 class QuestionPrecedent(DecisionTrustOptional):
     """An earlier decision like the question. The call that searched it serves the
-    decision whole, with its origin and check flags; a poll serves the references the
-    question stored: key, namespace and similarity."""
+    decision whole, with its origin, check flags and people fields; a poll serves the
+    references the question stored: key, namespace and similarity."""
 
     # The decision's key.
     memory_key: str
     # The namespace the decision was found in.
     namespace: str
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows, whose record
+    # stores one Loom does not know or, with no row, stores none, whose text MCP fences
+    # as data; '' otherwise.
+    source_class: str = ""
     # The question the decision answered.
     scenario: Annotated[str, CONTENT] = ""
     # What was decided.
     outcome: Annotated[str, CONTENT] = ""
     # How like this question it is, 0 to 1.
     similarity: float = 0.0
-    # Who decided.
-    decision_maker: str = ""
     # How the answer reached Loom.
     answered_via: str = ""
     # Whom the question was for; '' for anyone.
@@ -106,7 +121,8 @@ class QuestionPrecedent(DecisionTrustOptional):
 
 class QuestionAnswer(BaseModel):
     """An answer as it is served: the choice from the question's task, the rest read from
-    the decision record version the answer wrote."""
+    the decision record version the answer wrote, or from the task for an answer drawn
+    from per-item reads, which records no decision."""
 
     # The option id chosen, or `other`.
     choice: str = ""
@@ -116,8 +132,9 @@ class QuestionAnswer(BaseModel):
     text: str = ""
     # The answerer's note.
     note: Annotated[str, CONTENT] = ""
-    # Who answered; for a settled question, who made the decision that settled it.
-    answered_by: str = ""
+    # Who answered; for a settled question, who made the decision that settled it, as its
+    # writer named them.
+    answered_by: Annotated[str, CONTENT] = ""
     # How the answer reached Loom: dashboard, cli, in_session, mcp, agent_http or http.
     answered_via: str = ""
     # When the answer was recorded.
@@ -128,9 +145,18 @@ class QuestionAnswer(BaseModel):
     decision_namespace: str = ""
     # The decision record version this answer reads (memory.record_history takes it).
     decision_record_id: str = ""
+    # `imported` or `external` when that decision's row or this record version was copied
+    # from outside Loom, `imported` too when its row stores no class Loom knows, or the
+    # version stores one Loom does not know or, with no row, stores none, whose label,
+    # text, note and decision maker MCP fences as data; '' otherwise.
+    source_class: str = ""
+    # True when the answer holds what the caller may not read (kept for an answerer the
+    # caller does not act for, or under items the caller's check refuses): no other field
+    # of it is served.
+    answered_privately: bool = False
 
 
-class QuestionAskOutput(AudienceEcho):
+class QuestionAskOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The question's id: poll with it.
     question_id: str
     # The inbox the question waits in; send it as `to` when you poll.
@@ -156,7 +182,7 @@ class QuestionAskOutput(AudienceEcho):
     ignored_args: list[str] = Field(default_factory=list)
 
 
-class QuestionAnswerInput(_Caller, PerItemInput, AudienceInput):
+class QuestionAnswerInput(_Caller, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Answer a question as a writer of the namespace its inbox belongs to; send that
     namespace as `namespace`."""
 
@@ -164,19 +190,26 @@ class QuestionAnswerInput(_Caller, PerItemInput, AudienceInput):
     question_id: str = Field(min_length=1, max_length=36)
     # An option id, `recommended`, or `other` with `text`.
     choice: str = Field(min_length=1, max_length=40)
-    # The answer in your own words; required with `other`, unused with an option.
-    text: str = Field(default="", max_length=1000)
+    # The answer in your own words; required with `other`, unused with an option. It and
+    # the note are recorded as the decision's text, so the ledger row keeps only their
+    # lengths.
+    text: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=1000)
     # Why you chose it; recorded as the decision's reasoning.
-    note: str = Field(default="", max_length=2000)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=2000)
+    # True answers how the answer would be stored (`withheld`) and records nothing.
+    dry_run: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class QuestionAnswerOutput(AudienceEcho):
+class QuestionAnswerOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The question answered.
     question_id: str
-    # Always `answered`: an answer to a closed question is refused.
+    # Always `answered`: an answer to a closed question is refused. A dry run answers it
+    # too, for the answer it would record.
     status: Literal["answered"]
     # The answer as recorded.
     answer: QuestionAnswer
+    # Echoes the input's dry_run: nothing was recorded.
+    dry_run: bool = False
     # What happens next.
     next: str = ""
     # `text` sent with an option other than `other`: not recorded.

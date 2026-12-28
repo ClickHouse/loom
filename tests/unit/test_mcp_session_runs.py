@@ -141,7 +141,7 @@ def test_a_brief_save_that_names_no_run_is_labelled_and_fills_none(ledger: _Ledg
     asyncio.run(_run())
 
 
-def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
+def test_writes_stamp_reads_label_and_the_ledger_and_code_writes_never() -> None:
     ops = OPERATIONS_BY_NAME
     assert mcp_runs.stamps_run(ops["memory.set"])
     assert mcp_runs.stamps_run(ops["memory.update"])
@@ -150,11 +150,24 @@ def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     for name in ("memory.search", "memory.ask", "memory.get"):
         assert mcp_runs.takes_run(ops[name]), name
         assert not mcp_runs.stamps_run(ops[name]), name
-    # The ledger's own verbs and the code plane are outside the session run.
-    for name in ("run.begin", "run.complete", "run.get"):
+    # The ledger's own verbs are outside the session run, and so is the code plane but for
+    # the reads that write a read receipt, which it labels and never stamps: `run.get` is
+    # one, its `run_id` naming the run it reads.
+    for name in ("run.begin", "run.complete"):
         assert not mcp_runs.takes_run(ops[name]), name
+    assert mcp_runs.takes_run(ops["run.get"]) and not mcp_runs.stamps_run(ops["run.get"])
     code = [o for n, o in ops.items() if n.startswith("code.")]
-    assert code and not any(mcp_runs.takes_run(o) for o in code)
+    assert code and not any(mcp_runs.stamps_run(o) for o in code)
+    assert {o.name for o in code if mcp_runs.takes_run(o)} == {
+        "code.search",
+        "code.symbol",
+        "code.edit_context",
+        "code.trace",
+        "code.ask",
+        "code.why",
+        "code.catch_up",
+        "code.review_brief",
+    }
     # A question is asked on the run the call names or claims, never the session's.
     assert not mcp_runs.takes_run(ops["question.ask"])
 
@@ -288,6 +301,40 @@ def test_a_procedure_match_files_its_search_under_the_sessions_run(
     assert filed_under == [rid("s")]
     (exposure,) = ch.inserted("memory_exposures")
     assert (exposure["run_id"], exposure["returned_keys"]) == (rid("s"), ["procedure_rollback"])
+
+
+def test_a_citation_check_files_its_credits_under_the_sessions_run(
+    ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.citations.check` credits each citation it finds, and a credit, like a
+    receipt, is filed under the label of its request. The check's input has no `run_id`,
+    so the session's run labels it by name and is never stamped into it: its credits name
+    the run the session's reads file their receipts under, not `req:<request id>`."""
+    from server.core import instances
+    from server.knowledge.app import citation_credits
+    from server.knowledge.domain.citation_credits import CreditItem
+    from tests.unit.principals import acting_as, principal
+
+    check = OPERATIONS_BY_NAME["knowledge.citations.check"]
+    assert "run_id" not in check.input_model.model_fields
+    assert mcp_runs.takes_run(check) and not mcp_runs.stamps_run(check)
+    queued: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(citation_credits.CREDITS, "enqueue", queued.append)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    label = session_run_id("clickhouse", "sa:t", "s")
+    cited = CreditItem("document", "ns-a", "doc://runbooks/backup", 3)
+
+    async def _run() -> None:
+        arguments: dict[str, Any] = {"citations": []}
+        _, stamped = await _call(check, arguments)
+        assert not stamped and "run_id" not in arguments
+        assert citation_credits.record("citation_check", [cited], org="clickhouse") == 1
+
+    token = principal("viewer", org="clickhouse", namespaces=("ns-a",), subject="sa:t")
+    with acting_as(token):
+        asyncio.run(_run())
+    assert [b.run_id for b in ledger.begins] == [label]
+    assert [row["run_id"] for batch in queued for row in batch] == [label]
 
 
 def test_a_run_begin_carries_the_sessions_label_and_begins_no_run(ledger: _Ledger) -> None:
@@ -564,7 +611,9 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     assert stamp_at < validate_at < authorized_at < slot_at < admitted_at < begin_at < handler_at
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
-    assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
+    # A stateless request has no session run: its ledger run is the run it declared.
+    bound = "set_ledger_run(session_run_id or _STATELESS_RUN.get())"
+    assert bound in inspect.getsource(mcp_call._bind_session_run)
     # Reads are never stamped, and a run the caller names is kept: the only assignment
     # follows both checks.
     named_at = src.index('if not run_id or named(str(arguments.get("run_id") or "")):')
@@ -814,10 +863,21 @@ def test_a_refused_call_begins_no_run(ledger: _Ledger, monkeypatch) -> None:
 def test_delete_route_is_wired() -> None:
     import inspect
 
-    import server.transport.mcp as mcp
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
 
-    src = inspect.getsource(mcp.attach)
-    assert '@router.delete("/mcp"' in src
+    import server.transport.mcp as mcp
+    from tests.unit.served_routes import flattened
+
+    app = FastAPI()
+    mcp.attach(app)
+    wired = {
+        (route.path, frozenset(route.methods), route.endpoint)
+        for route in flattened(app.routes)
+        if isinstance(route, APIRoute)
+    }
+    assert ("/mcp", frozenset({"DELETE"}), mcp._session_end) in wired
+    src = inspect.getsource(mcp._session_end)
     assert "_mcp_runs.close_session(" in src and "_mcp_runs.subject_of(auth)" in src
     assert "pinned_user(auth)" in src
     assert src.index("set_current_auth(auth)") < src.index("_mcp_runs.close_session(")
@@ -1190,7 +1250,8 @@ class _Session:
             @read_receipts.records_receipts()
             async def handler(input: Any, base: Any = base) -> Any:
                 read_receipts.note_document("n", "doc://a", revision=3)
-                return base.output_model.model_construct()
+                # A document answer's serializer reads `found`, which has no default.
+                return base.output_model.model_construct(found=True)
 
             op = dataclasses.replace(base, handler=handler)
             monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
@@ -1352,8 +1413,9 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these five the caller is the pin. `knowledge.search` is one: every listing that
-    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
+    these seven the caller is the pin. `knowledge.search` is one: every listing that
+    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run.
+    `memory.suggest_change` is another: a memory outside the pin's scope reads as missing."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {
@@ -1365,9 +1427,11 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     }
     assert reached == {
         "knowledge.get",
+        "knowledge.grep",
         "knowledge.list",
         "knowledge.search",
         "memory.get_by_id",
+        "memory.suggest_change",
         "search.query",
     }
     pinned = _token(read_scope="own_user", read_user_id="erin")

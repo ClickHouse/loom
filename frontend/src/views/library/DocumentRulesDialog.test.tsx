@@ -143,6 +143,28 @@ it("words a refused prefix that waits for every server to run the release as the
   expect(within(dialog).getByRole("alert")).not.toHaveTextContent("Finish the rollout");
 });
 
+// Fails if a 404 that carries a code, which a server that serves the op answers, reads as
+// a server without it.
+it.each([
+  [
+    new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }),
+    docsText("ui.review.not_served"),
+    "no such operation.",
+  ],
+  [
+    new ApiError({ status: 404, code: "ORG_NOT_FOUND", message: "no row for org 'o'" }),
+    "no row for org 'o'.",
+    docsText("ui.review.not_served"),
+  ],
+])("words a refused prefix as not served only for a server without the op (%s)", async (refusal, said, unsaid) => {
+  vi.mocked(rulesApi.setCollectionDocumentRules).mockRejectedValue(refusal);
+  const dialog = await open();
+  fireEvent.change(within(dialog).getByLabelText("Add a prefix"), { target: { value: "rfc/" } });
+  await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Add" })));
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(said);
+  expect(within(dialog).getByRole("alert")).not.toHaveTextContent(unsaid);
+});
+
 it("locks the anchor rules for a token that is not a person's", async () => {
   useStore.setState({ whoami: { authenticated: true, subject: "ci-bot", org: "o", is_service_account: true } });
   const dialog = await open();

@@ -182,7 +182,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             scope=input.scope,
         )
     except Exception as e:  # noqa: BLE001 — the pattern is stored: the add answers its id
-        # Raised before the sweep wrote anything; the caller reruns it with blacklist.sweep.
+        # Raised with nothing the caller reads tombstoned; blacklist.sweep runs it again.
         log.warning(
             "blacklist.add %s: sweep not finished: %s", log_value(pattern_id), error_summary(e)
         )
@@ -193,6 +193,7 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
         swept=res.tombstoned,
         swept_truncated=res.truncated,
         sweep_error=res.error,
+        skipped_protected=res.protected,
     )
 
 
@@ -253,6 +254,7 @@ async def handle_blacklist_sweep(input: BlacklistSweepInput) -> BlacklistSweepOu
         tombstoned=res.tombstoned,
         truncated=res.truncated,
         error=res.error,
+        skipped_protected=res.protected,
     )
 
 

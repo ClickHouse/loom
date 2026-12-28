@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import ch as core_ch
+from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
@@ -16,6 +19,7 @@ from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, server_error
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
 
 ORG, REPO, TAG = "acme", "0123456789", "repo:0123456789"
@@ -187,6 +191,7 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
                 "head_tags": [TAG],
                 "head_status": "active",
                 "head_live": 1,
+                "head_pinned": 1,
                 "head_reinforcement": 2,
                 "last_updated": datetime(2026, 12, 1, tzinfo=UTC),
             }
@@ -194,9 +199,10 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
 
     ch = RecordingCH().on("FROM loom.memory", answer)
     (found,) = await store.locate_repo_keys(ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=ch)
-    assert (found.memory_id, found.tags, found.live, found.reinforcement_count) == (
+    assert (found.memory_id, found.tags, found.live, found.pinned, found.reinforcement_count) == (
         MID,
         (TAG,),
+        True,
         True,
         2,
     )
@@ -211,7 +217,20 @@ async def test_locate_reads_tagged_keys_under_a_row_ceiling(
     assert ceilings == [{"max_rows_to_read": 1234}] * 2
 
 
-async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate() -> None:
+async def _locate_repo_keys(ch: RecordingCH) -> object:
+    return await store.locate_repo_keys(ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=ch)
+
+
+async def _locate_per_item_keys(ch: RecordingCH) -> object:
+    return await store.locate_per_item_keys(
+        ORG, {"P~derived": frozenset({21})}, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+    )
+
+
+@pytest.mark.parametrize("locate", [_locate_repo_keys, _locate_per_item_keys])
+async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate(
+    locate: Callable[[RecordingCH], Awaitable[object]],
+) -> None:
     def too_many(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Limit for rows (controlled by 'max_rows_to_read') exceeded", 158)
 
@@ -219,13 +238,33 @@ async def test_locate_past_its_ceiling_is_too_broad_and_other_errors_propagate()
         raise server_error("Table loom.memory does not exist", 60)
 
     with pytest.raises(LocateTooBroad):
-        await store.locate_repo_keys(
-            ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=RecordingCH().on("FROM", too_many)
-        )
+        await locate(RecordingCH().on("FROM", too_many))
     with pytest.raises(Exception, match="does not exist"):
-        await store.locate_repo_keys(
-            ORG, ["P"], TAG, scope=WHOLE_NAMESPACE, ch=RecordingCH().on("FROM", other)
-        )
+        await locate(RecordingCH().on("FROM", other))
+
+
+async def test_locate_per_item_keys_splits_a_shadows_sets_over_fields_that_fit() -> None:
+    """A shadow can hold more label sets that carry items than one form field carries: its
+    ids are bound in as many parameters as fit, each a term, and a short list in one. Fails
+    when the ids are bound whole, which ClickHouse refuses as "Field value too long"."""
+    many = frozenset(range(2**63, 2**63 + 10_000))
+    ch = RecordingCH().on("FROM loom.memory", [])
+    await store.locate_per_item_keys(
+        ORG,
+        {"P~derived": many, "Q~derived": frozenset({21})},
+        TAG,
+        user_id="-",
+        scope=WHOLE_NAMESPACE,
+        cap=20,
+        ch=ch,
+    )
+    (stmt,) = ch.statements()
+    parts = [v for k, v in stmt.params.items() if k == "i0" or k.startswith("i0_")]
+    assert len(parts) > 1 and all(ch_params.fits(p) for p in parts)
+    assert sorted(i for p in parts for i in p) == sorted(many)
+    assert "label_set_id IN {i0_1:Array(UInt64)}" in stmt.sql
+    assert "(namespace = {s1:String} AND label_set_id IN {i1:Array(UInt64)})" in stmt.sql
+    assert stmt.params["i1"] == [21]
 
 
 # ---- a memory's refs on memory.get and memory.get_by_id
@@ -298,3 +337,56 @@ async def test_a_failed_read_serves_the_memory_without_refs(
     degradations.begin()
     assert await instructions.instruction_refs_of(ORG, "P", MID, "a" * 64, op="memory.get") == []
     assert any("memory.get: instruction_refs_unread" in n for n in degradations.current())
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_locate_per_item_keys_judges_each_keys_newest_version(tmp_path: Path) -> None:
+    """The keys of the shadow whose newest version is tagged, live, active and stored under
+    one of the sets given, with that version's set and removals. Fails when a version the
+    key replaced decides (a later one dropped the tag, moved to another set, changed its
+    removals or was deleted)."""
+    shadow = "P~derived"
+    ch = KeptCH(tmp_path, ddl("memory"))
+    base = {"org": ORG, "namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
+    base |= {"memory_type": "preference", "value": "v", "tags": [TAG], "label_set_id": 21}
+    removed = ["acme/ops#0:everyone"]
+    versions: dict[str, list[dict[str, Any]]] = {
+        "plain": [{}],
+        "removed": [{"reach_removed": removed}],
+        "removal-cleared": [{"reach_removed": removed}, {}],
+        "tag-dropped": [{}, {"tags": []}],
+        "other-set": [{"label_set_id": 22}],
+        "moved-away": [{}, {"label_set_id": 22}],
+        "moved-in": [{"label_set_id": 22}, {}],
+        "deleted": [{}, {"tombstoned_at": "2026-12-01 00:00:00"}],
+        "another-user": [{"user_id": "u9"}],
+    }
+    for n, (key, rows) in enumerate(versions.items(), start=1):
+        for version, over in enumerate(rows, start=1):
+            row = {**base, "memory_key": key, "version": version, **over}
+            row["memory_id"] = f"00000000-0000-0000-0000-{n:06d}{version:06d}"
+            await ch.insert("loom.memory", [row])
+
+    located = await store.locate_per_item_keys(
+        ORG, {shadow: frozenset({21})}, TAG, user_id="-", scope=WHOLE_NAMESPACE, cap=20, ch=ch
+    )
+    assert sorted((h.memory_key, h.label_set_id, h.reach_removed) for h in located) == [
+        ("moved-in", 21, ()),
+        ("plain", 21, ()),
+        ("removal-cleared", 21, ()),
+        ("removed", 21, tuple(removed)),
+    ]
+    (head,) = await store.locate_per_item_keys(
+        ORG,
+        {shadow: frozenset({21})},
+        TAG,
+        user_id="u9",
+        scope=ReadFilters(scope="own_user", user_id="u9", session_id=None),
+        cap=20,
+        ch=ch,
+    )
+    assert (head.namespace, head.memory_key, head.memory_id) == (
+        shadow,
+        "another-user",
+        "00000000-0000-0000-0000-000009000001",
+    )

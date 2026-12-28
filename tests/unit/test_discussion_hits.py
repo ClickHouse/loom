@@ -140,7 +140,9 @@ def _attach(hits: list[Any], *, include_turns: bool = False, narrow: bool = Fals
 async def _document_discussion(row: Any) -> Any:
     """`knowledge.get`'s discussion fields of `row`, without its turns."""
     tm = await discussion_hits.turn_map_of("acme", row, with_turns=False)
-    return await discussion_hits.document_discussion("acme", row, tm, include_turns=False)
+    return await discussion_hits.document_discussion(
+        "acme", row, tm, include_turns=False, persons=True
+    )
 
 
 # ------------------------------------------------------------------ which turns a hit names
@@ -663,6 +665,11 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 
@@ -937,11 +944,11 @@ def test_a_decision_quote_s_facts_carry_the_link_only_while_the_switch_is_on(
     async def item_rows(org: str, namespace: str, uris: Any) -> dict[str, Any]:
         return {u: turns[u] for u in uris}
 
-    async def head_labels(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+    async def head_columns(org: str, namespace: str, uris: Any, *_a: Any, **_k: Any) -> Any:
         return {u: heads[u] for u in uris}
 
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", head_columns)
     facts = asyncio.run(discussion_reads.item_facts("acme", "team", list(heads)))
     assert facts["zoom://m/1"].recording_link == REC
     switch["rows"]["weekly"] = _controls_row(on=False)

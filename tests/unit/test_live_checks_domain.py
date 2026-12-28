@@ -45,6 +45,27 @@ def test_only_the_unjudged_login_result_marks_a_run_unjudged() -> None:
     assert checks.judged(refused) == (refused, False)
 
 
+@pytest.mark.parametrize(
+    ("address", "off_loopback"),
+    [
+        ("127.0.0.1", False),
+        ("::1", False),
+        ("::ffff:127.0.0.1", False),
+        ("203.0.113.10", True),
+        ("2001:db8::1", True),
+        ("::ffff:203.0.113.10", True),
+    ],
+)
+def test_a_plain_connection_is_judged_by_the_ipv4_address_an_ipv6_one_carries(
+    address: str, off_loopback: bool
+) -> None:
+    """An IPv4 address carried in an IPv6 one is judged as the IPv4 address. Python
+    releases answer `is_loopback` differently for the carrier of a loopback one, so on a
+    release that answers False the case fails for a rule that reads the carrier."""
+    assert checks.plain_off_loopback(False, address) is off_loopback
+    assert checks.plain_off_loopback(True, address) is False
+
+
 def test_stored_items_read_back_as_results() -> None:
     results = [*_OK, result("golden", True, operation="by_day", subject="db.events")]
     stored = json.dumps(checks.items_of(results, login="reader"))
@@ -110,3 +131,46 @@ def test_a_fix_statement_is_filled_only_with_plain_identifiers(
     assert item["statement"] == statement
     [passing] = checks.items_of([replace(CheckResult("objects", True, item=10))], login=login)
     assert passing["statement"] == ""
+
+
+def test_a_mapped_registration_numbers_its_own_items() -> None:
+    found = [
+        result("worker_configured", True, engine="mapped"),
+        result("profile_approved", False, engine="mapped", detail="aaaaaaaaaaaa"),
+        result("golden", True, engine="mapped"),
+    ]
+    assert [r.item for r in found] == [1, 2, 4]
+    stored = json.dumps(checks.items_of(found))
+    back = checks.results_of(stored, engine="mapped")
+    assert [(r.code, r.ok, r.item) for r in back] == [(r.code, r.ok, r.item) for r in found]
+    assert checks.refusal_text(found[1:2]) == (
+        "Live profile aaaaaaaaaaaa is not approved for this organization in the worker routes file."
+    )
+    # The golden code is each engine's own item, in its own words and with its own fix.
+    failed = result(
+        "golden",
+        False,
+        engine="mapped",
+        detail="no_account",
+        operation="my_tickets",
+        fix=checks.MAPPED_GOLDEN_FIXES["no_account"],
+    )
+    [item] = checks.items_of([failed])
+    assert (item["item"], item["sentence"], item["statement"]) == (
+        4,
+        "Operation my_tickets failed its golden call (no_account).",
+        "Approve from your own sign-in session, with an active account on the account profile.",
+    )
+    assert checks.items_of(back)[-1]["sentence"] == (
+        "Every operation's golden call answers its declared columns"
+    )
+    assert checks.items_of([result("golden", True)])[0]["sentence"] == (CHECK_ITEMS["golden"].title)
+    merged = checks.merge_items(
+        stored, [result("account_profile_approved", True, engine="mapped")], engine="mapped"
+    )
+    assert [(d["item"], d["code"]) for d in merged] == [
+        (1, "worker_configured"),
+        (2, "profile_approved"),
+        (3, "account_profile_approved"),
+        (4, "golden"),
+    ]

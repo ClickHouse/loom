@@ -17,6 +17,9 @@ from server.core.hashing import valid_unicode
 
 # RE2's reason for a pattern whose program passes `max_mem`; it quotes no fragment.
 _TOO_LARGE: Final = "pattern too large - compile failed"
+# The class `re2.compile` builds when its cache misses, a private name of the package: bound
+# at import, so a release without it stops the server at start, not at a caller's pattern.
+_Regexp: Final[Any] = re2._Regexp
 
 
 class PatternTooLargeError(ValidationError):
@@ -52,7 +55,9 @@ def compile_caller_regex(
         options.max_mem = max_mem
     options.log_errors = False
     try:
-        return re2.compile(pattern, options)
+        # Built outside `re2.compile`'s cache of its last 128 patterns: a caller's pattern
+        # is kept only where a caller of this function keeps it.
+        return _Regexp(pattern, options)
     except re2.error as e:
         reason = e.args[0] if e.args else ""
         if isinstance(reason, bytes):

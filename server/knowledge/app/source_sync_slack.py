@@ -35,7 +35,9 @@ when stored; the gate decides every other item on its listing (`sync_item(meta=�
 reading a thread's replies first only when a rule needs repliers its listing left out.
 A channel-day leaves out each message the reaction or a rule drops (a rule's after its
 pending hour when the stored copy may hold the message), and is removed when none is
-left. With retention, the days whose documents were removed for it are read again once
+left. With the bot thread rule on, a thread no person wrote in is not written, and a
+stored copy of one is removed when the thread is next read (`_bot_only`).
+With retention, the days whose documents were removed for it are read again once
 a week, so a thread with a new reply comes back, and a thread is written without its
 messages past retention unless a legal hold keeps it.
 
@@ -55,7 +57,12 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs, and the turn's state is written however it ends.
+legs and is that channel's alone (`source_containers`): it keeps the position and
+synced-through time it had before the leg that failed while the others advance, and the
+turn fails only when every readable channel failed. The turn's state is written however
+it ends. After the live legs, the archive import leg (`_archive_leg`) drives the source's
+oldest waiting import job within the pass's leg time instead, and asks Slack only for the
+members whose names a rule compares or a document shows (`users.info`).
 
 A source of private channels reads the private channels the app is in, with a token of
 the private scopes; a channel that turns public, is shared outside the organisation or
@@ -72,9 +79,11 @@ channels").
 
 from __future__ import annotations
 
+import asyncio
 import bisect
+import contextlib
 import functools
-import itertools
+import heapq
 import logging
 import math
 import time
@@ -82,48 +91,71 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
-from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
-from server.core import governance_journal, ifc, leases
-from server.core.ch import sequential_reads
+from server.core import governance_journal, ifc, leases, org_quota
+from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
-from server.core.errors import ChecksRequiredError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    QuotaExceededError,
+    SecretRefusedError,
+    ValidationError,
+)
+from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
     document_removals,
     document_state,
-    mirrors,
-    private_sync,
+    screening,
     slack_sources,
     source_gate,
     source_notices,
+    source_profile,
     source_revocation,
     source_sync_mirror,
+    source_unread,
 )
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, failures, slack_follow
+from server.knowledge.domain import access_list, failures, screen, slack_follow
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.mining import served_mines
 from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
-from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
+from server.knowledge.domain.slack_archive import (
+    ArchiveItem,
+    ArchivePaused,
+    ArchiveUser,
+    Full,
+    Judged,
+    SkipReason,
+    WriteOutcome,
+)
+from server.knowledge.domain.source_controls import (
+    BOT_THREADS_MIGRATION,
+    PENDING_DELAY,
+    BotThreads,
+    StateDelta,
+)
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
+from server.knowledge.domain.source_unread import channel_reason
 from server.knowledge.domain.sources import (
+    CREDENTIAL_REVOKED,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     channel_items,
     follow_item,
     home,
     json_object,
-    mines,
     mirror_uri_suffix,
     private_slack,
     propose_item,
@@ -133,7 +165,6 @@ from server.knowledge.store import discussion_turns, document_purge, documents, 
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
 from server.settings import settings
-from server.workers.status import set_worker_identity
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -143,7 +174,6 @@ FOLLOW_LOOKUPS = 50  # not a setting: missing followed channels a turn looks up
 HISTORY_PAGES_PER_CHANNEL = 20  # not a setting: one listing of one channel (≈ 20,000 messages)
 SLACK_TURN_SHARE = 0.25  # not a setting: share of the pass's start window a turn's calls use
 RECENT_SHARE_LEFT = 0.5  # not a setting: channel check and leg 1 stop with half the share left
-MEMBERS_SHARE_LEFT = 0.75  # not a setting: member reads stop with three quarters of the share left
 # not a setting: identities due a read that are read one by one (users.info), about what
 # the member reads' share holds; more are read from the workspace's directory when cheaper
 IDENTITY_LOOKUPS = 15
@@ -193,12 +223,33 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A channel's error code when neither its lookup nor a history read settled its status.
+_NOT_SHOWN = "channel_not_shown"
 # A turn's own figures in the sync state, which no op serves: the messages whose
 # attachments or blocks added a line to a render, each block type that rendered nothing,
 # with a count, and the copies it kept beyond Slack's history.
 RENDERED_RICH = "slack_rendered_rich"
 SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 BEYOND_KEPT = "slack_beyond_kept"
+# The threads the turn left out under the source's bot thread rule (`_bot_only`), which
+# `knowledge.source.list` and `inspect` serve.
+BOT_THREADS_LEFT_OUT = "bot_threads_left_out"
+# The left-out threads the turn dropped from `BOT_THREADS_SEEN` past its bound; the next
+# listing of each reads it again. Served beside `BOT_THREADS_LEFT_OUT`.
+BOT_THREADS_FORGOTTEN = "bot_threads_forgotten"
+# The threads the rule left out with no copy stored: item id -> the revision it was read
+# at, or `{"revision": ..., "uncut": true}` for one judged with the messages a legal hold
+# kept from the retention cut (`_LeftOut`), a map keyed by document
+# (`sources.DOCUMENT_MAPS`). A later listing of one at that revision, by leg 1 or the walk,
+# leaves it out again unread, as a stored copy at its revision is skipped; a listing at
+# another revision drops the entry and reads the thread.
+# An entry is kept while its thread starts at or above its channel's walk floor
+# (`_walk_floor`; a channel the turn did not resolve keeps its entries as they were), under
+# the lists that decided it (`BOT_THREADS_LISTS`, `_lists_key`), at most
+# `knowledge_source_max_documents` of them, as many as the source's documents: past that
+# the threads that started first are dropped first (`BOT_THREADS_FORGOTTEN`).
+BOT_THREADS_SEEN = "slack_bot_threads_left_out"
+BOT_THREADS_LISTS = "slack_bot_threads_lists"
 _ROUND_KEYS: dict[str, Any] = {
     "after": "",
     "started": "",
@@ -245,14 +296,19 @@ _DIRECTORIES: TtlCache[str, _Directory] = TtlCache(
 
 
 class ParticipantsUnreadable(Exception):
-    """A name a rule compares, or a thread's replies a rule needs, could not be read: the
-    item waits, never judged on part of its participants."""
+    """A name a rule compares, a thread's replies a rule needs, or a name a document shows
+    while a keep-out entry is active could not be read: the item waits, never judged or
+    written on part of its participants."""
 
 
 class _Users:
     """Members' names and emails for the items a turn writes, from the process's cache or
     one paced `users.info` each. Without users:read nothing is asked and a member is
-    their id; without users:read.email no email is answered, even from the cache."""
+    their id; without users:read.email no email is answered, even from the cache. An
+    email is verified only when Slack says the member confirmed it. An archive import
+    seeds the names its export lists (`seed`), which stand in for a lookup in this turn
+    only, and only for a token without users:read.email (whose lookup also reads the
+    email)."""
 
     def __init__(self, team_id: str, scopes: frozenset[str], token: str) -> None:
         self.team_id = team_id
@@ -261,10 +317,16 @@ class _Users:
         self._token = token
         # Members whose lookup failed this turn: a day naming one stores no listing key.
         self.failed: set[str] = set()
+        # Members an export named, by id: this turn's alone, never in `_CACHE`.
+        self.seeded: dict[str, Person] = {}
+
+    def seed(self, people: Mapping[str, Person]) -> None:
+        self.seeded.update(people)
 
     async def resolve(self, ids: set[str], *, strict: bool = False) -> dict[str, Person]:
-        """Each member's person; with `strict` (a rule compares names or emails) a lookup
-        that fails raises ParticipantsUnreadable instead of answering the id."""
+        """Each member's person; with `strict` (a rule compares names or emails, or a
+        keep-out entry is active, which may name a person by either alone) a lookup that
+        fails raises ParticipantsUnreadable instead of answering the id."""
         if not self.names:
             return {i: Person(i, i) for i in ids}
         return {member: await self._one(member, strict) for member in sorted(ids)}
@@ -274,10 +336,18 @@ class _Users:
         hit = _CACHE.get(key)
         if hit is not None:
             return hit
+        if not self.with_email and (seeded := self.seeded.get(member)) is not None:
+            return seeded
         try:
             user = await slack.user_info(self._token, member)
             email = user.email if self.with_email else ""
-            person = Person(member, user.name or member, email, non_human=user.is_bot)
+            person = Person(
+                member,
+                user.name or member,
+                email,
+                non_human=user.is_bot,
+                email_verified=bool(email) and user.email_confirmed,
+            )
         except (slack.Throttled, slack.CredentialRefused):
             raise
         except slack.NotFound:
@@ -316,6 +386,32 @@ class _Permissions(TypedDict, total=False):
     permissions: access_list.AccessList
 
 
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """A thread the bot thread rule left out with no copy (`BOT_THREADS_SEEN`): the revision
+    it was read at, and whether the rule judged it `uncut`, with the messages before the
+    retention cut-off that a legal hold kept in its render. Such an entry holds while a
+    hold covers the thread, and after the hold ends too: the cut then keeps only some of
+    the same bots' messages, which the rule leaves out as well."""
+
+    revision: str
+    uncut: bool = False
+
+    @classmethod
+    def of(cls, stored: Any) -> _LeftOut | None:
+        """An entry as stored (`stored_form`); None for a form this build does not write."""
+        if isinstance(stored, str):
+            return cls(stored)
+        if isinstance(stored, dict) and isinstance(revision := stored.get("revision"), str):
+            return cls(revision, uncut=stored.get("uncut") is True)
+        return None
+
+    def stored_form(self) -> str | dict[str, Any]:
+        """The revision alone, or an object that also says `uncut`: a build that reads only
+        revisions skips such an entry, and so reads that thread again."""
+        return {"revision": self.revision, "uncut": True} if self.uncut else self.revision
+
+
 @dataclass(slots=True)
 class _Turn:
     src: KnowledgeSource
@@ -331,6 +427,10 @@ class _Turn:
     optout: str
     # The authors whose messages the turn leaves out (`_excluded_authors`).
     exclude_authors: tuple[str, ...]
+    # The threads no person wrote in that the turn leaves out (`_bot_threads`), and those
+    # it or an earlier turn left out with no copy, at their revisions (`BOT_THREADS_SEEN`).
+    bot_threads: BotThreads
+    bot_left_out: dict[str, _LeftOut]
     config: dict[str, Any]
     budget: PassBudget
     entries: dict[str, dict[str, Any]]
@@ -376,6 +476,13 @@ class _Turn:
     # Followed channels this turn's lookups found the app left (`_look_up_missing`): their
     # copies admit nobody at once, as a channel item's the app left.
     left: set[str] = field(default_factory=set)
+    # Channels recorded failing this turn (`_unreadable`), and the first one's error: the
+    # turn's own when every readable channel failed.
+    failing: set[str] = field(default_factory=set)
+    failed_with: str = ""
+    # The follow or propose item's resolution failed or did not read the app's whole
+    # listing: the turn did not learn every channel either item reads (`_note_channels`).
+    unresolved: bool = False
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
@@ -478,7 +585,7 @@ def _kept(result: sync.TurnResult, src: KnowledgeSource, detail: dict[str, Any])
     (`slack_domain.settled_mining_notice`)."""
     entries = result.kind_state.get("slack_channels")
     if isinstance(entries, dict):
-        mining = mines(src)
+        mining = served_mines(src)
         confirmed = slack_follow.confirmations(detail.get(slack_domain.MINING_CONFIRMED))
         stored = {}
         for cid, entry in entries.items():
@@ -498,19 +605,13 @@ async def _mirrored_turn(
     own state live; `state` is the namespace row, which holds only its request. The
     listing row that `source_access.ReadPlan` requires of every copy is written with the
     start `_member_lists` vouches for, and only with no publication owed."""
-    await sync.require_current(src)
-    mirror = await mirrors.ensure_mirror(
-        src.org, src.namespace, still_current=functools.partial(sync.require_current, src)
-    )
-    detail = await source_sync_mirror.own_state(src, mirror, json_object(state.get("detail", "")))
-    src = replace(src, mirror=mirror)
-    async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
-        set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
+    async with source_sync_mirror.in_mirror(src, state) as (src, detail, _stamp):
         # A head whose row ClickHouse does not have yet is not among the copies the turn
         # reads, so one owed then leaves the listing vouching for nothing.
-        owed = await documents.publications_owed(src.org, mirror, mirror_uri_suffix(src.source_id))
+        suffix = mirror_uri_suffix(src.source_id)
+        owed = await documents.publications_owed(src.org, src.mirror, suffix)
         result, t = await _turn(src, detail, run)
-        result.mirror = mirror
+        result.mirror = src.mirror
         if t is not None:
             await source_sync_mirror.write_listing(
                 t.src, t.cycle, result, owed=owed, vouched=t.vouched
@@ -533,6 +634,8 @@ async def _turn(
     result.kind_state["next_due_at"] = ""
     result.kind_state[RENDERED_RICH] = 0
     result.kind_state[SKIPPED_BLOCK_TYPES] = {}
+    result.kind_state[BOT_THREADS_LEFT_OUT] = 0
+    result.kind_state[BOT_THREADS_FORGOTTEN] = 0
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -566,9 +669,10 @@ async def _turn(
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     excluded = await _excluded_authors(gate)
+    bot_threads = await _bot_threads(gate)
     # The handle a person invites the app by, which a confirmed offer's next step names.
     result.kind_state["bot_name"] = auth.bot_name
-    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded)
+    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded, bot_threads)
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -584,8 +688,22 @@ async def _turn(
             src.name,
             len(t.beyond),
         )
-    result.complete = not _stop_now(t) and _request_served(t)
+    _end_legs(t)
     return result, t
+
+
+def _end_legs(t: _Turn) -> None:
+    """How the turn's legs end it: failed, with the first channel's error, when every
+    readable channel failed. A turn not stopped short settles the request it served,
+    though a channel failed: the others were read. The failed channel still holds the
+    stamp and retirements. A turn in which every readable channel failed serves nothing."""
+    result = t.result
+    readable = [c for c in t.items if t.entries[c]["status"] == "ok"]
+    every_failed = bool(readable) and t.failing.issuperset(readable)
+    if every_failed:
+        result.fail("failed", t.failed_with)
+    result.unserved = every_failed or _stop_now(t) or not _request_served(t)
+    result.complete = not result.unserved and sync.TurnMark.CONTAINER_FAILED not in result.marks
 
 
 async def _refused(
@@ -605,7 +723,7 @@ async def _refused(
     result.kind_state.update(keys)
     status = source_revocation.status_of(keys, now)
     result.fail(status, sync.client_error(e))
-    if status != source_revocation.STATUS:
+    if status != CREDENTIAL_REVOKED:
         return
     days = settings.knowledge_source_revoked_purge_days
     await source_revocation.purge_if_due(
@@ -635,6 +753,60 @@ async def _excluded_authors(gate: source_gate.Gate) -> tuple[str, ...]:
     return gate.controls.exclude_authors
 
 
+async def _bot_threads(gate: source_gate.Gate) -> BotThreads:
+    """The source's rule for threads no person wrote in (`Controls.bot_threads`): off
+    until every live process runs the migration that stores it, so a build that copies
+    such threads and one that leaves them out never take turns removing and writing them."""
+    rule = gate.controls.bot_threads
+    if not rule.exclude or not await fleet_at_cached(BOT_THREADS_MIGRATION):
+        return BotThreads()
+    return rule
+
+
+def _lists_key(rule: BotThreads, exclude_authors: Sequence[str], retention_days: int) -> str:
+    """What decides whether a thread's messages leave it out, beside the messages: the
+    rule's lists, the excluded authors and the retention that cuts a thread's older
+    messages, as one digest (`BOT_THREADS_LISTS`)."""
+    lists = (rule.keep_channels, rule.keep_authors, exclude_authors, (str(retention_days),))
+    return sha256_text("\n".join(",".join(ids) for ids in lists))
+
+
+def _left_out_before(
+    detail: Mapping[str, Any], rule: BotThreads, lists: str
+) -> dict[str, _LeftOut]:
+    """The threads earlier turns left out with no copy (`BOT_THREADS_SEEN`): none while
+    the rule is off, or when other lists decided them (`BOT_THREADS_LISTS`)."""
+    stored = detail.get(BOT_THREADS_SEEN)
+    if not rule.exclude or not isinstance(stored, dict) or detail.get(BOT_THREADS_LISTS) != lists:
+        return {}
+    return {str(k): e for k, v in stored.items() if (e := _LeftOut.of(v)) is not None}
+
+
+def _left_out_state(t: _Turn) -> dict[str, str | dict[str, Any]]:
+    """`BOT_THREADS_SEEN` as the turn leaves it: the threads of the channels the turn
+    resolved (its items) that start at or above the channel's walk floor, which a listing
+    still reaches, and those of the source's other channels as they were, since a turn
+    whose follow listing failed knows no floor of a followed channel. At most
+    `knowledge_source_max_documents` of them, the latest started kept, the others counted
+    (`BOT_THREADS_FORGOTTEN`)."""
+    if not t.bot_threads.exclude:
+        return {}
+    floors = {cid: _walk_floor(t, cid) for cid in t.items}
+    # Item ids are unique, so the bound never orders two entries by their `_LeftOut`.
+    kept: list[tuple[tuple[int, int], str, _LeftOut]] = []
+    for item, entry in t.bot_left_out.items():
+        cid, _, ts = item.partition("/")
+        at = slack_domain.parse_ts(ts)
+        if at is None or cid not in t.entries or (cid in floors and at < floors[cid]):
+            continue
+        kept.append((slack_domain.ts_key(ts), item, entry))
+    bound = int(settings.knowledge_source_max_documents)
+    if len(kept) > bound:
+        t.result.kind_state[BOT_THREADS_FORGOTTEN] = len(kept) - bound
+        kept = heapq.nlargest(bound, kept)
+    return {item: entry.stored_form() for _, item, entry in kept}
+
+
 def _turn_of(
     src: KnowledgeSource,
     run: sync.Pass,
@@ -646,6 +818,7 @@ def _turn_of(
     now: datetime,
     gate: source_gate.Gate,
     exclude_authors: tuple[str, ...],
+    bot_threads: BotThreads,
 ) -> _Turn:
     return _Turn(
         src=src,
@@ -658,6 +831,12 @@ def _turn_of(
         held=gate.held,
         optout=slack_domain.optout_name(gate.controls.optout_reaction),
         exclude_authors=exclude_authors,
+        bot_threads=bot_threads,
+        bot_left_out=_left_out_before(
+            detail,
+            bot_threads,
+            _lists_key(bot_threads, exclude_authors, gate.controls.retention_days),
+        ),
         config=config,
         budget=_turn_budget(run),
         entries=result.kind_state["slack_channels"],
@@ -708,6 +887,7 @@ async def _legs(t: _Turn) -> None:
         await _flush_removals(t)
         await _retire_dropped(t)
         await _purge_queued(t)
+        await _archive_leg(t)
     except ExclusionsUnreadable:
         t.result.fail("failed", EXCLUSIONS_UNREADABLE)
         t.stopped = True
@@ -744,16 +924,19 @@ async def _legs(t: _Turn) -> None:
 
 async def _read_channels(t: _Turn) -> None:
     """The exclusion list (before any channel call), each channel's status, and the
-    source's stored copies."""
+    source's stored copies, each one only a fetch makes whole marked for it
+    (`sync.mark_refetch`)."""
     # Imported here: source_exclusions imports source_sync.
     from server.knowledge.app import source_exclusions
 
     t.excluded = {e.source_uri for e in await source_exclusions.held(t.src)}
     await _probe_channels(t, await _resolve_follow(t))
+    _note_unread_channels(t)
     # Postgres first: a copy it no longer names is in ClickHouse by the read below.
     t.owed = await _owed_stopped(t)
     with sequential_reads():  # a replica behind the last turn would hide a copy
         t.all = await store.every_copy(t.src.org, *home(t.src))
+    await sync.mark_refetch(t.src, t.all)
     t.archived = {c["source_uri"] for c in t.all if c.get("import_job")}
     t.stored = sync.index_with_room(t.result, t.all)
     # Archived copies stay out of the day map: the walk floor never drops to their days, and
@@ -763,6 +946,15 @@ async def _read_channels(t: _Turn) -> None:
     t.by_channel = _by_channel(t.stored)
     if not t.held.empty():
         t.deferred = await document_removals.deferred_uris(t.src.org, t.ns, source_name=t.src.name)
+
+
+def _note_unread_channels(t: _Turn) -> None:
+    """Each channel the turn holds an entry of and does not read, with its reason
+    (`channel_reason`), for its listing's unread record."""
+    for cid, entry in t.entries.items():
+        if reason := channel_reason(entry):
+            address = slack_domain.channel_prefix(t.auth.team_id, cid)
+            source_unread.note(reason, address, item_key=f"channel:{cid}")
 
 
 def _limited(result: sync.TurnResult) -> None:
@@ -848,10 +1040,16 @@ def _stop_now(t: _Turn) -> bool:
 
 
 def _request_served(t: _Turn) -> bool:
-    """A full request is served once every readable channel's walk started after it."""
+    """A full request is served once every readable channel's walk started after it. A
+    channel that failed this turn is left out, as a plain request leaves it, so one that
+    keeps failing holds no request: its walk then waits for its own schedule."""
     if t.full_asked is None:
         return True
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    ok = [
+        e
+        for cid, e in t.entries.items()
+        if cid in t.items and e["status"] == "ok" and cid not in t.failing
+    ]
     asked = t.full_asked
     return all((at := parse_iso_aware(e["walked_at"])) is not None and at >= asked for e in ok)
 
@@ -906,9 +1104,21 @@ def _channel_error(e: BaseException) -> bool:
 
 
 def _channel_failed(t: _Turn, cid: str, e: BaseException) -> None:
-    """One channel's Slack error: its legs end this turn, the others go on."""
-    t.result.fail("failed", sync.client_error(e))
+    """One channel's Slack error: its legs end this turn, the others go on; the channel is
+    recorded failing and keeps the position and synced-through time it had before the leg
+    that failed, so a recent leg that reached the present earlier in the turn stands."""
+    error = sync.client_error(e)
+    # Its code alone, as a Linear project's: the client's error after the method's name.
+    _unreadable(t, cid, error.rpartition(": ")[2], error)
+
+
+def _unreadable(t: _Turn, cid: str, code: str, error: str) -> None:
+    """A channel this turn cannot read: recorded failing with the fixed `code`, its `error`
+    the turn's when it is the first."""
+    t.result.container(cid, name=t.name(cid), health="failing", error=code)
     t.unreadable.add(cid)
+    t.failing.add(cid)
+    t.failed_with = t.failed_with or error
 
 
 def _raise_unless_channel(e: slack.VendorError) -> None:
@@ -965,8 +1175,9 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
             _channel_failed(t, channel, e)
             continue
         if status is None:
-            result.fail("failed", f"#{entry['name'] or channel}: Slack no longer shows it")
-            t.unreadable.add(channel)
+            # Slack's answers did not settle it: the channel waits a turn, failing.
+            name = entry["name"] or channel
+            _unreadable(t, channel, _NOT_SHOWN, f"#{name}: Slack no longer shows it")
             continue
         entry = t.entries[channel] = slack_domain.checked_entry(entry, status, name, stopped_at)
         if status == "not_in_channel":
@@ -1025,14 +1236,14 @@ async def _channel_gone(t: _Turn, channel: str) -> str | None:
 
 async def _member_lists(t: _Turn) -> None:
     """Each reading channel's access list, from its members read now (`_member_list`),
-    in the cycle's order (`_Turn.cycle`) until MEMBERS_SHARE_LEFT of the turn's share is
-    left, then every stored copy's list brought to its channel's (`_rewrite_lists`). A
-    channel whose change this turn is not known keeps its copies' lists while it holds
-    the listing back (`_holds_listing`) and is unread otherwise; one the reads did not
-    reach keeps them too. No history of either is read this turn, and the cycle goes on
-    from the first of them. The listing may vouch for the cycle's start once every
-    changed list is written (`_Turn.vouched`), and for nothing while a failed members
-    read holds it back."""
+    in the cycle's order (`_Turn.cycle`) until `source_sync_mirror.MEMBERS_SHARE_LEFT` of
+    the turn's share is left, then every stored copy's list brought to its channel's
+    (`_rewrite_lists`). A channel whose change this turn is not known keeps its copies'
+    lists while it holds the listing back (`_holds_listing`) and is unread otherwise; one
+    the reads did not reach keeps them too. No history of either is read this turn, and
+    the cycle goes on from the first of them. The listing may vouch for the cycle's start
+    once every changed list is written (`_Turn.vouched`), and for nothing while a failed
+    members read holds it back."""
     # Whether these changed is not known: their check failed, or no listing showed them
     # and no lookup found the app left them.
     unchecked = t.unreadable | {
@@ -1045,7 +1256,7 @@ async def _member_lists(t: _Turn) -> None:
         for cid in t.items.keys() | unchecked
         if t.entries[cid]["status"] not in slack_domain.STOPPED
     )
-    phase = t.budget.phase(MEMBERS_SHARE_LEFT)
+    phase = t.budget.phase(source_sync_mirror.MEMBERS_SHARE_LEFT)
     stopped_at: str | None = None
     held = False
     for cid in t.cycle.rotated(reading, str):
@@ -1083,7 +1294,9 @@ def _holds_listing(t: _Turn, cid: str) -> bool:
 
 async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     """One channel's access list (`_member_lists`), into `t.acls` and its entry; its
-    list state (`slack_domain.ACL_STATES`)."""
+    list state (`slack_domain.ACL_STATES`). A channel whose members are unread or past
+    knowledge_source_acl_max_entries is recorded failing with that state (`_unreadable`),
+    as a channel whose read failed is."""
     members = await _channel_members(t, cid)
     if members is None:
         acl, state = access_list.UNREAD, "unread"
@@ -1108,9 +1321,8 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
         state,
     )
     if state != "ok":
-        # No history is read under a list that admits nobody, and the turn says why.
-        t.unreadable.add(cid)
-        t.result.fail("failed", f"{state}: #{cid}")
+        # No history is read under a list that admits nobody, and the channel says why.
+        _unreadable(t, cid, state, f"{state}: #{cid}")
     return state
 
 
@@ -1121,27 +1333,21 @@ async def _rewrite_lists(t: _Turn, *, kept: set[str]) -> bool:
     channels in `kept`, whose copies keep theirs, and the copies this turn handed to
     removal. A dropped channel's copies are rewritten too: the pass's document bound may
     leave them for later turns to retire. A list is compared with the one the storage
-    authority holds, a batch at a time; whether every changed list was written."""
-    wanted: dict[str, tuple[str, access_list.AccessList]] = {}
-    for copy in t.all:
+    authority holds (`source_sync_mirror.refresh_lists`); whether every changed list was
+    written."""
+
+    def list_of(copy: dict[str, str]) -> access_list.AccessList | None:
         uri = copy["source_uri"]
         a = slack_domain.parse_address(uri)
         cid = a.channel_id if a is not None else ""
-        if cid not in kept and uri not in t.gone:
-            wanted[uri] = (copy["access_json"], t.acls.get(cid, access_list.UNREAD))
-    written = True
-    for batch in itertools.batched(wanted, source_sync_mirror.REWRITE_BATCH):
-        held = await documents.committed_lists(t.src.org, t.ns, list(batch))
-        changed: dict[str, access_list.AccessList] = {}
-        for uri in batch:
-            stored, access = wanted[uri]
-            if access_list.from_json(held.get(uri, stored)) != access:
-                changed[uri] = access
-        if changed and (unwritten := await source_sync_mirror.write_lists(t.src, changed)):
-            # The listing must not vouch for a list it could not write: read again next turn.
-            source_sync_mirror.note(t.result, source_sync_mirror.unwritten_note(unwritten))
-            written = False
-    return written
+        if cid in kept or uri in t.gone:
+            return None
+        return t.acls.get(cid, access_list.UNREAD)
+
+    if unwritten := await source_sync_mirror.refresh_lists(t.src, t.all, list_of):
+        # The listing must not vouch for a list it could not write: read again next turn.
+        source_sync_mirror.note(t.result, source_sync_mirror.unwritten_note(unwritten))
+    return not unwritten
 
 
 async def _channel_members(t: _Turn, cid: str) -> list[str] | None:
@@ -1290,7 +1496,9 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     (`_look_up_missing`), so one gone private or deleted starts its privacy removal on a
     turn whose resolution fails too. One channel holds one entry: the follow item never
     takes a channel an offer holds, and the propose item never offers one another
-    holder holds."""
+    holder holds. Each listed channel the follow item's patterns refuse is noted for the
+    listing's unread record; a follow listing that failed or was cut leaves some unknown,
+    so it notes `excluded` uncounted."""
     item, offer = follow_item(t.src.items), propose_item(t.src.items)
     if item is None and offer is None:
         return None
@@ -1303,8 +1511,10 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         raise
     except slack.VendorError as e:
         log.warning("slack source %s/%s: follow listing failed: %s", *where, type(e).__name__)
+        t.unresolved = True
         if item is not None:
             t.result.kind_state["follow_read"] = "failed"
+            source_unread.note_uncounted("excluded")
         if offer is not None and _listing_due(t):
             t.result.kind_state["propose_read"] = "failed"
         return None
@@ -1312,6 +1522,8 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
         log.warning(
             "slack source %s/%s: follow listing past %d pages", *where, FOLLOW_CHANNEL_PAGES
         )
+        if item is not None:
+            source_unread.note_uncounted("excluded")
     looked_up = await _look_up_missing(t, listed)
     claimed = await _claimed_by_older(t) if complete else None  # it logs its own failure
     digest = await _notice_sha256(t) if claimed is not None else ""
@@ -1326,6 +1538,15 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     offered = {cid: e for cid, e in t.entries.items() if e["origin"] == slack_follow.PROPOSE}
     if item is not None:
         follow = slack_follow.FollowItem.of(item)
+        explicit = frozenset(t.items) | slack_follow.holding(offered)
+        for c in listing:
+            if c.channel_id not in explicit and not slack_follow.matches(c.name, follow):
+                source_unread.note(
+                    "excluded",
+                    slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
+                    item_key=f"channel:{c.channel_id}",
+                    rule_id="follow_exclude",
+                )
         held = {
             cid: e
             for cid, e in t.entries.items()
@@ -1340,7 +1561,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
             listing if digest else None,
             held,
             follow=follow,
-            explicit=frozenset(t.items) | slack_follow.holding(offered),
+            explicit=explicit,
             claimed=claimed or frozenset(),
             cap=max(cap - offer_reads, min(cap, reads)),
             notice_sha256=digest,
@@ -1353,6 +1574,7 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
             del t.entries[cid]
         t.entries.update((cid, dict(e)) for cid, e in res.entries.items())
         reading = res.reading if res.read else slack_follow.still_read(held, listing, follow)
+        t.unresolved = t.unresolved or not res.read
         _read_from_entries(t, reading)
         _record_resolution(t, res, follow, digest)
     if offer is not None:
@@ -1426,6 +1648,7 @@ async def _propose(
         t, prop.reading if prop.read else slack_follow.still_read(offered, listing, rules)
     )
     if not prop.read:
+        t.unresolved = True
         return
     if public is not None:
         state["propose_listed_at"] = slack_domain.iso_second(t.now)
@@ -1825,7 +2048,8 @@ async def _recent_legs(t: _Turn) -> None:
 async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     """List today and the two UTC days before (from the day of `since` less two days):
     `done`, `bound` or `stop`. Days a cut left unlisted go to the walk; `since` moves
-    whatever was found."""
+    whatever was found, unless the channel failed: it keeps its position, so its next
+    turn lists from the same place."""
     entry = t.entries[cid]
     start = utc_now()
     relist = timedelta(seconds=slack_domain.RELIST_S)
@@ -1833,12 +2057,32 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     lo = max(_walk_floor(t, cid), _day_start_at(anchor - relist))
     nxt = _day_start_at(start - _SKEW - relist)
     got = await _list_range(t, cid, lo, latest="", phase=phase, defer_from=nxt)
+    if got.why == "channel":
+        return "bound"
     if not got.done and lo < nxt:
         _hand_to_walk(t, cid, top=nxt)
+        if anchor < nxt:
+            # The days handed down hold messages newer than `since`: the walk owes them.
+            entry["walk_owed"] = entry["walk_owed"] or entry["since"]
     entry["since"] = slack_domain.ts_of(start - _SKEW)
+    if got.done:
+        _settle_walk_owed(entry)
+    # The channel read without its error; its time moves only with a leg that reached the
+    # present, since a cut one moved `since` all the same, and not while the walk owes
+    # newer messages a cut leg handed it.
+    synced = slack_domain.iso_second(start - _SKEW) if got.done and not entry["walk_owed"] else None
+    t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
     if got.done:
         return "done"
     return "stop" if got.why == "stop" else "bound"
+
+
+def _settle_walk_owed(entry: dict[str, Any]) -> None:
+    """Clear `walk_owed`, the `since` a cut leg 1 handed the walk newer days from, once the
+    pending walk went below it or ended: those days are listed."""
+    owed, before = entry["walk_owed"], entry["before"]
+    if not (owed and before and slack_domain.ts_key(before) > slack_domain.ts_key(owed)):
+        entry["walk_owed"] = ""
 
 
 def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
@@ -1850,10 +2094,14 @@ def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
 
 
 def _begin_walk(t: _Turn, cid: str, top: str) -> None:
-    """Start a channel's walk down from `top` (a ts); each of its given-up items gets one
-    more try."""
+    """Start a channel's walk down from `top` (a ts), counting its documents afresh; each
+    of its given-up items gets one more try."""
     t.entries[cid].update(
-        before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
+        before=top,
+        walk_top=top,
+        walk_started_at=slack_domain.iso_second(t.now),
+        walk_oldest="",
+        walk_documents="0",
     )
     t.result.walk_began = True
     sync.grant_retries(
@@ -1955,7 +2203,7 @@ async def _live_below(t: _Turn, cid: str) -> str:
     cutoff = t.cutoff()
     if cutoff is None:
         return "done"
-    entry = t.entries[cid]
+    entry, counted = t.entries[cid], t.result.documents_seen
     for ts, copy in _threads_below(t, cid, entry["before"], cutoff):
         if _stop_now(t):
             return "stop"
@@ -1964,7 +2212,20 @@ async def _live_below(t: _Turn, cid: str) -> str:
         if why := await _check_thread(t, cid, ts, copy):
             return why
         entry["before"] = ts
+        counted = _walked(t, cid, counted)
     return "done"
+
+
+def _walked(t: _Turn, cid: str, counted: int) -> int:
+    """Count as walked, by the turn and by channel `cid`'s walk (`walk_documents`), what the
+    turn saw since its `documents_seen` read `counted`, once the walk's position moved below
+    it: no later turn of the walk reads it again, while the next walk lists a day this one
+    was cut inside whole. The count to go on from."""
+    walked = t.result.documents_seen - counted
+    t.result.documents_walked += walked
+    raw = t.entries[cid]["walk_documents"]
+    t.entries[cid]["walk_documents"] = str((int(raw) if raw.isdecimal() else 0) + walked)
+    return t.result.documents_seen
 
 
 def _threads_below(
@@ -2041,13 +2302,17 @@ class _Range:
     # Per day, the ts of the readable thread parents listed.
     parents: dict[date, set[str]] = field(default_factory=dict)
     committed: str = ""
-    # A walk's listing: each message, readable or not, may be the oldest Slack returned.
+    # A walk's listing: each message, readable or not, may be the oldest Slack returned,
+    # and the documents of each day it completes count as walked (`_walked`).
     walk: bool = False
     # What the turn learned of the channel's history, which each listed message adds to.
     window: _Window = field(init=False)
+    # The turn's `documents_seen` when the walk last completed a day.
+    counted: int = field(init=False)
 
     def __post_init__(self) -> None:
         self.window = _window(self.t, self.cid)
+        self.counted = self.t.result.documents_seen
 
     def cut(self, why: str) -> _Listed:
         return _Listed(False, why, self.committed)
@@ -2088,6 +2353,8 @@ class _Range:
             if why:
                 return why
             self.committed = slack_domain.ts_of(max(slack_domain.day_start(d), self.lo))
+            if self.walk:
+                self.counted = _walked(self.t, self.cid, self.counted)
             self.day = d - timedelta(days=1)
         return ""
 
@@ -2264,6 +2531,9 @@ async def _thread(
             t.remove(uri, cause="optout")  # a person's request: at once, never coalesced
         t.result.skipped += 1
         return True
+    if _left_out_unchanged(t, f, uri, prior, at):
+        _count_bot_thread(t)  # left out at this revision before: no person replied since
+        return True
     behind = thread_behind(parent, prior) if prior is not None else ""
     if (
         behind == "grew"
@@ -2309,11 +2579,7 @@ def _skipped_unchanged(
 ) -> bool:
     """`sync_item`'s own unchanged test: a copy at this revision and address, not fetched
     again, is skipped with nothing written."""
-    return (
-        not refetch
-        and prior is not None
-        and (prior["source_revision"], prior["source_uri"]) == (f["modifiedTime"], uri)
-    )
+    return sync.unchanged_copy(prior, f["modifiedTime"], uri, refetch=refetch)
 
 
 # A thread's replies as one read of them answered, and when.
@@ -2486,6 +2752,9 @@ async def _write_thread(
             cause, rule_id = _empty_cause(t, messages, cutoff)
             t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "unchanged"
+    if _bot_only(t, cid, messages, rendered):
+        _leave_out_bot_thread(t, f, uri, stored=prior is not None, cutoff=cutoff)
+        return "unchanged"
     replies = _reply_count(messages)
     return await _write(
         t,
@@ -2500,7 +2769,71 @@ async def _write_thread(
     )
 
 
-def _reply_count(messages: list[dict[str, Any]]) -> int:
+def _bot_only(
+    t: _Turn, cid: str, messages: Sequence[Mapping[str, Any]], rendered: Rendered
+) -> bool:
+    """Whether the source's bot thread rule leaves a thread of channel `cid` out: every
+    turn of its render, the messages its copy would hold, is a bot's
+    (`slack_domain.bot_written`), and the rule keeps neither the channel nor an author of
+    its `messages` (`BotThreads.keeps`)."""
+    return not t.bot_threads.keeps(cid, messages) and slack_domain.bot_written(rendered)
+
+
+def _leave_out_bot_thread(
+    t: _Turn, f: Mapping[str, Any], uri: str, *, stored: bool, cutoff: datetime | None
+) -> None:
+    """Leave the thread `f` out under the bot thread rule: counted (`_count_bot_thread`),
+    kept at its revision (`BOT_THREADS_SEEN`), `uncut` when it started before the retention
+    cut-off and its render cut nothing (`cutoff` None: a legal hold keeps it as it is), and
+    a `stored` copy removed as one the excluded authors emptied (`excluded_author`, with
+    `slack_domain.BOT_THREAD_MARK`)."""
+    _count_bot_thread(t)
+    item = str(f["id"])
+    at = slack_domain.parse_ts(item.partition("/")[2])
+    uncut = cutoff is None and at is not None and _before_cut(t, at)
+    t.bot_left_out[item] = _LeftOut(str(f["modifiedTime"]), uncut=uncut)
+    if stored:
+        t.remove(uri, cause="excluded_author", rule_id=slack_domain.BOT_THREAD_MARK)
+
+
+def _left_out_unchanged(
+    t: _Turn, f: Mapping[str, Any], uri: str, prior: Mapping[str, str] | None, at: datetime
+) -> bool:
+    """Whether the listed thread `f`, started at `at`, with no copy stored, was left out at
+    this revision before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread
+    started before the retention cut-off that a legal hold covers is read again, since the
+    hold keeps its older messages from the cut, unless the rule judged it with them
+    (`_LeftOut.uncut`); a listing at another revision, of a stored copy or of such a held
+    thread judged with the cut drops the entry."""
+    item = str(f["id"])
+    entry = t.bot_left_out.get(item)
+    if entry is None:
+        return False
+    hold_lifts_cut = _before_cut(t, at) and bool(t.held.covers(t.src.name, uri))
+    if (
+        prior is None
+        and entry.revision == f["modifiedTime"]
+        and (entry.uncut or not hold_lifts_cut)
+    ):
+        return True
+    del t.bot_left_out[item]
+    return False
+
+
+def _before_cut(t: _Turn, at: datetime) -> bool:
+    """Whether a thread started at `at` began before the retention cut-off, so the cut
+    leaves its first messages out of its copy unless a legal hold keeps them."""
+    cut = t.cutoff()
+    return cut is not None and at < cut
+
+
+def _count_bot_thread(t: _Turn) -> None:
+    """A thread the bot thread rule left out: skipped, and in `BOT_THREADS_LEFT_OUT`."""
+    t.result.skipped += 1
+    t.result.kind_state[BOT_THREADS_LEFT_OUT] += 1
+
+
+def _reply_count(messages: Sequence[Mapping[str, Any]]) -> int:
     return _count(messages[0].get("reply_count")) or max(len(messages) - 1, 0)
 
 
@@ -2518,7 +2851,7 @@ async def _rewrite_cutoff(t: _Turn, uri: str) -> datetime | None:
     return t.cutoff()
 
 
-def _within(messages: list[dict[str, Any]], cutoff: datetime | None) -> list[dict[str, Any]]:
+def _within[M: Mapping[str, Any]](messages: Sequence[M], cutoff: datetime | None) -> Sequence[M]:
     """A thread's messages at or after `cutoff`, all of them without one; one whose time
     does not parse stays for the render to judge."""
     if cutoff is None:
@@ -2551,19 +2884,28 @@ def _empty_cause(
 async def _render(
     t: _Turn,
     cid: str,
-    messages: list[dict[str, Any]],
+    messages: Sequence[Mapping[str, Any]],
     item_type: str,
     thread_ts: str,
     *,
     cutoff: datetime | None = None,
+    strict: bool = False,
 ) -> Rendered | None:
     """`messages` from the retention `cutoff` on as a document, without those of the
     authors the source excludes (`slack_domain.excluded_author`); a thread's author is the
     writer of its parent, `messages[0]`, whether the cut kept it or not, and a thread an
-    excluded author started keeps the replies others wrote."""
+    excluded author started keeps the replies others wrote. With `strict` a failed lookup
+    of a member the document shows raises ParticipantsUnreadable instead of showing an id."""
     kept = _within(messages, cutoff)
-    people = await t.users.resolve(slack_domain.mentioned(kept))
     excluded = t.exclude_authors
+    drop = functools.partial(slack_domain.excluded_author, entries=excluded) if excluded else None
+    ids = slack_domain.mentioned(kept)
+    if strict and drop is not None:
+        # An excluded author's words are never written, so their lookup may fail.
+        shown = slack_domain.mentioned([m for m in kept if not drop(m)])
+        people = await t.users.resolve(shown, strict=True) | await t.users.resolve(ids - shown)
+    else:
+        people = await t.users.resolve(ids, strict=strict)
     rendered = slack_domain.render(
         kept,
         item_type=item_type,
@@ -2572,9 +2914,7 @@ async def _render(
         team_url=t.auth.url,
         thread_ts=thread_ts,
         people=people,
-        drop=functools.partial(slack_domain.excluded_author, entries=excluded)
-        if excluded
-        else None,
+        drop=drop,
         starter=messages[0] if thread_ts and messages else None,
     )
     if rendered is not None:
@@ -2653,7 +2993,11 @@ async def _day_item(
     day, kept, drops = got
     f = _day_file(t, cid, d, kept)
     key = slack_domain.listing_sha256(f["name"], kept)
-    if prior is not None and prior["listing_sha256"] == key:
+    if (
+        prior is not None
+        and prior["listing_sha256"] == key
+        and not prior.get("boilerplate_refetch")
+    ):
         return True  # the same messages: no name lookup, no render
     if prior is not None and await _day_held(t, cid, uri, _day_first_ts(prior, d), kept, parents):
         return True  # its older messages may be past Slack's history: written on none
@@ -2689,7 +3033,7 @@ async def _day_item(
     )
 
 
-def _day_file(t: _Turn, cid: str, d: date, messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _day_file(t: _Turn, cid: str, d: date, messages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """A channel-day's listing item over the messages it writes."""
     message_ts, _ = slack_domain.shape(messages)
     return {
@@ -2754,7 +3098,8 @@ class _Drops:
     only once the rule is an hour old, `pending` until then). `cause` and `rule_id`: the
     first drop's, what removes the stored copy when every message is dropped. A message
     kept is checked as not final, since the day may be skipped unchanged; `kept` holds
-    its meta until `count_unchecked`."""
+    its meta until `count_unchecked`. `counts`: the messages dropped per reason. Without
+    `record` (an archive import's judge) no drop is recorded in the gate's state."""
 
     t: _Turn
     cid: str
@@ -2765,6 +3110,8 @@ class _Drops:
     rule_id: str = ""
     pending: bool = False
     kept: list[ItemMeta] = field(default_factory=list)
+    record: bool = True
+    counts: dict[SkipReason, int] = field(default_factory=dict)
 
     def __call__(self, m: Mapping[str, Any]) -> bool:
         t = self.t
@@ -2778,6 +3125,7 @@ class _Drops:
         )
         if t.optout and t.optout in one.reactions:
             self.cause = self.cause or "optout"
+            self._count("opted_out")
             return True
         reason = t.gate.check(one, final=False)
         if not reason:
@@ -2786,10 +3134,15 @@ class _Drops:
         if self._may_be_stored(m) and _young(t, reason):
             self.pending = True
             return False
-        t.gate.kept(reason, one)
+        if self.record:
+            t.gate.kept(reason, one)
         self.cause = self.cause or "rule"
         self.rule_id = self.rule_id or reason
+        self._count(_gate_reason(reason))
         return True
+
+    def _count(self, reason: SkipReason) -> None:
+        self.counts[reason] = self.counts.get(reason, 0) + 1
 
     def count_unchecked(self) -> None:
         """The rules each kept message leaves undecided, counted once the day is to be
@@ -2802,6 +3155,11 @@ class _Drops:
             return False
         ts = str(m.get("ts") or "")
         return slack_domain.ts_key(ts) <= slack_domain.ts_key(self.prior["last_message_ts"])
+
+
+def _gate_reason(reason: str) -> SkipReason:
+    """A gate's reason as an archive import counts it: retention, or one of the rules."""
+    return "retention" if reason == source_gate.RETENTION else "rule"
 
 
 def _young(t: _Turn, rule_id: str) -> bool:
@@ -3151,6 +3509,7 @@ def _metadata(
     read_at: datetime,
     reply_count: int,
     listing_sha256: str,
+    import_job: str,
 ) -> dict[str, Any]:
     """A written item's metadata: ids, counts and keys, never text. The write adds the
     thread starter's display name (`source_author`) from `f`."""
@@ -3168,6 +3527,8 @@ def _metadata(
         "source_listing_sha256": listing_sha256,
         "read_at": sync.stamp_of(read_at),
         "text_sha256": h,
+        # A live write leaves it out, so the address is live sync's from then on.
+        **({"source_import_job": import_job} if import_job else {}),
     }
 
 
@@ -3189,11 +3550,13 @@ async def _write(
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
     message's, never stored) feed the write's own rule check. An unchanged text and reply
-    count write nothing unless they carry a new `listing_sha256` to store, or the copy is
-    noted for governance (`Gate.noted`): the write's check then decides the note."""
+    count write nothing unless they carry a new `listing_sha256` to store, the copy lacks
+    text a changed strip rule now keeps (`sync.mark_refetch`), or it is noted for
+    governance (`Gate.noted`): the write's check then decides the note."""
     h = _hash(f, rendered)
     if (
         prior
+        and not prior.get("boilerplate_refetch")
         and prior["text_sha256"] == h
         and prior["reply_count"] == str(reply_count)
         and listing_sha256 in ("", prior["listing_sha256"])
@@ -3201,10 +3564,75 @@ async def _write(
     ):
         return "unchanged"
     await sync.require_current(t.src)
+    out = _outgoing(
+        t,
+        f,
+        uri,
+        rendered,
+        h=h,
+        read_at=read_at,
+        reply_count=reply_count,
+        listing_sha256=listing_sha256,
+        reactions=reactions,
+    )
+    cut = prior is not None and _holds_past(prior, cutoff)
+    try:
+        if cut:  # a purge that cannot be owed writes nothing: the thread waits
+            await _owe_purge(t, uri)
+        written = await _write_item(t, out)
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, t.result, e)
+    except ValidationError as e:
+        code = e.to_detail().get("code") or "invalid"
+        return sync.give_up(f, t.result, f"write_refused:{code}")
+    except (sync.SourceGone, leases.LeaseLost):
+        raise
+    except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
+        log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
+        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
+    if written and prior and not cut and _lost_by(prior, rendered):
+        await _queue_purge(t, uri)
+    return sync.counted(t.result, written)
+
+
+@dataclass(frozen=True, slots=True)
+class _Outgoing:
+    """A thread or channel-day as its write sends it: the listing item it is written from,
+    the document with its turn map and metadata, its description and a mirrored copy's
+    access list."""
+
+    f: dict[str, Any]
+    item: DiscussionItem
+    description: str
+    lists: _Permissions
+
+
+def _outgoing(
+    t: _Turn,
+    f: dict[str, Any],
+    uri: str,
+    rendered: Rendered,
+    *,
+    h: str,
+    read_at: datetime,
+    reply_count: int,
+    listing_sha256: str,
+    reactions: tuple[str, ...] = (),
+    import_job: str = "",
+) -> _Outgoing:
+    """The write of a rendered thread or channel-day, composed with no I/O; `import_job`
+    names the archive import it is written for, '' for a live write."""
     a = slack_domain.parse_address(uri)
     assert a is not None
     metadata = _metadata(
-        t, a, rendered, h=h, read_at=read_at, reply_count=reply_count, listing_sha256=listing_sha256
+        t,
+        a,
+        rendered,
+        h=h,
+        read_at=read_at,
+        reply_count=reply_count,
+        listing_sha256=listing_sha256,
+        import_job=import_job,
     )
     meta = slack_domain.rendered_meta(
         rendered,
@@ -3220,47 +3648,36 @@ async def _write(
     kind = "Slack thread" if a.thread_ts else "Slack messages"
     # A thread was created with its parent, which retention's cut may leave out.
     created = (slack_domain.parse_ts(a.thread_ts) if a.thread_ts else None) or rendered.first_at
-    cut = prior is not None and _holds_past(prior, cutoff)
-    try:
-        if cut:  # a purge that cannot be owed writes nothing: the thread waits
-            await _owe_purge(t, uri)
-        written = await discussion_writes.write_item(
-            t.src,
-            {
-                **f,
-                "createdTime": created.isoformat(),
-                "author": rendered.author,
-                "channel_name": t.name(a.channel_id),
-            },
-            item,
-            ingested_format="slack",
-            description=f"{kind} in #{t.name(a.channel_id)}",
-            **t.lists(a.channel_id),
-        )
-    except ChecksRequiredError as e:
-        return sync.hold_for_checks(f, t.result, e)
-    except ValidationError as e:
-        code = e.to_detail().get("code") or "invalid"
-        return sync.give_up(f, t.result, f"write_refused:{code}")
-    except (sync.SourceGone, leases.LeaseLost):
-        raise
-    except Exception as e:  # noqa: BLE001 — one item's write must not stop the others
-        log.warning("slack write of %s failed: %s", address_sha256(uri), type(e).__name__)
-        return sync.wait(f, t.result, failures.failed_reason("write_failed", e), type(e).__name__)
+    sent = {
+        **f,
+        "createdTime": created.isoformat(),
+        "author": rendered.author,
+        "channel_name": t.name(a.channel_id),
+    }
+    description = f"{kind} in #{t.name(a.channel_id)}"
+    return _Outgoing(sent, item, description, t.lists(a.channel_id))
+
+
+async def _write_item(t: _Turn, out: _Outgoing) -> bool:
+    """One composed thread or channel-day written (`discussion_writes.write_item`), and
+    noted in the turn's stored copies; False when the write stored nothing. Its refusals
+    and failures go to the caller."""
+    f, item, uri = out.f, out.item, out.item.meta.address
+    written = await discussion_writes.write_item(
+        t.src, f, item, ingested_format="slack", description=out.description, **out.lists
+    )
     if written:
         # The turn's later legs (a walk over the days leg 1 listed) see this copy.
-        row = _row_of(f, uri, metadata)
+        row = _row_of(f, uri, item.metadata)
         t.stored[str(f["id"])] = row
         if row["import_job"]:
             t.archived.add(uri)
         else:
             t.archived.discard(uri)  # a live write owns the address from now on
-    if written and prior and not cut and _lost_by(prior, rendered):
-        await _queue_purge(t, uri)
-    return sync.counted(t.result, written)
+    return written
 
 
-def _row_of(f: dict[str, Any], uri: str, metadata: dict[str, Any]) -> dict[str, str]:
+def _row_of(f: Mapping[str, Any], uri: str, metadata: Mapping[str, Any]) -> dict[str, str]:
     """A written item as `store.every_copy` reads it back."""
     return {
         "source_uri": uri,
@@ -3619,12 +4036,17 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if t.optout and t.optout in reactions:
         t.remove(uri, cause="optout")
         return "removed"
+    if _bot_only(t, cid, messages, rendered):
+        _leave_out_bot_thread(t, f, uri, stored=True, cutoff=cutoff)
+        return "removed"
     replies = _reply_count(messages)
     # A copy noted for governance is written again: the write's check decides the note.
+    # So is one that lacks text a changed strip rule now keeps.
     unchanged = (
         d["text_sha256"] == _hash(f, rendered)
         and d["reply_count"] == str(replies)
         and not t.gate.noted(uri)
+        and not d.get("boilerplate_refetch")
     )
     if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
         return kept
@@ -3770,8 +4192,9 @@ async def _purge_whole(t: _Turn, held: HeldSet) -> None:
 
 
 def _changes_reflected(t: _Turn) -> str:
-    """The oldest finished walk's start of the readable channels; '' while one has none."""
-    ok = [e for cid, e in t.entries.items() if cid in t.items and e["status"] == "ok"]
+    """The oldest finished walk's start of the channels the walks read
+    (`slack_domain.walks_read`); '' while one has none."""
+    ok = [e for e in t.entries.values() if slack_domain.walks_read(e)]
     times = [(at, e["walked_at"]) for e in ok if (at := parse_iso_aware(e["walked_at"]))]
     if not ok or len(times) < len(ok):
         return ""
@@ -3784,6 +4207,502 @@ def _bounded(queue: dict[str, list[Any]], now: datetime) -> dict[str, list[Any]]
         return queue
     newest = sorted(queue, key=lambda u: parse_iso_aware(queue[u][1]) or now, reverse=True)
     return {u: queue[u] for u in newest[:PURGE_QUEUE_MAX]}
+
+
+# ---- the archive import leg -------------------------------------------------------------
+
+# The channel statuses an archive import skips a channel for, each its own skip reason.
+_STATUS_SKIPS: frozenset[str] = frozenset(slack_domain.CHANNEL_STATUSES) - {"ok"}
+
+
+async def _archive_leg(t: _Turn) -> None:
+    """The source's archive import, after the live legs: its channel statuses are this
+    turn's own (`_probe_channels`), and live writes went first, so live wins."""
+    if _stop_now(t):
+        return
+    # Imported here: the leg imports source_sync, which imports this module.
+    from server.knowledge.app import archive_leg
+
+    if not await archive_leg.leg_open():
+        return
+    with query_tag("knowledge.archive_import.leg"):
+        side = _ArchiveSide(t, t.src, t.auth.team_id, archive_leg.ARCHIVE_DOCUMENTS_PER_TURN)
+        await archive_leg.run_leg(side)
+
+
+@contextlib.contextmanager
+def _paused_unread() -> Iterator[None]:
+    """A name lookup that must answer and fails (ParticipantsUnreadable) pauses the archive
+    leg (`participants_unreadable`): nothing is judged or written on part of the names."""
+    try:
+        yield
+    except ParticipantsUnreadable:
+        raise ArchivePaused("participants_unreadable") from None
+
+
+@dataclass(slots=True)
+class _ArchiveSide:
+    """An archive import's view of one turn (`archive_leg.ArchiveTurn`): the statuses the
+    turn probed, the copies it read at its start, live sync's rules with no side effect,
+    its write of a thread or channel-day, and an undo's removal of a copy at the revision
+    it read. It asks the upstream nothing but the author names a rule compares or a
+    document shows. What it builds or reads for a job (the copies by address, the org's
+    room) waits for the leg to take one on, so a turn with no job pays for none."""
+
+    t: _Turn
+    src: KnowledgeSource
+    team_id: str
+    # The writes or removals the leg may still try this turn; never the pass's document bound
+    left: int
+    copies: dict[str, str] | None = None  # address -> the import job of its copy, '' live
+    # The org's documents room, read when the leg first asks for room; None: no limit.
+    org_room: int | None | sync._Unread = sync._Unread.UNREAD
+    budget: PassBudget = field(init=False)  # set by start_leg, under the leg slot
+
+    def admission(self, channel_id: str) -> SkipReason | None:
+        """From this turn's probe alone: a channel it could not settle is unreadable; one
+        the source does not read now (not held, or followed and not yet read) is
+        `not_read_live`; a stopped one gives its status. A status this build does not know
+        reads unreadable."""
+        t = self.t
+        if channel_id in t.unreadable:
+            return "state_unreadable"
+        entry = t.entries.get(channel_id)
+        if channel_id not in t.items or entry is None:
+            return "not_read_live"
+        status = str(entry["status"])
+        if status == "ok":
+            return None
+        return cast(SkipReason, status) if status in _STATUS_SKIPS else "state_unreadable"
+
+    def live_status(self, channel_id: str) -> str:
+        """`not_held` for a channel the source holds no entry for (or one it keeps only to
+        finish removing), else the follow status the entry holds."""
+        entry = self.t.entries.get(channel_id)
+        return str(entry.get("follow") or "not_held") if entry is not None else "not_held"
+
+    def floor(self, channel_id: str) -> datetime:
+        return self.t.floor(channel_id)
+
+    def uri(self, address: str) -> str:
+        return self.t.uri(address)
+
+    def held(self, uri: str) -> tuple[Literal["", "live", "imported"], str]:
+        if self.copies is None:
+            self.copies = {c["source_uri"]: c.get("import_job", "") for c in self.t.all}
+        job = self.copies.get(uri)
+        if job is None:
+            return "", ""
+        return ("imported", job) if job else ("live", "")
+
+    async def full(self, planned: int) -> Full | None:
+        room = self.t.result.room
+        assert isinstance(room, int), "_read_channels reads the source's room before the leg"
+        if room - planned <= 0:
+            return "source_full"
+        if self.org_room is sync._Unread.UNREAD:
+            # Read whether or not this process saw the org at its limit: a preview writes
+            # nothing, so no refused write would tell it. Once a leg, after the live legs.
+            self.org_room = await org_quota.room(self.src.org, org_quota.DOCUMENTS, read=True)
+        return None if self.org_room is None or self.org_room - planned > 0 else "org_full"
+
+    def start_leg(self) -> bool:
+        """The leg's clock, from the pass's leg time left and its own end: False, with
+        nothing read, when either is spent."""
+        left = self.t.run.leg_time.left  # what the pass's earlier legs left: read under the slot
+        now, end = time.monotonic(), self.t.run.budget.stop_after
+        if left <= 0 or now >= end:
+            return False
+        self.budget = PassBudget(now, min(now + left, end))
+        return True
+
+    def end_leg(self) -> None:
+        self.t.run.leg_time.left -= self.budget.elapsed()
+
+    def stopping(self) -> bool:
+        """The pass's leg time or its own end, or the leg's own writes spent; the pass's
+        document bound is the live legs'."""
+        return self.left <= 0 or self.budget.exhausted()
+
+    def seed_users(self, users: Mapping[str, ArchiveUser]) -> None:
+        """The export's names, in the order and bound a member lookup shows them."""
+        if self.t.users.names:
+            self.t.users.seed(
+                {
+                    u: Person(u, slack.member_name(a.display_name) or u, non_human=a.is_bot)
+                    for u, a in users.items()
+                }
+            )
+
+    async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
+        """What live sync would write of an item at an address with no copy: the exclusion
+        list, the message bound, the opt-out reaction, retention, the source's rules, the
+        authors it excludes and its bot thread rule, then the messages the namespace's
+        keep-out entries remove and the secret screen on the text the write would store.
+        Nothing is written and nothing recorded in the gate's state."""
+        t = self.t
+        if item.uri in t.excluded:
+            return Judged("excluded")
+        if len(item.messages) > MAX_ITEM_MESSAGES:
+            return Judged("too_large")  # live sync gives such an item up whole
+        people = await self._named(item.messages) if _rules_need_names(t) else {}
+        if item.kind == "thread":
+            judged = await self._thread(channel_id, item, people)
+        else:
+            judged = self._day(channel_id, item, people)
+        if judged.reason is not None:
+            return judged
+        policy = _turn_policy()
+        refuse = policy.policy == "refuse"  # a masked or held value is still written
+        if await discussion_writes.keeps_out(self.src):
+            stored = await self._stored(channel_id, item, judged.kept, people)
+            if stored is None:  # an entry erased the document at this address whole
+                return Judged("excluded: person", dropped=judged.dropped)
+            text, judged.kept_out = stored
+            # An empty text holds no value: nothing rendered (the write refuses it), or the
+            # strip rules left nothing.
+            refused = (
+                refuse and bool(text) and await asyncio.to_thread(_screen_refuses, policy, text)
+            )
+        else:
+            refused = refuse and await self._render_refused(
+                policy, channel_id, item, judged.kept, people
+            )
+        if refused:
+            return Judged("secret_refused", dropped=judged.dropped, kept_out=judged.kept_out)
+        return judged
+
+    async def _thread(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
+        """A thread, decided by its root: the opt-out reaction on it keeps the thread out;
+        a thread written past retention loses its older messages, and then those of the
+        authors the source excludes, as a live write does; after the source's rules, one no
+        person wrote in is kept out under the bot thread rule (`_bot_thread`)."""
+        t, root = self.t, item.messages[0]
+        if t.optout and root.get("ts") == item.thread_ts:
+            if t.optout in slack_domain.reaction_names(root):
+                return Judged("opted_out")
+        rewrites = t.gate.controls.rewrites_threads(t.src.kind)
+        cutoff = t.cutoff() if rewrites and not t.held.covers(t.src.name, item.uri) else None
+        kept = tuple(_within(item.messages, cutoff))
+        dropped: dict[SkipReason, int] = {}
+        if lost := len(item.messages) - len(kept):
+            dropped["retention"] = lost
+        kept = self._without_excluded(kept, dropped)
+        if not kept:
+            return Judged(_first(dropped), dropped=dropped)
+        listed = slack_domain.listing_meta(
+            root,
+            item_id=f"{cid}/{item.thread_ts}",
+            address=item.uri,
+            title=slack_domain.thread_title(
+                t.name(cid), slack_domain.parse_ts(item.thread_ts) or t.now
+            ),
+            channel_id=cid,
+            channel_name=t.name(cid),
+            people=people,
+        )
+        # Its item time the last message's, as live retention reads a thread's.
+        last = slack_domain.parse_ts(str(item.messages[-1]["ts"]))
+        meta = replace(
+            slack_domain.with_authors(listed, list(item.messages), people), item_time=last
+        )
+        if reason := t.gate.check(meta, final=False):
+            return Judged(_gate_reason(reason), dropped=dropped)
+        if await self._bot_thread(cid, item, kept, people):
+            return Judged("bot_thread", dropped=dropped)
+        return Judged(None, kept=kept, dropped=dropped)
+
+    def _day(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
+        """A channel-day: retention and a document rule judge it whole, the opt-out
+        reaction and the rules each message, and then the authors the source excludes
+        lose theirs, as a live write leaves them out."""
+        t = self.t
+        meta = slack_domain.day_meta(
+            item_id=f"{cid}/day/{item.day.isoformat()}",
+            address=item.uri,
+            title=slack_domain.day_title(t.name(cid), item.day),
+            channel_id=cid,
+            channel_name=t.name(cid),
+            item_time=slack_domain.parse_ts(str(item.messages[-1]["ts"])),
+        )
+        if reason := t.gate.check(meta, final=False):
+            return Judged(_gate_reason(reason))
+        drops = _Drops(t, cid, meta.item_time, people, None, record=False)
+        dropped = drops.counts
+        kept = self._without_excluded(tuple(m for m in item.messages if not drops(m)), dropped)
+        if not kept:
+            return Judged(_first(dropped), dropped=dropped)
+        return Judged(None, kept=kept, dropped=dropped)
+
+    async def _bot_thread(
+        self,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+        people: Mapping[str, Person],
+    ) -> bool:
+        """Whether live sync's bot thread rule leaves the thread out (`_bot_only`): `kept`
+        rendered as the write renders it, each member looked up as its render looks them
+        up."""
+        if self.t.bot_threads.keeps(cid, item.messages):
+            return False
+        people = people or await self.t.users.resolve(slack_domain.mentioned(kept))
+        rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
+        return rendered is not None and slack_domain.bot_written(rendered)
+
+    def _without_excluded(
+        self, messages: tuple[Mapping[str, Any], ...], dropped: dict[SkipReason, int]
+    ) -> tuple[Mapping[str, Any], ...]:
+        """`messages` without those of the authors the source excludes, as `_render` leaves
+        them out of a live write (a thread such an author started keeps the replies others
+        wrote), each counted under `answer_app_post`."""
+        entries = self.t.exclude_authors
+        if not entries:
+            return messages
+        kept = tuple(m for m in messages if not slack_domain.excluded_author(m, entries))
+        if lost := len(messages) - len(kept):
+            dropped["answer_app_post"] = lost
+        return kept
+
+    async def _stored(
+        self,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+        people: Mapping[str, Person],
+    ) -> tuple[str, int] | None:
+        """Under a keep-out entry, the text the write would store of `kept` and the turns
+        the entries remove from it (`discussion_writes.as_stored`), with no write, audit
+        row or wait row. None when an entry erased the document at the address whole,
+        which keeps it out; '' for the text when nothing renders, which the write refuses
+        with no one kept out. Members are named as the write names them: from `people`,
+        the judge's lookup for the rules, else `_named`."""
+        t = self.t
+        people = people or await self._named(kept)
+        rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
+        if rendered is None:
+            return "", 0
+        f = self._listing_item(cid, item, kept)
+        # `as_stored` reads the item's text, turn map, title and meta, never its keys.
+        out = _outgoing(
+            t, f, item.uri, rendered, h="", read_at=t.now, reply_count=0, listing_sha256=""
+        )
+        text, kept_out = await discussion_writes.as_stored(t.src, out.item)
+        return None if text is None else (text, kept_out)
+
+    def _listing_item(
+        self, cid: str, item: ArchiveItem, kept: Sequence[Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """The item's listing item, as the write composes it from the messages it keeps."""
+        if item.kind == "thread":
+            return _thread_item(self.t, cid, item.thread_ts, str(kept[-1]["ts"]))
+        return _day_file(self.t, cid, item.day, kept)
+
+    async def _named(self, messages: Sequence[Mapping[str, Any]]) -> Mapping[str, Person]:
+        """The people `messages` show, every lookup answered: a rule compares names, and a
+        keep-out entry may match a name or an email alone, so a member shown by id could
+        keep their words in."""
+        with _paused_unread():
+            return await self.t.users.resolve(slack_domain.mentioned(messages), strict=True)
+
+    def _rendered(
+        self,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+        people: Mapping[str, Person],
+    ) -> Rendered | None:
+        """`kept` rendered as the write renders the item, uncounted in the turn's figures.
+        `kept` holds no message of an excluded author (`_without_excluded`), so the render
+        leaves out what `_render` does."""
+        return slack_domain.render(
+            kept,
+            item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
+            channel_id=cid,
+            channel_name=self.t.name(cid),
+            team_url=self.t.auth.url,
+            thread_ts=item.thread_ts,
+            people=people,
+            starter=item.messages[0] if item.kind == "thread" else None,
+        )
+
+    async def _render_refused(
+        self,
+        policy: screening.ScreenPolicy,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+        people: Mapping[str, Person],
+    ) -> bool:
+        """Whether `policy` refuses the text the write would store of `kept` under no
+        keep-out entry: rendered, stripped of the boilerplate the source's profile strips
+        (`source_profile.strip_for`, as `source_sync.write_document` strips it) and
+        scanned, in one worker thread. With no strip rule a member the rules did not look
+        up is shown by id: no name holds a credential, so the verdict is the one the write
+        reaches. A strip rule may match the name a turn shows, so under one each member is
+        named as the write names them, a failed lookup showing the id."""
+        strip = await source_profile.strip_for(self.src)
+        if strip is not None and not people:
+            people = await self.t.users.resolve(slack_domain.mentioned(kept))
+
+        def refused() -> bool:
+            rendered = self._rendered(cid, item, kept, people)
+            if rendered is None:
+                return False
+            text = rendered.text if strip is None else strip(rendered.text).text
+            return bool(text) and _screen_refuses(policy, text)
+
+        return await asyncio.to_thread(refused)
+
+    async def write(
+        self, channel_id: str, item: ArchiveItem, judged: Judged, *, job_id: str
+    ) -> WriteOutcome:
+        """`judged.kept` written at the item's address as live sync composes the address's
+        document, by the same write, marked with `job_id` in `source_import_job`. The head
+        is read first, as the write itself reads it: a copy this job wrote counts as
+        written with no second write (a resumed day file), any other copy holds the
+        address, and another writer's refuses it. Under a keep-out entry a name that cannot
+        be read pauses the leg before the write, which removes the person's messages. A
+        write the store or the source's rules refuse is counted by its reason, and the
+        turn's errors go on."""
+        t = self.t
+        # not served: whose copy the address holds and which import wrote it
+        with sequential_reads():  # a replica behind this job's last write would say free
+            head = await documents.get_one(t.src.org, t.ns, item.uri)
+        if head is not None:
+            if not sync.ours(t.src, head):
+                return "write_refused"
+            held = str(json_object(head.metadata).get("source_import_job") or "")
+            if held == job_id:
+                return "written"
+            return "already_imported" if held else "exists_live"
+        f, rendered, replies, listing = await self._composed(channel_id, item, judged)
+        if rendered is None:
+            return "write_refused"
+        await sync.require_current(t.src)
+        out = _outgoing(
+            t,
+            f,
+            item.uri,
+            rendered,
+            h=_hash(f, rendered),
+            read_at=t.now,
+            reply_count=replies,
+            listing_sha256=listing,
+            import_job=job_id,
+        )
+        self.left -= 1
+        try:
+            written = await _write_item(t, out)
+        except SecretRefusedError:
+            return "secret_refused"
+        except QuotaExceededError:
+            self.org_room = 0  # the org reached its limit since the leg read it
+            return "org_full"
+        except (ChecksRequiredError, ValidationError):
+            return "write_refused"
+        if not written:
+            return "write_refused"
+        if self.copies is not None:  # read by `held` before any write
+            self.copies[item.uri] = job_id
+        t.result.changed += 1
+        if isinstance(t.result.room, int):
+            t.result.room -= 1
+        return "written"
+
+    async def _composed(
+        self, cid: str, item: ArchiveItem, judged: Judged
+    ) -> tuple[dict[str, Any], Rendered | None, int, str]:
+        """The item as live sync composes it: its listing item, its render, its reply
+        count and its listing key. A thread renders its messages from retention's cut on,
+        its root's writer its author, as a thread's write does; a channel-day renders the
+        messages the judge kept. Under a keep-out entry every name the document shows is
+        read, as the judge read them, and one that cannot be read pauses the leg."""
+        t, strict = self.t, await discussion_writes.keeps_out(self.src)
+        f = self._listing_item(cid, item, judged.kept)
+        if item.kind == "thread":
+            cutoff = await _rewrite_cutoff(t, item.uri)
+            with _paused_unread():
+                rendered = await _render(
+                    t,
+                    cid,
+                    item.messages,
+                    "slack_thread",
+                    item.thread_ts,
+                    cutoff=cutoff,
+                    strict=strict,
+                )
+            return f, rendered, _reply_count(item.messages), ""
+        kept = judged.kept
+        with _paused_unread():
+            rendered = await _render(t, cid, kept, "slack_channel_day", "", strict=strict)
+        # A name not read is looked up again by a later listing, as a live day's is.
+        failed = slack_domain.mentioned(kept) & t.users.failed
+        return f, rendered, 0, "" if failed else slack_domain.listing_sha256(f["name"], kept)
+
+    async def request_turn(self) -> None:
+        # Imported here: push setups import the source ops this module's callers import.
+        from server.knowledge.app import source_push
+
+        await source_push.ask_sync(self.src)
+
+    def progressed(self) -> None:
+        self.t.result.continues = True
+
+    def on_hold(self, uri: str) -> bool:
+        """Whether a legal hold keeps the address: one the turn found deferred, or one the
+        turn's held set covers."""
+        t = self.t
+        return uri in t.deferred or bool(t.held.covers(t.src.name, uri))
+
+    def spend_removal(self) -> bool:
+        """One of the leg's own allowance for an undo's removal; False once it is spent.
+        The pass's document bound is the live legs'."""
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
+
+    async def retire(self, uri: str, *, revision: int) -> bool:
+        """The copy at `uri` retired at `revision`, restorable as any retired copy is:
+        False when a live write moved it past that revision, a hold keeps it, or it is no
+        longer the source's. The undo's decision is on the job, so no removal record is
+        written. The leg is the turn's last and runs one job, so no later read of the
+        turn's copies needs the retired one taken out."""
+        t = self.t
+        if not await sync.retire(t.src, uri, decided=None, expected_revision=revision):
+            return False
+        t.result.removed += 1
+        return True
+
+
+def _turn_policy() -> screening.ScreenPolicy:
+    """The policy this turn's writes screen under (`_kind_turn` binds it). Outside a bound
+    turn no item is judged, as no write is screened there."""
+    policy = screening.turn_policy()
+    if policy is None:
+        raise RuntimeError("the archive judge runs outside a sync turn's screen")
+    return policy
+
+
+def _screen_refuses(policy: screening.ScreenPolicy, text: str) -> bool:
+    """Whether `policy` refuses `text`, in a worker thread. A detector failure holds a
+    write's text (`screening`), never refuses it, so the item stays planned."""
+    try:
+        found = screen.scan(
+            text, policy=policy.policy, allow=policy.allow, hidden_reasons=False, hold_key=None
+        )
+    except Exception as e:  # noqa: BLE001 — a detector failure holds the text, as a write's screen does
+        log.warning(
+            "archive import: the detector failed (%s); the text would be held", type(e).__name__
+        )
+        return False
+    return bool(found.refused)
+
+
+def _first(counts: Mapping[SkipReason, int]) -> SkipReason:
+    """The reason that dropped the most messages, the first by name on a tie."""
+    return min(counts, key=lambda r: (-counts[r], r))
 
 
 def _record_follow(t: _Turn) -> None:
@@ -3802,6 +4721,39 @@ def _record_follow(t: _Turn) -> None:
     state["slack_purge_below"] = _bounded(t.purge_below, t.now)
     state["slack_purge_whole"] = t.purge_whole
     state[BEYOND_KEPT] = len(t.beyond)
+    state[BOT_THREADS_SEEN] = _left_out_state(t)
+    state[BOT_THREADS_LISTS] = (
+        _lists_key(t.bot_threads, t.exclude_authors, t.gate.controls.retention_days)
+        if t.bot_threads.exclude
+        else ""
+    )
+    _note_channels(t)
+
+
+def _note_channels(t: _Turn) -> None:
+    """The channels as the source's containers (`source_sync.TurnResult.container`), beyond
+    the ones its legs read or failed on: the channel of each waiting thread or day, from
+    its file id, one whose failure the turn's end has yet to charge (`waited`) included,
+    and each channel whose status stops its reading, `stopped`, unless its lookup failed
+    this turn: that one stays `failing`. A readable channel the legs did not reach keeps
+    its stored entry. The source's channels are its channel items and the ones
+    its follow and propose items read, as the last resolution left them when this turn's
+    failed or did not read the app's whole listing (`unresolved`); a turn stopped short
+    did not learn them all, so it drops no entry."""
+    result = t.result
+    result.listed_in = {
+        fid: cid
+        for fid in (*result.waits, *result.waited)
+        if (cid := fid.split("/", 1)[0]) in t.items
+    }
+    current = set(t.items)
+    if t.unresolved:
+        current.update(cid for cid, e in t.entries.items() if e["follow"] == "reading")
+    for cid in current - t.failing:
+        if (status := t.entries[cid]["status"]) != "ok":
+            result.container(cid, name=t.name(cid), health="stopped", error=status)
+    if not t.stopped:
+        result.container_ids = frozenset(current)
 
 
 __all__ = [

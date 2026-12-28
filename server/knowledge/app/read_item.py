@@ -106,7 +106,10 @@ class ReaderEntry:
 
 
 READERS: dict[str, ReaderEntry] = {}
-_READER_MODULES: tuple[str, ...] = ("server.knowledge.app.read_item_native",)
+_READER_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.read_item_native",
+    "server.knowledge.app.read_item_github",
+)
 
 
 def register(
@@ -182,6 +185,7 @@ async def read_once(
             src.namespace,
             src.name,
             deadline=opts.deadline,
+            live_read=True,
             expected_source_id=src.source_id,
         )
 

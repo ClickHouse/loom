@@ -188,8 +188,8 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host,
-    capped-source, setting-notice, governance-journal and sealed-value reads, made with the
-    server's client, report nothing."""
+    capped-source, setting-notice, mirror-readiness, governance-journal, sealed-value and
+    vector-copy reads, made with the server's client, report nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
@@ -199,10 +199,14 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_sources_capped_check", lambda: capped)
     noticed = ("settings_notices", doctor.PASS, "no notice holds for a value in force")
     monkeypatch.setattr(doctor, "_doctor_settings_notices_check", lambda: noticed)
+    ready = ("mirror_readiness", doctor.PASS, "green: every prerequisite holds")
+    monkeypatch.setattr(doctor, "_doctor_mirror_readiness_check", lambda: ready)
     journal = ("governance_journal", doctor.PASS, "journal on Postgres")
     monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: journal)
     sealed = ("sealing_root", doctor.PASS, "sealed under the sealing root; 0 value(s)")
     monkeypatch.setattr(doctor, "_doctor_sealing_check", lambda: sealed)
+    copies = ("vector_copy", doctor.PASS, "no namespace holds document vectors")
+    monkeypatch.setattr(doctor, "_doctor_vector_copy_check", lambda _settings: copies)
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
@@ -423,10 +427,16 @@ def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits
     """A sync pass catches each write's failure and holds on an embedder without its key
     as on one that does not answer: the command refuses before the pass, with the
     refusal and exit 2, where it would print an embedder hold and exit 1. Fails with the
-    check in `_cmd_sync` removed."""
+    check in `_cmd_sync` removed, or with the revocation list or the signing keyring read
+    ahead of it."""
+    from server import boot
     from server.cli import app as cli_app
 
+    async def snapshots() -> list[object]:
+        raise AssertionError("no token state is read without an embedder")
+
     _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]

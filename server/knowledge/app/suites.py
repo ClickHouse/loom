@@ -417,7 +417,8 @@ async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, 
     pairs = {(str(o["namespace"]), str(o["run_id"])) for case in cases for o in case["origin"]}
     auth = current_auth()
     if auth is not None:
-        gate = CachedGate(auth, org)
+        # The cases are served either way; this picks which origins they name.
+        gate = CachedGate(auth, org, hides_answer=False)
         readable = {
             namespace
             for namespace in sorted({namespace for namespace, _ in pairs})

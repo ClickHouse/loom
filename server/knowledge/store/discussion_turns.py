@@ -10,13 +10,15 @@ authority.
 A recording source's link switch rewrites its maps' link: a new version of each row
 with the link blanked or set, copied whole from the newest version (`blank_links`,
 `set_link`). The copy filters on key columns in an inner query, since the replaced
-column's alias would shadow the stored one, and the caller reads the rows back:
-an `INSERT … SELECT` reports no written rows.
+column's alias would shadow the stored one, and the caller reads the rows back: only a
+read shows what the newest version of each map holds.
 
 A source's transcripts an older build wrote have no map for their revision: the
 backfill finds them (`pending_documents`, an anti join of the source's live transcripts
 on any version of a map at their key), and inspect counts the source's discussion
-documents by the precision of their maps (`precision_counts`, `precisions_of`).
+documents by the precision of their maps (`precision_counts`, `precisions_of`). A page
+store's turn reads which of its copies' revisions have a map (`mapped_among`) and reads a
+page whose copy has none again, since its blocks' authors are not in its text.
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ _HEADER = (
 _TURNS = (
     "turn_speaker, turn_speaker_ref, turn_start_ms, turn_end_ms, turn_file, turn_said_at, "
     "turn_char_start, turn_char_end, turn_permalink, turn_confidence, turn_author_kind, "
-    "low_confidence"
+    "turn_kind, low_confidence"
 )
 _KEYS = "(namespace, source_uri, revision) IN {keys:Array(Tuple(String, String, UInt64))}"
 # A delete returns once every replica holds its mask, as the retired purge's do.
@@ -106,6 +108,7 @@ class TurnRow(TypedDict):
     participants: str
     participant_emails: list[str]
     speaker_keys: list[str]
+    person_keys: list[str]
     confidence_available: int
     turn_speaker: list[str]
     turn_speaker_ref: list[int]
@@ -118,6 +121,7 @@ class TurnRow(TypedDict):
     turn_permalink: list[str]
     turn_confidence: list[float]
     turn_author_kind: list[str]
+    turn_kind: list[str]
     low_confidence: list[tuple[int, int, float, int]]
     version: int
 
@@ -129,9 +133,9 @@ def _score(stored: float) -> float:
 
 
 def _participant(p: Participant) -> dict[str, Any]:
-    """A participant as the row's JSON holds it; `non_human`, `store_kind` and
-    `edits_unattributed` only when set, so a map without them is written as a build that
-    does not know the keys writes it."""
+    """A participant as the row's JSON holds it; `non_human`, `store_kind`,
+    `edits_unattributed`, `person_keys` and `email_verified` only when set, so a map
+    without them is written as a build that does not know the keys writes it."""
     out: dict[str, Any] = {"name": p.name, "email": p.email, "store_id": p.store_id}
     if p.non_human:
         out["non_human"] = True
@@ -139,6 +143,10 @@ def _participant(p: Participant) -> dict[str, Any]:
         out["store_kind"] = p.store_kind
     if p.edits_unattributed:
         out["edits_unattributed"] = True
+    if p.person_keys:
+        out["person_keys"] = list(p.person_keys)
+    if p.email_verified:
+        out["email_verified"] = True
     return out
 
 
@@ -166,6 +174,7 @@ def turn_row(doc: MapOwner, turn_map: TurnMap, *, version: int) -> TurnRow:
         participants=json.dumps([_participant(p) for p in turn_map.participants]),
         participant_emails=list(turn_map.emails()),
         speaker_keys=list(turn_map.speaker_keys()),
+        person_keys=list(turn_map.person_keys()),
         confidence_available=int(turn_map.confidence_available),
         turn_speaker=[t.speaker for t in turns],
         turn_speaker_ref=[t.speaker_ref for t in turns],
@@ -178,6 +187,9 @@ def turn_row(doc: MapOwner, turn_map: TurnMap, *, version: int) -> TurnRow:
         turn_permalink=[t.permalink for t in turns],
         turn_confidence=[math.nan if t.asr_confidence is None else t.asr_confidence for t in turns],
         turn_author_kind=[t.author_kind for t in turns],
+        # Only a map with an event turn holds the kinds, so a chat's or a meeting's row is
+        # written as a build without the column writes it.
+        turn_kind=[t.turn_kind for t in turns] if any(t.turn_kind for t in turns) else [],
         low_confidence=list(turn_map.low_confidence),
         version=version,
     )
@@ -197,6 +209,16 @@ def _author_kinds(row: Mapping[str, Any]) -> list[AuthorKind | Literal[""]]:
     return [k if k in AUTHOR_KINDS else "" for k in kinds]
 
 
+def _turn_kinds(row: Mapping[str, Any]) -> list[Literal["", "event"]]:
+    """Each turn's kind; '' for a message, and for every turn of a row whose array does
+    not match its turns (a map with no event turn, one written before the column, or by a
+    build that does not write it)."""
+    kinds = list(row.get("turn_kind") or [])
+    if len(kinds) != len(row["turn_speaker"]):
+        return [""] * len(row["turn_speaker"])
+    return ["event" if k == "event" else "" for k in kinds]
+
+
 def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
     """The map a row read back holds; without `with_turns`, a read of the header columns
     only, the map has no turn and no low-confidence span."""
@@ -208,6 +230,8 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
             non_human=bool(p.get("non_human")),
             store_kind=str(p.get("store_kind") or ""),
             edits_unattributed=bool(p.get("edits_unattributed")),
+            person_keys=tuple(str(k) for k in p.get("person_keys") or ()),
+            email_verified=bool(p.get("email_verified")),
         )
         for p in json.loads(row.get("participants") or "[]")
     )
@@ -228,6 +252,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
             strict=True,
         )
         kinds = _author_kinds(row)
+        turn_kinds = _turn_kinds(row)
         turns = tuple(
             Turn(
                 turn_id=n,
@@ -242,6 +267,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 asr_confidence=None if math.isnan(score) else _score(score),
                 recording_file=int(file),
                 author_kind=kinds[n - 1],
+                turn_kind=turn_kinds[n - 1],
             )
             for n, (
                 speaker,
@@ -320,9 +346,29 @@ async def turn_maps_many(
     }
 
 
+async def last_said(
+    org: str, keys: Sequence[MapKey], *, ch: _CHClient | None = None
+) -> dict[MapKey, datetime]:
+    """The time of the last timed turn of each map of `keys` that has one: when a chat or
+    a thread was last said. Keyed reads of a form field's worth of keys each, reading one
+    array of turns. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, source_uri, revision, arrayReduce('max', turn_said_at) AS said "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {_KEYS}",
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): as_aware_utc(r["said"])
+        for r in rows
+        if r["said"] is not None
+    }
+
+
 # S-F1: the newest map's header of each document, no array of turns.
 _ITEM_ROWS = f"""SELECT source_uri, revision, topic, recording_link, participant_emails,
-  recording_files
+  recording_files, person_keys
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}
 ORDER BY source_uri, revision DESC
@@ -332,8 +378,9 @@ LIMIT 1 BY source_uri"""
 async def item_rows(
     org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
-    """source_uri -> the newest map's topic, recording link, participant emails and
-    recording file count, for each of `uris` that has a map. No uri, no read."""
+    """source_uri -> the newest map's topic, recording link, participant emails,
+    recording file count and participants' person keys, for each of `uris` that has a map.
+    No uri, no read."""
     params = {"org": org, "ns": namespace, "uris": sorted(set(uris))}
     rows = await query_all_sliced(ch or _default_client(), _ITEM_ROWS, params, "uris")
     return {str(r["source_uri"]): r for r in rows}
@@ -403,6 +450,21 @@ async def linked_among(
         f"SELECT source_uri, revision FROM {TABLE} FINAL "
         f"WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND {_PAIRS} "
         "AND recording_link != ''",
+        {"org": org, "namespace": namespace, "keys": [tuple(k) for k in keys]},
+        "keys",
+    )
+    return {(str(r["source_uri"]), int(r["revision"])) for r in rows}
+
+
+async def mapped_among(
+    org: str, namespace: str, keys: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
+) -> set[tuple[str, int]]:
+    """The (source_uri, revision) of `keys` that a map is stored at. Any version means a
+    map, so no FINAL. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT DISTINCT source_uri, revision FROM {TABLE} "
+        f"WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND {_PAIRS}",
         {"org": org, "namespace": namespace, "keys": [tuple(k) for k in keys]},
         "keys",
     )
@@ -684,8 +746,10 @@ __all__ = [
     "delete_revisions",
     "has_turn_map",
     "item_rows",
+    "last_said",
     "linked_among",
     "linked_keys",
+    "mapped_among",
     "pending_count",
     "pending_documents",
     "precision_counts",

@@ -554,8 +554,9 @@ class CuratorDraft(BaseModel):
     # The address and the revision of the shared document the draft cites.
     source_uri: str = ""
     revision: int = 0
-    # Who wrote the cited revision, the class of its content and when it was written,
-    # in UTC to the millisecond; "" and null unless the check compared that revision's
+    # Who wrote the cited revision, the class its content is read by (`imported` for a
+    # document that stores none or one Loom does not know) and when it was written, in
+    # UTC to the millisecond; "" and null unless the check compared that revision's
     # text. A later revision that holds the same text is compared too, and its writer
     # is not served here.
     source_actor: str = ""
@@ -711,7 +712,7 @@ class CuratorStatusOutput(AudienceEcho):
     proposals: CuratorProposals | None = None
     # Accepted facts with an open `incorrect` or `outdated` report, most open reports
     # first, then those with a harm report, most reports first, then those that runs
-    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # graded `fail` used, most failed runs first. A conflicted fact is left to the
     # conflicts list. `reports` counts the namespace's open reports by kind and lists
     # the reported documents.
     flagged: CuratorFlagged | None = None

@@ -3,8 +3,9 @@ the label sets of that shadow, the namespace's label removals and label settings
 records the namespace's new incarnation; another namespace's keep theirs
 (docs/architecture/labels.md).
 
-Seeds the shadow's rows and the label state straight to ClickHouse: no op writes them
-yet. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+Seeds the shadow's rows and the label state straight to ClickHouse, so the case tests the
+erasure alone, whatever a labelled write needs first (a run that read the label's
+namespaces, a fleet at the label migration). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations

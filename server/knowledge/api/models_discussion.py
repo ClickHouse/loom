@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
 
@@ -26,6 +26,12 @@ class Turn(BaseModel):
         default="",
         description="Who wrote the turn: person, bot (an integration, app or webhook account) or "
         "agent; '' when unknown, as for a meeting.",
+    )
+    turn_kind: Literal["message", "event"] = Field(
+        default="message",
+        description="message for a comment, a chat message or a spoken turn; event for a "
+        "tracker's field change, whose text names the field, its old and new value and who "
+        "changed it, under the History line after an issue's comments.",
     )
     offset_start_ms: int | None = Field(
         default=None,
@@ -52,8 +58,8 @@ class Turn(BaseModel):
         default="", description="The message's link in the store, for chat; '' otherwise."
     )
     char_start: int = Field(
-        description="Where the turn starts in the served text, in Unicode code points: the "
-        "hit's content on a search hit, else the document's text; clipped to the served text."
+        description="Where the turn starts in code points of the served text: a search hit's "
+        "content, knowledge.get's whole served text, else the stored text; clipped to it."
     )
     char_end: int = Field(description="Where the turn ends (exclusive), counted as char_start is.")
     asr_confidence: float | None = Field(
@@ -85,6 +91,11 @@ class DiscussionParticipant(BaseModel):
         default=None,
         description="The participant's email; served to namespace admins only, null for anyone "
         "else and when the store gives none.",
+    )
+    person: str | None = Field(
+        default=None,
+        description="This participant's person address for you (entity:<kind>/<key>); null when "
+        "no record you can read holds its identifiers, too many do, or the lookup failed.",
     )
 
 
@@ -190,6 +201,14 @@ class DiscussionDocument(_DiscussionFields):
         default=None,
         description="Send as turns_cursor to read the next 200 turns; null on the last page.",
     )
+    # Where each turn a program wrote, as the turn map stores the author
+    # (`TurnMap.author_of`), sits in the text the read serves, on the page or not; a turn
+    # the read leaves out whole is not listed. Not served: the answer's `machine_authored`
+    # reads them.
+    _machine_spans: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # Whether the read looked up its participants' person addresses, which prices it as its
+    # own budget shape; never served.
+    _persons_read: bool = PrivateAttr(default=False)
 
 
 __all__ = [

@@ -443,7 +443,7 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         )
     }
     assert in_statement == dict(named)
-    assert {key: revocation._key_org(key) for key, _ in _KEYS} == in_statement
+    assert {key: revocation.key_org(key) for key, _ in _KEYS} == in_statement
     by_handler = {
         (r["kind"], r["jti"]): r["org"]
         if r["kind"] == "org_admin"
@@ -459,6 +459,48 @@ async def test_the_statements_org_is_the_handlers_for_every_stored_key_form(
         ("org_admin", ""): "globex",  # the row builder reads the whole rest as the org
     }
     assert sorted(await revocation.named_orgs()) == ["acme", "globex"]
+
+
+@needs_clickhouse
+async def test_the_statement_reads_back_the_org_of_a_revocation_in_one_org(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A revocation in one org encodes its org's `%` and `/` (`revocation.in_org_key`).
+    Fails when the statement or the row builder reads the org back under another spelling
+    than it was revoked in, or a listing kept to one org lists another org's row."""
+    orgs = ["acme", "Acme Corp/eu", "a%2Fb"]
+    keys = [
+        key
+        for org in orgs
+        for key in (
+            revocation.in_org_key(org, "ida"),
+            revocation.CUTOFF_PREFIX + revocation.in_org_key(org, "ida"),
+        )
+    ]
+    kept = KeptCH(tmp_path, ddl("revoked_tokens"), ddl("machine_identities"))
+    await kept.insert(
+        "loom.revoked_tokens",
+        [
+            {"jti": key, "expires_at": "2105-01-01 00:00:00.000", "version": n + 1}
+            for n, key in enumerate(keys)
+        ],
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
+    in_statement = {
+        r["jti"]: r["org"]
+        for r in await kept.query_all(
+            f"SELECT jti, {revocation._NAMED_ORG} AS org FROM loom.revoked_tokens FINAL",
+            revocation._NAMED_ORG_PARAMS,
+        )
+    }
+    assert in_statement == {key: revocation.in_org_of(key) for key in keys}
+    assert {key: revocation.key_org(key) for key in keys} == in_statement
+    for org in orgs:
+        listed = await revocation.list_active("ida", orgs=[org])
+        assert sorted((r["kind"], r["org"]) for r in listed) == [
+            ("cutoff", org),
+            ("revocation", org),
+        ]
 
 
 @needs_clickhouse
@@ -574,7 +616,7 @@ def _gate_bot(monkeypatch: pytest.MonkeyPatch, subject: str) -> str:
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={}, held=())
 
-    monkeypatch.setattr(authz, "_remembered", remembered)
+    monkeypatch.setattr(authz, "remembered", remembered)
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(revocation, "revoked_outright_any_case", lambda subject, org="": False)
     acting = AuthInfo(
@@ -614,7 +656,7 @@ def test_the_listing_reads_a_bot_from_a_subject_as_the_gate_does(
         **{prefix + subject: bot for subject, bot in _BOT_OF.items() for prefix in prefixes},
         _OA + "acme/sa:ci": "",
     }
-    assert {key: revocation._key_bot(key) for key in keys} == in_statement
+    assert {key: revocation.key_bot(key) for key in keys} == in_statement
 
 
 @needs_clickhouse

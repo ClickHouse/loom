@@ -57,3 +57,37 @@ def test_the_statement_reads_a_table_with_no_replicas_as_one_server() -> None:
     rows = run([ddl("read_receipts")], replica_shape.SHAPE_SQL, {"db": "loom"})
     assert classify(rows) == ReplicaShape("single_server")
     assert run([], replica_shape.SHAPE_SQL, {"db": "loom"}) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "inactive"),
+    [
+        ([], []),
+        ([_row("MergeTree")], [(0.0, {})]),
+        ([_row("SharedMergeTree", 3, 1)], [(0.0, {})]),
+        ([_row("ReplicatedMergeTree", 2, 2)], [(0.0, {})]),
+        ([_row("ReplicatedMergeTree", 2, 1)], [(1.0, {})]),
+        ([_row("ReplicatedMergeTree", 3, 1)], [(2.0, {})]),
+    ],
+)
+def test_the_replica_gauge_counts_inactive_replicas_and_reads_nothing_it_cannot_tell(
+    monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], inactive: list[Any]
+) -> None:
+    from types import SimpleNamespace
+
+    from server.core.ch_names import database
+    from server.observability import otel_probes
+
+    sent: list[tuple[str, Any]] = []
+    columns = ["engine", "total_replicas", "active_replicas"]
+    result = SimpleNamespace(
+        column_names=columns, result_rows=[[r[c] for c in columns] for r in rows]
+    )
+
+    def query(sql: str, parameters: Any = None) -> Any:
+        sent.append((sql, parameters))
+        return result
+
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: SimpleNamespace(query=query))
+    assert otel_probes._probe_replicas() == {"replicas_inactive": inactive}
+    assert sent == [(replica_shape.SHAPE_SQL, {"db": database()})]

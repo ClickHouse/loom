@@ -1,13 +1,19 @@
 """Every ClickHouse table the erasure census knows as holding content is labelled, a
-dependent of a labelled table, a labelled history, or listed in
+dependent of a labelled table, a labelled history, a derived table (`DERIVED_TABLES`,
+held to its rule by `test_derived_tables.py`), or listed in
 `label_scope.UNLABELLED_TABLES` with its reason, and every labelled table's columns are in
-`schemas/schema.sql` (docs/architecture/labels.md). A table added to the census fails here
-until it is classified."""
+`schemas/schema.sql`, or `schemas/content_schema.sql` for a content shard's heads
+(docs/architecture/labels.md). A table added to the census fails here
+until it is classified, and a table that carries removals until the rollback note of
+`docs/operations/upgrades.md` counts them in it."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
+from pathlib import Path
 
+from scripts.codegen import content_schema
 from server.core import label_scope
 from server.erasure.store import census
 from tests.unit.schema_ddl import columns, tables
@@ -24,7 +30,9 @@ _LISTS = {
     "LABELLED_TABLES": frozenset(label_scope.LABELLED_TABLES),
     "DEPENDENT_TABLES": frozenset(label_scope.DEPENDENT_TABLES),
     "LABELLED_HISTORY": frozenset(label_scope.LABELLED_HISTORY),
+    "DERIVED_TABLES": frozenset(label_scope.DERIVED_TABLES),
     "UNLABELLED_TABLES": frozenset(label_scope.UNLABELLED_TABLES),
+    "CONTENT_HEAD_TABLES": frozenset(label_scope.CONTENT_HEAD_TABLES),
 }
 
 
@@ -46,7 +54,9 @@ def _short(table: str) -> str:
 
 def test_every_content_table_is_classified() -> None:
     missing = _unclassified(_content_tables())
-    assert not missing, f"add to label_scope (labelled, dependent or unlabelled): {missing}"
+    assert not missing, (
+        f"add to label_scope (labelled, dependent, derived or unlabelled): {missing}"
+    )
 
 
 def test_a_new_content_table_fails_until_classified() -> None:
@@ -77,6 +87,13 @@ def test_the_head_and_history_tables_carry_the_head_columns() -> None:
     assert set(label_scope.HEAD_COLUMNS) == set(_HEAD_TYPES)
 
 
+def test_a_content_shard_head_table_carries_the_head_columns() -> None:
+    shard = content_schema.tables()
+    for table in label_scope.CONTENT_HEAD_TABLES:
+        stored = shard[table.removeprefix("content.")].columns
+        assert {c: stored.get(c) for c in _HEAD_TYPES} == _HEAD_TYPES, table
+
+
 def test_every_history_is_of_a_labelled_head() -> None:
     assert set(label_scope.LABELLED_HISTORY.values()) <= set(label_scope.LABELLED_TABLES)
 
@@ -92,7 +109,8 @@ def test_the_dependent_tables_carry_the_dependent_columns() -> None:
 
 def test_the_graph_index_copies_carry_no_label_column() -> None:
     # A graph table and its staging table must keep the same columns in the same order.
-    for table in ("chunk_vectors", "memory_vectors"):
+    classes = ("code", "conversations", "entities", "tracker", "other")
+    for table in ("chunk_vectors", "memory_vectors", *(f"{c}_hnsw" for c in classes)):
         assert table in tables()
         assert not set(_HEAD_TYPES) & set(columns(table)), table
 
@@ -106,3 +124,12 @@ def test_the_defaults_are_fresh_lists() -> None:
         "derived_from_run": "",
     }
     assert first["input_namespaces"] is not second["input_namespaces"]
+
+
+def test_the_rollback_note_counts_the_removals_of_every_table_that_carries_them() -> None:
+    page = (Path(__file__).parents[2] / "docs/operations/upgrades.md").read_text()
+    counted = re.findall(
+        r"^SELECT count\(\) FROM (loom\.\w+) WHERE notEmpty\(reach_removed\);$", page, re.M
+    )
+    carriers = _LISTS["LABELLED_TABLES"] | _LISTS["DEPENDENT_TABLES"] | _LISTS["LABELLED_HISTORY"]
+    assert sorted(counted) == sorted(carriers)

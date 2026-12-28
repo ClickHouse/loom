@@ -77,8 +77,11 @@ def test_a_row_holds_every_column() -> None:
     assert row["low_confidence"] == [(30, 34, 0.42, 6000), (40, 44, 0.31, -1)]
     assert row["participant_emails"] == ["ana@acme.com"]
     assert row["speaker_keys"] == ["email:ana@acme.com", "name:ana ruiz", "name:ben"]
-    lengths = {len(row[c]) for c in row if c.startswith("turn_")}  # type: ignore[arg-type]
+    turn_columns = [c for c in row if c.startswith("turn_") and c != "turn_kind"]
+    lengths = {len(row[c]) for c in turn_columns}  # type: ignore[literal-required]
     assert lengths == {3}
+    # A map with no event turn writes no turn kind, as a build without the column does.
+    assert row["turn_kind"] == []
 
 
 def test_a_row_reads_back_as_its_map() -> None:
@@ -141,6 +144,44 @@ def test_participants_without_a_bot_are_written_as_before() -> None:
     assert row["turn_author_kind"] == ["", "", ""]
 
 
+def test_person_keys_round_trip_per_participant_and_as_the_rows_union() -> None:
+    """Fails when a participant's identity is lost on the way back, lands on another
+    participant, or is missing from the column S10's index reads."""
+    ana, ben = _chat().participants
+    tm = replace(
+        _chat(),
+        participants=(replace(ana, person_keys=("k1", "k2")), replace(ben, person_keys=("k2",))),
+    )
+    row = turn_row(_doc(), tm, version=1)
+    assert row["person_keys"] == ["k1", "k2"]
+    assert [p.get("person_keys") for p in json.loads(row["participants"])] == [
+        ["k1", "k2"],
+        ["k2"],
+    ]
+    assert turn_map_of(row, with_turns=True) == tm
+    assert turn_map_of(row, with_turns=False).participants == tm.participants
+
+
+def test_a_map_with_no_identity_writes_no_person_keys() -> None:
+    row = turn_row(_doc(), _chat(), version=1)
+    assert row["person_keys"] == []
+    assert all("person_keys" not in p for p in json.loads(row["participants"]))
+    assert all(p.person_keys == () for p in turn_map_of(row, with_turns=False).participants)
+
+
+def test_a_verified_email_round_trips_and_an_unverified_one_writes_no_key() -> None:
+    """Fails when the flag is lost on the way back, lands on another participant, or a map
+    with no verified email is written other than as a build without the flag writes it."""
+    ana, bot = _chat().participants
+    tm = replace(_chat(), participants=(replace(ana, email_verified=True), bot))
+    row = turn_row(_doc(), tm, version=1)
+    assert [p.get("email_verified") for p in json.loads(row["participants"])] == [True, None]
+    assert turn_map_of(row, with_turns=True) == tm
+    plain = turn_row(_doc(), _chat(), version=1)
+    assert all("email_verified" not in p for p in json.loads(plain["participants"]))
+    assert turn_map_of(plain, with_turns=False).participants == _chat().participants
+
+
 @pytest.mark.parametrize("stored", [None, [], ["person"], ["person", "robot"]])
 def test_a_row_whose_kinds_do_not_match_its_turns_reads_unknown(stored: list[str] | None) -> None:
     row: dict[str, Any] = dict(turn_row(_doc(), _chat(), version=1))
@@ -150,6 +191,37 @@ def test_a_row_whose_kinds_do_not_match_its_turns_reads_unknown(stored: list[str
         row["turn_author_kind"] = stored
     kinds = [t.author_kind for t in turn_map_of(row, with_turns=True).turns]
     assert kinds == (["person", ""] if stored == ["person", "robot"] else ["", ""])
+
+
+def _issue() -> TurnMap:
+    """An issue thread: the body, a comment, then one field change."""
+    return replace(
+        _chat(),
+        item_type="issue_thread",
+        turns=(
+            Turn(1, "Ana Ruiz", 0, None, None, START, 0, 20, "", None, author_kind="person"),
+            Turn(2, "Monitor", 1, None, None, START, 22, 60, "", None, author_kind="bot"),
+            Turn(3, "Ana Ruiz", 0, None, None, START, 62, 90, "", None, turn_kind="event"),
+        ),
+    )
+
+
+def test_an_event_turn_round_trips_its_kind() -> None:
+    row = turn_row(_doc(), _issue(), version=1)
+    assert row["turn_kind"] == ["", "", "event"]
+    assert turn_map_of(row, with_turns=True) == _issue()
+
+
+@pytest.mark.parametrize("stored", [None, [], ["", "event"], ["", "", "edit"]])
+def test_a_row_whose_turn_kinds_do_not_match_its_turns_reads_messages(
+    stored: list[str] | None,
+) -> None:
+    row: dict[str, Any] = dict(turn_row(_doc(), _issue(), version=1))
+    if stored is None:
+        del row["turn_kind"]  # a row read before the column existed
+    else:
+        row["turn_kind"] = stored
+    assert [t.turn_kind for t in turn_map_of(row, with_turns=True).turns] == ["", "", ""]
 
 
 @pytest.mark.asyncio
@@ -195,6 +267,21 @@ async def test_has_turn_map_reads_any_version_by_its_key() -> None:
     (read,) = ch.statements("FROM loom.discussion_turns")
     assert "FINAL" not in read.sql and read.sql.rstrip().endswith("LIMIT 1")
     assert read.params == {"org": "acme", "namespace": "meetings", "uri": "u", "revision": 3}
+
+
+@pytest.mark.asyncio
+async def test_the_mapped_keys_are_read_by_key_from_any_version() -> None:
+    """Fails when the read keeps only the newest version (FINAL) or reads past the keys:
+    any version of a map at a key means the revision is mapped."""
+    ch = RecordingCH().on("FROM loom.discussion_turns", [{"source_uri": "u", "revision": 3}])
+    keys = [("u", 3), ("v", 1)]
+    assert await discussion_turns.mapped_among("acme", "docs", keys, ch=ch) == {("u", 3)}  # type: ignore[arg-type]
+    (read,) = ch.statements("FROM loom.discussion_turns")
+    assert "FINAL" not in read.sql and "{keys:Array(Tuple(String, UInt64))}" in read.sql
+    assert read.params == {"org": "acme", "namespace": "docs", "keys": keys}
+    no_keys = RecordingCH()
+    assert await discussion_turns.mapped_among("acme", "docs", [], ch=no_keys) == set()  # type: ignore[arg-type]
+    assert no_keys.calls == []
 
 
 @pytest.mark.asyncio

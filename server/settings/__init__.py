@@ -104,6 +104,10 @@ OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
 # process to run the centroids' migration (`server.insights.app.setting_gates`).
 DOCUMENTS_METHOD_DEFAULT_SETTING = "vector_method_default_documents"
 
+# The memory class's default vector search method, whose `hnsw` waits for every live
+# process to run the memory key leg's migration (`server.insights.app.setting_gates`).
+MEMORY_METHOD_DEFAULT_SETTING = "vector_method_default_memory"
+
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
@@ -114,6 +118,11 @@ KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
 # (`server.insights.app.setting_notices`).
 AUDIT_READS_REQUIRED_SETTING = "audit_reads_required"
 
+# The deployment defaults of the collection limits on per-item content
+# (`server.core.per_item_scope.LIMIT_NAMES`); a value narrower than `any` waits for the
+# fleet (`server.insights.app.setting_gates`).
+PER_ITEM_DEFAULT_SETTINGS = ("knowledge_recall_per_item_default", "knowledge_bulk_per_item_default")
+
 # The cap on a mirrored source's permission bound, which the refusal of a larger bound and
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
@@ -121,6 +130,14 @@ PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 # The bound on one person's email aliases, which a refusal past it names
 # (`server.auth.alias_rows.refusal`).
 ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
+
+# The bound on the nodes one link filter of a search reads, which a refusal past it names
+# (`server.knowledge.app.link_filters`).
+LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
+
+# The bound on the attributes a link carries, which a `linked_to` naming more names
+# (`server.knowledge.app.link_filters`).
+RELATION_ATTRIBUTES_MAX_SETTING = "knowledge_relation_attributes_max"
 
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
@@ -131,6 +148,8 @@ ENDPOINT_SETTINGS = frozenset(
     {
         # model, embedding and rerank providers, and the gateway's token endpoint
         "anthropic_base_url",
+        "content_embedding_base_url",
+        "content_embedding_previous_base_url",
         "embedding_base_url",
         "inference_token_url",
         "local_llm_base_url",
@@ -166,6 +185,15 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
+
+# The chunks from which a namespace's documents graph pays off, which a dry run's
+# `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
+VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
+
+# The share of a scope's searches a graph does not serve past which it reads as not
+# helping, which a dry run's `rarely_served` warning names.
+VECTOR_NOT_HELPING_SETTING = "vector_method_not_helping_share"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -351,11 +379,26 @@ class Settings(
         on (`follow_llm_configuration`)."""
         return self.llm_disabled() and "memory_conflict_resolver_enabled" in self._inferred_fields
 
+    def conflict_resolver_left_off(self) -> bool:
+        """Whether the conflict resolver is off though a load of the LLM in force would turn
+        it on: no source set its switch, the environment named no real LLM, and a saved
+        configuration moves the switch only over LOOM_LLM_PROVIDER=none
+        (`follow_llm_configuration`)."""
+        return (
+            not self.memory_conflict_resolver_enabled
+            and "memory_conflict_resolver_enabled" in self._inferred_fields
+            and self._conflict_resolver_default()
+        )
+
     def ch_users_per_statement(self) -> bool:
         """Whether a statement can run as a ClickHouse user other than Loom's own (the
         analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:
         it ignores a login and refuses `EXECUTE AS`."""
         return self.storage != "chdb"
+
+    def analysis_runs(self) -> bool:
+        """SQL requires operator opt-in and a separate ClickHouse user per statement."""
+        return self.ch_analysis_enabled and self.ch_users_per_statement()
 
     def provider_of(self, model: str) -> str:
         """The provider a job's `model` runs on (`server.core.llm_provider.provider_of`)."""
@@ -590,18 +633,23 @@ __all__ = [
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
     "KEEP_OUT_MAX_SETTING",
+    "LINK_NODES_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_ALLOWLIST_SETTING",
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RELATION_ATTRIBUTES_MAX_SETTING",
     "RERANK_JOINED_LIVE",
     "RerankEndpoint",
     "Settings",
     "Transmitter",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
+    "VECTOR_MIN_CHUNKS_SETTING",
+    "VECTOR_NOT_HELPING_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",

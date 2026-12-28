@@ -16,7 +16,7 @@ import pytest
 
 from server.auth import aliases, bot_flags, consent, machines, reach, sharing
 from server.auth.jwt import open_artifact, sign_artifact
-from server.core import ch
+from server.core import ch, instances
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.read_envelope import Coverage
 from server.identity.api.models_delegation import DelegationConsentLinkInput
@@ -307,7 +307,7 @@ def test_the_audience_phase_answers_the_delegation_state_of_a_bots_read(
 
     monkeypatch.setattr(aliases, "verified_owner", owner)
     monkeypatch.setattr(aliases, "canonical_subject", AsyncMock(side_effect=lambda o, s: s))
-    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(return_value=True))
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=True))
     op = OPERATIONS_BY_NAME["search.query"]
     caller = principal("viewer", subject="sa:helpdesk", org=ORG)
     payload = SimpleNamespace(org=ORG, audience="user:ada")
@@ -327,13 +327,13 @@ def test_the_reply_coverage_says_the_delegation_state_and_the_handlers_answer_st
     answer = {"hits": [], "coverage": held}
     with reach.bound(_reach(), delegation="absent"):
         assert reach.coverage_delegation() == "absent"
-        echoed = gates._echoed(op, answer)
-        plain = gates._echoed(op, {"hits": [], "coverage": {"complete": True}})
-        bare = gates._echoed(op, {"hits": []})
+        echoed = gates.echoed(op, answer)
+        plain = gates.echoed(op, {"hits": [], "coverage": {"complete": True}})
+        bare = gates.echoed(op, {"hits": []})
     assert echoed["audience"] == "user:ada" and echoed["coverage"].delegation == "absent"
     assert held.delegation is None and answer == {"hits": [], "coverage": held}
     assert plain["coverage"] == {"complete": True, "delegation": "absent"}
     assert bare == {"hits": [], "audience": "user:ada"}
     with reach.bound(_reach()):
-        assert gates._echoed(op, answer)["coverage"] is held
+        assert gates.echoed(op, answer)["coverage"] is held
     assert reach.coverage_delegation() is None

@@ -204,7 +204,11 @@ async def test_memory_set_stores_explicit_files_on_both_rows(
 
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
-        _set("Run the join benchmark first.", files=["./src/Interpreters/GraceHashJoin.cpp"])
+        _set(
+            "Run the join benchmark first.",
+            files=["./src/Interpreters/GraceHashJoin.cpp"],
+            wait_for_verdict=True,  # both rows before the answer
+        )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
     assert ch.rows("loom.memory_embeddings")[0]["files"] == ["src/Interpreters/GraceHashJoin.cpp"]
@@ -217,7 +221,9 @@ async def test_memory_set_detects_files_from_the_value(monkeypatch: pytest.Monke
     ch = _wire(monkeypatch, None)
     await write_mod.handle_memory_set(
         _set(
-            "Don't change the default bucket count in GraceHashJoin.cpp without the join benchmark."
+            "Don't change the default bucket count in GraceHashJoin.cpp "
+            "without the join benchmark.",
+            wait_for_verdict=True,
         )
     )
     assert ch.rows("loom.memory")[0]["files"] == ["GraceHashJoin.cpp"]
@@ -262,7 +268,7 @@ class _NsCH:
         (ns,) = _names(p)
         if ns in self.fail:
             raise RuntimeError("boom")
-        return [dict(r) for r in self.by_ns.get(ns, [])]
+        return [dict(r) | {"namespace": ns} for r in self.by_ns.get(ns, [])]
 
 
 def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
@@ -275,11 +281,15 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "pinned": 0,
         "status_text": "active",
         "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "-",
         "updated_at": datetime(2026, 9, 25, 9, 0),
         "matched_files": ["src/a.cpp"],
         "actor": "human:alice",
         "memory_id": f"id-{key}",
         "conflict_with": [],
+        # written in Loom: a row that stores no class prints fenced as copied text
+        "source_class": "asserted",
     }
     base.update(over)
     return base
@@ -363,6 +373,34 @@ async def test_extra_namespace_rows_merge_constraint_first_with_author_and_age(
         '- A team rule wrong or outdated? memory.delete(namespace="code-clickhouse", memory_key=<id>)'
     )
     assert sum("memory.delete" in ln for ln in lines) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_row_and_a_target_row_of_one_key_print_one_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the merge of the caller's and an extra namespace's rows keys a row of the
+    caller's derived shadow apart from the caller's own row of the same key: both would
+    print, where a reader sees one namespace and one key."""
+    from server.auth import authz
+    from server.core.naming import shadow_of
+
+    class _ShadowCH(_NsCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            if _names(dict(params or {})) != ["me"]:
+                return rows
+            derived = _row("shared", "same key, derived", memory_id="id-derived")
+            return [*rows, derived | {"namespace": shadow_of("me")}]
+
+    ch = _ShadowCH({"me": [_row("shared", "same key, mine")], "team": [_row("t", "team")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"team"}))
+    out = await mff.handle_memory_for_file(
+        MemoryForFileInput(org="o", namespace="me", path="src/a.cpp", extra_namespaces=["team"])
+    )
+    assert sorted(h.memory_key for h in out.hits) == ["shared", "t"]
+    assert sum("same key" in ln for ln in out.rendered.splitlines()) == 1
 
 
 @pytest.mark.asyncio
@@ -576,7 +614,7 @@ class _OwnCH(_NsCH):
         self.deadline = statement_timeout_var.get()
         self.calls.append(p)
         rows = [
-            dict(r) | {"row_namespace": ns}
+            dict(r) | {"namespace": ns}
             for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if p["any_actor"] or r["actor"] in p["actors"]
@@ -672,6 +710,32 @@ async def test_all_mine_serves_the_rows_the_caller_wrote_in_their_other_namespac
         ("records", "lesson"),
     ]
     assert [p.line for p in out.printed] == lines[1:4]
+
+
+@pytest.mark.asyncio
+async def test_an_own_row_and_its_shadows_row_of_one_key_print_once(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's rows of another namespace key a row of its derived shadow
+    apart from the namespace's own row of the same key: both would print, where a reader
+    sees one namespace and one key, or the shadow's row names the shadow."""
+    from server.core.naming import shadow_of
+
+    class _ShadowCH(_OwnCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            if "actors" not in dict(params or {}) or "linked" in dict(params or {}):
+                return rows
+            derived = _row("lesson", "The derived copy.", actor=_ME, memory_id="id-derived")
+            return [*rows, derived | {"namespace": shadow_of("records")}]
+
+    ch = _ShadowCH({"records": [_row("lesson", "`run` retries on code 115.", actor=_ME)]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    out = await mff.handle_memory_for_file(_request())
+    assert [h.memory_key for h in out.hits] == ["lesson"]
+    [line] = [ln for ln in out.rendered.splitlines() if ln.startswith("- lesson")]
+    assert line.startswith('- lesson (namespace "records"): ')
 
 
 @pytest.mark.asyncio
@@ -900,7 +964,7 @@ async def test_the_other_rows_print_only_in_the_room_the_requests_rows_left(
 async def test_a_newer_row_stays_above_the_older_one_it_contradicts_through_the_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115: " + "the reason at length " * 7,
@@ -930,7 +994,7 @@ async def test_a_restored_copy_of_a_contradicting_pair_is_paired_in_its_own_name
 ) -> None:
     """A restored namespace keeps the ids: the caller's two namespaces hold the same older
     and newer row, and each newer row goes above the older one of its own namespace."""
-    old = _row("old", "retry on 115", actor=_ME, pinned=1, conflict_with=["id-new"])
+    old = _row("old", "retry on 115", actor=_ME, confidence=1.0, conflict_with=["id-new"])
     new = _row(
         "new",
         "never retry on 115",
@@ -1089,22 +1153,27 @@ class _TakenCH(_OwnCH):
     broken = False
     slow = 0.0
 
+    def __init__(self, by_ns: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(by_ns)
+        self.taken: list[dict[str, Any]] = []
+
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         import asyncio
 
         from server.core.ch import statement_timeout_var
 
         p = dict(params or {})
-        if "repo_tags" not in p:
+        if "BY namespace" not in sql:
             return await super().query_all(sql, p)
         self.taken_sql, self.taken_deadline = sql, statement_timeout_var.get()
         self.calls.append(p)
+        self.taken.append(p)
         if self.broken:
             raise RuntimeError("the taken-up read failed")
         if self.slow:
             await asyncio.sleep(self.slow)
         return [
-            dict(r) | {"row_namespace": ns}
+            dict(r) | {"namespace": ns}
             for ns in _names(p)
             for r in self.by_ns.get(ns, [])
             if r["matched_files"]
@@ -1125,8 +1194,8 @@ def _take_up(monkeypatch: pytest.MonkeyPatch, namespaces: list[str]) -> list[tup
     return asked
 
 
-def _taken(ch: _NsCH) -> list[dict[str, Any]]:
-    return [c for c in ch.calls if "repo_tags" in c]
+def _taken(ch: _TakenCH) -> list[dict[str, Any]]:
+    return ch.taken
 
 
 def _noted() -> list[str]:
@@ -1217,6 +1286,60 @@ async def test_a_taken_up_line_names_its_namespace_and_author_and_is_capped(
     assert footer.startswith("- A team rule wrong or outdated? ")
     [printed] = out.printed
     assert (printed.namespace, printed.line, printed.binding) == ("team-pay", line, True)
+
+
+@pytest.mark.asyncio
+# The second name fits the line's cut, and its shadow's name does not.
+@pytest.mark.parametrize("name", ["team-pay", "team-" + "p" * 110])
+async def test_a_taken_up_row_of_a_derived_shadow_is_its_namespaces(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, name: str
+) -> None:
+    """Fails when a taken-up row stored in its namespace's derived shadow, where a labelled
+    write saves it, drops every taken-up row, or reads in the reply as another namespace's
+    row than the one taken up, as a shadow's name cut inside its suffix would."""
+    from server.core.label_scope import present_answer
+    from server.core.naming import shadow_of
+
+    shadow = shadow_of(name)
+
+    class _ShadowCH(_TakenCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            return [r | {"namespace": shadow} for r in rows] if "BY namespace" in sql else rows
+
+    ch = _ShadowCH({name: [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, [name])
+    out = present_answer(
+        await mff.handle_memory_for_file(_request(include_taken_up=True)), [shadow]
+    )
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [(name, "rules/no-card-data")]
+    [_, line, _footer] = out.rendered.splitlines()
+    assert line.startswith(f'- Team rule (namespace "{name}", by lee, 3 days ago) [constraint]')
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_namespaces_row_and_its_shadows_row_of_one_key_print_once(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a taken-up namespace's row and its derived shadow's row of the same key
+    are kept apart: the key would print twice and push the namespace's second rule out."""
+    from server.core.naming import shadow_of
+
+    class _ShadowCH(_TakenCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            rows = await super().query_all(sql, params)
+            if "BY namespace" not in sql:
+                return rows
+            derived = _team_rule(value="The derived copy.", memory_id="id-derived")
+            return [derived | {"namespace": shadow_of("team-pay")}, *rows]
+
+    ch = _ShadowCH({"team-pay": [_team_rule(), _team_rule("rules/second")]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [h.memory_key for h in out.hits] == ["rules/no-card-data", "rules/second"]
+    assert sum("rules/no-card-data" in ln for ln in out.rendered.splitlines()) == 1
 
 
 @pytest.mark.asyncio

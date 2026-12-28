@@ -86,11 +86,13 @@
       "participants": [
         {
           "name": "Monitor",
-          "email": null
+          "email": null,
+          "person": null
         },
         {
           "name": "Ana Lima",
-          "email": null
+          "email": null,
+          "person": "entity:person/u0123abcd"
         }
       ],
       "turns": [
@@ -98,6 +100,7 @@
           "turn_id": 1,
           "speaker": "Monitor",
           "author_kind": "bot",
+          "turn_kind": "message",
           "offset_start_ms": null,
           "offset_end_ms": null,
           "recording_file": 0,
@@ -111,6 +114,7 @@
           "turn_id": 2,
           "speaker": "Ana Lima",
           "author_kind": "person",
+          "turn_kind": "message",
           "offset_start_ms": null,
           "offset_end_ms": null,
           "recording_file": 0,

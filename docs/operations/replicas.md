@@ -55,14 +55,20 @@ compares itself with that snapshot at boot and on every heartbeat. A different r
 secret (its tokens and stored credentials would not open elsewhere) or a
 different MUST_MATCH value (its vectors would be in another space) is drift:
 the process is not ready, so the load balancer sends it nothing, and
-`/v1/health` reports the `config_drift` problem with what differs. Not-ready
+`/v1/health` reports the `config_drift` problem with what differs. A
+`LOOM_EMBEDDING_BASE_URL` value names a host, so only a platform admin's answer carries
+it; anyone else's, the readiness reason in `/v1/health/ready` and the workers lease's
+reason name the setting alone. `loom deployment publish --check`, run with a replica's env,
+prints every value that differs, and the server log carries them too. Not-ready
 only stops new connections, so the process also answers every API, MCP and
 sign-in call with `503 CONFIG_DRIFT` and closes the connection: a client's
 retry lands on a replica that agrees. The values
 compared are the env's: a model switch from the dashboard is the deployment's
 (every replica reads it from ClickHouse), so it is no drift, and a replica
 started with the same env after it is ready.
-`/v1/health` `deployment_config` shows the last check and the live hosts.
+`/v1/health` `deployment_config` shows the last check and how many live hosts serve, and,
+in a platform admin's answer, who published the snapshot (`loom deployment publish`
+stamps its host name).
 
 The lease holder never publishes over a snapshot it drifts from: a replica
 with the wrong root secret or embedding model that wins the lease stays not
@@ -176,9 +182,25 @@ docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
 for this one-off container only; the running `loom` service is not changed. Pass the same
 `-f` files the stack starts with, then `retire-from-host.yaml` last.
 
+A data-plane `loom` command run on the host, outside the containers, is a participant too,
+and a server in a container cannot prove it stopped. When one is killed before its shutdown
+finishes, a later such command on that host retires its row once its own work has returned:
+it spends up to 7 s retiring the rows it proves gone and leaves the rest to the commands
+after it. Run as root, it also retires the rows of killed Compose containers, with the same
+check as the override above. `loom participant retire` on that host retires one at once.
+
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see
 [where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
 For an inaccessible host holding unknown legacy identities, positively terminate
 or fence the exact runtime before the documented
 [quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
+
+A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
+`LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)). While a
+ClickHouse replica is down or restarting, searches read no document vector index graph: each
+is cold until the replica answers and an index build pass has loaded the graph on it, and
+searches read each namespace's fallback meanwhile: its coded copy, through its clusters
+once they are verified, or the exact scan where its fallback says `exact`
+([warm-up and fallback](../features/document-vector-search.md#warm-up-and-fallback)).

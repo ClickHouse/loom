@@ -75,6 +75,10 @@ class Grant(TypedDict):
     # (`server.auth.org_connections`); '' for the deployment's own sign-in.
     connection_id: NotRequired[str]
     connection_issuer: NotRequired[str]
+    # A public client's refresh token reads as the person under a consent (`delegation`,
+    # with that consent's id); absent for a sign-in session's.
+    kind: NotRequired[Literal["delegation"]]
+    consent_id: NotRequired[str]
 
 
 class Device(TypedDict):
@@ -255,16 +259,21 @@ def _device(r: dict[str, Any]) -> Device:
     )
 
 
-# Not `refresh`, the type a build without sign-in sessions keeps its refresh
-# tokens under: that build would find these and take a spent one as live.
-_REFRESH_TYPE = "session_refresh"
+# Both refresh grant types, as the Array(String) a statement binds.
+_REFRESH_TYPES = list(pg_oauth_store.REFRESH_TYPES)
 # How long an owed revocation stands in for the revocation, the longest a session's lasts.
 _OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
 
+def _type_of(g: Grant) -> str:
+    if g.get("kind") == "delegation":
+        return pg_oauth_store.PUBLIC_DELEGATION_REFRESH
+    return pg_oauth_store.SESSION_REFRESH
+
+
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
     return {
-        "record_type": _REFRESH_TYPE,
+        "record_type": _type_of(g),
         "id": rid,
         "client_id": g["client_id"],
         "subject": g["subject"],
@@ -278,23 +287,25 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
         "upstream_refresh": seal(UPSTREAM_PURPOSE, g["upstream_refresh"]),
         "connection_id": g.get("connection_id", ""),
         "connection_issuer": g.get("connection_issuer", ""),
+        "consent_id": g.get("consent_id", ""),
         "version": version,
     }
 
 
-async def session_families(subject: str) -> dict[str, int]:
-    """The sign-in sessions of `subject`, in any org, that hold a refresh token
-    not yet expired, ended ones included: each family, and when its newest
+async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
+    """The sign-in sessions of `subject`, in `org` ('' for any org), that hold a refresh
+    token not yet expired, ended ones included: each family, and when its newest
     refresh token was written (unix seconds), which a refresh is judged by."""
     from server.core.ch import get_client
 
     if pg.enabled():
-        return await pg_oauth_store.session_families(subject)
+        return await pg_oauth_store.session_families(subject, org=org)
+    in_org = " AND org = {o:String}" if org else ""
     rows = await get_client().query_all(
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
-        "AND expires_at > toUInt32(now()) GROUP BY family",
-        params={"t": _REFRESH_TYPE, "s": subject},
+        f"AND expires_at > toUInt32(now()){in_org} GROUP BY family",
+        params={"t": pg_oauth_store.SESSION_REFRESH, "s": subject, **({"o": org} if org else {})},
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 
@@ -357,7 +368,7 @@ def _held(g: Grant | Device, key: str) -> str | None:
 def _grant(row: dict[str, Any]) -> Grant:
     """A refresh token's grant from its stored row."""
     upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, row["upstream_refresh"])
-    return {
+    grant: Grant = {
         "client_id": row["client_id"],
         "redirect_uri": "",
         "code_challenge": "",
@@ -374,6 +385,10 @@ def _grant(row: dict[str, Any]) -> Grant:
         "connection_id": row.get("connection_id", ""),
         "connection_issuer": row.get("connection_issuer", ""),
     }
+    if row.get("record_type") == pg_oauth_store.PUBLIC_DELEGATION_REFRESH:
+        grant["kind"] = "delegation"
+        grant["consent_id"] = row["consent_id"]
+    return grant
 
 
 class ClickHouseStore:
@@ -504,7 +519,7 @@ class ClickHouseStore:
             row = await self._ch().query_one(
                 f"SELECT max(version) AS v FROM {_T} "
                 "WHERE record_type = {t:String} AND id = {id:String}",
-                params={"t": _REFRESH_TYPE, "id": rid},
+                params={"t": _type_of(g), "id": rid},
             )
         version = max(time.time_ns(), int((row or {}).get("v") or 0) + 1)
         await self._ch().insert(_T, [_refresh_row(rid, g, version)])
@@ -517,12 +532,12 @@ class ClickHouseStore:
             return None if found is None else _grant(found)
         with own_write_reads():  # handed out a moment ago, maybe through another replica
             row = await self._ch().query_one(
-                f"""SELECT client_id, subject, org, namespaces, roles, expires_at, family,
-                           generation, upstream_refresh, verified_email, connection_id,
-                           connection_issuer
+                f"""SELECT record_type, client_id, subject, org, namespaces, roles, expires_at,
+                           family, generation, upstream_refresh, verified_email,
+                           connection_id, connection_issuer, consent_id
                     FROM {_T} FINAL
-                    WHERE record_type = {{t:String}} AND id = {{id:String}} LIMIT 1""",
-                params={"t": _REFRESH_TYPE, "id": rid},
+                    WHERE record_type IN {{ts:Array(String)}} AND id = {{id:String}} LIMIT 1""",
+                params={"ts": _REFRESH_TYPES, "id": rid},
             )
         return _grant(row) if row else None
 
@@ -748,9 +763,10 @@ _LIVE = (
 def copy_step(ch: Any) -> mode_steps.Step:
     """The one-time step that copies the live clients, refresh grants and owed revocations
     from ClickHouse into Postgres, a page of (record_type, id) keys at a time from the last
-    key copied, then drops ClickHouse's partition of refresh grants. No erasure reaches a
-    row, which holds no memory content, so it leaves no saga's scope out; an org's deletion,
-    which runs after the boot, deletes the copied grants of its sessions."""
+    key copied, then drops ClickHouse's partition of sign-in sessions' refresh grants, the
+    ones that may hold an identity provider token. No erasure reaches a row, which holds no
+    memory content, so it leaves no saga's scope out; an org's deletion, which runs after
+    the boot, deletes the copied grants of its sessions."""
 
     async def page(after: list[str] | None) -> mode_steps.Page:
         key = None if after is None else mode_steps.key_of(after)
@@ -773,13 +789,13 @@ async def _copy_page(ch: Any, after: Sequence[str] | None, limit: int) -> list[d
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT record_type, id, client_id, redirect_uris, client_name, subject, org, "
         "namespaces, roles, created_at, expires_at, family, generation, upstream_refresh, "
-        f"verified_email, connection_id, connection_issuer FROM {_T} FINAL "
+        f"verified_email, connection_id, connection_issuer, consent_id FROM {_T} FINAL "
         "WHERE (record_type > {rt:String} OR (record_type = {rt:String} AND id > {id:String})) "
         f"AND ({_LIVE}) ORDER BY record_type, id LIMIT {{limit:UInt32}}",
         params={
             "rt": record_type,
             "id": rid,
-            "expiring": [_REFRESH_TYPE, "revocation_owed"],
+            "expiring": [*_REFRESH_TYPES, "revocation_owed"],
             "limit": limit,
         },
     )
@@ -794,7 +810,8 @@ DROP_REFRESH_PARTITION = (
 
 
 async def _drop_refresh_partition(ch: Any) -> None:
-    """Drop ClickHouse's refresh grants once copied, so no identity provider token sealed
-    under a root a reseal retires stays there; metadata only, and a second run finds no
-    partition. Nothing reads them there under the Postgres authority."""
+    """Drop the sign-in sessions' refresh grants from ClickHouse once copied, the ones that
+    may hold an identity provider token, so none sealed under a root a reseal retires stays
+    there; metadata only, and a second run finds no partition. A public client's copied
+    grants stay until their TTL; nothing reads either there under the Postgres authority."""
     await ch.execute(DROP_REFRESH_PARTITION)

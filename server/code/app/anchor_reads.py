@@ -126,6 +126,12 @@ class RepoReads:
             ("has", commit), lambda: code.has_commit(self.org, self.cns, commit)
         )
 
+    async def scope(self, commit: str) -> code.IngestScope | None:
+        """`code.ingest_scope`: what the ingest reads at `commit`."""
+        return await self._once(
+            ("scope", commit), lambda: code.ingest_scope(self.org, self.cns, commit)
+        )
+
     async def range(self, base: str, head: str) -> Range | None:
         """None after a force-push or when git cannot tell."""
 
@@ -168,9 +174,7 @@ class RepoReads:
                 return []
             if not touched:
                 return []
-            scope = await self._once(
-                ("scope", head), lambda: code.ingest_scope(self.org, self.cns, head)
-            )
+            scope = await self.scope(head)
             if scope is None:
                 return None
 
@@ -335,9 +339,7 @@ class RepoReads:
         its prefixes (old -> its path at `head`, '' = deleted); None when the range
         cannot be read."""
         changed = await self.range(base, head)
-        scope = await self._once(
-            ("scope", head), lambda: code.ingest_scope(self.org, self.cns, head)
-        )
+        scope = await self.scope(head)
         if changed is None or scope is None:
             return None
         # by prefix first: the denylist is matched only on the files read

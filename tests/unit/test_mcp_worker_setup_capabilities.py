@@ -16,7 +16,8 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.ratelimit import op_class_for
-from server.identity.domain.read_scope import NARROW_REFUSED_OPS
+from server.core.read_envelope import RESUME_ARGS
+from server.identity.domain.read_scope import honours_read_scope
 from server.knowledge.api.models_worker_setup import (
     WorkerCapabilitiesInput,
     WorkerCapabilitiesOutput,
@@ -171,12 +172,13 @@ def test_the_op_is_a_viewer_read_that_is_never_replayed() -> None:
     assert op.idempotent and not op.audit and not op.writes and op.read_only
     # Eight closed words and opaque ids: not text of a private source.
     assert not op.retains_no_payload and not op.session_content
-    assert op.name in NARROW_REFUSED_OPS
+    assert not honours_read_scope(op.name)
     assert op_class_for(op.name) == "knowledge.read"
     status = WorkerCapabilitiesOutput.model_fields["status"].annotation
     assert set(get_args(status)) == PRIVATE_STATUSES
-    # The request's fields, and the reply budget every read takes.
-    assert set(WorkerCapabilitiesInput.model_fields) == {*_body(), "reply_chars"}
+    # The request's fields, the reply budget every read takes, and the resume fields a
+    # cut.next sends (RESUME_ARGS).
+    assert set(WorkerCapabilitiesInput.model_fields) == {*_body(), "reply_chars", *RESUME_ARGS}
     assert list(WorkerCapabilitiesOutput.model_fields) == ["status", *_WORDS]
 
 

@@ -63,6 +63,8 @@ async def remember_and_recall(a: Agent) -> None:
         "Prefers an aisle seat on long flights.",
         tags=["travel"],
         user_id=USER,
+        labels=[],  # told by the user, not read through Loom
+        wait_for_verdict=True,  # so the search below finds it
     )
     print("stored:", res["memory_key"], res["status"], res.get("conflict_verdict", ""))
 
@@ -75,12 +77,17 @@ async def remember_and_recall(a: Agent) -> None:
         print(hit.memory_key, round(hit.similarity, 3), hit.content_excerpt)
 ```
 
-- **One claim per key.** A key reads like a path (`<scope>/<kind>/<id>`). Writing the
-  same key again revises the fact; writing a different key whose value is close to an
-  existing fact is checked against it. The response's `status` and `conflict_verdict`
-  say what happened (a conflict with a pinned fact is rejected with `PINNED_CONFLICT`).
-  [Conflicts and refusal](../features/memory/conflicts-and-refusal.md) covers the
-  verdicts.
+- **One claim per key.** A key reads like a path (`<scope>/<kind>/<id>`). Writing the same
+  key again revises the fact; writing a different key whose value is close to an existing
+  fact is checked against it, and the response's `status` and `conflict_verdict` say what
+  happened. A new key answers `pending`, and with ClickHouse alone so does a key's next
+  value: its check runs after the answer and its verdict lands on the row's `status` (one
+  close to a pinned fact is flagged `conflicted`), and a search finds its value once its
+  search document lands, moments later; until then a search finds no value of a key it
+  revised. A write that waits for its verdict (`wait_for_verdict=True`, as in the example,
+  and a revision under the Postgres authority) is searchable when it answers, and is refused
+  with `PINNED_CONFLICT` when it conflicts with a pinned fact. [Conflicts and
+  refusal](../features/memory/conflicts-and-refusal.md) covers the verdicts.
 - **`user_id` on the read filters to that user's rows.** Without it the search spans the
   whole namespace.
 - **`abstain` is the answer, not an error.** When the best hit is below a similarity gate
@@ -160,8 +167,8 @@ is loaded first and never embedded or ranked
 
 ## 5. Record a task as a run
 
-A run is one agent execution: what it was asked, what it relied on and how it ended.
-Naming the memories a run relied on is the feedback loop: those keys are credited in
+A run is one agent execution: what it was asked, what it used and how it ended.
+Naming the memories a run used is the feedback loop: those keys are credited in
 search ranking, and a later grade can count the outcome against them.
 
 ```python
@@ -174,7 +181,7 @@ async def handle_task(a: Agent) -> None:
             run.final_response = "I don't have the user's seat preference."
         else:
             best = hits[0]
-            run.used(best.memory_key)  # relied on, not merely retrieved
+            run.used(best)  # used, not only served
             run.final_response = f"Booked an aisle seat ({best.content_excerpt})"
         await a.memory.set(
             "support/booking/berlin",
@@ -196,7 +203,7 @@ The same two calls are available directly as `a.run.begin(goal=...)` and
 `a.run.complete(run_id, status=..., memories_used=[...], final_response=...)`;
 `run.complete` also takes a `reflection` (what worked, what failed, lessons) that is
 stored as a `reflection` memory. `a.run.get(run_id)` replays a run with what it wrote,
-recalled and cost. [Runs](../features/runs.md) covers reflections, retention and grades.
+was served and cost. [Runs](../features/runs.md) covers reflections, retention and grades.
 
 ## 6. Put it together
 
@@ -236,6 +243,8 @@ const bot = new Agent("dev", "local", "support-bot", {
 await bot.remember("support/pref/seat", "Prefers an aisle seat on long flights.", {
   userId: USER,
   tags: ["travel"],
+  labels: [], // told by the user, not read through Loom
+  wait_for_verdict: true, // so the search below finds it
 });
 
 const hits = await bot.recall("which seat should I book?", { userId: USER, top_k: 3 });

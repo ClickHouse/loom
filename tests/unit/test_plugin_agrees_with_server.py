@@ -5,7 +5,8 @@ The plugin holds four of the server's constants on its side: three save a reques
 the server would refuse or store empty, and the hint hook's cap is the default of
 the server's; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt, how to write a document over the revision it
-read, and how to report a fact that is not its to change; its `loom-memory` and
+read, how to report a fact that is not its to change, and which spelling of a
+function's name links a memory to it; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
 `loom-mentor` skill names the arguments of `decision.record` and, with the hook
 reference, where the server counts a session's hints and who shows a code once; its
@@ -43,6 +44,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from server.cli._client import _NOT_HEADER_TEXT, token_refusal
 from server.code.api.models_repos import CodeReposInput
+from server.code.domain.anchor import Definition, mentions, resolve
 from server.code.domain.index.remote import REFERENCE_CHARS_MAX, RepoReference
 from server.core.invisible_chars import json_literal
 from server.knowledge.api.models_knowledge import (
@@ -572,6 +574,34 @@ def test_the_report_bullet_names_what_the_op_takes() -> None:
     needed = {REPORT_OP, "memory.get", 'target_kind: "memory"', "target_key", "target_version"}
     assert not needed - set(tokens), f"the bullet does not name {sorted(needed - set(tokens))}"
     assert "version_text" in tokens and "version_text" in MemoryGetOutput.model_fields
+
+
+def test_the_code_name_bullet_says_what_links_a_memory() -> None:
+    """Fails when the memory skill's reference tells a writer that a spelling links a
+    memory to a function and the server reads no code name in it or cannot tell which
+    definition it is, or that one links only the file and the server reads a name: the
+    memory then misses the function's changes. Fails too when it leaves out that a memory
+    with no repository is never linked."""
+    reference = (SKILL / "reference.md").read_text(encoding="utf-8")
+    found = re.search(
+        r"^- \*\*Code names in backticks.*?(?=^- )", reference, re.DOTALL | re.MULTILINE
+    )
+    assert found, "the reference has no bullet on code names"
+    bullet = " ".join(found.group(0).split())
+
+    def names(text: str) -> list[str]:
+        return [m.name for m in mentions(text)]
+
+    linked, plain = re.findall(r'"([^"]+)"', bullet)
+    assert names(linked) == names(linked.replace("`record`", "record()")) == ["record"]
+    assert "(or record())" in bullet
+    assert names(plain) == names("`run` stops the worker") == []
+    assert "`Worker.run`" in bullet and names("`Worker.run`") == ["Worker.run"]
+    twice = [Definition("results.py", f"results.{c}.record", "record") for c in ("Log", "Run")]
+    assert resolve("record", twice, ["results.py"]) is None
+    assert resolve("Run.record", twice, ["results.py"]) == twice[1]
+    assert "or one the files define more than once, takes its class or module" in bullet
+    assert "only when it is tagged `repo:<id>`" in bullet and "code namespace" in bullet
 
 
 def test_the_document_search_section_names_what_the_op_takes() -> None:

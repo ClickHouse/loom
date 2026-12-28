@@ -13,10 +13,10 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import mode_steps, pg, pg_grants
 from server.core.errors import ValidationError
 from server.core.grant_sql import LIVE_GRANT
-from server.core.pg_registry import folded
+from server.core.pg_registry import folded, folded_or_wide
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +168,20 @@ async def creator_row(
     return None if row is None else _naive(row)
 
 
+async def subjects_like(org: str, subject: str) -> list[str]:
+    """The Postgres read of `service_accounts._subjects_like`."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org, subject]):
+        return []
+    rows = await pg.fetch(
+        "SELECT sa_subject FROM loom.service_accounts WHERE org = $1 "
+        f"AND {folded_or_wide('sa_subject', '$2')}",
+        org,
+        subject,
+    )
+    return [str(r["sa_subject"]) for r in rows]
+
+
 # The unrevoked tokens of org `$1` that `$2`, a lower-cased creator, made and that read
 # through its grants, on the creator the server lowered.
 _INHERITING = (
@@ -187,6 +201,24 @@ async def inheriting_tokens(org: str, person: str, limit: int) -> list[str]:
         "ORDER BY created_at DESC LIMIT $3",
         org,
         person.lower(),
+        limit,
+    )
+    return [str(r["sa_subject"]) for r in rows]
+
+
+async def personal_tokens(org: str, persons: Sequence[str], kind: str, limit: int) -> list[str]:
+    """The subjects of the tokens of `kind` made in `org` under one of the lower-case
+    spellings `persons`, revoked ones too, newest first."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org]):
+        return []
+    rows = await pg.fetch(
+        "SELECT sa_subject FROM loom.service_accounts WHERE org = $1 "
+        "AND created_by_folded = ANY($2::text[]) AND kind = $3 "
+        "ORDER BY created_at DESC LIMIT $4",
+        org,
+        pg.storable(list(persons)),
+        kind,
         limit,
     )
     return [str(r["sa_subject"]) for r in rows]
@@ -302,25 +334,31 @@ async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     return [str(r["sa_subject"]) for r in rows]
 
 
-async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
-    """The newest `limit` tokens of `org` made by any of `subs` (lower-cased) or naming a
-    namespace where one of them holds a live admin grant, in one statement over both
-    heads."""
+# `listed_for`'s statement: `$2` the makers, `$3` the admins, whose admin grants are read
+# per spelling (`pg_grants.person_grants`).
+_ADMIN_GRANTS = pg_grants.person_grants(
+    "namespace", f"role = 'admin' AND {LIVE_GRANT}", spellings="$3::text[]"
+)
+_LISTED_FOR = f"""
+    SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, expires_at,
+           revoked_at, revoked_by, kind, client, ns_roles, saves_to
+    FROM loom.service_accounts
+    WHERE org = $1 AND ({folded("created_by")} = ANY($2::text[])
+        OR namespaces && ARRAY(SELECT namespace FROM {_ADMIN_GRANTS} AS g))
+    ORDER BY created_at DESC LIMIT $4
+"""
+
+
+async def listed_for(
+    org: str, makers: list[str], admins: list[str], limit: int
+) -> list[dict[str, Any]]:
+    """The newest `limit` tokens of `org` made by any of `makers` or naming a namespace
+    where one of `admins` holds a live admin grant (both lower-cased: one person's
+    spellings, and those of them that hold grants), in one statement over both heads."""
     await mode_steps.ready(STEP)
     if pg.unstorable(org):
         return []
-    rows = await pg.fetch(
-        "SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, "
-        "expires_at, revoked_at, revoked_by, kind, client, ns_roles, saves_to "
-        "FROM loom.service_accounts WHERE org = $1 "
-        f"AND ({folded('created_by')} = ANY($2::text[]) OR namespaces && ARRAY("
-        "SELECT namespace FROM loom.namespace_grants WHERE org = $1 "
-        f"AND lower(subject) = ANY($2::text[]) AND role = 'admin' AND {LIVE_GRANT})) "
-        "ORDER BY created_at DESC LIMIT $3",
-        org,
-        pg.storable(subs),
-        limit,
-    )
+    rows = await pg.fetch(_LISTED_FOR, org, pg.storable(makers), pg.storable(admins), limit)
     return [_naive(r) for r in rows]
 
 

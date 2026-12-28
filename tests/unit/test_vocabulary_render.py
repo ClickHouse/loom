@@ -61,7 +61,9 @@ def _state(declared: str, shown_state: str, **fields: Any) -> dict[str, Any]:
 
 
 def _vocabulary(*rows: dict[str, Any]) -> CompiledVocabulary:
-    v = compile_vocabulary(list(rows), (), repo_names=NAMES, entries_max=1_000)
+    # every stored parent type linked, as the type tree links an accepted one
+    parents = {r["name"]: r["parent_type"] for r in rows if r.get("parent_type")}
+    v = compile_vocabulary(list(rows), (), repo_names=NAMES, entries_max=1_000, parents=parents)
     assert v is not None
     return v
 
@@ -118,6 +120,43 @@ def test_a_relation_prints_its_kind_and_flag_and_an_entity_type_does_not() -> No
     )
     plain = _entry("owns", kind="relation_verb", description="holds")
     assert render.line(plain, READER, code="full") == "owns (relation) — holds."
+
+
+def test_a_subtype_says_a_kind_of_and_a_relation_names_its_inverse_and_aliases() -> None:
+    subtype = _entry("microservice", parent_type="service", description="one deployable")
+    assert render.line(subtype, READER, code="full") == (
+        "microservice (a kind of service) — one deployable."
+    )
+    verb = _entry(
+        "customer_of",
+        kind="relation_verb",
+        inverse="has_customer",
+        aliases=["client_of", "buyer_of"],
+        description="pays for",
+    )
+    assert render.line(verb, READER, code="full") == (
+        "customer_of (relation; inverse has_customer; also: client_of, buyer_of) — pays for."
+    )
+    one_way = _entry("depends_on", kind="relation_verb", transitive=True, inverse="needed_by")
+    assert render.line(one_way, READER, code="full") == (
+        "depends_on (relation, transitive; inverse needed_by)."
+    )
+
+
+def test_a_line_without_parent_or_inverse_reads_as_before_parent_types() -> None:
+    # A relation's aliases join its line only beside an inverse; a parent type set on a
+    # relation row is not its own.
+    verb = _entry("owns", kind="relation_verb", aliases=["holds"], parent_type="x")
+    assert render.line(verb, READER, code="full") == "owns (relation)."
+    assert render.line(_entry(parent_type=""), READER, code="full") == "customer."
+
+
+def test_a_seed_relation_row_delivers_the_seed_inverse_and_aliases() -> None:
+    # The aliases the list serves for a row that follows the seed: the seed's.
+    row = _row("references", "relation_verb", usage_notes="cite the ticket")
+    assert render.line(_entry(**row), READER, code="none").startswith(
+        "references (relation; inverse referenced_by; also: related_to) — "
+    )
 
 
 def test_a_long_description_keeps_its_cut_mark_and_takes_no_stop() -> None:
@@ -268,6 +307,48 @@ def test_a_cut_index_says_how_many_more() -> None:
     # a budget no name fits counts them all
     body, complete = render.index_body(v, tokens=50)
     assert (body, complete) == (f"{HEAD}\n20 terms; read one with {LOOKUP % 'NAME'}", False)
+
+
+def test_the_index_names_parent_types_and_inverses() -> None:
+    v = _vocabulary(
+        _row("microservice", parent_type="service", aliases=["svc"], usage_notes="x"),
+        _row("service", usage_notes="x"),
+        _row("customer_of", "relation_verb", inverse="has_customer", usage_notes="x"),
+    )
+    body, complete = render.index_body(v, tokens=100)
+    assert complete
+    assert body == (
+        f"{HEAD}\nmicroservice (a kind of service; also: svc), service, customer_of (relation; "
+        f"inverse has_customer); read one with {LOOKUP % 'NAME'}"
+    )
+
+
+def test_a_full_index_drops_the_latest_notes_before_any_name() -> None:
+    # Every name fits bare, every note does not: the notes of the latest-listed terms go
+    # first, and no name is cut.
+    v = _vocabulary(
+        *(_row(f"type_{i}", parent_type="component", usage_notes="x") for i in range(6)),
+        *(
+            _row(f"verb_{i}", "relation_verb", inverse=f"verb_{i}_of", usage_notes="x")
+            for i in range(4)
+        ),
+    )
+    body, complete = render.index_body(v, tokens=100)
+    assert complete
+    types = ", ".join(f"type_{i} (a kind of component)" for i in range(6))
+    assert body == (
+        f"{HEAD}\n{types}, verb_0, verb_1, verb_2, verb_3; read one with {LOOKUP % 'NAME'}"
+    )
+    assert render.shown_tokens(body) <= 100
+    # Where the bare names do not fit either, the list is cut as a list without notes is.
+    names = ", ".join(f"term_number_{i:02}" for i in range(12))
+    cut = _vocabulary(
+        *(_row(f"term_number_{i:02}", parent_type="t", usage_notes="x") for i in range(20))
+    )
+    assert render.index_body(cut, tokens=100) == (
+        f"{HEAD}\n{names}, and 8 more; read one with {LOOKUP % 'NAME'}",
+        False,
+    )
 
 
 def test_joined_writes_the_head_and_one_item_a_line() -> None:

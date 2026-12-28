@@ -18,6 +18,7 @@ from server.code.domain.anchor import (
     resolve,
 )
 from server.code.domain.anchor_state import fingerprint
+from server.code.domain.extract.lang_go import go_dir_scope
 
 
 def _d(path: str, qn: str, body: str = "", line: int = 1) -> Definition:
@@ -225,6 +226,41 @@ def test_the_local_name_drops_only_what_the_path_makes() -> None:
     assert local_name("src.Sample::Sample.fetch_rows", "src/Sample.java") == "Sample.fetch_rows"
 
 
+def test_a_link_to_a_top_level_file_follows_its_definition_under_another_top_level_name() -> None:
+    """Fails when the local name of a top-level file's definition holds the top level's name:
+    a link last read as `root.app::run` in `app.rb` then reads `missing` once `app.rb`
+    changes, though `run` is there under the scope `/.app`, and a missing link is never
+    handed to a definition again. A definition of `root/app.rb` has the same local name."""
+    for qualified_name in ("/.app::Session#open", "root.app::Session#open"):
+        assert local_name(qualified_name, "app.rb") == "Session#open"
+    assert local_name("root.app::Session#open", "root/app.rb") == "Session#open"
+    assert local_name("/.Rakefile::build", "Rakefile") == "build"
+    assert local_name("/.app::run", "lib/app.rb") == "/.app.run"
+    assert local_name("lib.app::run", "app.rb") == "lib.app.run"  # another directory's file
+    link = Link(path="app.rb", qualified_name="root.app::run", body_hash="h1")
+    after = recheck(link, path_now="app.rb", here=[_d("app.rb", "/.app::run", "h1")], head="c2")
+    assert (after.state, after.path, after.qualified_name) == ("moved", "app.rb", "/.app::run")
+
+
+def test_a_link_to_a_top_level_go_package_follows_its_definition_under_another_top_level_name() -> (
+    None
+):
+    """Fails when the local name of a top-level Go file's definition holds the top level's
+    name `root`: a link last read as `root.main::Run` in `server.go` then reads `missing`
+    once `server.go` changes, though `Run` is there under the package scope `/.main`, and
+    a missing link is never handed to a definition again. The file's stem plays no part,
+    as a Go name holds its package, not its file."""
+    for qualified_name in ("/.main::Server::Start", "root.main::Server::Start"):
+        assert local_name(qualified_name, "server.go") == "Server.Start"
+    assert local_name("root.main::Server::Start", "root/server.go") == "Server.Start"
+    assert local_name("/.main::Run", "root/server.go") == "/.main.Run"
+    assert local_name("lib.main::Run", "server.go") == "lib.main.Run"  # another directory's
+    link = Link(path="server.go", qualified_name="root.main::Run", body_hash="h1")
+    here = [_d("server.go", "/.main::Run", "h1")]
+    after = recheck(link, path_now="server.go", here=here, head="c2")
+    assert (after.state, after.path, after.qualified_name) == ("moved", "server.go", "/.main::Run")
+
+
 def test_recheck_marks_removed_code_missing_and_finds_it_again() -> None:
     link = Link(path="src/a.py", qualified_name="src.a.fetch", body_hash="h1")
     gone = recheck(link, path_now="", head="c2")
@@ -411,8 +447,7 @@ def test_a_go_or_rust_definition_keeps_its_local_name_across_a_directory_move() 
 
 
 def _go_name(path: str) -> str:
-    directory = path.rsplit("/", 1)[0] if "/" in path else "root"
-    return f"{directory.replace('/', '.')}.reader::fetch_rows"
+    return f"{go_dir_scope(path.rpartition('/')[0])}.reader::fetch_rows"
 
 
 def test_code_not_found_where_a_successor_may_be_is_unresolved_not_missing() -> None:

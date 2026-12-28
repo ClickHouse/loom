@@ -106,7 +106,7 @@ def test_type_and_member_split() -> None:
     assert split("m::A::b", "a/b.kt") == ("m::A", "b")
     assert split("m::Folio.blank", "a/Folio.scala") == ("m::Folio", "blank")
     assert split("m::helper", "a/B.scala") is None  # a Scala 3 top-level definition
-    assert split("root.report::Q.run", "report.sc") == ("root.report::Q", "run")
+    assert split("/.report::Q.run", "report.sc") == ("/.report::Q", "run")
     # a `.` in another language's member is never Java's spelling
     assert split("pkg.mod::test.table", "pkg/mod.py") == ("pkg.mod", "test.table")
     assert split("helper", "a/b.py") is None

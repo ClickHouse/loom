@@ -4,6 +4,7 @@ of readable namespaces each inheriting branch joins (`context._with_branches`)."
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -59,7 +60,8 @@ class _World:
     async def _restricted_set(self, org: str) -> frozenset[str]:
         if self.down:
             raise ClassificationUnavailable("the restricted set could not be read")
-        return nc._kept(org, {ns: (False, False, p) for ns, p in self.policies.items()}, None)
+        rules = {ns: (False, False, p) for ns, p in self.policies.items()}
+        return nc._kept(org, rules, None, time.monotonic())
 
 
 @pytest.fixture

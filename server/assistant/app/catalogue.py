@@ -1,16 +1,21 @@
-"""The catalogue an answer reads before it plans: the cards of the sources, registrations
-and repository document sets its namespaces hold, as `knowledge.catalog` serves them to
-the answer's token. The cards decide whether the answer runs in corpus mode
-(`corpus_of`), and a corpus answer's system block lists those of a corpus type
-(`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`). Both reads are the
-answer's own and leave no receipt; a catalogue read that fails leaves the answer outside
-corpus mode, never in a wider one.
+"""The catalogue an answer reads before it plans: the cards of the sources, registrations,
+repository document sets and approved composite reads its namespaces hold, as
+`knowledge.catalog` serves them to the answer's token. The cards decide whether the answer
+runs in corpus mode (`corpus_of`), and a corpus answer's system block lists those of a
+corpus type (`corpus.CORPUS_CARDS`) beside the guide of each of its namespaces (`guides`)
+and the facet fields its sources declare (`facet_fields`), which also decide whether it
+may count by facet. Its registration cards list the live operations the answer offers
+(`context.live_offer`), and its composite cards the approved composite reads it offers
+(`composite_parts.offered`). The reads are the answer's own and leave no receipt; a
+catalogue read that fails leaves the answer outside corpus mode, and a facet read that
+fails leaves it without facet counts, never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
-catalogue and the guide once and send the same prompt prefix, and an edit of either
-shows in answers within that time. A catalogue is kept per reader (`read`), since the
-cards are what the answer's token may see, and the kept ones weigh `_KEPT_BYTES` at most;
-a failed read, or one that left a part unread for a cause that passes, is never kept."""
+catalogue, the guides and the facet fields once and send the same prompt prefix, and an
+edit of any of them shows in answers within that time. A catalogue is kept per reader
+and per the answer's `include_per_item` (`read`), since the cards are what the answer's
+token may see as it asked, and the kept ones weigh `_KEPT_BYTES` at most; a failed read,
+or one that left a part unread for a cause that passes, is never kept."""
 
 from __future__ import annotations
 
@@ -22,11 +27,13 @@ from typing import Any, Final
 
 from server.assistant.app.tools import Tools
 from server.assistant.domain import corpus
+from server.core import per_item_scope
 from server.core.ch import query_tag
 from server.core.error_summary import error_summary
 from server.core.ttl_cache import TtlCache
 from server.identity.app import namespace_guide
 from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX
+from server.knowledge.app import facet_reads
 
 log = logging.getLogger(__name__)
 
@@ -43,8 +50,8 @@ _MAX_BYTES: Final = 2_000_000
 # passes (a part whose read failed, reach not verified, document sets not counted yet),
 # so a read that names one serves its answer and is not kept.
 _STEADY_REASONS: Final = frozenset({"hits"})
-# How long a process keeps a catalogue or a guide it read.
-# not a setting: an edit of either shows in answers within it
+# How long a process keeps a catalogue, a guide or the facet fields it read.
+# not a setting: an edit of any of them shows in answers within it
 _CONTEXT_TTL_S: Final = 60.0
 # The bytes of the replies the kept catalogues were read from, at most. Each reader keeps
 # a copy of its own, so this bound, not the entry count, holds a large catalogue to a few
@@ -56,10 +63,10 @@ _KEPT_BYTES: Final = 16 << 20
 @dataclass(frozen=True)
 class CatalogueRead:
     """What the catalogue read returned: every card as served, of every type (`source`,
-    `registration`, `repository_set`), whether a reply was cut short (`more`), whether
-    the read failed, in which case it holds no card, whether a reply left a part unread
-    for a cause that passes (`partial`, `_partial`), and the bytes of the replies it was
-    read from (`size`), which weigh it while it is kept."""
+    `registration`, `repository_set`, `composite`), whether a reply was cut short
+    (`more`), whether the read failed, in which case it holds no card, whether a reply
+    left a part unread for a cause that passes (`partial`, `_partial`), and the bytes of
+    the replies it was read from (`size`), which weigh it while it is kept."""
 
     cards: tuple[Mapping[str, Any], ...]
     more: bool
@@ -68,9 +75,12 @@ class CatalogueRead:
     size: int
 
 
-# The catalogues read, by (org, namespaces, reader digest, mirrored); the guides read, by
-# (org, namespace).
-_cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCache(
+# A kept catalogue's key: (org, namespaces, reader digest, mirrored, the answer's
+# `include_per_item`).
+_CardsKey = tuple[str, tuple[str, ...], str, bool, per_item_scope.Sent]
+# The catalogues read, by `_CardsKey`; the guides read, by (org, namespace); the facet
+# fields declared, by (org, namespaces).
+_cards: TtlCache[_CardsKey, CatalogueRead] = TtlCache(
     _CONTEXT_TTL_S,
     name="assistant.catalogue",
     maxsize=256,
@@ -80,18 +90,22 @@ _cards: TtlCache[tuple[str, tuple[str, ...], str, bool], CatalogueRead] = TtlCac
 _guides: TtlCache[tuple[str, str], str] = TtlCache(
     _CONTEXT_TTL_S, name="assistant.guide", maxsize=256
 )
+_facets: TtlCache[tuple[str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
+    _CONTEXT_TTL_S, name="assistant.facets", maxsize=256
+)
 
 
 async def read(
     tools: Tools, namespaces: Sequence[str], *, reader_digest: str, mirrored: bool
 ) -> CatalogueRead:
     """The catalogue of `namespaces` as `_read` reads it, kept for `_CONTEXT_TTL_S` by the
-    org, the namespaces, `reader_digest` (who the answer reads as) and `mirrored` (whether
-    its token reads mirrored documents), so two readers, or one reader whose answers read
-    other namespaces or another mirror admission, never share one. A failed or partial
-    read is not kept, so an outage, or a count the catalogue has only started, hides
-    cards no longer than it lasts."""
-    key = (tools.org, tuple(namespaces), reader_digest, mirrored)
+    org, the namespaces, `reader_digest` (who the answer reads as), `mirrored` (whether
+    its token reads mirrored documents) and the answer's `include_per_item`, which the
+    read sends, so two readers, or one reader whose answers read other namespaces, another
+    mirror admission or other per-item content, never share one. A failed or partial read
+    is not kept, so an outage, or a count the catalogue has only started, hides cards no
+    longer than it lasts."""
+    key = (tools.org, tuple(namespaces), reader_digest, mirrored, tools.include_per_item)
     if (kept := _cards.get(key)) is not None:
         return kept
     started = time.monotonic()
@@ -151,20 +165,43 @@ def _partial(reply: Mapping[str, Any]) -> bool:
     )
 
 
-async def guide(org: str, namespace: str) -> str | None:
-    """The namespace's guide as its readers read it ('' when it has none), kept for
-    `_CONTEXT_TTL_S`; None when it could not be read, which is not kept."""
-    if (kept := _guides.get((org, namespace))) is not None:
+async def guides(org: str, namespaces: Sequence[str]) -> list[str | None]:
+    """Each of `namespaces`' guides as its readers read it ('' when it has none), in
+    order, each kept for `_CONTEXT_TTL_S`. Those not kept are read in one statement, so a
+    set of any size takes one round trip; None for each of them when it fails, which is
+    not kept."""
+    texts = {ns: kept for ns in namespaces if (kept := _guides.get((org, ns))) is not None}
+    if unread := [ns for ns in namespaces if ns not in texts]:
+        started = time.monotonic()
+        with query_tag("assistant.guide.read"):
+            try:
+                found = await namespace_guide.current_guides(org, unread)
+            except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
+                log.info("assistant guides unread: %s", error_summary(e))
+                return [texts.get(ns) for ns in namespaces]
+        for ns in unread:
+            texts[ns] = found.get(ns, "")
+            _guides.put((org, ns), texts[ns], started=started)
+    return [texts[ns] for ns in namespaces]
+
+
+async def facet_fields(org: str, namespaces: Sequence[str]) -> tuple[str, ...] | None:
+    """The facet fields the active sources of `namespaces` declare, by name, kept for
+    `_CONTEXT_TTL_S`: rules an admin wrote, the same for every reader of the namespaces.
+    None when they could not be read, which is not kept and leaves facet counting out of
+    the answer."""
+    key = (org, tuple(namespaces))
+    if (kept := _facets.get(key)) is not None:
         return kept
     started = time.monotonic()
-    with query_tag("assistant.guide.read"):
+    with query_tag("assistant.facets.read"):
         try:
-            text = (await namespace_guide.current_guide(org, namespace)).content
-        except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
-            log.info("assistant guide unread: %s", error_summary(e))
+            fields = tuple(sorted(await facet_reads.declared(org, namespaces)))
+        except Exception as e:  # noqa: BLE001 — unread facet fields leave the answer without facet counts, never fail it
+            log.warning("assistant facet fields unread: %s", error_summary(e))
             return None
-    _guides.put((org, namespace), text, started=started)
-    return text
+    _facets.put(key, fields, started=started)
+    return fields
 
 
 def corpus_of(catalogue: CatalogueRead) -> bool:
@@ -175,4 +212,4 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
     )
 
 
-__all__ = ["CatalogueRead", "corpus_of", "guide", "read"]
+__all__ = ["CatalogueRead", "corpus_of", "facet_fields", "guides", "read"]

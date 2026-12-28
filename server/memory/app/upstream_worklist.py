@@ -99,14 +99,14 @@ class Evaluation:
         return len({f.note.edge.to_key for f in self.flagged})
 
 
-def _out_of_time(e: BaseException) -> bool:
+def out_of_time(e: BaseException) -> bool:
     """The walk's slice ended: its own deadline, the client's or ClickHouse's."""
     return isinstance(e, TimeoutError | BackendTimeoutError) or (
         error_code(e) == TIMEOUT_EXCEEDED_CODE
     )
 
 
-def _reads(mode: Mode) -> AbstractContextManager[None]:
+def reads(mode: Mode) -> AbstractContextManager[None]:
     """A list reads with sequential consistency. A count reads plainly, inside a caller's
     sequential scope as that scope reads: a count asked right after a settle holds it."""
     if mode == "list":
@@ -139,13 +139,13 @@ async def evaluate(
     progress = upstream.Progress()
     capped = False
     try:
-        with _reads(mode), stops_when_cut():
+        with reads(mode), stops_when_cut():
             async with asyncio.timeout(slice_s):
                 capped = await _walk(
                     org, namespace, scope, mode, upstream_key, left, flagged, progress
                 )
     except Exception as e:
-        if not _out_of_time(e):
+        if not out_of_time(e):
             raise
         capped = True
     if progress.unknown_reason:
@@ -323,7 +323,7 @@ async def list_upstream_changed(
 async def _holds_counted_edge(org: str, namespace: str, mode: Mode) -> bool:
     """Whether the namespace may hold a counted edge, read as the walk reads: a false is
     exact, so the walk is skipped."""
-    with _reads(mode):
+    with reads(mode):
         return await operator_edges.any_counted_edge(org, namespace)
 
 

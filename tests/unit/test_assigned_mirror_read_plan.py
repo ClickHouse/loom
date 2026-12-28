@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.auth.reader_identity import ReaderIdentity
+from server.auth.reader_identity import BotReader, ReaderIdentity
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -26,6 +26,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.settings import settings
+from tests.unit._group_read import answered
 from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
@@ -38,7 +39,9 @@ OTHER = ReaderIdentity("user:bob", frozenset({"bob@example.com"}), frozenset())
 URI = "source-doc:" + SOURCE_ID + ":" + "c" * 64 + "#" + SOURCE_ID
 
 
-def _source(access: str = MIRRORED_ACCESS, bound: int | None = 7200) -> KnowledgeSource:
+def _source(
+    access: str = MIRRORED_ACCESS, bound: int | None = 7200, *, identity_stream: bool = False
+) -> KnowledgeSource:
     return encode_assigned_source(
         org=ORG,
         namespace=NS,
@@ -60,6 +63,7 @@ def _source(access: str = MIRRORED_ACCESS, bound: int | None = 7200) -> Knowledg
             permission_lag_bound_s=bound if access == MIRRORED_ACCESS else None,
         ),
         items=(AssignedItem(id="page-1"),),
+        identity_stream=identity_stream,
     )
 
 
@@ -79,6 +83,7 @@ class _World:
         self.lookup_error: Exception | None = None
         self.listing_reads: list[list[tuple[str, str]]] = []
         self.membership_reads: list[list[tuple[str, str, str]]] = []
+        self.membership_age = timedelta(minutes=1)
         self.viewer = True
         # The copy's access list, as its row in the mirror holds it.
         self.access = _listed(timedelta(minutes=1))
@@ -122,22 +127,24 @@ class _World:
         ]
 
     async def group_members(
-        self, org: str, wanted: list[tuple[str, str, str]]
+        self, org: str, wanted: list[tuple[str, str, str]], emails: frozenset[str] = frozenset()
     ) -> list[dict[str, Any]]:
-        """Every group asked for holds every reader, read a minute ago: a membership row
-        for an assigned source is never asked for, so none of this admits anyone."""
+        """Every group asked for holds ann, read `membership_age` ago; the source has no
+        over-cap row."""
         self.membership_reads.append(list(wanted))
-        return [
+        rows = [
             {
                 "namespace": ns,
                 "source_id": sid,
                 "group": group,
-                "members": ["ann@example.com", "bob@example.com"],
+                "members": ["ann@example.com"],
                 "deleted": False,
-                "read_at": NOW - timedelta(minutes=1),
+                "read_at": NOW - self.membership_age,
             }
             for ns, sid, group in wanted
+            if group
         ]
+        return answered(rows, emails)
 
     async def check_authorized(self, auth: Any, role: Any, org: str, namespace: str) -> None:
         if not self.viewer:
@@ -326,16 +333,104 @@ def test_a_stale_list_admits_nobody_and_is_counted_once_for_the_reader_it_names(
         assert _checked(OTHER.subject, _chunk(0), _chunk(1)) == ([], {})
 
 
+@pytest.mark.parametrize(("age", "admitted"), [(timedelta(minutes=1), 1), (timedelta(hours=3), 0)])
+def test_a_group_admits_its_members_within_the_sources_own_bound(
+    world: _World, age: timedelta, admitted: int
+) -> None:
+    """Fails when a group admits a reader of an assigned source by a membership read
+    past the source's bound (two hours here, shorter than the deployment's day), admits
+    a reader the group does not hold, or is read without the source's over-cap row."""
+    world.latest = _source(identity_stream=True)
+    checked = (NOW - timedelta(minutes=1)).isoformat()
+    world.access = AccessList(groups=("team-x@example.com",), checked_at=checked)
+    world.membership_age = age
+    with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        assert len(_checked(READER.subject, _chunk())[0]) == admitted
+        assert _checked(OTHER.subject, _chunk()) == ([], {})
+    assert world.membership_reads
+    for read in world.membership_reads:
+        assert read == [(MIRROR, SOURCE_ID, ""), (MIRROR, SOURCE_ID, "team-x@example.com")]
+
+
+def test_a_stale_groups_only_list_admits_nobody_and_is_counted_for_its_members(
+    world: _World,
+) -> None:
+    """Fails when a groups-only list past the bound admits a reader, or is counted stale
+    for a reader its group does not hold: it tells only the group's members of the copy."""
+    world.latest = _source(identity_stream=True)
+    world.access = AccessList(
+        groups=("team-x@example.com",), checked_at=(NOW - timedelta(seconds=7300)).isoformat()
+    )
+    with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        assert _checked(READER.subject, _chunk()) == ([], {"acl_stale": 1})
+        assert _checked(OTHER.subject, _chunk()) == ([], {})
+
+
 @pytest.mark.parametrize("age", [timedelta(minutes=1), timedelta(seconds=7300)])
-def test_a_groups_only_list_admits_nobody(world: _World, age: timedelta) -> None:
-    """Fails when a group admits a reader of an assigned source, whose memberships are
-    never read, or when a stale groups-only list is counted for a reader: the list names
-    nobody, so it tells nobody of the copy."""
+def test_a_source_without_its_identity_stream_reads_no_membership(
+    world: _World, age: timedelta
+) -> None:
+    """Fails when a stored membership of an assigned source whose identity stream is off,
+    however recent, admits a reader or counts a stale groups-only list for one, or when the
+    plan reads a membership of that source at all: only the stream writes them, so turning
+    it off ends group admission at once."""
     world.access = AccessList(groups=("team-x@example.com",), checked_at=(NOW - age).isoformat())
     with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        assert _prepared().identity_streams == frozenset()
         assert _checked(READER.subject, _chunk()) == ([], {})
-        assert _checked(OTHER.subject, _chunk()) == ([], {})
-    assert all(read == [] for read in world.membership_reads)
+    assert world.membership_reads == []
+    world.latest = _source(identity_stream=True)
+    with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        assert _prepared().identity_streams == {(MIRROR, SOURCE_ID)}
+
+
+@pytest.mark.parametrize(
+    ("stream", "age", "admitted"),
+    [
+        (True, timedelta(minutes=1), True),
+        (True, timedelta(hours=3), False),
+        (False, timedelta(minutes=1), False),
+    ],
+)
+def test_a_bot_reads_as_a_mapped_group_only_while_the_identity_stream_is_on(
+    world: _World, stream: bool, age: timedelta, admitted: bool
+) -> None:
+    """Fails when a bot reading as a group its mapping names is admitted by a membership
+    of an assigned source whose identity stream is off, or by one read past the source's
+    own bound, or when the plan reads a membership of a source whose stream is off."""
+    world.latest = _source(identity_stream=stream)
+    world.membership_age = age
+    group = (MIRROR, SOURCE_ID, "team-x@example.com")
+    with acting_as(principal("viewer", org=ORG, namespaces=(NS,))):
+        plan = _prepared()
+    plan.reader, plan.keeps_stale = None, False
+    plan.bot = BotReader("sa:triage", ("support",))
+    plan.mappings = {(MIRROR, SOURCE_ID): app.Mapped(groups=frozenset({group[2]}))}
+    found = asyncio.run(plan._fresh_groups([group]))
+    assert (group[2] in found.get((MIRROR, SOURCE_ID), {})) is admitted
+    assert world.membership_reads == ([[group]] if stream else [])
+
+
+def test_a_live_read_trusts_a_membership_only_while_the_identity_stream_is_on(
+    world: _World,
+) -> None:
+    """Fails when a live read of an assigned source whose identity stream is off trusts a
+    stored membership, or reads one, or when one of a source with the stream on is not
+    trusted for the source's own bound."""
+    access = AccessList(groups=("team-x@example.com",))
+
+    def admits(bound_s: int) -> bool:
+        return asyncio.run(
+            app.current_access_admits(
+                ORG, MIRROR, SOURCE_ID, access, reader=READER.subject, bound_s=bound_s
+            )
+        )
+
+    assert app.membership_bound_s(_source()) == 0
+    assert not admits(app.membership_bound_s(_source()))
+    assert world.membership_reads == []
+    assert app.membership_bound_s(_source(identity_stream=True)) == 7200
+    assert admits(7200)
 
 
 def test_a_registration_rewritten_before_the_check_admits_nothing(world: _World) -> None:

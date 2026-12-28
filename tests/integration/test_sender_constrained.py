@@ -34,8 +34,6 @@ PROOF_JWK = ECAlgorithm.to_jwk(PROOF_KEY.public_key(), as_dict=True)
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The consent tests' server with `/v1/whoami`, `/mcp`, the security event receiver, a
     fixed issuer and each request's proof context, binding bot tokens."""
-    from fastapi import FastAPI
-
     from server.auth import oauth, revocation, routes, security_events
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
@@ -43,6 +41,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.transport import http as http_transport
     from server.transport import mcp
     from server.transport.proof_context import ProofContextMiddleware
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -53,7 +52,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.sender_constrained")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
         mcp.attach(app)

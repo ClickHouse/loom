@@ -5,8 +5,8 @@ the bytes it read before.
 
 50,000 rows of one org at the width the migrator declared the table's codec at, a tenth
 of them one user's; a read of the ten nearest rows to one of that user's vectors, before
-and after a user erasure deletes them (`steps_memory.delete_chunk_ivf_by_user`). Skips on
-a ClickHouse whose table carries no `Quantized` codec.
+and after a user erasure deletes them (`steps_memory.delete_chunk_ivf`). Skips on a
+ClickHouse whose table carries no `Quantized` codec.
 
 A defect these fail on: a delete that writes a patch part (ClickHouse then skips the lazy
 rescore and the read takes more bytes than a plain scan), a read that returns a deleted
@@ -25,8 +25,7 @@ from server.core.ch import get_client, query_tag
 from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors import codes_state
 from server.core.vectors.search_settings import vector_search_settings
-from server.erasure.store import steps_memory
-from tests.integration import _in_process
+from tests.integration import _in_process, _vector_index
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.slow
@@ -110,7 +109,7 @@ async def test_a_codes_first_read_stays_codes_first_after_a_users_erasure() -> N
     before, read_before = await _nearest(org, reference, f"{tag}.before")
     assert before[0] == "0"  # the erased user's row is the nearest
 
-    assert await steps_memory.delete_chunk_ivf_by_user(org, ERASED) == ROWS // 10
+    assert await _vector_index.delete_user_copies(org, ERASED) == ROWS // 10
     await codes_state.probe(ch)
     assert codes_state.codes_apply(TABLE, "embedding")
     assert await _patch_parts() == 0

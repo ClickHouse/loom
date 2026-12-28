@@ -45,7 +45,7 @@ vi.mock("../api/memoryLifecycle", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/memoryLifecycle")>()),
   recordMemoryOutcome: vi.fn(),
 }));
-import { getMemory, getProvenance, pinMemory } from "../api";
+import { conflictKeys, getMemory, getProvenance, pinMemory } from "../api";
 import { recordMemoryOutcome } from "../api/memoryLifecycle";
 
 const NS = "code-shop";
@@ -249,7 +249,8 @@ describe("MemoryInspector on a trunk", () => {
     expect(edit).toHaveAccessibleDescription(MAINTAINER);
     const items = await menu();
     await within(items).findByRole("menuitem", { name: "Copy as text" });
-    for (const name of ["Verify", "Stewardship…"]) expect(within(items).queryByRole("menuitem", { name })).toBeNull();
+    for (const name of ["Verify", "Owners & review dates…"])
+      expect(within(items).queryByRole("menuitem", { name })).toBeNull();
   });
 
   // Fails if a trunk's drawer hides that a row this one rests on changed, or offers the
@@ -283,6 +284,21 @@ describe("MemoryInspector on a trunk", () => {
     expect(within(section).getByRole("button", { name: U.lineNames.openUpstream("decision/timeouts") })).toBeVisible();
     expect(within(section).queryByRole("button", { name: U.lineNames.stillHolds("decision/timeouts") })).toBeNull();
     expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+  });
+
+  // Fails if a trunk's row whose code changed offers an attestation, or names the Confirm
+  // that its drawer leaves out.
+  it("on a trunk the code mark is its line alone", async () => {
+    const code: MemoryDetail["code"] = [
+      { code_namespace: NS, path: "src/retry.py", symbol: "retry", state: "changed", changed_since: "9b5c03f1d2e4" },
+    ];
+    seed("admin", { ...ROW, code, review_actions: ["confirm"], review_refusals: {}, review_refusal_text: {} });
+    await open();
+    expect(await screen.findByRole("region", { name: "Code mark" })).toHaveTextContent(
+      "Code changed: retry in src/retry.py, commit 9b5c03f.",
+    );
+    expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+    expect(screen.queryByText("Confirm also clears this.")).toBeNull();
   });
 
   // Fails if a maintainer is told a trunk's decided row loads at session start, which no
@@ -362,5 +378,79 @@ describe("MemoryInspector on a trunk", () => {
     const link = await screen.findByRole("link", { name: /github\.com\/acme\/shop#7/ });
     expect(link).toHaveAttribute("href", "https://github.com/acme/shop/pull/7");
     expect(screen.getByText("“Retries stay under the client's budget.”")).toBeInTheDocument();
+  });
+
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate. The tab adds the trunk's row, which answers no role.
+  const reach = (role: string, row: MyNamespaceEntry) => {
+    seed("admin");
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ada", org: "acme", roles: [role], namespaces: [], reads_org: true },
+      myNamespaces: Object.assign([row], { token_roles_read: true }),
+    });
+  };
+
+  // Fails if the drawer reads the admin claim as a role on the repository: it would offer a
+  // decision and an edit the server refuses.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("%s with no grant on the repository: pin, Edit and Delete need its maintainer", async (_, role) => {
+    reach(role, { ...member("jwt"), added: true });
+    await open();
+    for (const name of ["Edit", "Delete"]) {
+      const button = within(footer()).getByRole("button", { name });
+      await waitFor(() => expect(button).toHaveAccessibleDescription(MAINTAINER));
+      expect(button).toHaveAttribute("aria-disabled", "true");
+    }
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).toHaveAttribute("aria-disabled", "true");
+    expect(pin).toHaveAccessibleDescription(MAINTAINER);
+    await userEvent.click(pin);
+    expect(pinMemory).not.toHaveBeenCalled();
+  });
+
+  // Fails if a code namespace's role is the namespace's until code.repos names it a trunk:
+  // a branch namespace is a repository's too, and an org admin's own reach covers none.
+  it("an org admin who is a reader by grant on a branch namespace is not offered Pin", async () => {
+    reach("ORG_ADMIN", member("viewer"));
+    vi.mocked(sharedCodeRepos).mockResolvedValue([
+      { org: "acme", namespace: NS, repo: "github.com/acme/shop", branch: "b1", primary_namespace: "code-shop-main" },
+    ] as CodeRepoSummary[]);
+    draw();
+    await screen.findByText("Retries stay under the client's budget.", {}, { timeout: 5000 });
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).toHaveAttribute("aria-disabled", "true");
+    expect(pin).toHaveAccessibleDescription(`Needs writer on ${NS}. An admin of it can grant that.`);
+    await userEvent.click(pin);
+    expect(pinMemory).not.toHaveBeenCalled();
+  });
+
+  // Fails if the conflict count is read on an admin claim while code.repos is unanswered, or
+  // after it: the claim is no role on the repository, and the server refuses the read.
+  it("an org admin's own token with no grant on the repository reads no conflict count", async () => {
+    reach("ORG_ADMIN", { ...member("jwt"), added: true });
+    let answer: (rows: CodeRepoSummary[]) => void = () => {};
+    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    draw();
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    await act(async () => {});
+    expect(conflictKeys).not.toHaveBeenCalled();
+    act(() => answer(trunkRows()));
+    await screen.findByRole("button", { name: "More actions" }, { timeout: 5000 });
+    expect(conflictKeys).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant decides and edits.
+  it("an org admin who is a maintainer by grant keeps pin, Edit and Delete", async () => {
+    reach("ORG_ADMIN", member("admin"));
+    await open();
+    for (const name of ["Edit", "Delete"])
+      await waitFor(() => expect(within(footer()).getByRole("button", { name })).not.toHaveAttribute("aria-disabled"));
+    const items = await menu();
+    const pin = await within(items).findByRole("menuitem", { name: "Pin and decide" });
+    expect(pin).not.toHaveAttribute("aria-disabled", "true");
   });
 });

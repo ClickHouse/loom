@@ -312,12 +312,22 @@ GROUP BY op, transport HAVING calls > 0 ORDER BY calls DESC
 
 The error codes are on `loom.request.errors`, by `loom.error_code`, `loom.transport` and
 `loom.status_class`, with no operation: read it with the same step query and
-`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. A
-code per operation is in `loom_telemetry.sli_minute` and `loom.agent_events`.
+`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. Read
+the code per operation from `loom.agent_events`. The minute rollup keeps status counts.
 
 Expect `grants.list` / `namespace.list_mine` / `cost.budget_status` to dominate —
 that is the dashboard polling, not user traffic. Filter them out when
 looking at real usage.
+
+### Namespace health
+
+[The operator dashboard](dashboards/namespace_health.json) reads the request ledger.
+Use a private dashboard with platform operator access. Bind the Unix seconds of
+`loom.sli.namespace_check_time` as `checked_at` to open the 15 minutes that ended at
+that check. Select a row of the affected table to bind both `org` and `namespace`.
+The operation table shows requests, server and client errors, latency percentiles
+for successes, token use and spend. A positive `unpriced` count means the cost is
+incomplete. The failure table gives a request id for the trace and log search.
 
 ### System state — the single-stat row
 
@@ -791,7 +801,7 @@ What the tiles answer, in the order they sit on the board:
 | Answered share of eligible calls per week, by client     | Of the calls the index could answer, how many did it answer in full?                          | `loom.code_hook_events`: `answered` over `answered` plus `no_full_answer`, by `client`                                                                                       |
 | Direct code calls with a session, by client              | Do the agents' own code calls name their session, so the adoption report can count them?      | `loom.code_search_trace` calls not from a hook or a worker: the share with a `session_id`, by `client`, benches filtered out by `consumer`                                   |
 | Feedback loop: outcomes per traced answer                | Is anyone closing the loop?                                                                   | `code_search_trace ⋈ code_search_outcome` on `trace_run_id`, by consumer                                                                                                     |
-| Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `llm.code_*` generation spans                                                                                                                         |
+| Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `chat` generation spans by `loom.llm.stage` (`code_*`, `inline_rerank`)                                                                               |
 
 Joining a Langfuse trace to its loom row: `code_search_trace.otel_trace_id`
 is the 32-hex OTel trace id, which Langfuse shows as the trace id, and

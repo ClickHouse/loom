@@ -11,11 +11,19 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.identity.domain import relation_map
+from server.identity.domain.relation_map import IDENTITY
+from server.identity.domain.relations import RelationDef
 from server.memory.app import graph_holders, graph_settle, graph_undo, triple_projections
+from server.memory.domain.graph_quality import as_stated
 
 LONDON = ("user", "live_in", "london")
 PARIS = ("user", "live_in", "paris")
 SCOPE = SimpleNamespace(org="o", namespace="ns", agent="a")
+# `lives_in`, single-valued, with the alias `resides_in`: its facts are stored as
+# `live_in` and, written before the alias was registered, as `resid_in`.
+LIVES_IN = relation_map.build([RelationDef("lives_in", aliases=("resides_in",), cardinality="one")])
+LONDON_AS_ALIAS = ("user", "resid_in", "london")
 
 
 def _row(fact: tuple[str, str, str], *, closed: datetime | None, seen: datetime) -> dict[str, Any]:
@@ -51,6 +59,15 @@ def restated(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return calls
 
 
+def _vocabulary(monkeypatch: pytest.MonkeyPatch, module: Any, rmap: Any) -> None:
+    """`module` reads `rmap` as the namespace's relation map."""
+
+    async def read(org: str, namespace: str) -> Any:
+        return rmap
+
+    monkeypatch.setattr(module, "relation_map_or_identity", read)
+
+
 def _held(monkeypatch: pytest.MonkeyPatch, *facts: tuple[str, str, str]) -> list[list[Any]]:
     """Live rows hold `facts` and no other value; returns what was asked."""
     asked: list[list[Any]] = []
@@ -70,7 +87,7 @@ async def test_a_value_without_support_is_not_current(monkeypatch, restated) -> 
     # row is deleted, so London, which a live row still holds, is stated again, and
     # Paris is left out of the repair that would close London as it starts.
     _held(monkeypatch, LONDON)
-    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None)
+    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None, same_verb=as_stated)
     (call,) = restated
     assert call["facts"] == frozenset({LONDON})
     assert call["adapter_name"] == "row-fallback"
@@ -80,7 +97,7 @@ async def test_a_value_without_support_is_not_current(monkeypatch, restated) -> 
 async def test_an_open_value_a_live_row_holds_is_current(monkeypatch, restated) -> None:
     # Fails when a relation whose current value has a live row is stated again.
     asked = _held(monkeypatch, LONDON, PARIS)
-    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None)
+    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None, same_verb=as_stated)
     assert restated == []
     assert asked == [[PARIS]]  # only the value that can be current is asked about
 
@@ -99,15 +116,10 @@ async def test_a_revision_that_moves_its_rows_own_value_reads_no_holder_again(
             sent.append(params)
             return _relation()
 
-    async def no_cardinality(org: str, namespace: str) -> dict[str, str]:
-        return {}
-
     async def no_edges(*args: Any, **kw: Any) -> None:
         return None
 
-    from server.identity.app import namespace_ontology
-
-    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", no_cardinality)
+    _vocabulary(monkeypatch, triple_projections, IDENTITY)
     monkeypatch.setattr(triple_projections, "_close_dropped_edges", no_edges)
     await triple_projections.after_the_close(SCOPE, [LONDON], frozenset({PARIS}), ch=Graph())
     assert [p["single"] for p in sent] == [[LONDON[:2]]]
@@ -122,7 +134,11 @@ async def test_a_value_the_close_did_not_find_held_is_still_asked_about(
     # so London, which a live row still holds, is stated again.
     asked = _held(monkeypatch, LONDON)
     await triple_projections._keep_one_current(
-        SCOPE, _relation(), ch=None, held=frozenset({("user", "work_at", "acme")})
+        SCOPE,
+        _relation(),
+        ch=None,
+        same_verb=as_stated,
+        held=frozenset({("user", "work_at", "acme")}),
     )
     assert asked[0] == [PARIS]
     (call,) = restated
@@ -132,14 +148,101 @@ async def test_a_value_the_close_did_not_find_held_is_still_asked_about(
 async def test_no_value_is_stated_again_when_no_live_row_holds_one(monkeypatch, restated) -> None:
     # Fails when a relation left empty gets back a value whose row is gone too.
     _held(monkeypatch)
-    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None)
+    await triple_projections._keep_one_current(SCOPE, _relation(), ch=None, same_verb=as_stated)
     assert restated == []
+
+
+def _relation_under_two_forms() -> list[dict[str, Any]]:
+    """London, stored under the alias's form and closed an hour ago when Paris was
+    stated under the verb's own form; Paris open since."""
+    london, paris = _relation()
+    return [{**london, "relation": LONDON_AS_ALIAS[1]}, paris]
+
+
+async def test_a_value_under_another_form_of_its_verb_is_the_relations_current_one(
+    monkeypatch, restated
+) -> None:
+    # Fails when a relation is grouped by stored form: London, closed by Paris across
+    # the verb's forms, finds no current value under its own and is stated again.
+    _held(monkeypatch, LONDON_AS_ALIAS, PARIS)
+    rows = _relation_under_two_forms()
+    await triple_projections._keep_one_current(
+        SCOPE, rows, ch=None, same_verb=LIVES_IN.fold_for_write
+    )
+    assert restated == []
+
+
+async def test_a_value_closed_across_its_verbs_forms_is_stated_again_from_the_last_close(
+    monkeypatch, restated
+) -> None:
+    # Fails when the relation's last close is looked for under the restated value's form
+    # alone: London, held under the alias's form, is stated again from Berlin's later
+    # close under the verb's own form, and Paris, open under it, is left out of the repair.
+    _held(monkeypatch, LONDON_AS_ALIAS)
+    london, paris = _relation_under_two_forms()
+    berlin_closed = london["invalid_at"] + timedelta(minutes=30)
+    berlin = _row(("user", "live_in", "berlin"), closed=berlin_closed, seen=london["invalid_at"])
+    await triple_projections._keep_one_current(
+        SCOPE, [london, berlin, paris], ch=None, same_verb=LIVES_IN.fold_for_write
+    )
+    (call,) = restated
+    assert call["facts"] == frozenset({LONDON_AS_ALIAS})
+    assert call["restored_at"] == berlin_closed
+    assert call["unheld"] == frozenset({PARIS})
+
+
+async def test_the_close_of_a_dropped_value_reads_every_form_of_its_verb(
+    monkeypatch, restated
+) -> None:
+    # Fails when the close reads only the dropped value's form: Rome, dropped under the
+    # alias's form, finds no current value there and states London again, though Paris
+    # is current under the verb's own form.
+    _held(monkeypatch, LONDON_AS_ALIAS, PARIS)
+    sent: list[dict[str, Any]] = []
+
+    class Graph:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sent.append(params)
+            return _relation_under_two_forms()
+
+    async def no_edges(*args: Any, **kw: Any) -> None:
+        return None
+
+    _vocabulary(monkeypatch, triple_projections, LIVES_IN)
+    monkeypatch.setattr(triple_projections, "_close_dropped_edges", no_edges)
+    rome = ("user", "resid_in", "rome")
+    await triple_projections.after_the_close(SCOPE, [rome], frozenset(), ch=Graph())
+    assert [p["single"] for p in sent] == [[("user", "live_in"), ("user", "resid_in")]]
+    assert restated == []
+
+
+async def test_a_settle_reads_every_form_of_a_single_valued_verb(monkeypatch, restated) -> None:
+    # Fails when the settle reads only the forms its rows link: Paris's row is deleted,
+    # and London, which a live row holds under the alias's form, is not found.
+    from server.memory.store import graph_settle as settle_store
+
+    asked: list[list[tuple[str, str]]] = []
+
+    async def linked(org: str, namespace: str, ids: Any, *, ch: Any) -> list[Any]:
+        return [PARIS]
+
+    async def relation_rows(org: str, namespace: str, relations: Any, *, ch: Any) -> list[Any]:
+        asked.append(list(relations))
+        return _relation_under_two_forms()
+
+    monkeypatch.setattr(settle_store, "linked_facts", linked)
+    monkeypatch.setattr(settle_store, "relation_rows", relation_rows)
+    _vocabulary(monkeypatch, triple_projections, LIVES_IN)
+    _held(monkeypatch, LONDON_AS_ALIAS)
+    await triple_projections.settle_single_valued(SCOPE, ["m1"], repair=False, ch=None)
+    assert asked == [[("user", "live_in"), ("user", "resid_in")]]
+    (call,) = restated
+    assert call["facts"] == frozenset({LONDON_AS_ALIAS})
 
 
 async def test_the_interval_repair_reads_no_unheld_value(monkeypatch) -> None:
     # Fails when the repair of a restated value weighs a value no live row holds, or
     # when a write's own repair, which names none, sends another statement text.
-    from server.identity.app import namespace_ontology
     from server.memory.app import projections
 
     sent: list[tuple[str, dict[str, Any]]] = []
@@ -149,10 +252,7 @@ async def test_the_interval_repair_reads_no_unheld_value(monkeypatch) -> None:
             sent.append((sql, params))
             return []
 
-    async def no_cardinality(org: str, namespace: str) -> dict[str, str]:
-        return {}
-
-    monkeypatch.setattr(namespace_ontology, "load_relation_cardinality", no_cardinality)
+    _vocabulary(monkeypatch, projections, IDENTITY)
     new = [{"subject": "user", "relation": "live_in", "object": "london", "valid_from": None}]
     at = datetime(2026, 9, 1, 12)
     await projections.repair_intervals(SCOPE, new, ch=Graph(), at=at)

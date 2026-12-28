@@ -531,7 +531,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     from server.core.model_work_gate import ModelWorkGate
     from server.transport.model_maintenance import ModelMaintenanceMiddleware
 
-    monkeypatch.setattr(deployment_config, "drift", lambda: state == "drift")
+    monkeypatch.setattr(deployment_config, "drifted", lambda: state == "drift")
     gate = ModelWorkGate()
     if state != "drift":
         gate.close("t", refusal="off the gateway" if state == "refused" else "")
@@ -548,7 +548,7 @@ def test_the_maintenance_middleware_answers_carry_their_class(
     [
         ("col-team-docs", {}),  # a collection
         (PERSONAL_NS, {}),  # someone else's personal collection
-        ("other", {"assistant": True}),  # the assistant toolset
+        ("other", {"no_router": True}),  # recall and assistant
     ],
 )
 def test_the_namespace_screen_names_no_step_where_it_would_not_help(
@@ -569,18 +569,18 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
     assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE" and "next" not in body
 
 
-@pytest.mark.parametrize("assistant", [False, True])
-def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant: bool) -> None:
+@pytest.mark.parametrize("no_router", [False, True])
+def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(no_router: bool) -> None:
     """No default fills an omitted namespace in another org: omitting it would fail
     validation, so the refusal there names only the grant."""
     from server.transport import mcp_auth
 
     auth = principal(Role.VIEWER, org="dev", subject="viewer@dev", service_account=False)
     home = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "x", org="dev", assistant=assistant
+        "loom_memory_get", auth, "x", org="dev", no_router=no_router
     )
     away = mcp_auth._not_accessible_result(
-        "loom_memory_get", auth, "x", org="dev", assistant=assistant, away=True
+        "loom_memory_get", auth, "x", org="dev", no_router=no_router, away=True
     )
     assert "Omit the namespace argument" in home["structuredContent"]["error"]
     text = away["structuredContent"]["error"]

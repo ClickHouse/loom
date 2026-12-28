@@ -1,12 +1,18 @@
 """A Loom server for the parity replay's tests: answers `/v1/whoami`, `knowledge.get`,
-`knowledge.search` and `search.query` from an answers file and records every request it
-was sent.
+`knowledge.search`, `search.query`, `ops.capabilities` and the checks' reads from an
+answers file and records every request it was sent.
 
 The answers file holds `whoami` by bearer token; `get` by token and namespace, as the
 addresses found and those missing; `search` by token, namespace and query, each a search
-answer without its coverage block, which the server adds. `search.query` serves the same
-answer as its knowledge section, with `ignored_args` and the coverage block around it.
-Any other request answers 500, so a test that sends one fails loudly.
+answer without its coverage block, which the server adds; `capabilities`, the
+`ops.capabilities` answer; and `checks` by token and op, each a list of `{match, answer}`
+whose first entry with every `match` field in the request answers it, its coverage block
+added when the request sent `known_as_of`. With `known_as_of`, a check's read answers as
+the server's does for what it answers only for the present: `knowledge.get` without its
+links and facets, naming `links` and `explain` in `ignored_args`, and `knowledge.search` 422
+`PAST_TIME_UNSUPPORTED` for linked items, an order by date or a cursor. `search.query`
+serves a `search` answer as its knowledge section, with `ignored_args` and the coverage
+block around it. Any other request answers 500, so a test that sends one fails loudly.
 
 The SDK wheel smoke (`scripts/gates/sdk_wheel_smoke.py`) serves the replay from this file in
 a virtualenv holding only the wheel and its dependencies, so it imports nothing else when it
@@ -38,6 +44,11 @@ TOKENS = {
 COVERAGE = {"complete": True, "clock": "record"}
 # The keys of a scripted search answer that `search.query` carries around its sections.
 ENVELOPE = ("ignored_args", "coverage")
+# The answer field that holds an op's coverage block for another time.
+COVERAGE_FIELD = {"knowledge.get": "history_coverage"}
+# What `knowledge.get` leaves out of an answer for another time: links are read as they
+# stand now, and so are facets.
+NOW_ONLY_FIELDS = ("graph", "facets", "facet_explain")
 
 # (path, body, token) -> a response that replaces the scripted answer, or None.
 Override = Callable[[str, dict[str, Any], str], httpx.Response | None]
@@ -92,6 +103,14 @@ class ParityServer:
     def answer(self, path: str, body: dict[str, Any], token: str) -> httpx.Response:
         if path == "/v1/whoami" and token in self.answers["whoami"]:
             return httpx.Response(200, json=self.answers["whoami"][token])
+        if path == "/v1/ops.capabilities" and "capabilities" in self.answers:
+            return httpx.Response(200, json=self.answers["capabilities"])
+        op = path.removeprefix("/v1/")
+        for entry in self.answers.get("checks", {}).get(token, {}).get(op, ()):
+            if entry["match"].items() <= body.items():
+                if "known_as_of" in body:
+                    return past_time(op, body, entry["answer"])
+                return httpx.Response(200, json=entry["answer"])
         if path == "/v1/knowledge.get":
             held = self.answers["get"].get(token, {}).get(body["namespace"], {})
             uri = body["source_uri"]
@@ -108,6 +127,23 @@ class ParityServer:
                     answer = {**envelope, "knowledge": answer}
                 return httpx.Response(200, json=answer)
         return httpx.Response(500, json={"detail": {"code": "UNSCRIPTED", "message": path}})
+
+
+def past_time(op: str, body: dict[str, Any], scripted: dict[str, Any]) -> httpx.Response:
+    """A check's scripted answer for another time, with its coverage block, as the server
+    answers it: what the read serves only for the present is left out or refused."""
+    expand = body.get("expand") or {}
+    if op == "knowledge.search" and (
+        expand.get("links") is not None or body.get("order") == "recent" or body.get("cursor")
+    ):
+        detail = {"code": "PAST_TIME_UNSUPPORTED", "message": "with known_as_of"}
+        return httpx.Response(422, json={"detail": detail})
+    answer = {COVERAGE_FIELD.get(op, "coverage"): COVERAGE, **scripted}
+    if op == "knowledge.get":
+        answer = {k: v for k, v in answer.items() if k not in NOW_ONLY_FIELDS}
+        if ignored := [k for k in ("links", "explain") if body.get(k) is not None]:
+            answer["ignored_args"] = ignored
+    return httpx.Response(200, json=answer)
 
 
 def token_of(headers: httpx.Headers | dict[str, str]) -> str:

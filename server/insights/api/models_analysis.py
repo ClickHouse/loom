@@ -1,22 +1,17 @@
-"""Wire models of `insights.query` and `insights.catalog`: read-only SQL over
-the analysis allowlist, held to the token's org and namespace by ClickHouse."""
+"""Report requests, results and catalog for insights.query and insights.catalog."""
 
 from __future__ import annotations
 
-import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, SparseEnvelope
+from server.insights.domain.doc_sets import DOC_SET_NAME
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DOC_SETS_CEILING
-
-# A document set's name: its statement reads it as the table `docs_<name>`. Checked by a
-# validator, not a key type, so each SDK types the sets' values.
-DOC_SET_NAME = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
 class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
@@ -27,9 +22,10 @@ class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
         min_length=1,
         max_length=20_000,
         description=(
-            "One SELECT or WITH statement over the tables insights.catalog lists; it reads "
-            "only this namespace's rows. A trailing FORMAT is a syntax error, and SETTINGS "
-            "cannot raise a cap or change the scope."
+            "Report SELECT over one insights.catalog table or docs_<name>. Select fields "
+            "and aggregates such as count(), sum, avg, min, max or uniqExact. Filter with "
+            "WHERE comparisons joined by AND. Group and order by selected names or AS "
+            "aliases. No arbitrary SQL, WITH, joins or SETTINGS."
         ),
     )
     limit: int = Field(
@@ -96,7 +92,7 @@ class DocSetReport(BaseModel):
     resolve_ms: int = 0
 
 
-class InsightsQueryOutput(AudienceEcho):
+class InsightsQueryOutput(SparseEnvelope, AudienceEcho):
     # The statement's result columns, each with its ClickHouse type.
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail
@@ -112,10 +108,10 @@ class InsightsQueryOutput(AudienceEcho):
     sql_digest: str = ""
     # The document sets the statement read, in name order; empty without `doc_sets`.
     doc_sets: list[DocSetReport] = Field(default_factory=list)
-    # The statement that ran: the SQL headed by one comment line per document set naming
+    # The requested report headed by one comment line per document set naming
     # what it selects; '' without `doc_sets`.
     statement: str = ""
-    # What the document sets' reads covered; null without `doc_sets`.
+    # What the document sets' reads covered; absent without `doc_sets`.
     coverage: Coverage | None = None
 
 
@@ -138,7 +134,7 @@ class CatalogTable(BaseModel):
     columns: list[CatalogColumn]
 
 
-class InsightsCatalogOutput(BaseModel):
+class InsightsCatalogOutput(SparseEnvelope):
     # The tables insights.query reads, with their columns and how to read them;
     # `documents` lists a document's `tags`, `source_link` and `dated_at` to count by,
     # and no column of its text.

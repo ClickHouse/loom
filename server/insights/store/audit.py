@@ -2,9 +2,9 @@
 
 The row_hash is per-row (SHA-256 of the canonical row), not a chain. This repo
 does not compute it — that lives in `server.observability.audit`; appends go
-through the audit writer. Reads here: trace by request_id, recent events by
-(org, namespace), and the span pages the audit verifier and `loom compliance
-verify-chain` walk (`verify_pages`).
+through the audit writer. Reads here: one request's events in a namespace, recent
+events by (org, namespace), and the span pages the audit verifier and `loom
+compliance verify-chain` walk (`verify_pages`).
 
 Checkpoints (loom.audit_checkpoints) are the one thing this repo writes: the
 verifier seals closed windows through `insert_checkpoint` and `window_stats`, and
@@ -57,23 +57,30 @@ def _hydrate(row: dict[str, Any]) -> AuditRow:
 
 
 async def list_by_request_id(
+    org: str,
+    namespace: str,
     request_id: str,
     *,
     ch: _CHClient | None = None,
     limit: int = 100,
 ) -> list[AuditRow]:
-    """Trace every event tagged with this request_id (uses the request_id skip index)."""
+    """The events of request `request_id` in `namespace` of `org`, oldest first, `limit`
+    at most, whatever their type. A request id is its caller's to choose, so it selects
+    rows inside the namespace and none outside it. The read takes the namespace's range
+    of the sort key `(org, namespace, event_type, ts)`, and the bloom filter on
+    `request_id` skips the granules there that do not hold the id."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
         SELECT ts, event_type, org, namespace, actor,
                subject, request_id, row_hash
         FROM loom.audit_log
-        WHERE request_id = {rid:String}
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND request_id = {rid:String}
         ORDER BY ts ASC
         LIMIT {limit:UInt32}
         """,
-        params={"rid": request_id, "limit": int(limit)},
+        params={"org": org, "ns": namespace, "rid": request_id, "limit": int(limit)},
     )
     return [_hydrate(r) for r in rows]
 
@@ -122,7 +129,23 @@ _DOCUMENT_MATCH = (
 # so a term's whole history is read with no time bound; an org-wide read has no namespace
 # prefix and reads every granule of the org. Every successful call of an audited op writes
 # its row, a dry run too; a preview is no part of the history.
-ONTOLOGY_EVENTS = ("namespace.register_ontology", "namespace.confirm_ontology")
+# The org layer's rows (every namespace of the org inherits it) are filed under namespace
+# `-`; a read of one namespace's audit merges them (`ORG_ONTOLOGY_MATCH`).
+ORG_ONTOLOGY_EVENTS = (
+    "org.register_ontology",
+    "org.set_inherited_ontology",
+    "org.apply_ontology",
+)
+ONTOLOGY_EVENTS = (
+    "namespace.register_ontology",
+    "namespace.confirm_ontology",
+    "namespace.set_inherited_ontology",
+    # one row per term an apply wrote; its summary row names no term (kind "-")
+    "namespace.apply_ontology",
+    *ORG_ONTOLOGY_EVENTS,
+)
+# A namespace's rows and its org layer's vocabulary rows, each a range of the sort key.
+ORG_ONTOLOGY_MATCH = " OR (namespace = '-' AND event_type IN {org_ontology_events:Array(String)})"
 _TERM_MATCH = (
     " AND event_type IN {term_events:Array(String)}"
     " AND JSONExtractString(subject, 'kind') = {term_kind:String}"
@@ -174,12 +197,14 @@ async def list_page(
     scope_params: dict[str, Any],
     event_type: str | None = None,
     actors: list[str] | None = None,
+    resolver_memory_ids: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
     term: tuple[str, str | None] | None = None,
+    reasons: Sequence[str] = (),
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -196,13 +221,19 @@ async def list_page(
     them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
     address in `source_uri` or `source_uris`. `term` = (kind, name or None) keeps only
     the ONTOLOGY_EVENTS rows of terms of that kind, of that exact name when given, that
-    are no dry run."""
+    are no dry run. `reasons` keeps only the rows whose subject's `reason` is one of them."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
     if event_type is not None:
         where += " AND event_type = {et:String}"
         params["et"] = event_type
+    if resolver_memory_ids is not None:
+        where += (
+            " AND event_type = 'memory.conflict_resolver'"
+            " AND JSONExtractString(subject, 'memory_id') IN {resolver_ids:Array(String)}"
+        )
+        params["resolver_ids"] = resolver_memory_ids
     if actors is not None:
         # ANDed with the scope: it narrows what the caller reads and widens nothing.
         where += " AND actor IN {actors:Array(String)}"
@@ -239,6 +270,9 @@ async def list_page(
         if name is not None:
             where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
             params["term_name"] = name
+    if reasons:
+        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
+        params["reasons"] = list(reasons)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

@@ -243,6 +243,7 @@ describe("ProposalsPanel", () => {
       ),
     );
     expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(screen.queryByText(/Open the name under Fact/)).not.toBeInTheDocument();
     // The file's first draw of the panel and of the review dialog.
   }, 15_000);
 
@@ -316,6 +317,20 @@ describe("ProposalsPanel", () => {
       ),
     );
   });
+
+  it.each(["viewer", "writer", "admin"] as const)(
+    "shows how to open a proposal and who decides in a team for a %s",
+    async (role) => {
+      signIn(role);
+      await show([P]);
+      const guide = screen.getByText(/A proposal is a suggested memory/);
+      expect(guide).toHaveTextContent("Open the name under Fact to review the full text.");
+      expect(guide).toHaveTextContent(
+        "A namespace admin can accept or reject it. It stays out of searches until accepted.",
+      );
+      expect(await open()).toBeVisible();
+    },
+  );
 
   it("the key opens the review for a viewer, with both decisions unavailable and the role they need", async () => {
     signIn("viewer");
@@ -479,6 +494,7 @@ describe("ProposalsPanel", () => {
     const oldest = within(bar).getByRole("button", { name: "Oldest first" });
     expect(oldest).toHaveFocus();
     expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/Open the name under Fact/)).toBeNull();
     // No row is on screen, so the bar counts none.
     expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
 
@@ -486,6 +502,7 @@ describe("ProposalsPanel", () => {
     expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
     expect(screen.queryByText("Couldn't load proposals")).toBeNull();
     expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByText(/Open the name under Fact/)).toBeVisible();
   });
 
   it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
@@ -603,7 +620,7 @@ describe("ProposalsPanel", () => {
       if (!found) throw new Error("no opinion line yet");
       return found;
     });
-    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line).toHaveTextContent(/^Model opinion: Does not fit, the server says\. True for one task only\.$/);
     const advice = screen.getByText(READY.title);
     expect(advice.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(line.contains(advice)).toBe(false);
@@ -657,6 +674,26 @@ describe("ProposalsPanel", () => {
     expect(said).not.toHaveTextContent("Does not fit");
     expect(within(dialog).queryByText(/not evidence/)).toBeNull();
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it.each([
+    ["does_not_fit", "in_scope"],
+    ["fits", "sensitive"],
+    ["fits", "outside_scope"],
+    ["unclear", "not_durable"],
+    ["does_not_fit", "unclear"],
+  ])("asks for a new opinion if the verdict %s disagrees with %s", async (verdict, reason) => {
+    const invalid = opinion("m1", {
+      verdict: { code: verdict, title: "Old verdict" },
+      reason: { code: reason, title: "Old reason" },
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [invalid] } });
+    await show([P]);
+    await waitFor(() => expect(opinionLine("deploy_window")).toHaveTextContent("Needs a new opinion"));
+    expect(opinionLine("deploy_window")).not.toHaveTextContent("Old verdict");
+    const dialog = await open();
+    expect(fact(dialog, "Model opinion")).toHaveTextContent("The verdict and reason disagree");
+    expect(fact(dialog, "Model opinion")).not.toHaveTextContent(/Old verdict|Old reason/);
   });
 
   it("an older replica's earlier-guide item reads as withheld", async () => {
@@ -912,7 +949,7 @@ describe("ProposalsPanel", () => {
   it("an answer without the field keeps the old sentence", async () => {
     await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
     const runs = fact(await open(), "Graded runs");
-    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).toHaveTextContent("Graded runs used this key, not this exact text.");
     expect(runs).not.toHaveTextContent("this text was written");
     expect(runs).not.toHaveTextContent("set aside");
   });
@@ -3528,7 +3565,9 @@ describe("more pages of proposals", () => {
       settle();
       await second.catch(() => {});
     });
-    expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+    expect(line("key_3")).toHaveTextContent(
+      /^Model opinion: Does not fit, the server says\. True for one task only\.$/,
+    );
   });
 });
 
@@ -4121,6 +4160,9 @@ describe("the session memories waiting for the caller's review", () => {
     expect(askedMine()).toEqual([true]);
     expect(mineSwitch()).toBeChecked();
     expect(await axeViolations(screen.getByRole("group", { name: "Proposal count and selection" }))).toEqual([]);
+    const guide = screen.getByText(/A proposal is a suggested memory/);
+    expect(guide).toHaveTextContent("Choose Keep to make a session memory searchable or Drop to leave it out.");
+    expect(guide).not.toHaveTextContent("namespace admin");
     const dialog = await open(CAPTURE.memory_key);
     expect(within(dialog).getByRole("button", { name: "Drop" })).not.toHaveAttribute("aria-disabled");
     expect(within(dialog).getByRole("button", { name: "Keep" })).not.toHaveAttribute("aria-disabled");

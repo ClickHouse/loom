@@ -36,17 +36,16 @@ line. So is a delete a request sends only while ClickHouse has not merged a row 
 repeats until ClickHouse has finished its mutation (`_POLL`) is one line, whatever its
 count: the count is the mutation's time.
 
-A request that retires an orphan row, reads a shared row's consent or captures an
-erasure's refusals replaces its query tag for the rest of the request, and a user
-erasure's email alias step replaces it for that step's statements only
-(`_SWITCHED_TAGS`): the statements under one of those tags carry no request id. The
-schema guard's ledger read, a refresh read, has a tag of its own. They are read by the
-tag and by the time between the send and the answer, so `memory.demote`'s file holds its
-writes. The statements read that started before the answer must be at least as many as
-the request's `Server-Timing` header counts, so a tag missing from `_SWITCHED_TAGS` fails
-the case. The header is built before the statements the request sends after its handler
-(its audit row, its tail), so a missing tag of no more statements than those still
-passes.
+A request that retires an orphan row or reads a shared row's consent replaces its query
+tag for the rest of the request, and a user erasure's email alias step replaces it for
+that step's statements only (`_SWITCHED_TAGS`): the statements under one of those tags
+carry no request id. The schema guard's ledger read, a refresh read, has a tag of its
+own. They are read by the tag and by the time between the send and the answer, so
+`memory.demote`'s file holds its writes. The statements read that started before the
+answer must be at least as many as the request's `Server-Timing` header counts, so a tag
+missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
+the request sends after its handler (its audit row, its tail), so a missing tag of no
+more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -207,10 +206,12 @@ def _document(n: int) -> str:
 
 
 async def _stored(call: Call, ident: dict[str, str], keys: list[str]) -> list[dict[str, Any]]:
-    """Each key set once, with a text of its own; the answers, in order."""
+    """Each key set once, with a text of its own and its search document stored; the
+    answers, in order."""
     out = []
     for i, key in enumerate(keys):
         body = {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(100 + i)}
+        body["wait_for_verdict"] = True
         out.append(await call("memory.set", body))
     return out
 
@@ -778,8 +779,10 @@ _BODIES: dict[str, Bodies] = {
     "memory_schema.approve": _schema_approve,
     "memory.record.write": _record_write,
     "decision.record": _decision_record,
-    "memory.get": _same_read({"memory_key": _KEYS[0]}),
-    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0]}),
+    # Another agent's key: the get answers from its any-agent lookup, whether that was sent
+    # at once or, refused a slot, after the own row's miss.
+    "memory.get": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
@@ -867,17 +870,15 @@ _POLL = statement_shape(
     " FROM system.mutations WHERE (database = 'loom') AND (`table` = 'memory')"
     " AND (command LIKE '%erasure:1:2%') ORDER BY create_time DESC LIMIT 1 FORMAT Native"
 )
-# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py
-# and server/erasure/store/refusals.py, and the alias step's `query_tag` in
-# server/erasure/store/steps_principals.py): its statements under one hold no request id.
-# The schema guard's ledger read has a tag of its own (server/core/ch_schema_guard.py),
-# and the request that found the guard's copy stale counts it.
+# Tags a request replaces its own with (`set_query_tag` in server/memory/store/refusals.py,
+# and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
+# statements under one hold no request id. The schema guard's ledger read has a tag of its
+# own (server/core/ch_schema_guard.py), and the request that found the guard's copy stale
+# counts it.
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
-    "erasure.memory_refusals",
-    "erasure.memory_refusals_delivered",
     "erasure.person_aliases.delete",
     "ch.schema_guard",
 ]

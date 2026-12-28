@@ -10,7 +10,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import ch, key_rewrite, pg
+from server.core import ch, content_keys, pg
 from server.erasure.store import steps_pg
 from server.settings import settings
 
@@ -275,6 +275,20 @@ def test_the_idle_limit_covers_every_attempt_of_each_read_and_insert(
     assert pg.idle_across_ch_ms(reads=reads, writes=writes) == expected
 
 
+def test_the_idle_limit_covers_every_attempt_of_each_ddl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a DDL statement's attempts (the authority mover's lock of a user) are left
+    out of the idle limit, or an unbounded DDL class still gives one."""
+    timeouts = {"read": 30.0, "write": 60.0, "ddl": 300.0}
+    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: timeouts[cls])
+    monkeypatch.setattr(settings, "ch_replica_bound_retries", 2)
+    monkeypatch.setattr(pg, "idle_timeout_ms", lambda: "20000")
+    # Three attempts of the read (30 s) and of the DDL (300 s), and 10 s each.
+    assert pg.idle_across_ch_ms(reads=1, ddls=1) == 100_000 + 910_000
+    timeouts["ddl"] = 0.0
+    assert pg.idle_across_ch_ms(reads=1, ddls=1) == 0
+    assert pg.idle_across_ch_ms(reads=1) == 100_000
+
+
 def test_the_knowledge_erasure_deletes_the_scope_s_dataset_catalog_rows_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -330,7 +344,7 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
     class _KeyConn:
         async def execute(self, sql: str, *args: Any) -> str:
             sent.append((sql, args))
-            return "DELETE 1" if sql == DROP_KEYS else ""
+            return ""
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             sent.append((sql, args))
@@ -346,6 +360,9 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
             return []
 
         async def fetchval(self, sql: str, *args: Any) -> int | None:
+            if sql == DROP_KEYS:  # one key gone, with its source's published copies
+                sent.append((sql, args))
+                return 1
             return 0 if "count(*)" in sql else None
 
         @contextlib.asynccontextmanager
@@ -359,14 +376,8 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
     async def in_clickhouse(*_a: Any, **_k: Any) -> Any:
         yield [("a", "u2", "d2"), ("b", "u3", "d3"), ("c", "u4", "d4")]
 
-    marked: list[str] = []
-
-    async def mark(conn: Any, org: str) -> None:
-        marked.append(org)
-
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "documents_in_clickhouse", in_clickhouse)
-    monkeypatch.setattr(steps_pg, "_mark_keys_deleted", mark)
     monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
     asyncio.run(steps_pg._erase_knowledge_once("o", None, "alice"))
     locks = [a[1] for s, a in sent if "pg_advisory_xact_lock(" in s]
@@ -379,6 +390,5 @@ def test_the_knowledge_erasure_deletes_unheld_keys_under_their_namespaces_lock(
         i for i, (s, a) in enumerate(sent) if "pg_advisory_xact_lock(" in s and a[1] == "b"
     )
     assert deleted < drops[0][0] and b_lock < drops[1][0]
-    assert marked == ["o"]
-    # Last, the delete counted on the key partition, whose row is held to the commit.
-    assert sent[-1] == (key_rewrite._COUNT_DELETE, ("o",))
+    # Last, the org marked owed a retirement, its row held only to the commit.
+    assert sent[-1] == (content_keys._MARK, ("o", []))

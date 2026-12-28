@@ -423,14 +423,13 @@ def _reconciled_option(
     # read right, the option list was not. Deterministic; see the module.
     from server.memory.domain.ask_option_guard import reconcile_unoffered_claim
 
+    # No line below prints a word the answer drew from the pool.
     rec = reconcile_unoffered_claim(text, question)
     if rec.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (answer named %r as unoffered; the "
-            "option list offers it)",
+            "memory.ask: option letter %s → %s (the answer called an offered option unoffered)",
             rec.from_letter,
             rec.to_letter,
-            rec.named,
         )
         text = rec.text
     else:
@@ -439,9 +438,8 @@ def _reconciled_option(
         rem = reconcile_missing_letter(text, question)
         if rem.corrected:
             logger.info(
-                "memory.ask: option letter set to %s (the answer named %r without a letter)",
+                "memory.ask: option letter set to %s (the answer named it without a letter)",
                 rem.to_letter,
-                rem.named,
             )
             text = rem.text
     if not structured_mode:
@@ -466,7 +464,10 @@ def _reconciled_option(
         vc = verify_comparison(text, question)
         if vc.changed:
             logger.info(
-                "memory.ask: comparison → %s (%s: %s)", vc.letter, vc.comparative, vc.values
+                "memory.ask: comparison → %s (%s, %d value(s))",
+                vc.letter,
+                vc.comparative,
+                len(vc.values or {}),
             )
             text = vc.text
 
@@ -476,7 +477,7 @@ def _reconciled_option(
 
         va = verify_arithmetic(text, question)
         if va.changed:
-            logger.info("memory.ask: arithmetic → %s (%s)", va.letter, va.detail)
+            logger.info("memory.ask: arithmetic → %s", va.letter)
             text = va.text
 
         # Place-description options: the
@@ -486,7 +487,7 @@ def _reconciled_option(
 
         vloc = verify_entity_location(text, question, memories)
         if vloc.corrected:
-            logger.info("memory.ask: entity location per the pool (%s)", vloc.named)
+            logger.info("memory.ask: option letter set by the entity location the pool states")
             text = vloc.text
         text = _reconcile_option_letters(text, question)
     return text
@@ -631,13 +632,16 @@ async def _not_recorded_turns(
     search_input: Any,
     question: str,
     answer: str,
+    *,
+    held_out: bool,
 ) -> tuple[str, str, int]:
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. Returns (rendered turns,
-    note, turn count); empty text when the fallback does not apply or
-    nothing matched."""
+    in a row the chunk wall kept out of the window. When `held_out` (the pool holds
+    unattested `external` rows out), so do the turns, which the count leaves out too.
+    Returns (rendered turns, note, turn count); empty text when the fallback does not
+    apply or nothing matched."""
     from server.memory.app import ask_when_evidence as _awe
     from server.settings import settings as _s
 
@@ -659,6 +663,7 @@ async def _not_recorded_turns(
         user_id=getattr(search_input, "user_id", None),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
+        held_out=held_out,
         observation_date=getattr(search_input, "observation_date", None),
     )
     logger.info("memory.ask: not-recorded fallback recalled %d turn(s)", len(turns))
@@ -682,14 +687,15 @@ async def _not_recorded_second(
     *,
     search_input: Any,
     answer: str,
+    held_out: bool,
 ) -> tuple[str, int]:
     """The second reading over the dated raw turns when the
     answer says the memories do not record the asked fact. Returns (second
     answer, turns read) — ("", 0) when the fallback does not apply, nothing
     was recalled, or the second reading came back empty. The synthesis kwargs
     are the first reading's with the note appended and the turns as the raw
-    evidence."""
-    raw, note, n = await _not_recorded_turns(search_input, question, answer)
+    evidence. `held_out` as `_not_recorded_turns` reads it."""
+    raw, note, n = await _not_recorded_turns(search_input, question, answer, held_out=held_out)
     if not raw and not note:
         return "", 0
     kw = dict(kwargs)
@@ -710,26 +716,25 @@ def _reconcile_option_letters(text: str, question: str) -> str:
         verify_relative_date_option,
     )
 
+    # No line below prints a word the answer drew from the pool.
     vr = verify_relative_date_option(text, question)
     if vr.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (the stated date resolves to %r)",
+            "memory.ask: option letter %s → %s (the stated date resolves to it)",
             vr.from_letter,
             vr.to_letter,
-            vr.named,
         )
         text = vr.text
     nm = lead_with_needed_figure(text, question)
     if nm.corrected:
-        logger.info("memory.ask: 'need N more' answer now leads with %s", nm.named)
+        logger.info("memory.ask: 'need N more' answer now leads with its figure")
         text = nm.text
     rp = reconcile_place_options(text, question)
     if rp.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (place %r per the PLACES line)",
+            "memory.ask: option letter %s → %s (per the PLACES line)",
             rp.from_letter,
             rp.to_letter,
-            rp.named,
         )
     return rp.text
 

@@ -1,7 +1,6 @@
 """Whether code names a table: in a statement, as a table-name literal or through a table
-constant. Shared by the storage layout page's check (`test_storage_layout_rows.py`), which
-asks it of a module, and the census of the tables that move to Postgres
-(`test_moved_auth_tables.py`), which asks it of each function."""
+constant, asked of a module or of one function; and the string constants a module binds
+(`module_strings`). Shared by the scans of server code under tests/unit/."""
 
 from __future__ import annotations
 

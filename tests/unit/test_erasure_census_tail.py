@@ -34,6 +34,28 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 
+@pytest.fixture(autouse=True)
+def no_verified_emails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user census reads the user's verified emails for the person keys of their entity
+    rows: these users have none."""
+
+    async def none(org: str, user_id: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(saga_steps, "verified_contact_keys", none)
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 class _CH:
     """Records every statement; counts come from `count`, mutations poll done."""
 
@@ -85,7 +107,7 @@ async def _run(
         if audits is not None:
             audits.append(kw)
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(f"census:{st}")
         if census is not None:
             return census(org, st, sv)
@@ -266,7 +288,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         await h._do_step(step_name="memory.tombstone", step_fn=_boom, completed=completed, row=row)
         return []
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(f"{st}:{sv}")
         counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
@@ -537,9 +559,13 @@ async def test_a_failed_abandonment_write_does_not_stop_the_next_sagas_recovery(
     async def none_exhausted(**kw):
         return []
 
+    async def no_notice_waits(*a, **kw):
+        return []
+
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", fake_stuck)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none_exhausted)
     monkeypatch.setattr(erasure_ledger, "saga_states", none_exhausted)
+    monkeypatch.setattr(erasure_ledger, "completed_detail_with", no_notice_waits)
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(h, "checkpoint", failing_checkpoint)
     monkeypatch.setattr(w.audit, "emit", fake_emit)
@@ -811,7 +837,7 @@ async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
             return run([], sql, named, path=tmp_path)[0]
 
     residue = await erasure_census.table_residue(
-        "o", "user_id", "alice", ch=_Local(rows=[]), spellings=["alice"]
+        "o", "user_id", "alice", ch=_Local(rows=[]), contact_keys=[], spellings=["alice"]
     )
     assert residue["loom.learnings_queue"] == 1
     assert "learnings_queue.delete" in erasure_census.steps_to_reopen(residue, "user_id")
@@ -890,6 +916,7 @@ async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) ->
 
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _async_noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _async_noop)  # no directory to read
     calls = _record_steps(monkeypatch)
     await h._saga_user_id("o", "alice", completed=set(), row={})
     # the user saga's graph rows and communities go in graph_links.delete, which reads
@@ -940,7 +967,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         calls.append(("list", org))
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         calls.append(("census", st, sv, erasure_mutations.recorded_at()))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
@@ -1013,7 +1040,7 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
     async def fake_list(*, org=None, ch=None):
         return [_ledger_row(attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 0}
 
     async def pg_down(*args: Any, **kw: Any) -> dict[str, int]:
@@ -1160,12 +1187,19 @@ def _no_living_documents(monkeypatch) -> None:
 
 
 def _no_lineage_edges(monkeypatch) -> None:
-    """The scope holds no lineage edge written before the census."""
+    """The scope holds no lineage edge written before the census, and no clustered copy
+    whose centroids were named before it."""
+    from server.knowledge.app import vector_ivf_maintenance
 
     async def none_counted(org, st, sv, *, verified_at, ch=None):
         return 0
 
+    async def none_named(org, namespaces, *, before, left, **_):
+        return 0
+
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
+    monkeypatch.setattr(vector_ivf_maintenance, "count_stale", none_named)
+    monkeypatch.setattr(vector_ivf_maintenance, "reverify", none_named)
 
 
 def _no_principals(monkeypatch) -> None:
@@ -1175,6 +1209,26 @@ def _no_principals(monkeypatch) -> None:
         return dict.fromkeys(erasure_census.PRINCIPAL_RESIDUE, 0)
 
     monkeypatch.setattr(memory_steps, "count_principals", none_naming)
+
+
+def _no_late_credits(monkeypatch) -> None:
+    """The scope gained no citation credit after its census: the count is 0 and each
+    bounded step deletes nothing."""
+
+    async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
+        return 0
+
+    async def none_by_namespace(org, namespace, *, before=None, ch=None):
+        assert before is not None  # never the unbounded step: it would delete later writes
+        return 0
+
+    async def none_by_user(org, spellings, *, up_to_recorded=False, ch=None):
+        assert up_to_recorded  # a user's step stops at the recorded second
+        return 0
+
+    monkeypatch.setattr(ledger_steps, "count_late_citation_credits", none_counted)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_namespace", none_by_namespace)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_user", none_by_user)
 
 
 async def _zero_gauges(*, ch=None):
@@ -1266,6 +1320,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
     _no_principals(monkeypatch)
+    _no_late_credits(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1353,6 +1408,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
     _no_principals(monkeypatch)
+    _no_late_credits(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1405,6 +1461,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
     _no_principals(monkeypatch)
+    _no_late_credits(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1417,6 +1474,80 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
     assert await hygiene._re_verify_run(object(), _completed_args(since, resume=True)) == 1
     recount[0] = 0
     assert await hygiene._re_verify_run(object(), _completed_args(since, resume=True)) == 0
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+async def test_completed_since_counts_and_deletes_late_citation_credits_as_receipts(
+    monkeypatch, capsys, scope_type
+) -> None:
+    """A credit a citer still at work wrote after the census is the saga's as a late
+    receipt is: counted read-only, deleted with `--resume` by the saga's own bounded
+    `citation_credits.delete` step, then recounted; the run exits 1 while either table
+    has a row left."""
+    from server.cli import hygiene
+
+    since = h.datetime(2026, 10, 17, 8, 0)
+    row = _ledger_row(
+        id="c1",
+        failure_reason="",
+        verified_at=since,
+        **({"scope_type": "user_id", "scope_value": "alice"} if scope_type == "user_id" else {}),
+    )
+    left = [2]
+    counts: list[Any] = []
+    steps: list[Any] = []
+
+    async def fake_completed(*, since, org=None, ch=None):
+        return [row]
+
+    async def fake_spellings(org, user_id):
+        return ["alice"]
+
+    async def no_receipts(org, st, sv, *, spellings, verified_at, ch=None):
+        return 0
+
+    async def no_receipt_step(*a, **k):
+        return 0
+
+    async def fake_credits(org, st, sv, *, spellings, verified_at, ch=None):
+        counts.append((st, verified_at))
+        return left[0]
+
+    async def fake_ns_step(org, namespace, *, before=None, ch=None):
+        steps.append(("namespace", before, erasure_mutations.current_saga()))
+        return 2
+
+    async def fake_user_step(org, spellings, *, up_to_recorded=False, ch=None):
+        steps.append(("user", up_to_recorded, erasure_mutations.current_saga()))
+        return 2
+
+    _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
+    _no_lineage_edges(monkeypatch)
+    _no_principals(monkeypatch)
+    monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
+    monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", fake_spellings)
+    monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
+    monkeypatch.setattr(ledger_steps, "count_late_read_receipts", no_receipts)
+    monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_namespace", no_receipt_step)
+    monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_user", no_receipt_step)
+    monkeypatch.setattr(ledger_steps, "count_late_citation_credits", fake_credits)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_namespace", fake_ns_step)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_user", fake_user_step)
+    monkeypatch.setattr(erasure_health, "integrity_counts", _zero_gauges)
+    assert await hygiene._re_verify_run(object(), _completed_args(since)) == 1
+    out = capsys.readouterr().out
+    assert "    late read_receipts: 0\n" in out and "    late citation_credits: 2\n" in out
+    assert counts == [(scope_type, since)] and steps == []
+
+    # A credit that landed during the run is left for the next one.
+    assert await hygiene._re_verify_run(object(), _completed_args(since, resume=True)) == 1
+    expected = ("namespace", since) if scope_type == "namespace" else ("user", True)
+    assert steps == [(*expected, ("c1", "citation_credits.delete"))]
+    assert "    late citation_credits: deleted 2; left 2\n" in capsys.readouterr().out
+    left[0] = 0
+    assert await hygiene._re_verify_run(object(), _completed_args(since, resume=True)) == 0
+    assert "    late citation_credits: deleted 2; left 0\n" in capsys.readouterr().out
 
 
 async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
@@ -1462,6 +1593,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
     _no_principals(monkeypatch)
+    _no_late_credits(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1492,6 +1624,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", no_store_call)
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_namespace", no_store_call)
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_user", no_store_call)
+    monkeypatch.setattr(ledger_steps, "count_late_citation_credits", no_store_call)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_namespace", no_store_call)
+    monkeypatch.setattr(ledger_steps, "delete_citation_credits_by_user", no_store_call)
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_store_call)
@@ -2426,6 +2561,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
     _no_principals(monkeypatch)
+    _no_late_credits(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -2793,14 +2929,14 @@ async def test_erasure_export_cuts_an_erasure_failure_written_before_the_upgrade
     failed = {"erasure_id": "e1", "error": f"memory.tombstone: ValueError: {_DRIVER_TEXT}"}
     other = {"key": "k", "note": _DRIVER_TEXT}
 
-    async def _rows(org, namespaces, *, limit, shown) -> list[dict[str, Any]]:
+    async def _rows(org, namespaces, *, limit, shown, **_k) -> list[dict[str, Any]]:
         return [
             {"event_type": "erasure.failed", "subject": json.dumps(failed)},
             {"event_type": "memory.set", "subject": json.dumps(other)},
         ]
 
     monkeypatch.setattr(erasure_exports, "export_audit_namespaces", _rows)
-    read, _n, _more = await handlers._export_audit_log(
+    read, _after = await handlers._export_audit_log(
         "o", "namespace", "ns", limit=10, shown=erasure_exports._EVERY
     )
     _events, rows = await handlers._as_the_caller_reads("o", [], read)
@@ -2826,7 +2962,7 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
         user = _ledger_row(id="e1", scope_type="user_id", scope_value="alice")
         return [user, _ledger_row(id="e2", attempts=5)]
 
-    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def no_tables(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         return {"loom.memory": 0}
 
     async def no_pg(*args: Any, **kw: Any) -> dict[str, int]:
@@ -2875,7 +3011,7 @@ async def test_re_verify_counts_session_tables(monkeypatch) -> None:
     async def fake_list(*, org=None, ch=None):
         return [row]
 
-    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None):
+    async def fake_census(org, st, sv, *, ch=None, spellings=(), named=None, contact_keys=()):
         counted.append((st, sv, list(spellings)))
         return {"loom.memory_evidence": 2}
 
@@ -2940,7 +3076,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
 
     checks = (
         "_orphan_row_links_left",
-        "_late_read_receipts_left",
+        "_late_rows_left",
         "_shared_versions_left",
         "_living_documents_left",
         "_document_drafts_left",
@@ -2952,7 +3088,7 @@ async def test_re_verify_completed_reads_and_resumes_inside_the_erasure_request_
     seen: dict[str, tuple[frozenset[str], bool]] = {}
 
     def reading(name: str) -> Any:
-        async def left(*args: Any, resume: bool) -> int:
+        async def left(*args: Any, resume: bool, **_: Any) -> int:
             assert resume
             seen[name] = (governance_journal.scope_tables(), core_ch.quorum_writes_var.get())
             return 0

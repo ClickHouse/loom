@@ -1,10 +1,9 @@
 """The model step of an `assist` pass, and the opinions `curator.status` serves.
 
 After a pass counted its sections, the step asks the deployment's model whether each
-pending proposal fits the namespace's guide: one call a proposal, answered with a
-verdict and a reason from two closed sets (`curator_prompts`). The pass stores the
-answers in its row. An opinion changes no advice, no count and no decision, and no
-other code reads one: `curator.status` shows it beside the proposal.
+pending proposal fits the namespace's guide. One call per proposal returns a reason
+code, which determines the verdict. The pass stores both for reviewers. An opinion
+changes neither the advice nor the decision.
 
 What a model is sent: the guide and the text of one pending proposal of the namespace's
 shared scope that is not marked `high`, cut in the statement that reads it, each inside
@@ -61,6 +60,7 @@ from server.memory.domain.curator_prompts import (
     PROMPT_VERSION,
     PROPOSAL_CHANGED,
     REASON_TITLES,
+    VERDICT_FOR_REASON,
     VERDICT_TITLES,
     WITHHELD_TITLES,
     opinion_user,
@@ -140,8 +140,7 @@ def hash_prefix(content_sha256: str) -> str:
 
 
 def _opinions_of(metadata: Mapping[str, Any]) -> list[_Stored]:
-    """The opinions a pass row's metadata holds. An entry of another shape, or with a
-    code outside the closed sets, reads as not there."""
+    """Only consistent opinions count for display, retries and review statistics."""
     version, listed = metadata.get("prompt_version"), metadata.get("opinions")
     out: list[_Stored] = []
     for entry in listed if isinstance(listed, list) else ():
@@ -156,8 +155,7 @@ def _opinions_of(metadata: Mapping[str, Any]) -> list[_Stored]:
             and isinstance(prefix, str)
             and isinstance(verdict, str)
             and isinstance(reason, str)
-            and verdict in VERDICT_TITLES
-            and reason in REASON_TITLES
+            and VERDICT_FOR_REASON.get(reason) == verdict
             and type(revision) is int
         ):
             stored = version if type(version) is int else 0

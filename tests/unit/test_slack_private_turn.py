@@ -284,7 +284,7 @@ def _spend_after_one_channel(world: _World, monkeypatch: pytest.MonkeyPatch) -> 
             return bool(_requests(world, "conversations.members"))
 
     def _phase(self: Any, share_left: float) -> Any:
-        if share_left == source_sync_slack.MEMBERS_SHARE_LEFT:
+        if share_left == source_sync_mirror.MEMBERS_SHARE_LEFT:
             return _Spent()
         return real(self, share_left)
 
@@ -337,6 +337,33 @@ def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(
     assert _own(world, src)["slack_channels"][SECRET]["acl_state"] == "unread"
     assert len(mirror.listings) == 1
     assert _requests(world, "conversations.history") == []
+
+
+@pytest.mark.parametrize("failure", ["unread", "members_over_limit"])
+def test_a_channel_whose_members_list_is_unread_or_too_long_fails_alone(
+    world: _World,
+    docs: _Docs,
+    mirror: _Mirror,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    """Fails when one channel whose members read failed, or found it past
+    knowledge_source_acl_max_entries, fails the turn, or is left `ok` in the source's
+    containers: the source's other channel was read, and that one's history was not."""
+    world.slack.channel(OTHER, "secret-two", private=True)
+    world.slack.members[OTHER] = [CAT]
+    _added(world, MEMBERS, items=[{"type": "channel", "id": c} for c in (SECRET, OTHER)])
+    src = _stored(world)
+    if failure == "unread":
+        world.slack.queue("conversations.members", refused("internal_error"))
+    else:
+        monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 3)
+    result = _turn(world, src, monkeypatch)
+    assert result.status == "ok" and source_sync.TurnMark.CONTAINER_FAILED in result.marks
+    containers = _own(world, src)["containers"]
+    assert (containers[SECRET]["health"], containers[SECRET]["error"]) == ("failing", failure)
+    assert containers[OTHER]["health"] == "ok"
+    assert set(_requests(world, "conversations.history")) == {OTHER}
 
 
 @pytest.mark.parametrize(
@@ -451,7 +478,7 @@ def test_the_stored_lists_are_compared_a_batch_at_a_time(
 ) -> None:
     """Fails when a turn reads every copy's list from the storage authority in one
     statement, however many copies the source holds."""
-    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 2)
+    monkeypatch.setattr(source_sync_mirror, "LISTS_READ_BATCH", 2)
     _added(world, MEMBERS)
     src = _stored(world)
     stored = [

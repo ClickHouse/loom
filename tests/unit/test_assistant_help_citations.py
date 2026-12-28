@@ -9,12 +9,13 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import citations, evidence
+from server.assistant.app import citations
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import names
 from server.assistant.domain.citations import parse
 from server.help.api.models import HelpGetInput
 from server.help.app import docs
+from tests.unit._assistant_script import citations_of
 
 _PAGE = """# Sharing
 
@@ -44,7 +45,7 @@ def _verify(text: str) -> list[dict[str, Any]]:
             receipts.append(
                 Receipt("help.get", {"path": path}, result.model_dump(), "model_tool", 0)
             )
-        return evidence.verify(text, receipts)
+        return citations_of(text, receipts)
 
     return [c.model_dump() for c in asyncio.run(read())]
 
@@ -81,7 +82,7 @@ def test_with_no_docs_a_help_citation_is_unchecked_and_no_name_is_called_unknown
     docs.reset()
     (only,) = _verify("[help:features/sharing.md]")
     assert not only["verified"] and only["reason"] == "this answer did not read this source"
-    assert asyncio.run(citations.unknown_names("`memory.frobnicate`")) == []
+    assert asyncio.run(citations.unknown_names("`memory.frobnicate`", [])) == []
     docs.reset()
 
 
@@ -91,7 +92,7 @@ def test_a_name_is_unknown_only_when_the_build_neither_serves_nor_documents_it(s
         "`grant.created` is documented, `loom.agent_events` and `agent.yaml` are not ops. "
         "Set LOOM_LLM_MODEL, LOOM_BASE_URL, LOOM_SHARING_MODE, LOOM_MADE_UP or a LOOM_SHARING_ one."
     )
-    assert asyncio.run(citations.unknown_names(answer)) == ["memory.frobnicate", "LOOM_MADE_UP"]
+    assert asyncio.run(citations.unknown_names(answer, [])) == ["memory.frobnicate", "LOOM_MADE_UP"]
 
 
 def test_candidates_are_code_spans_of_op_shape_and_every_loom_variable() -> None:
@@ -139,13 +140,13 @@ def test_truncated_help_outline_requires_a_read_of_the_cited_section(shipped, se
         assert any(row.anchor == "unread-sibling" for row in result.sections)
         receipts = [Receipt("help.get", first.model_dump(), result.model_dump(), "model_tool", 1)]
         citation = "[help:features/sharing.md § Sharing > Unread sibling]"
-        assert not evidence.verify(citation, receipts)[0].verified
+        assert not citations_of(citation, receipts)[0].verified
         target = HelpGetInput(path="features/sharing.md", section="Sharing > Unread sibling")
         read = await docs.handle_help_get(target)
         receipts.append(
             Receipt("help.get", target.model_dump(), read.model_dump(), "model_tool", 2)
         )
-        verified = evidence.verify(citation, receipts)[0]
+        verified = citations_of(citation, receipts)[0]
         assert verified.verified and verified.anchor == "unread-sibling"
 
     asyncio.run(check())
@@ -159,7 +160,7 @@ def test_a_continuation_outline_does_not_verify_the_whole_section(shipped):
         assert not result.truncated and len(result.text) == 5 and result.sections
         receipt = Receipt("help.get", args.model_dump(), result.model_dump(), "model_tool", 1)
         citation = "[help:features/sharing.md § Sharing > Collections]"
-        assert not evidence.verify(citation, [receipt])[0].verified
+        assert not citations_of(citation, [receipt])[0].verified
 
     asyncio.run(check())
 
@@ -170,6 +171,6 @@ def test_an_empty_help_read_does_not_verify_a_page(shipped):
         result = await docs.handle_help_get(args)
         assert result.found and not result.text
         receipt = Receipt("help.get", args.model_dump(), result.model_dump(), "model_tool", 1)
-        assert not evidence.verify("[help:features/sharing.md]", [receipt])[0].verified
+        assert not citations_of("[help:features/sharing.md]", [receipt])[0].verified
 
     asyncio.run(check())

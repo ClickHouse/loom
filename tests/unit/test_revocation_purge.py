@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
-from server.core import ch, key_rewrite, pg
+from server.core import ch, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.erasure.app import receipt_markers
 from server.knowledge.app import catalog, document_removals, mirrors
@@ -72,8 +72,8 @@ def _turn(status: str, verified: datetime) -> dict[str, Any]:
 class World:
     """The stores the purge reads and writes: the queue, the source's copies at each home
     and their removal records, the holds, the source's sync state, the audit log and the
-    read receipts; `order` the purges, key rewrites and record writes in the order they
-    ran, and `lease` the namespace's sources lease."""
+    read receipts; `order` the purges and record writes in the order they ran, and
+    `lease` the namespace's sources lease."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.src: KnowledgeSource | None = _src()
@@ -95,7 +95,6 @@ class World:
         self.windows: list[tuple[str, datetime]] = []  # (home, due_by) of each window pulled in
         self.order: list[str] = []
         self.pg = False
-        self.fail_rewrite = False
         self.fail_record = False
         self.pages = 0
         self.receipts_deleted: list[tuple[str, str, str]] = []
@@ -141,7 +140,6 @@ class World:
         monkeypatch.setattr(document_removals, "purge_batch", self.purge_batch)
         monkeypatch.setattr(document_removals, "record_purged", self.record_purged)
         monkeypatch.setattr(pg, "enabled", lambda: self.pg)
-        monkeypatch.setattr(key_rewrite, "rewrite", self.rewrite)
         s = rp.removals_store
         monkeypatch.setattr(s, "records_of_cause", self.records_of_cause)
         monkeypatch.setattr(s, "removals_where", self.removals_where)
@@ -294,11 +292,6 @@ class World:
             return document_removals.Purged(org, ns, deferred=len(records), holds_unread=True)
         done = PurgeResult([r.source_uri for r in records], [], 0)
         return document_removals.Purged(org, ns, list(records), done)
-
-    async def rewrite(self, org: str) -> None:
-        self.order.append(f"rewrite:{org}")
-        if self.fail_rewrite:
-            raise RuntimeError("repack refused")
 
     async def record_purged(
         self, batch: document_removals.Purged, pass_id: str
@@ -1253,38 +1246,36 @@ async def test_a_home_added_while_the_entry_is_finished_keeps_it_pending(
     assert world.entry().state == "done" and len(world.receipts()) == 1
 
 
-async def test_the_key_rewrite_runs_once_a_pass_after_its_purges(world: World) -> None:
-    """Fails when the content key partition is rewritten once a slice under the Postgres
-    authority, each rewrite taking its exclusive locks, or when a record reads `purged`
-    before the rewrite."""
+async def test_the_records_are_written_once_the_pass_purged_every_slice(world: World) -> None:
+    """Fails when a slice's records are written before the walk of every entry the pass
+    reached is over."""
     world.pg = True
     await _queued(world, *(f"drive/{n:03}" for n in range(rp.PURGE_SLICE + 5)))
     tally = await rp.run_leg(stop_at=1000.0)
-    assert world.order == ["purge", "purge", f"rewrite:{ORG}", "record", "record"]
+    assert world.order == ["purge", "purge", "record", "record"]
     assert (tally.done, tally.purged) == (1, rp.PURGE_SLICE + 5)
 
 
-@pytest.mark.parametrize("failed", ["fail_rewrite", "fail_record"])
 async def test_a_failed_record_write_is_purged_again_after_the_failures_wait(
-    world: World, monkeypatch: pytest.MonkeyPatch, failed: str
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a record reads `purged` though its org's key rewrite failed, when the
-    next pass does not purge the records left `removed` behind its walk, or when a failed
-    write marks the pass behind, which would send the purge again every behind interval
-    for as long as the write keeps failing rather than after the failure's retry wait."""
+    """Fails when the next pass does not purge the records left `removed` behind its walk,
+    or when a failed write marks the pass behind, which would send the purge again every
+    behind interval for as long as the write keeps failing rather than after the failure's
+    retry wait."""
     noted: list[str] = []
     monkeypatch.setattr(rp.pass_context, "note_failure", lambda e, where: noted.append(where))
     world.pg = True
-    setattr(world, failed, True)
+    world.fail_record = True
     await _queued(world, "drive/a")
     tally = await rp.run_leg(stop_at=1000.0)
     assert "record" not in world.order and noted == ["revocation purge"]
     assert (tally.pending, tally.behind, tally.done) == (1, False, 0)
     assert world.entry().state == "pending" and world.receipts() == []
-    setattr(world, failed, False)
+    world.fail_record = False
     world.order.clear()
     await rp.run_leg(stop_at=1000.0)
-    assert world.order == ["purge", f"rewrite:{ORG}", "record"]
+    assert world.order == ["purge", "record"]
     assert world.entry().state == "done" and len(world.receipts()) == 1
 
 

@@ -113,6 +113,10 @@ class AskResult:
     cache_saved_ms: int = 0
     cache_saved_usd: float = 0.0
     cache_entry: dict[str, str] = dc_field(default_factory=dict)
+    # The namespace whose index a served entry's answer was synthesized on, when the entry
+    # is a copy of its cached answer (a release branch's of its trunk's), so its citations
+    # name that index's units; "" for an answer of the namespace read.
+    reused_from: str = ""
     # internal to the write path: whether a synthesized answer may be
     # memoized, and the files its synthesis was shown
     memoize: bool = False

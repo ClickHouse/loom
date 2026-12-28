@@ -21,9 +21,10 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
+from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import instances, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -48,7 +49,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     SourceRetirements,
 )
-from server.knowledge.app import source_gates, source_probes
+from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
@@ -63,6 +64,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
+from tests.unit.conftest import AuditRetirements
 from tests.unit.schema_ddl import column_names
 from tests.unit.single_user import serve
 
@@ -80,6 +82,9 @@ class _Store:
         self.states: dict[str, dict[str, str]] = {}
         # Live documents the sync worker wrote with each name's tag.
         self.documents: dict[str, int] = {}
+        # The store items those documents came from, fewer where an item has two copies;
+        # as many as the documents when not set.
+        self.items: dict[str, int] = {}
         self.inactive: set[tuple[str, str]] = set()
         self.claimed: set[str] = set()
         # Whether each namespace read was sequential.
@@ -191,6 +196,10 @@ class _Store:
     async def count_documents(self, org: str, ns: str, tag: str) -> int:
         return self.documents.get(tag.removeprefix("source:"), 0)
 
+    async def count_items(self, org: str, ns: str, tag: str) -> int:
+        name = tag.removeprefix("source:")
+        return self.items.get(name, self.documents.get(name, 0))
+
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
@@ -223,6 +232,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return source_probes.Probe(documents=3, sample=["Deck"], items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", _probe)
+
+    async def _no_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+        return ""  # the faked upstream reports no tenant
+
+    monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -367,6 +381,24 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
     assert fake.probes[-1][0] == "notion"
 
 
+def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    # As a turn stores them: summed over the pages it wrote, by block type.
+    left_out = {"audio": 1, "child_database": 2}
+    detail = {"status": "ok", "skipped_blocks": left_out}
+    fake.states["design-decks"] = {"state_value": "stamp", "detail": json.dumps(detail)}
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.sources[0].sync.skipped_blocks == left_out
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.skipped_blocks == left_out
+
+
 def test_a_dry_run_probes_and_writes_nothing(fake: _Store) -> None:
     out = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
     assert out.dry_run
@@ -447,12 +479,9 @@ def test_a_folder_config_naming_docx_is_stored_in_the_table_s_order_and_probed(
     assert fake.probes[-1][1]["include"] == ["pdf", "docx"]
 
 
-def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a source's revocation purge is left out of its sync block, when its
-    deferring holds are shown to a caller who is not an admin of the namespace, or when
-    a mirrored source's counts are shown to anyone but such an admin."""
+def _purged_source(fake: _Store) -> KnowledgeSource:
+    """A listed source whose revocation purge is done: 14 copies removed, 12 purged for
+    good and 2 that hold 3 defers."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     src = fake.rows[(ORG, NS, "design-decks")]
     learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
@@ -475,6 +504,16 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         hold_ids=(3,),
         done_at=datetime(2026, 4, 1, 9, 40, tzinfo=UTC),
     )
+    return src
+
+
+def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, when its
+    deferring holds are shown to a caller who is not an admin of the namespace, or when
+    a mirrored source's counts are shown to anyone but such an admin."""
+    src = _purged_source(fake)
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
     for admin in (True, False):
@@ -502,6 +541,94 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         )
         assert revocation is not None
         assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+
+
+def _narrowed() -> contextlib.AbstractContextManager[None]:
+    """A request narrowed to an audience: a group, which is neither the caller alone nor
+    a person the request reads as."""
+    audience = reach.Audience("group", name="g", sent="group:g")
+    return reach.bound(reach.Reach(org=ORG, audience=audience))
+
+
+def _gate_answers_admin(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """`row_in_scope` passing every role, as it passes a namespace admin's request, and
+    the log of what it was asked. It takes keywords: `_WorkerViewer._role` passes
+    `hides_answer`, and reads a stub that raises on it as a refusal."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def admin(*args: Any, **kwargs: Any) -> bool:
+        asked.append((*args, kwargs))
+        return True
+
+    monkeypatch.setattr(app.authz, "row_in_scope", admin)
+    return asked
+
+
+def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request narrowed to an audience reads a namespace's sources as its
+    administrator, or asks the gate for the admin role to decide it, or when a request
+    for the caller alone that the gate passes does not."""
+    asked = _gate_answers_admin(monkeypatch)
+    viewer = app._WorkerViewer(app._Caller())
+    with _narrowed():
+        assert asyncio.run(viewer.admin_in(ORG, NS)) is False
+    assert asked == []
+    assert asyncio.run(viewer.admin_in(ORG, NS)) is True
+    assert asked == [(ORG, NS, Role.ADMIN, {"hides_answer": False})]
+
+
+def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source read narrowed to an audience names the holds that defer a
+    revocation purge, lists the purge of a source the list does not hold, counts a
+    mirrored source's, or answers the purge's state, times or counts otherwise for a
+    source whose copies are in no mirror, or when an admin's read for the caller alone
+    names no hold."""
+    src = _purged_source(fake)
+    done = fake.revocations[src.source_id]
+    # A source the list does not hold, whose purge is pending again under the hold.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
+    )
+    asked = _gate_answers_admin(monkeypatch)
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Each revocation block answered, whole."""
+        out = asyncio.run(app.handle_knowledge_source_list(listed))
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        blocks = {
+            "list": out.sources[0].sync.revocation,
+            "inspect": shown.sync.revocation,
+            **{f"revoked {r.name}": r.revocation for r in out.revoked_sources},
+        }
+        return {where: block.model_dump() for where, block in blocks.items() if block is not None}
+
+    def admin_asked() -> list[tuple[Any, ...]]:
+        return [call for call in asked if call[2] is Role.ADMIN]
+
+    with _narrowed():
+        narrowed = read()
+    assert admin_asked() == []
+    alone = read()
+    assert admin_asked() != []  # the viewer itself ran: the gate made the caller an admin
+    assert {w: (b["state"], b["deferred"], b["hold_ids"]) for w, b in alone.items()} == {
+        "list": ("done", 2, ["H-3"]),
+        "inspect": ("done", 2, ["H-3"]),
+        "revoked old-drive": ("pending", 2, ["H-3"]),
+    }
+    assert narrowed == {where: {**alone[where], "hold_ids": None} for where in ("list", "inspect")}
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
+    with _narrowed():
+        counted = read()
+    assert {w: (b["removed"], b["purged"], b["deferred"]) for w, b in counted.items()} == {
+        "list": (0, 0, 0),
+        "inspect": (0, 0, 0),
+    }
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -601,6 +728,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
                 "status": "ok",
                 "changed": 2,
                 "full_listed_at": "t0",
+                "last_full_at": "t-last",
+                "first_full_at": "t-first",
             }
         ),
     }
@@ -612,28 +741,49 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assert listed.enabled
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
+    # When the last and the first full listing completed, as the sync state holds them.
+    assert (sync["last_full_at"], sync["first_full_at"]) == ("t-last", "t-first")
     # The pending count is shown, never the mined documents' addresses.
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
-    assigned_only |= {"profile_changed", "fields"}
+    assigned_only |= {"absent_held", "copies", "held_partitions", "reader_stats"}
+    assigned_only |= {"failed_reasons"}
+    assigned_only |= {"dropped_elements"}
+    assigned_only |= {"profile_changed", "fields", "identities", "api_version_held"}
+    assigned_only |= {"objects_audio", "objects_video", "objects_document"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
-    # A github source's, from each repository's state; empty for any other kind.
-    derived.add("repositories")
-    # Counted by the list from the source's held values, and when read from its waits;
-    # never stored.
-    counted = {"held_now", "failed_counts"}
+    # A github source's, from each repository's state; empty for any other kind. A page
+    # store workspace source's traversal, and a page store source's id pass, from its
+    # stored state; null for any other.
+    derived |= {"repositories", "traversal", "unshare"}
+    # Counted by the list from the source's held values, when read from its waits, and
+    # from its mining rows (the documents queued for its mining budget); never stored.
+    counted = {"held_now", "failed_counts", "mining_queued"}
     # Judged by the list from the stored state, as the org-wide list judges it.
     judged = {"health", "last_success_age_s", "lag_bound_s"}
     # Read from the revocation purge queue; null with no entry.
     queued = {"revocation"}
-    shown = set(domain.SYNC_FIELDS) | assigned_only | derived | counted | judged | queued
+    # A recording source's, from its governance state while it follows the store.
+    governed = {"store_deleted_held"}
+    # From the change notifications the state records, to a namespace admin: none here.
+    hinted = {"last_hint_at", "hint_share"}
+    # Left out while the last turn unfurled no link.
+    omitted = {"unfurl"}
+    # Derived from the state's container entries; empty for a source with none.
+    contained = {"containers", "containers_total", "lagging_container"}
+    # Derived from the state's revalidation entry; null before the source's first pass.
+    rechecked = {"revalidated"}
+    shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
+    shown |= governed | hinted | contained | rechecked
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | queued)
+    assert not any(
+        sync[field]
+        for field in assigned_only | derived | queued | governed | hinted | contained | rechecked
+    )
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
@@ -671,6 +821,144 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
             elif isinstance(value, str):
                 assert all(secret not in value for secret in (SECRET, sealed, "x/mined"))
         assert all(secret not in answer.model_dump_json() for secret in (SECRET, sealed, "x/mined"))
+
+
+def test_list_and_inspect_show_what_the_last_listing_did_not_read_to_admins_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
+) -> None:
+    """Fails when an admin is not shown the last full listing's unread record, inspect
+    leaves out its sampled items or reads them with less consistency than the state that
+    names their listing, or a writer is shown any of it."""
+    from server.core.ch import sequential_reads_active
+    from server.knowledge.app import source_unread
+    from server.knowledge.domain.source_unread import Part, Summary
+    from tests.unit.principals import acting_as
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    summary = Summary("pass-1", "2026-12-20T08:00:00+00:00", Part({"excluded": 1}), Part())
+    fake.states["design-decks"] = {
+        "state_value": "stamp",
+        "detail": json.dumps({"status": "ok", "unread": summary.stored()}),
+    }
+    row = {
+        "namespace": NS,
+        "reason": "excluded",
+        "rule_id": "r-1",
+        "address": "https://docs.example.com/a",
+        "item_key": "",
+        "item_private": False,
+        "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    }
+
+    sequential: list[bool] = []
+
+    async def read_listing(org: str, namespaces: list[str], sid: str, lid: str) -> Any:
+        assert (namespaces, lid) == ([NS], "pass-1")
+        sequential.append(sequential_reads_active())
+        return [row]
+
+    monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
+    list_body = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    with acting_as(_auth(Role.ADMIN)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    shown = listed.sources[0].unread
+    assert shown is not None and (shown.listing_id, shown.counts) == ("pass-1", {"excluded": 1})
+    assert shown.items == []
+    assert seen.unread is not None
+    assert [(i.reason, i.rule_id, i.address) for i in seen.unread.items] == [
+        ("excluded", "r-1", "https://docs.example.com/a")
+    ]
+    assert sequential == [True]
+    with acting_as(_auth(Role.WRITER)):
+        listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert listed.sources[0].unread is None and seen.unread is None
+
+
+def test_a_mirrored_sources_unread_record_goes_to_platform_admins_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, no_grant_reads: None
+) -> None:
+    """Fails when an admin below platform admin is answered anything computed from a
+    mirrored source's record (an address, a count or a keep-out line) or its request reads
+    the mirror, when a platform admin is not shown the record from the mirror row, or when
+    another org's admin is shown the source at all."""
+    from server.knowledge.api.models_source_unread import KnowledgeSourceUnread
+    from server.knowledge.app import mirrors, source_passes, source_unread
+    from server.knowledge.domain.source_unread import Part, PersonLine, Summary
+    from tests.unit.principals import acting_as
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    fake.states[src.name] = {"state_value": "", "detail": json.dumps({"status": "ok"})}
+    line = PersonLine("entry-1", "2026-12-01T00:00:00+00:00", 1)
+    summary = Summary(
+        "pass-1", "2026-12-20T08:00:00+00:00", Part(), Part({"excluded": 2}, person=(line,))
+    )
+    row = {
+        "namespace": "mirror-1",
+        "reason": "excluded",
+        "rule_id": "r-1",
+        "address": "https://docs.example.com/private",
+        "item_key": "",
+        "item_private": True,
+        "seen_at": datetime(2026, 12, 20, 8, 0, tzinfo=UTC),
+    }
+    mirror_reads: list[str] = []
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        return "mirror-1" if org == ORG else ""
+
+    async def read_mirror(org: str, ns: str, names: dict[str, str], **_: Any) -> Any:
+        mirror_reads.append(ns)
+        return {n: fake.states[n] for n in names if n in fake.states}
+
+    async def read_listing(org: str, namespaces: list[str], sid: str, lid: str) -> Any:
+        mirror_reads.extend(n for n in namespaces if n != NS)
+        return [row] if "mirror-1" in namespaces and src.source_id in fake.states else []
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(app.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", read_mirror)
+    monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
+    list_body = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+
+    def answers(platform_admin: bool) -> tuple[Any, Any]:
+        monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: platform_admin)
+        with acting_as(_auth(Role.ADMIN)):
+            listed = asyncio.run(app.handle_knowledge_source_list(list_body))
+            seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return listed, seen
+
+    unseeded = answers(False)
+    fake.states[src.source_id] = {
+        "state_value": "",
+        "detail": json.dumps({"unread": summary.stored()}),
+    }
+    seeded = answers(False)
+    private_only = KnowledgeSourceUnread(listing_id="", at="", private_only=True)
+    assert seeded[0].sources[0].unread == seeded[1].unread == private_only
+    assert [a.model_dump_json() for a in seeded] == [a.model_dump_json() for a in unseeded]
+    assert mirror_reads == []
+    # A platform admin reads the mirror once a request, and is shown the private part.
+    whole = answers(True)
+    listed, seen = whole[0].sources[0].unread, whole[1].unread
+    assert listed is not None and seen is not None and not listed.private_only
+    assert listed.counts == seen.counts == {"excluded": 2}
+    assert [(i.rule_id, i.entry_id, i.address) for i in listed.items] == [("person", "entry-1", "")]
+    assert [i.address for i in seen.items] == ["", "https://docs.example.com/private"]
+    assert mirror_reads == ["mirror-1", "mirror-1", "mirror-1"]
+    # Another org's admin is shown no source, so no record.
+    with acting_as(_auth(Role.ADMIN, org="other-org")):
+        other = asyncio.run(
+            app.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org="other-org", namespace=NS)
+            )
+        )
+    assert other.sources == []
 
 
 class _Counted:
@@ -957,6 +1245,54 @@ def test_inspect_counts_the_decisions_mined_from_the_source_s_documents(
     assert any(n.startswith("knowledge.source.inspect: decision_counts_unread") for n in noted)
 
 
+def test_inspect_lists_no_document_a_read_leaves_out(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect, which every reader of the namespace calls, names a document of
+    a source withheld past its deletion bound, of any source while the namespace's
+    withhold cards were not read, or one the caller's label condition hides: a served read
+    answers none of them."""
+    from server.knowledge.app import copy_freshness
+    from server.knowledge.store import documents as documents_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    tag = domain.source_tag("design-decks")
+    stored = {"https://x/1": "Deck", "https://x/2": "Plan"}
+    hidden: set[str] = set()
+    held = {"withheld": copy_freshness.Withheld()}
+
+    async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
+        return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
+
+    async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:
+        return {u: [tag] for u in uris if u in stored}
+
+    async def label_hidden(org: str, ns: str, uris: list[str], **_: Any) -> set[str]:
+        return hidden & set(uris)
+
+    async def native(org: str, namespaces: Any, ch: Any) -> copy_freshness.Withheld:
+        return held["withheld"]
+
+    monkeypatch.setattr(fake, "source_documents", source_documents)
+    monkeypatch.setattr(documents_store, "tags_of", tags_of)
+    monkeypatch.setattr(documents_store, "label_hidden", label_hidden)
+    monkeypatch.setattr(copy_freshness, "_native", native)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+    def listed() -> list[tuple[str, str]]:
+        seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+        return [(d.source_uri, d.title) for d in seen.documents]
+
+    assert listed() == list(stored.items())
+    hidden.add("https://x/2")
+    assert listed() == [("https://x/1", "Deck")]
+    hidden.clear()
+    held["withheld"] = copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, tag)}))
+    assert listed() == []
+    held["withheld"] = copy_freshness.Withheld(org=ORG, unread_native=frozenset({NS}))
+    assert listed() == []
+
+
 def _retirement_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[list[tuple[Any, ...]], dict[str, bool]]:
@@ -1072,6 +1408,41 @@ def test_a_mirrored_source_s_retirements_are_a_platform_admin_s_alone(
     assert {r[2] for r in reads} == {"mirror-of-the-namespace"}
 
 
+@pytest.mark.parametrize("mirrored", [True, False])
+def test_a_read_narrowed_to_an_audience_answers_no_retirements(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """Fails when a read narrowed to an audience answers how a source's documents were
+    retired, or reads it, for a caller who administers the source's namespace and is a
+    platform admin, whether the source's copies are in a mirror or not, or when that
+    caller's read for itself alone answers none."""
+    from server.knowledge.app import mirrors
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    if mirrored:
+        fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return "mirror-of-the-namespace"
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    reads, admin_of = _retirement_reads(monkeypatch)
+    admin_of[NS] = True
+    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
+    output = SimpleNamespace(retirements=None)
+
+    def fill() -> None:
+        viewer = app._WorkerViewer(app._Caller())
+        asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+
+    with _narrowed():
+        fill()
+    assert output.retirements is None and reads == []
+    fill()
+    assert output.retirements is not None and len(reads) == 2
+
+
 def test_a_mirrored_source_with_no_mirror_yet_has_retired_nothing(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1125,10 +1496,10 @@ def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Sto
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {}
     assert [d.time_precision for d in seen.documents] == [""]
-    # A kind whose sync writes no meeting or chat is not read at all.
+    # A kind whose maps inspect does not count (`domain.turn_mapped`) is not read at all.
     fake.turn_reads.clear()
     key = (ORG, NS, "design-decks")
-    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="notion")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], kind="github")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.time_precision_counts == {} and fake.turn_reads == []
     # The item time is the document's own, read with no turn map.
@@ -1200,6 +1571,101 @@ def test_list_and_inspect_answer_a_mirrored_source_without_its_config(fake: _Sto
     assert listed.sources[0].config == {} and seen.config == {}
     # A mirror's turn maps are counted for nobody: its documents are the checked sample.
     assert seen.time_precision_counts == {} and fake.turn_reads == []
+
+
+def test_list_names_each_source_s_extractors_with_counts_only_where_served(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The extractors of each listed source come from its stored profile, with the counts
+    its sync state holds for a source it serves and zero for a mirror; every answer names
+    the shipped defaults, that of a namespace with no source too."""
+    from server.knowledge.app import source_profile
+    from server.knowledge.domain import reference_rules
+    from server.knowledge.domain import source_profile as profiles
+    from server.knowledge.store import source_rules as rules_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    rule = {
+        "id": "deck_refs",
+        "pattern": r"\bDECK-(?P<number>[0-9]{1,6})\b",
+        "address": {"template": "https://decks.example.com/{number}", "context": "none"},
+        "output": [{"type": "link", "relation": "references"}],
+    }
+    profile = profiles.SourceProfile.model_validate(
+        {"extractors": [rule, {"default": "url_references"}]}
+    )
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+
+    async def rows(org: str, namespace: str, names: list[str]) -> dict[str, list[Any]]:
+        src = fake.rows[key]
+        return {
+            "design-decks": [
+                rules_store.profile_row(
+                    src, kind, rule_id, value, created_by="ops@acme.com", created_at=at, version=1
+                )
+                for kind, rule_id, value in profiles.encode(profile, 1, extra={})
+            ]
+        }
+
+    monkeypatch.setattr(source_profile, "read_profile_rows", rows)
+    counts = {
+        "deployment/deck_refs@1": {
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+        }
+    }
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": "ok", "extractor_counts": counts}),
+    }
+    shipped = sorted(reference_rules.default_rules(), key=lambda r: r.id)
+    defaults = [{"id": r.id, "version": r.version} for r in shipped]
+    url = reference_rules.default_rule("url_references")
+
+    def listed(namespace: str = NS) -> Any:
+        body = KnowledgeSourceListInput(org=ORG, namespace=namespace)
+        return asyncio.run(app.handle_knowledge_source_list(body))
+
+    served = listed()
+    # No version of the source has an audit to show.
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
+    assert [d.model_dump() for d in served.extractor_defaults or []] == defaults
+    assert [e.model_dump() for e in served.sources[0].extractors] == [
+        {
+            "id": "deck_refs",
+            "version": 1,
+            "origin": "deployment",
+            "matched": 5,
+            "linked": 4,
+            "dropped": {"x": 1},
+            "read_in_part": 2,
+            **unaudited,
+        },
+        {
+            "id": "url_references",
+            "version": url.version,
+            "origin": "default",
+            "matched": 0,
+            "linked": 0,
+            "dropped": {},
+            "read_in_part": 0,
+            **unaudited,
+        },
+    ]
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    mirrored = listed().sources[0].extractors
+    assert [(e.id, e.origin) for e in mirrored] == [
+        ("deck_refs", "deployment"),
+        ("url_references", "default"),
+    ]
+    assert [(e.matched, e.linked, e.dropped) for e in mirrored] == [(0, 0, {}), (0, 0, {})]
+    empty = listed("other")
+    assert empty.sources == []
+    assert [d.model_dump() for d in empty.extractor_defaults or []] == defaults
 
 
 def test_list_and_inspect_show_a_mirrored_source_s_sync_without_its_counts(
@@ -1680,11 +2146,15 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
     assert ch.statements("FROM loom.code_index_state")[0].params["keys"] == ["knowledge_source:d"]
     # A source's documents are those the sync worker wrote, never a caller's tagged ones.
     asyncio.run(store.count_documents(ORG, NS, domain.source_tag("d")))
+    asyncio.run(store.count_items(ORG, NS, domain.source_tag("d")))
     for st in ch.statements("FROM loom.documents"):
         assert st.params["tag"] == "source:d"
         assert st.params["actor"] == domain.SYNC_WORKER_ACTOR == "worker:knowledge-source-sync"
         assert "actor = {actor:String}" in st.sql
-    assert "LIMIT 200" in ch.statements("FROM loom.documents")[0].sql
+    listing = ch.statements("FROM loom.documents")[0].sql
+    assert "LIMIT 200" in listing
+    # Each document is read with the class it stores, which its inspection names.
+    assert "source_class" in listing
 
 
 def test_a_registry_write_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1878,7 +2348,9 @@ def test_add_checks_the_namespace_again_after_its_probe(
     assert fake.rows == {}
 
 
-def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None:
+def test_a_name_added_again_starts_with_a_fresh_sync_state(
+    fake: _Store, audit_retirements: AuditRetirements
+) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     fake.states["design-decks"] = {
         "state_value": "old-stamp",
@@ -1888,6 +2360,8 @@ def test_a_name_added_again_starts_with_a_fresh_sync_state(fake: _Store) -> None
         org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
     )
     asyncio.run(app.handle_knowledge_source_remove(body))
+    # Its extractor audits go with it, so the next source of the name starts from none.
+    assert audit_retirements.calls == [(ORG, NS, ("design-decks",))]
     real_insert = fake.insert_source
 
     async def _insert_after_reset(src: KnowledgeSource) -> None:
@@ -2901,6 +3375,34 @@ def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:
     assert fake.rows == {} and fake.probes == []
 
 
+@pytest.mark.parametrize(
+    ("given", "found"),
+    [
+        ("01234567-89ab-cdef-0123-456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        ("0123456789ABCDEF0123456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        (
+            "https://www.notion.so/acme/Plan-0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://www.notion.so/acme/0123456789abcdef0123456789abcdef?v=fedcba9876543210fedcba9876543210",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        (
+            "https://acme.notion.site/Rows-fedcba9876543210fedcba9876543210?p=0123456789abcdef0123456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        ("https://example.com/Plan-0123456789abcdef0123456789abcdef", ""),
+        ("the planning rows", ""),
+    ],
+    ids=["dashed", "bare", "page-link", "view-link", "peeked", "other-host", "no-id"],
+)
+def test_notion_id_reads_an_id_or_a_page_store_link(given: str, found: str) -> None:
+    from server.knowledge.domain.source_links import notion_id
+
+    assert notion_id(given) == found
+
+
 def test_list_and_inspect_answer_items_and_id_list_config(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
     items = [_folder(recursive=True)]
@@ -3165,6 +3667,33 @@ def test_a_turn_recorded_for_a_source_that_never_followed_writes_no_follow_key(
     detail = json.loads(fake.states["design-decks"]["detail"])
     assert detail["status"] == "ok"
     assert [key for key in detail if key.startswith("follow_")] == []
+
+
+def test_a_mirrored_page_source_that_lost_its_workspace_during_a_turn_keeps_no_page_map(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the mirror row of a page store source whose workspace item an update
+    removed during the turn keeps the traversal's page map, which a namespace source's row
+    drops: a page turn would read every page it knew as a child of its own pages."""
+    from server.knowledge.app import source_sync
+    from server.knowledge.domain.kinds import notion
+
+    was = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="wiki",
+        kind="notion",
+        source_id=str(uuid.uuid4()),
+        items=[{"type": "workspace"}],
+        access=domain.MIRRORED_ACCESS,
+        credential_mode="connected",
+    )
+    fake.rows[(ORG, NS, was.name)] = dataclasses.replace(was, items=[{"type": "page", "id": "p1"}])
+    monkeypatch.setattr(source_sync, "store", fake)
+    turn = source_sync.TurnResult(mirror="mirror-ns")
+    turn.kind_state[notion.CHILD_PAGES] = {"p2": "p1|1"}
+    asyncio.run(source_sync._write_state(was, {}, turn))
+    assert notion.CHILD_PAGES not in json.loads(fake.states[was.source_id]["detail"])
 
 
 @pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
@@ -4218,6 +4747,11 @@ class _Governed:
             "secret_policy": "",
             "secret_allow_patterns": [],
             "exclude_authors": ["answer_app"],
+            "bot_threads_exclude": 0,
+            "bot_threads_keep_channels": [],
+            "bot_threads_keep_authors": [],
+            "backfill_days": None,
+            "disclosure": "",
             "version": 3,
             **over,
         }
@@ -4541,6 +5075,22 @@ def test_list_and_inspect_show_retention_and_a_change_s_values_to_admins_only(
         assert change.documents == 4
 
 
+def test_a_following_recording_source_shows_the_store_deletions_governance_held(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.controls_row(src, 0, follow_store=1)
+    governed.states["design-decks"] = (src.source_id, {"counts": {"store_deleted_held": 4}})
+    for entry in _listed_and_inspected():
+        assert entry.sync.store_deleted_held == 4
+    # Off, the count is left out until governance or the turn-off clears it.
+    governed.controls_row(src, 0)
+    for entry in _listed_and_inspected():
+        assert entry.sync.store_deleted_held is None
+
+
 def test_a_source_whose_retention_does_not_read_shows_blocked_with_the_defaults(
     fake: _Store, governed: _Governed
 ) -> None:
@@ -4628,7 +5178,7 @@ def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replace
 
 
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
-    fake: _Store, governed: _Governed
+    fake: _Store, governed: _Governed, audit_retirements: AuditRetirements
 ) -> None:
     for name in ("calls", "decks", "notes"):
         asyncio.run(app.handle_knowledge_source_add(_add(name=name)))
@@ -4639,6 +5189,7 @@ def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
     for name in ("calls", "decks", "notes"):
         assert governed.states[name][1]["unsettled"] == [f"pc_{name}"]
     assert governed.cancelled == []  # governance's next pass settles them
+    assert audit_retirements.calls == [(ORG, NS, ("calls", "decks", "notes"))]
 
 
 # What `_drop_governance` sends while the sources lease is held, one term per change:
@@ -4744,6 +5295,29 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     ]
 
 
+def test_dropping_governance_cancels_an_assigned_source_s_pending_change(
+    governed: _Governed,
+) -> None:
+    """Fails when a removed source assigned to a worker subject, which takes retention
+    while its copies live in the namespace, keeps its controls or its pending change: the
+    change would wait where no view shows it, its candidates open."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="scout-notes",
+        kind="mcp",
+        source_id=str(uuid.UUID(int=7)),
+        credential_mode="worker",
+        worker_subject="sa:fleet:scout",
+    )
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_1")
+    assert asyncio.run(app._drop_governance(ORG, NS, [src])) == {src.name: ["pc_1"]}
+    assert governed.changes["pc_1"]["state"] == "cancelled"
+    assert governed.controls[src.name]["retention_days"] == 0
+    assert governed.states[src.name][1]["unsettled"] == ["pc_1"]
+
+
 def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4807,14 +5381,16 @@ ZOOM = {"provider": "zoom", "ids": ["84512345678"]}
 
 @pytest.fixture
 def links(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A recording source named `weekly`, its controls row as the store holds it, every
-    controls write with whether the sources lease was held, and the fleet's gate."""
+    """A recording source named `weekly`, added with mining on, its controls row as the
+    store holds it, every controls write with whether the sources lease was held, and the
+    fleet's gate."""
     from server.auth import machines
     from server.knowledge.app import source_controls
     from server.knowledge.store import discussion_turns
     from server.knowledge.store import source_controls as controls_store
 
-    asyncio.run(app.handle_knowledge_source_add(_add(name="weekly", kind="recording", config=ZOOM)))
+    added = _add(name="weekly", kind="recording", config=ZOOM, mine_decisions=True)
+    asyncio.run(app.handle_knowledge_source_add(added))
     state: dict[str, Any] = {"row": None, "writes": [], "ready": True, "counted": []}
     held: list[bool] = []
 
@@ -4867,6 +5443,11 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 
@@ -5274,66 +5855,30 @@ def test_a_source_moved_from_people_to_meeting_ids_shows_no_walk(
     assert {k: sync[k] for k in walked} == dict.fromkeys(walked)
 
 
-def test_a_source_that_reads_people_does_not_follow_the_store(
-    fake: _Store, scoped: dict[str, Any]
-) -> None:
-    """The store check lists the meetings a source names by id: an add that reads people
-    refuses following the store, and a source that follows it is not moved to people."""
+def test_a_source_that_reads_people_follows_the_store(fake: _Store, scoped: dict[str, Any]) -> None:
+    """Its sync asks Zoom for each listed person's recordings, so an add that reads people
+    may follow the store, and a source that follows it moves to people as it is."""
     from server.knowledge.domain import source_controls as controls_domain
     from server.knowledge.store import source_controls as controls_store
 
     attested = BY_SCOPE | {"participants_notified": True}
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(
-            app.handle_knowledge_source_add(_add_calls(attested, retention={"follow_store": True}))
+    dry = asyncio.run(
+        app.handle_knowledge_source_add(
+            _add_calls(attested, retention={"follow_store": True}, dry_run=True)
         )
-    assert refused.value.to_detail()["reason"] == "store_check_scope"
-    assert fake.probes == [] and (ORG, NS, "calls") not in fake.rows
+    )
+    assert dry.notice == _scope_notice() and (ORG, NS, "calls") not in fake.rows
     ids = {"provider": "zoom", "ids": ["84512345678"]}
     asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
     src = fake.rows[(ORG, NS, "calls")]
     following = dataclasses.replace(
         controls_domain.defaults("recording", src.source_id), follow_store=True
     )
-    row = controls_store.controls_row(src, following, "", actor="x", version=1)
-    scoped["controls"]["calls"] = row
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
-    assert refused.value.to_detail()["reason"] == "follow_store_on"
-    assert fake.rows[(ORG, NS, "calls")].config == ids
-    # Moved to people once following is off.
-    scoped["controls"]["calls"] = row | {"follow_store": 0, "version": 2}
+    scoped["controls"]["calls"] = controls_store.controls_row(
+        src, following, "", actor="x", version=1
+    )
     asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
     assert fake.rows[(ORG, NS, "calls")].config == BY_SCOPE
-
-
-def test_following_turned_on_during_the_probe_refuses_the_move_under_the_lease(
-    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A set_retention that turns following on while an update to people is probed lands
-    first under the sources lease: the update refuses there and stores nothing."""
-    from server.knowledge.domain import source_controls as controls_domain
-    from server.knowledge.store import source_controls as controls_store
-
-    ids = {"provider": "zoom", "ids": ["84512345678"]}
-    asyncio.run(app.handle_knowledge_source_add(_add_calls(ids)))
-    src = fake.rows[(ORG, NS, "calls")]
-    following = dataclasses.replace(
-        controls_domain.defaults("recording", src.source_id), follow_store=True
-    )
-    probe = source_probes.probe
-
-    async def _turned_on(*args: Any, **kw: Any) -> source_probes.Probe:
-        row = controls_store.controls_row(src, following, "", actor="x", version=1)
-        scoped["controls"]["calls"] = row
-        return await probe(*args, **kw)
-
-    monkeypatch.setattr(source_probes, "probe", _turned_on)
-    attested = BY_SCOPE | {"participants_notified": True}
-    with pytest.raises(BadConfigError) as refused:
-        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attested)))
-    assert refused.value.to_detail()["reason"] == "follow_store_on"
-    assert fake.rows[(ORG, NS, "calls")].config == ids
 
 
 def test_an_update_replaces_only_a_recording_source_s_config(fake: _Store) -> None:
@@ -5448,3 +5993,329 @@ def test_only_a_namespace_administrator_is_shown_the_people_a_source_reads(
     assert shown == [{"provider": "zoom", "scope": "users", "backfill_days": 90}] * 2
     with acting_as(_auth(Role.ADMIN)):
         assert asyncio.run(answers()) == [config] * 2
+
+
+# ------------------------------------------------------------------ a recording source of an account
+
+ACCOUNT = {"provider": "zoom", "scope": "account", "audience": "namespace"}
+ZOOM_KEY = json.dumps({"account_id": "acc", "client_id": "zc", "client_secret": "zs"})
+
+
+@pytest.fixture
+def account_store(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The meeting store the real probe reads, with three active users."""
+    import httpx
+
+    from server.clients import recording
+    from tests.fixtures.recording_store import RecordingStore
+
+    store = RecordingStore()
+    for n, email in enumerate([*PEOPLE[:2], "alan@example.com"]):
+        store.add_user(f"u-{n}", email)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer_slowly))
+    monkeypatch.setattr(recording, "get_client", lambda: client)
+    monkeypatch.setattr(source_probes, "probe", REAL_PROBE)
+    return store
+
+
+def _add_account(config: dict[str, Any] = ACCOUNT, **kw: Any) -> KnowledgeSourceAddInput:
+    attested = config | {"participants_notified": True}
+    return _add(name="calls", kind="recording", config=attested, credential=ZOOM_KEY, **kw)
+
+
+def test_an_account_needs_an_audience_and_the_statement_before_any_store_request(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    unnamed = {"provider": "zoom", "scope": "account", "participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(unnamed, credential=ZOOM_KEY)))
+    assert refused.value.to_detail()["reason"] == "audience_required"
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_calls(ACCOUNT, credential=ZOOM_KEY)))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "notice_required" and detail["notice"] == _scope_notice(ACCOUNT)
+    assert "by everyone in the account" in detail["notice"]
+    assert account_store.requests == [] and (ORG, NS, "calls") not in fake.rows
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_over_the_bound_is_refused_at_add_before_any_listing(
+    fake: _Store,
+    scoped: dict[str, Any],
+    account_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """Fourteen active users against a bound of ten: the store's total refuses in one
+    users request, and without one the users listing stops once eleven were read."""
+    for k in range(11):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    account_store.page_size, account_store.answers_total = 1, total
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 10)
+    for dry_run in (True, False):
+        account_store.requests.clear()
+        with pytest.raises(BadConfigError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=dry_run)))
+        detail = refused.value.to_detail()
+        assert detail["reason"] == "too_many_users"
+        assert "more than 10 active users" in detail["message"]
+        assert "knowledge_recording_account_max_users" in detail["message"]
+        assert "Ask a platform admin" in detail["message"]
+        assert account_store.listings() == []
+        # The first page, or the walk capped one past the bound, its first page read once.
+        assert len(account_store.user_listings()) == (1 if total else 11)
+        assert (ORG, NS, "calls") not in fake.rows
+
+
+def test_an_account_whose_credential_cannot_list_its_users_is_refused_naming_the_scope(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    """Fails when an account add or rotation whose credential lacks the user-listing scope
+    answers a refused credential, or asks the store for the account's users, or when a
+    check answers it reachable."""
+    from server.clients import recording
+    from server.knowledge.domain import recording_scope
+
+    granted = account_store.scopes
+    lacking = " ".join(s for s in granted.split() if s not in recording.USER_LIST_SCOPES)
+    named = recording_scope.USERS_SCOPE_TEXT.format(scope=recording.USER_LIST_SCOPES[0])
+    account_store.scopes = lacking
+    for dry_run in (True, False):
+        with pytest.raises(BadConfigError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=dry_run)))
+        detail = refused.value.to_detail()
+        assert (detail["reason"], detail["message"]) == ("users_scope_required", named)
+    assert account_store.user_listings() == [] and (ORG, NS, "calls") not in fake.rows
+    account_store.scopes = granted
+    asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    account_store.scopes = lacking
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and named in checked.summary
+    before = fake.rows[(ORG, NS, "calls")]
+    rotate = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="calls", credential=ZOOM_KEY)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_rotate(rotate))
+    assert refused.value.to_detail()["reason"] == "users_scope_required"
+    assert fake.rows[(ORG, NS, "calls")] == before
+
+
+def test_a_dry_run_of_an_account_counts_its_users_and_samples_the_first_one_read(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    account_store.add_meeting("u-1", account_store.meeting("m-1", now, topic="Weekly sync"))
+    config = ACCOUNT | {"exclude_users": [PEOPLE[0]]}
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_account(config, dry_run=True)))
+    assert dry.probe is not None
+    assert (dry.probe.users, dry.probe.users_estimated) == (2, False)
+    assert (dry.probe.documents, len(dry.probe.sample)) == (1, 1)
+    assert [user for user, *_ in account_store.listings()] == ["u-1"]
+    assert account_store.user_listings() == [""]
+
+
+@pytest.mark.parametrize("total", [True, False], ids=["total", "no-total"])
+def test_an_account_probe_reads_one_users_page_when_the_store_answers_a_total(
+    fake: _Store,
+    scoped: dict[str, Any],
+    account_store: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    total: bool,
+) -> None:
+    """Scaled down tenfold: each store request takes 0.1 s against a probe bound of 2 s,
+    the store's request budget left out. An account of 9,000 users answers in a token
+    exchange, one users page and one listing when the store answers its total; without
+    one, the 30 pages of its users pass the bound."""
+    from server.clients import _vendor
+
+    async def _no_draw(what: str, documented: Any = None) -> None:
+        return None
+
+    for k in range(9_000 - 3):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    account_store.answers_total = total
+    account_store.latency_s = 0.1
+    monkeypatch.setattr(_vendor, "draw", _no_draw)
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
+    if not total:
+        with pytest.raises(ValidationError) as refused:
+            asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
+        detail = refused.value.to_detail()
+        assert detail["code"] == "SOURCE_UNREACHABLE"
+        assert "did not answer within 2 s" in detail["message"]
+        return
+    dry = asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
+    assert dry.probe is not None and dry.probe.users == 9_000
+    assert account_store.user_listings() == [""] and len(account_store.listings()) == 1
+    assert dry.transcription is None  # the source transcribes nothing
+
+
+def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_bound(
+    fake: _Store, scoped: dict[str, Any], account_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scaled down tenfold, as above: the 9,000 users counted from one users page, the
+    projection lists the people after the first until the probe's bound of 2 s ends, then
+    answers the hours of the people it read, scaled to the account, as an estimate, not a
+    floor. It never lists the store's users again nor the first person's month."""
+    from server.clients import _vendor
+    from server.knowledge.app import extractors
+
+    async def _no_draw(what: str, documented: Any = None) -> None:
+        return None
+
+    async def _fleet_state(migration: int) -> bool | None:
+        return True
+
+    async def _route(fmt: str, media_type: str = "") -> Any:
+        # A local route that takes media as long as the setting does, so it bounds no
+        # meeting the projection counts.
+        return SimpleNamespace(
+            backend="local", max_media_seconds=settings.knowledge_stt_max_media_seconds
+        )
+
+    for k in range(9_000 - 3):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    started = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for user in ("u-0", "u-1"):
+        meeting = account_store.meeting(f"m-{user}", started, transcript=False)
+        account_store.add_meeting(user, meeting | {"duration": 60})
+    account_store.latency_s = 0.1
+    monkeypatch.setattr(_vendor, "draw", _no_draw)
+    monkeypatch.setattr(instances, "fleet_state_cached", _fleet_state)
+    monkeypatch.setattr(extractors, "media_route", _route)
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
+    body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
+    dry = asyncio.run(app.handle_knowledge_source_add(body))
+    assert dry.probe is not None and dry.probe.users == 9_000
+    t = dry.transcription
+    assert t is not None and t.estimated and not t.cut
+    assert t.route == "local" and t.files_counted == 2
+    listed = [user for user, *_ in account_store.listings()]
+    assert account_store.user_listings() == [""]
+    assert listed[:3] == ["u-0", "u-1", "u-2"] and 3 < len(listed) < 20
+    assert len(set(listed)) == len(listed)
+    # Two hours among the people read, for every one of the 9,000.
+    assert t.audio_hours_per_window == round(2 * 9_000 / len(listed), 1)
+
+
+def test_a_check_of_an_account_says_about_when_it_may_count_excluded_people(
+    fake: _Store, scoped: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add_account(ACCOUNT | {"exclude_users": ["u-x"]})))
+
+    async def _probe(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=12, users=9_000, users_estimated=True)
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    check = KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="calls")
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert (checked.users, checked.users_estimated) == (9_000, True)
+    assert checked.summary.startswith("reads the meetings of about 9000 people;")
+
+    async def _over(kind: str, config: dict[str, Any], credential: str, **_: Any) -> Any:
+        return source_probes.Probe(documents=0, over_bound=10)
+
+    monkeypatch.setattr(source_probes, "probe", _over)
+    checked = asyncio.run(app.handle_knowledge_source_check(check))
+    assert not checked.reachable and "more than 10 active users" in checked.summary
+
+
+def test_an_update_never_changes_who_reads_a_recording_source_s_copies(
+    fake: _Store, scoped: dict[str, Any]
+) -> None:
+    from server.knowledge.domain import recording_scope
+
+    asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    attendees = ACCOUNT | {"audience": "participants", "participants_notified": True}
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_update(_update_calls(config=attendees)))
+    detail = refused.value.to_detail()
+    assert detail["reason"] == "audience_change"
+    assert detail["message"] == recording_scope.AUDIENCE_CHANGE_TEXT
+    assert fake.rows[(ORG, NS, "calls")].config == ACCOUNT
+
+
+def test_an_account_or_an_audience_waits_for_the_fleet_that_reads_it(
+    fake: _Store, scoped: dict[str, Any], account_store: Any
+) -> None:
+    from server.knowledge.app import source_gates
+    from server.knowledge.domain import recording_scope
+
+    gate = recording_scope.RECORDING_AUDIENCE_MIGRATION
+    attendees = BY_SCOPE | {"audience": "participants", "audience_groups": ["team@example.com"]}
+    for config in (ACCOUNT, attendees, BY_SCOPE | {"audience": "participants"}):
+        assert source_gates.gate_of("recording", [], {}, config) == gate
+    scoped["ready"] = False
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add_account()))
+    assert refused.value.to_detail()["retry_after_s"] == 30
+    assert scoped["asked"] == [gate] and account_store.requests == []
+    assert (ORG, NS, "calls") not in fake.rows
+
+
+def test_inspect_reads_the_sources_state_sequentially(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when inspect reads the sync state of a source whose details the caller is
+    shown from a replica behind the pass records it reads sequentially, so it may show a
+    turn's pass beside the listing as it was before that turn."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps({"status": "ok"})}
+    read, seen = fake.read_states, []
+
+    async def read_states(*args: Any, **kw: Any) -> dict[str, Any]:
+        seen.append(sequential_reads_active())
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(fake, "read_states", read_states)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).sync.status == "ok"
+    assert seen == [True]
+
+
+@pytest.mark.parametrize("narrowed", [True, False])
+def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progress(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, narrowed: bool
+) -> None:
+    """Fails when a platform admin's list or inspect narrowed to an audience shows a
+    mirrored source's listing read off its mirror, or reads the mirror at all, or when
+    the same admin's read for itself does not show it."""
+    from server.knowledge.app import mirrors, source_passes
+    from server.knowledge.domain import source_passes as passes
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+    read: list[str] = []
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return "mirror-of-the-namespace"
+
+    async def mirror_states(org: str, ns: str, ids: dict[str, str]) -> dict[str, Any]:
+        read.append(ns)
+        listing = passes.ListingProgress("2026-03-01T10:00:00+00:00", base_done=40)
+        return {sid: {"detail": json.dumps({passes.LISTING: listing.stored()})} for sid in ids}
+
+    async def nothing_recorded(migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", mirror_states)
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", nothing_recorded)
+    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
+    _retirement_reads(monkeypatch)  # inspect reads a mirrored source's retirements too
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    with _narrowed() if narrowed else contextlib.nullcontext():
+        entry = asyncio.run(app.handle_knowledge_source_list(listed)).sources[0]
+        seen = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+    for progress in (entry.progress, seen.progress):
+        assert progress is not None
+        if not narrowed:
+            assert (progress.scope, progress.documents_done) == ("all", 40)
+            continue
+        assert progress.scope == "admitted"
+        figures = progress.model_dump(exclude={"engine", "scope"})
+        assert set(figures.values()) <= {None, ""}, figures
+    assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)

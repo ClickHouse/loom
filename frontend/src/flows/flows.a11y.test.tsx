@@ -264,7 +264,14 @@ async function expectLabelledAndClean(name: string) {
 
 beforeEach(() => {
   useStore.setState({
-    whoami: { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ADMIN"] },
+    whoami: {
+      authenticated: true,
+      subject: "op@example.com",
+      org: "dev",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
     identity,
     myNamespaces: null,
   });
@@ -324,7 +331,16 @@ describe("dialogs: every control is labelled and axe is clean", () => {
   it("CopyToNamespaceDialog", async () => {
     // The destinations come from the stored list_mine rows, as Propose to namespace's do.
     useStore.setState({ myNamespaces: await listMine("dev") });
-    render(<CopyToNamespaceDialog open onOpenChange={noop} source={identity} memoryKey="user_coffee" searchable />);
+    render(
+      <CopyToNamespaceDialog
+        open
+        onOpenChange={noop}
+        onPropose={noop}
+        source={identity}
+        memoryKey="user_coffee"
+        searchable
+      />,
+    );
     // The destination Select leaves its loading state once the writable namespaces arrive.
     await screen.findByText("Select a namespace…");
     await expectLabelledAndClean("CopyToNamespaceDialog");

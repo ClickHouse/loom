@@ -4,6 +4,7 @@ auto-touch recall credit. Every write here is fire-and-forget; none fails a read
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,12 +13,15 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from server.core.ch import get_client
+from server.core.datetimes import naive_utc_now
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import after_write
+from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
+from server.memory.domain.search_types import hit_row
 
 if TYPE_CHECKING:
+    from server.memory.app.recall_credit import CreditDecision
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__package__)
@@ -62,9 +66,10 @@ def _build_trace_row(
     consent is `off` the row is still written with the query blanked: recall,
     abstain rate and latency carry no user content, and dropping the row
     entirely would make a privacy choice also a quality-blindness choice, which
-    is what pushes operators into refusing the privacy setting.
+    is what pushes operators into refusing the privacy setting. A query Loom
+    composed is blanked the same way unless `_query_kept` admits it.
     """
-    hits = list(getattr(output, "results", None) or [])
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     try:
         from server.observability.genai import current_capture_level
 
@@ -72,13 +77,21 @@ def _build_trace_row(
     except Exception:  # noqa: BLE001 — fail closed: no consent answer, no query
         may_log_query = False
     return {
+        # When the search was served, not when the row lands: the insert runs after the
+        # response, and an erasure's census counts the rows stamped up to the second it was
+        # recorded, so a row stamped on landing could land after its step ran and go
+        # uncounted.
+        "ts": naive_utc_now(),
         "org": input.org,
         "namespace": input.namespace,
         "agent": input.agent,
         # The reader, server-stamped (never the body's `agent`): memory.search_trace_log
         # shows a non-admin only the rows recorded for it.
         "actor": _reader_actor(),
-        "query": input.query if may_log_query else "",
+        "query": input.query if may_log_query and _query_kept(input) else "",
+        # The query's class: the caller's own, or that of the records a query Loom
+        # composed holds text of. memory.search_trace_log fences a copied one.
+        "source_class": str(getattr(input, "_query_class", "") or "asserted"),
         "returned_keys": [h.memory_key for h in hits],
         "returned_scores": [float(getattr(h, "rank_score", 0.0)) for h in hits],
         "top_k": int(input.top_k),
@@ -102,6 +115,16 @@ def _build_trace_row(
         # what a caller composed.
         "operation": _trace_operation(),
     }
+
+
+def _query_kept(input: MemorySearchInput) -> bool:
+    """Whether the trace row and the query node may keep the search's query text: the
+    caller's own query, or one Loom composed (`_query_class` set) that its composer marked
+    `_query_storable`, having read its records as no copy that may be rolling. Any other
+    composed query may hold a rolling copy's words, which both stores would keep past the
+    copy's window, so neither stores it, as an ask over a rolling passage writes no
+    response cache (`rolling.DERIVED_STORES`)."""
+    return not input._query_class or input._query_storable
 
 
 def _ledger_run_label() -> str:
@@ -158,9 +181,9 @@ def _build_query_node_row(
     """Pure builder for one loom.query_nodes row, or None.
 
     Gated on the same capture consent as the trace row's `query` column —
-    the node IS the query text — and empty when the search returned nothing
-    (a node with no answer set is no witness for a later query)."""
-    if not query_vec:
+    the node IS the query text — and on `_query_kept`, and empty when the search
+    returned nothing (a node with no answer set is no witness for a later query)."""
+    if not query_vec or not _query_kept(input):
         return None
     try:
         from server.observability.genai import current_capture_level
@@ -171,7 +194,7 @@ def _build_query_node_row(
         return None
     from server.memory.domain.query_nodes import build_query_node_row
 
-    hits = list(getattr(output, "results", None) or [])
+    hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     return build_query_node_row(
         org=input.org,
         namespace=input.namespace,
@@ -185,7 +208,8 @@ def _build_query_node_row(
 
 
 def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
-    """Append the returned keys to the exposure ledger, labelled with the op the caller invoked
+    """Append the returned keys to the exposure ledger, those of the caller's private notes
+    in another namespace left out (`team_rows`), labelled with the op the caller invoked
     (memory.ask and context.pack route through this handler) and filed under the agent of
     that call where a transport's gate judged one, under the search's own otherwise
     (`record_exposure`). Fire-and-forget; never on the read path's critical section."""
@@ -193,7 +217,7 @@ def _schedule_exposure(input: MemorySearchInput, hits: list[Any]) -> None:
         from server.memory.app.exposure_ledger import keys_of, record_exposure
         from server.observability.genai import current_operation
 
-        keys, below = keys_of(hits)
+        keys, below = keys_of(private_notes.team_rows(hits, input.namespace))
         record_exposure(
             operation=current_operation() or "memory.search",
             org=input.org,
@@ -303,7 +327,7 @@ async def _staged(ctx: SearchContext, name: str, coro: Awaitable[None], *, activ
                 pass
 
 
-async def _recall_credit_decision(input: MemorySearchInput) -> Any:
+async def _recall_credit_decision(input: MemorySearchInput) -> CreditDecision:
     """Is this read's recall credit written? The labels, the
     named consumer and the run come from the request; the closer window is
     one cached ledger read per (org, consumer)."""
@@ -321,22 +345,35 @@ async def _recall_credit_decision(input: MemorySearchInput) -> Any:
     )
 
 
+def launch_recall_decision(input: MemorySearchInput) -> asyncio.Task[CreditDecision] | None:
+    """The pass's recall-credit decision, started with the pass so that a read of the closer
+    window runs beside retrieval; None when the pass cannot credit (auto-touch off, or
+    merged into its parent). The task keeps the pass's context, so that read counts on the
+    search's scan slots."""
+    if not input.auto_touch or getattr(input, "_merged_into_parent", False):
+        return None
+    return asyncio.create_task(_recall_credit_decision(input), name="memory.search.recall_decision")
+
+
 def _disclose_and_expose(ctx: SearchContext, output: MemorySearchOutput) -> None:
-    """The served response carries the recall-credit verdict (None = absent from the wire) and
+    """The served response carries the recall-credit decision (None = absent from the wire) and
     lands in the exposure ledger."""
     output.reinforcement = ctx.recall_credit
     _schedule_exposure(ctx.input, list(output.results))
 
 
-async def _schedule_auto_touch(ctx: SearchContext) -> None:
+async def _schedule_auto_touch(
+    ctx: SearchContext, decision_task: asyncio.Task[CreditDecision] | None
+) -> None:
     """Auto-touch. Record recall usage as append-only events; `memory_usage_totals_mv` derives
     recall_count / last_recalled_at without mutating `loom.memory` on the read path. Only for a
-    reader that closes the loop; the verdict rides the response as `reinforcement`, and a
-    refused read writes nothing."""
+    reader that closes the loop; the decision rides the response as `reinforcement`, and a
+    refused read writes nothing. `decision_task` is the one the pass started
+    (`launch_recall_decision`), None when it cannot credit."""
     input = ctx.input
-    if not (input.auto_touch and ctx.final_hits):
+    if decision_task is None or not ctx.final_hits:
         return
-    decision = await _recall_credit_decision(input)
+    decision = await decision_task
     ctx.recall_credit = decision.disclosure
     if decision.credited:
         # Snapshot final_hits since later fallbacks may reassign it.
@@ -357,7 +394,8 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
 
             ns_keys: dict[str, list[str]] = {}
             for h in hits:
-                ns_keys.setdefault(h.namespace or input.namespace, []).append(h.memory_key)
+                # The row's own namespace: a labelled row's derived shadow.
+                ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
             # per row (which would credit every session's copy of a key).
             await memory_repo_usage.record_usage_for_keys(

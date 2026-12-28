@@ -5,8 +5,8 @@ rendered as Markdown. The address reads the namespace the request names and the 
 An address that names no card the reader is shown (one that does not exist, one the
 reader may not see, one of another namespace or in another spelling) is read as a
 document's, so a document an earlier build stored at a `catalog://` address stays readable
-(`card_of`, `get`). A read of a card from its start, by a request that reads as its
-token's subject alone, leaves a `catalog_card` read receipt under the card's type and
+(`card_of`, `get`). A read of a card from its start, by a request whose receipts tell it
+from another caller's, leaves a `catalog_card` read receipt under the card's type and
 name, which the catalogue section's usage prior counts (`note_card`): a later page of the
 read, or a span that starts further in, leaves none."""
 
@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from typing import Any
 
+from server.auth import reach
 from server.core.errors import ValidationError
 from server.knowledge.api.models_catalog import (
     CatalogCard,
     CatalogItem,
     ClocksView,
+    CompositeCardView,
     ExampleResult,
     LiveCardView,
     LiveOperationView,
@@ -37,6 +40,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.live.domain.model import MODE_WORDS
 from server.memory.app.read_receipts import card_item, note_card
 
 CARD_FIELDS_REFUSED = (
@@ -53,14 +57,14 @@ def check(input: KnowledgeGetInput) -> None:
 
 
 async def check_shown(input: KnowledgeGetInput) -> None:
-    """`check` before the read, for an item of a read of several: the fields are refused
-    when the address names a card the reader is shown, which is looked up only when one
-    of them is sent. Any other address is a document's, which takes them."""
+    """`check` before the read, for an item of a read of several and for an example's
+    call at a card write (`catalog_probe.check_shown`): the fields are refused when the
+    address names a card the reader is shown, which is looked up (`catalog.card_shown`)
+    only when one of them is sent. Any other address is a document's, which takes them."""
     address = card_of(input)
     if address is None or not _refused(input):
         return
-    card = await catalog.full_card(input.org, input.namespace, address.card, address.card_type)
-    if card is not None:
+    if await catalog.card_shown(input.org, input.namespace, address.card, address.card_type):
         raise ValidationError(CARD_FIELDS_REFUSED)
 
 
@@ -206,13 +210,13 @@ def _probe(op: LiveOperationView) -> str:
 
 
 def _live_lines(live: LiveCardView) -> list[str]:
-    """A live source's operations as a table, an example call of each, its schema cards
-    and whether it runs ad hoc SQL."""
+    """A live source's operations as a table, with whose credential each reads, an example
+    call of each, its schema cards and whether it runs ad hoc SQL."""
     rows = [
-        "| operation | title | parameters | probe |",
-        "| --- | --- | --- | --- |",
+        "| operation | title | reads as | parameters | probe |",
+        "| --- | --- | --- | --- | --- |",
         *(
-            f"| `{op.address}` | {_cell(op.title)} | "
+            f"| `{op.address}` | {_cell(op.title)} | {MODE_WORDS[op.credential_mode]} | "
             f"{_cell('; '.join(map(_param, op.params))) or 'none'} | {_cell(_probe(op))} |"
             for op in live.operations
         ),
@@ -228,10 +232,43 @@ def _live_lines(live: LiveCardView) -> list[str]:
     return out
 
 
+def _composite_lines(composite: CompositeCardView) -> list[str]:
+    """A composite read's parameters as a table, its parts, and the `live.query` call
+    that runs it, for the audience the request named (`reach.sent_argument`): Loom's own
+    text, around the parameters' admin-written descriptions."""
+    props: dict[str, Any] = composite.params.get("properties") or {}
+    required = set(composite.params.get("required") or ())
+    rows = [
+        "| parameter | type | required | default | description |",
+        "| --- | --- | --- | --- | --- |",
+        *(
+            f"| `{name}` | {_param_type(p)} | {'yes' if name in required else 'no'} | "
+            f"{_cell(json.dumps(p['default'])) if 'default' in p else ''} | "
+            f"{_cell(str(p.get('description') or ''))} |"
+            for name, p in props.items()
+        ),
+    ]
+    call = {"calls": [{"id": "1", **composite.example}], **reach.sent_argument()}
+    out = _section("Parameters", rows if props else ())
+    out += _section(
+        "Parts", (f"- `{p.get('id', '')}`: {p.get('kind', '')}" for p in composite.parts)
+    )
+    out += _section(
+        "Call", [f"- `live.query` with `{json.dumps(call, sort_keys=True, ensure_ascii=False)}`"]
+    )
+    return out
+
+
+def _param_type(prop: dict[str, Any]) -> str:
+    kind = str(prop.get("type") or "")
+    return "strings" if kind == "array" else kind
+
+
 def render_card(card: CatalogCard) -> str:
     """The card as Markdown: its name, description and facts, then its clocks, facets,
     items, data sets, examples with the read each expects, and last probe, each part it
-    holds, and a live source's operations, schema cards and ad hoc SQL switch."""
+    holds, a live source's operations, schema cards and ad hoc SQL switch, and a composite
+    read's parameters, parts and call."""
     out = [f"# {card.name}"]
     if card.description:
         out += ["", card.description]
@@ -277,4 +314,6 @@ def render_card(card: CatalogCard) -> str:
         out += _section("Probe", probe)
     if card.live is not None:
         out += _live_lines(card.live)
+    if card.composite is not None:
+        out += _composite_lines(card.composite)
     return "\n".join(out) + "\n"

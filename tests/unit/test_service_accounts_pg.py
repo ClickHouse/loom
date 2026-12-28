@@ -630,16 +630,22 @@ async def test_the_token_list_reads_its_accounts_from_postgres_and_the_rest_from
 ) -> None:
     seen: list[Any] = []
 
-    async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
-        seen.append((org, subs, limit))
+    async def listed_for(
+        org: str, makers: list[str], admins: list[str], limit: int
+    ) -> list[dict[str, Any]]:
+        seen.append((org, makers, admins, limit))
         return [_account()]
 
     monkeypatch.setattr(pg_service_accounts, "listed_for", listed_for)
     postgres.answers = {
         "FROM loom.subject_last_seen": [{"subject": "sa:ci-1", "last_used": datetime(2026, 2, 1)}],
     }
-    rows = await me_service_accounts._listed_postgres("acme", ["alice@x.io"])
-    assert seen == [("acme", ["alice@x.io"], me_service_accounts.LIST_MAX)]
+    rows = await me_service_accounts._listed_postgres(
+        "acme", ["alice@x.io", "public"], ["alice@x.io"]
+    )
+    assert seen == [
+        ("acme", ["alice@x.io", "public"], ["alice@x.io"], me_service_accounts.LIST_MAX)
+    ]
     assert rows[0]["last_used_at"] == datetime(2026, 2, 1)
     last_used = next(q for q in postgres.statements if "subject_last_seen" in q)
     assert "subject IN {subjects:Array(String)}" in last_used
@@ -657,11 +663,18 @@ async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
 
     monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
     monkeypatch.setattr(pg, "fetch", fetch)
-    assert await pg_service_accounts.listed_for("acme", ["alice@x.io", "a\x00"], 200) == []
+    spellings = ["alice@x.io", "a\x00"]
+    assert (
+        await pg_service_accounts.listed_for("acme", [*spellings, "public"], spellings, 200) == []
+    )
     ((sql, args),) = sent
-    assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
-    assert "namespaces && ARRAY(SELECT namespace FROM loom.namespace_grants WHERE org = $1" in sql
-    assert "lower(subject) = ANY($2::text[]) AND role = 'admin' AND revoked_at IS NULL" in sql
+    assert args == ("acme", ["alice@x.io", "public"], ["alice@x.io"], 200)  # no row holds a NUL
+    # A token's maker is any spelling of the person; an admin grant only one that holds it,
+    # one probe of the person's index per such spelling.
+    assert f"{pg_registry.folded('created_by')} = ANY($2::text[])" in sql
+    assert "namespaces && ARRAY(" in sql and pg_registry.each_spelling("$3::text[]") in sql
+    assert pg_registry.each_spelling("$2::text[]") not in sql
+    assert "org = $1 AND lower(subject) = s.spelling AND role = 'admin' AND revoked_at" in sql
 
 
 # The modules that send Postgres statements on `loom.service_accounts`.
@@ -758,8 +771,9 @@ async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
 ) -> None:
     rows: dict[str, dict[str, Any]] = {}
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)  # one row a name, whichever org
+        return True
 
     async def get(name: str, *, active_only: bool) -> dict[str, Any] | None:
         row = rows.get(name)
@@ -868,8 +882,9 @@ async def test_a_release_drops_the_namespace_from_every_bot_in_postgres(
         row = rows.get(name)
         return dict(row) if row is not None and (row["active"] or not active_only) else None
 
-    async def save(row: dict[str, Any]) -> None:
+    async def save(row: dict[str, Any], *, replaces: str | None = None) -> bool:
         rows[row["name"]] = dict(row)
+        return True
 
     @contextlib.asynccontextmanager
     async def held(*_: Any) -> AsyncIterator[None]:
@@ -1093,53 +1108,17 @@ def test_a_bot_command_refuses_in_one_line_until_the_step_passed(
 
         return asyncio.run(run(None))
 
-    async def not_revoked(subject: str) -> bool:
-        return False
-
-    @contextlib.asynccontextmanager
-    async def held(*_: Any) -> AsyncIterator[None]:
-        yield
-
     monkeypatch.setattr(bots, "run_connected", connected)
-    monkeypatch.setattr("server.auth.revocation.revoked_outright", not_revoked)
-    monkeypatch.setattr("server.identity.app.account_admin.bot_change", held)
-    monkeypatch.setattr("server.identity.app.account_admin.account_change", held)
-    monkeypatch.setattr("server.identity.app.account_admin.trusts_change", held)
-
-    async def active(org: str, namespace: str) -> bool:
-        return True
-
-    monkeypatch.setattr("server.identity.store.namespaces.is_active", active)
-    funcs = {"create": bots._cmd_create, "disable": bots._cmd_disable, "list": bots._cmd_list}
-    args = argparse.Namespace(
-        cmd="bot",
-        func=funcs[command],
-        name="triage",
-        org="acme",
-        namespace_role=["triage=writer"],
-        public_key=None,
-        generate_key=None,
-        issuer="https://ci.example",
-        audience="loom",
-        claim=["repository=acme/app"],
-        agent_claim="",
-        jwks_uri="",
-        max_token_age=3600,
-        max_agents=1000,
-        max_access_token_ttl=3600,
-        platform_admin=False,
-        read_only=False,
-        grants_only=None,
-        acting_for="attribution",
-        require_audience=False,
-        delegation="",
-        redirect_uri=[],
-        reads_as=[],
-        dry_run=False,
-        audience_groups=[],
-        replace=False,
-        clear_flags=False,
-    )
+    # Parsed as `loom bot` parses them, so an argument the command gains has its default.
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers(dest="cmd"))
+    options = {
+        "create": "--name triage --org acme --namespace-role triage=writer "
+        "--issuer https://ci.example --audience loom --claim repository=acme/app",
+        "disable": "--name triage",
+        "list": "",
+    }
+    args = parser.parse_args(["bot", command, *options[command].split()])
     assert dispatch._dispatch(args) == 2
     err = capsys.readouterr().err.strip().splitlines()
     # A create or a disable asks first after the revocations, among which it writes a cutoff.

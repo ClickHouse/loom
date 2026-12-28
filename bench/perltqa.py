@@ -298,7 +298,7 @@ async def ingest_character(
         {
             "org": org,
             "namespace": ns,
-            "owner_email": "bench@loom.local",
+            "owner_email": "",  # no owner: the token that registers it is its admin
             "description": f"PerLTQA memory bank: {name}",
             **namespace_json,
         },

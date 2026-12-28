@@ -6,6 +6,7 @@ threshold once."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -55,6 +56,11 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
     ch = StubCH()
     peer = {
         "agent": "a",
@@ -170,6 +176,11 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
     ch = StubCH()
     ch.query_all_returns = [
         [{**peer, "dist": 0.18}],  # stage A: ClickHouse's vectors
@@ -475,6 +486,11 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
     old = {
         "agent": "a",
         "user_id": "-",
@@ -559,16 +575,29 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             tags=[],
             valid_at=None,
             valid_to=end,
+            _label=None,
+            _near=None,
+            dry_run=False,
         )
         w = SimpleNamespace(
             input=inp,
             retyped_from=None,
             memory_id="m",
             new_sha="s",
-            serialized_value="Checkout uses Adyen until March",
+            serialized_value="Checkout uses the legacy payment flow until the cutover",
             embedding=[0.1, 0.2],
             peer_rows=None,
         )
+        # The row the write built from `inp` before its verdict, as far as it reads it.
+        w.memory_row = {
+            "memory_type": inp.memory_type,
+            "tags": inp.tags,
+            "pinned": 0,
+            "content_sha256": w.new_sha,
+            "verified_by": "",
+            "verified_sha256": "",
+            "source_trace": "",
+        }
         with pytest.raises(_Stop):
             await set_commit._set_conflict_verdict(w, cfg())
     assert seen == [datetime(2026, 2, 28, 23, 59, 59), datetime(2099, 2, 28, 23, 59, 59)]
@@ -608,7 +637,7 @@ async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
         await bulk_set._bulk_conflict_verdicts(
             put,
             [{}],
-            [(entry, "Checkout uses Adyen until March", [], None, None)],
+            [(entry, "Checkout uses the legacy payment flow until the cutover", [], None, None)],
             [(0, None, None, None)],
             [[0.1, 0.2]],
             floors={},

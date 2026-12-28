@@ -5,6 +5,7 @@ the sort-key tool's do."""
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 from pathlib import Path
@@ -16,6 +17,7 @@ from scripts.ops import vector_codec_rebuild as vcr
 from server.core.schema import table_rebuild as tr
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL
 from server.settings import settings as loom_settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptClient, run
 from tests.unit.codec_states import SENT, STATES, USABLE, codec_rows, settings
 
 ARRAY = """CREATE TABLE loom.memory_chunks
@@ -62,6 +64,7 @@ class _CH:
         self.sequence: list[str] = []  # every query and command, in order
         self.query_settings: list[tuple[str, dict[str, Any]]] = []
         self.params: list[dict[str, Any]] = []  # each query's parameters, in order
+        self.inserted_by_query: list[tuple[str, dict[str, Any]]] = []  # with parameters
         self.behind: set[str] = set()  # tables the replica answering a read has not caught up
         self.no_probes = False  # the probe read finds no full-length vector
         self.twin_hits = 20  # of the exact read's 20 rows, the ones the twin's codes keep
@@ -69,6 +72,10 @@ class _CH:
         self.versions = ["26.9.18.11"]  # one replica's version each
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _R:
+        if sql.startswith("INSERT"):  # a repair, which binds its keys in the body
+            self.inserted_by_query.append((" ".join(sql.split()), dict(parameters or {})))
+            self.command(sql, parameters, settings)
+            return _R([])
         self.queries.append(sql)
         self.sequence.append(sql)
         self.query_settings.append((sql, dict(settings or {})))
@@ -98,6 +105,8 @@ class _CH:
             return _R([(f"h{i}", v) for i, v in enumerate(self.versions)])
         if "FROM system.replication_queue" in sql:  # the grant probe
             return _R([(0,)])
+        if sql == tr.COLUMNS_SQL:  # the columns, with the types the key's binding names
+            return _R([(c, "T", "", "", "") for c in ("org", "namespace", "created_at")])
         if "system.replicas" in sql or "compression_codec FROM" in sql:
             return _R([])
         if "version(), hostName()" in sql:
@@ -378,6 +387,42 @@ def test_drop_pre_rebuild_without_the_copy_refuses_while_a_twin_exists(capsys: A
     assert "RENAME TABLE loom.memory_chunks_rebuild TO loom.memory_chunks_pre_rebuild" in step
 
 
+def test_the_statements_a_next_step_names_name_the_configured_database(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """The tool's own statements say `loom.`, which its client maps to the configured
+    database; a statement it names for the operator names that database itself."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "loom_b")
+    coded = ARRAY.replace("CODEC(NONE)", f"CODEC(Quantized('rabitq', {DIM}, 0))")
+    old = {"ddl": ARRAY, "rows": 5, "uuid": "old", "created": TWIN_CREATED}
+    new = {"ddl": coded, "rows": 5, "uuid": "live", "created": COPY_STARTED}
+    ch = _CH(memory_chunks=new, memory_chunks_rebuild=old)
+    assert _run(ch, "--drop-pre-rebuild", "--yes") == tr.REFUSED
+    step = json.loads(capsys.readouterr().out.rsplit("summary ", 1)[1])["next"]
+    assert "RENAME TABLE loom_b.memory_chunks_rebuild TO loom_b.memory_chunks_pre_rebuild" in step
+    # A twin the tool created and never exchanged in is a leftover to drop.
+    twin = {"ddl": coded, "rows": 3, "uuid": "ours", "created": TWIN_CREATED}
+    ch = _CH(memory_chunks=dict(new), memory_chunks_rebuild=twin)
+    ch.db_engine = "Shared"
+    Path("memory_chunks_rebuild.uuid").write_text("ours live")
+    assert _run(ch, "--dry-run", "--require-patch-free") == tr.REFUSED
+    step = json.loads(capsys.readouterr().out.rsplit("summary ", 1)[1])["next"]
+    assert "DROP TABLE loom_b.memory_chunks_rebuild SYNC" in step
+    # A source with no vector to probe keeps its layout and drops the twin.
+    ch = _CH(memory_chunks=_live())
+    ch.no_probes = True
+    assert _run(ch, "--yes") == tr.GATE_FAILED
+    step = json.loads(capsys.readouterr().out.rsplit("summary ", 1)[1])["next"]
+    assert "run DROP TABLE loom_b.memory_chunks_rebuild SYNC" in step
+    # Keys tied at their newest version name the merge that settles them.
+    ch = _CH(memory_chunks=_live())
+    ch.cons_first, ch.cons, ch.tied = [], (1, 0, 0), 2
+    assert _run(ch, "--yes") == tr.GATE_FAILED
+    assert "OPTIMIZE TABLE loom_b.memory_chunks FINAL" in capsys.readouterr().out
+
+
 def test_a_twin_older_than_a_plain_live_table_is_a_leftover() -> None:
     """An ALTER of the live table after an aborted run moves its metadata time past the
     twin's; with the live table still off the target layout no exchange ran, so
@@ -653,17 +698,25 @@ def test_a_second_rollback_on_the_target_layout_refuses() -> None:
     assert _writes(ch) == []
 
 
+_COPIES_BACK = "lose such a change or bring back a row the old table deleted"
+
+
 @pytest.mark.parametrize(
-    ("mutations", "cons"),
-    [(1, (0, 0, 0)), (0, (0, 0, 1)), (0, (1, 0, 0))],
+    ("mutations", "cons", "says"),
+    [
+        (1, (0, 0, 0), "1 mutation(s) on loom.memory_chunks after the copy started"),
+        (0, (0, 0, 1), _COPIES_BACK),
+        (0, (1, 0, 0), _COPIES_BACK),
+    ],
     ids=["mutation-on-the-new-table", "key-only-in-the-new-table", "same-version-change"],
 )
 def test_a_rollback_that_would_lose_a_change_in_the_new_table_refuses(
-    mutations: int, cons: tuple[int, int, int], capsys: Any
+    mutations: int, cons: tuple[int, int, int], says: str, capsys: Any
 ) -> None:
-    """--rollback copies back only newer versions and absent keys, so an erasure tombstone,
-    a lightweight UPDATE or a write on the new table after the swap would be lost: it runs
-    the checks --drop-pre-rebuild runs and exchanges nothing when they find such a change."""
+    """--rollback copies back only the versions above the old table's highest (on a table
+    without a version column, the keys the old table lacks), so an erasure tombstone, a
+    lightweight UPDATE or a write on the new table after the swap would be lost: it runs the
+    checks --drop-pre-rebuild runs and exchanges nothing when they find such a change."""
     coded = ARRAY.replace("CODEC(NONE)", f"CODEC(Quantized('rabitq', {DIM}, 0))")
     ch = _CH(
         memory_chunks={"ddl": coded, "rows": 5, "uuid": "a"}, memory_chunks_pre_rebuild=_live()
@@ -674,6 +727,7 @@ def test_a_rollback_that_would_lose_a_change_in_the_new_table_refuses(
     assert ch.t["memory_chunks"]["ddl"] == coded
     out = capsys.readouterr().out
     assert "nothing is exchanged" in out and "inspect the difference by hand" in out
+    assert says in out
 
 
 def test_a_mutation_on_the_copy_after_a_rollback_keeps_it(capsys: Any) -> None:
@@ -745,25 +799,179 @@ def test_a_granularity_rebuild_reports_and_checks_the_granularity(capsys: Any) -
     assert _run(ch, "--index-granularity", "64", "--yes") == tr.OK and _writes(ch) == []
 
 
-def test_a_repair_names_the_diverged_keys_as_literals() -> None:
-    """The keys come back to the client and each INSERT lists them: an `IN (subquery)`
-    INSERT runs the subquery on other replicas, which a user without cluster-wide
-    grants is refused."""
-    import uuid
+def test_a_repair_binds_the_diverged_keys() -> None:
+    """The keys come back to the client and each INSERT binds them by their columns'
+    types, sent through `query`, which carries a long parameter in the request body: an
+    `IN (subquery)` INSERT runs the subquery on other replicas, which a user without
+    cluster-wide grants is refused."""
+    ch = _CH(memory_chunks=_live())
+    job = vcr.VectorRebuild(ch, vcr.parse(["--table", "memory_chunks", "--columns", "embedding"]))
+    assert job.codec == settings()  # read before `q` below answers only keys
+    keys = [("o", f"n{i}") for i in range(501)]
+    job.q = lambda sql, **_: keys  # type: ignore[method-assign]
+    assert job.repair_into("SELECT *", "created_at", ["org", "namespace"]) == 501
+    ((sql, params),) = ch.inserted_by_query
+    assert sql.endswith("WHERE tuple(org, namespace) IN {keys:Array(Tuple(T, T))}")
+    assert params == {"keys": keys}
 
-    assert vcr.key_literal(uuid.UUID(int=1)) == "toUUID('00000000-0000-0000-0000-000000000001')"
-    assert vcr.key_literal("o'k") == "'o\\'k'" and vcr.key_literal(7) == "7"
+
+_VERSIONED = (
+    "(org String, id String, ts DateTime64(3, 'UTC')) "
+    "ENGINE = ReplacingMergeTree(ts) ORDER BY (org, id)"
+)
+_SEL = "(org, id, ts) SELECT org, id, ts"
+
+
+def _local_job(path: Path) -> vcr.VectorRebuild:
+    """A run whose reads and statements go to clickhouse-local kept under `path`."""
     job = vcr.VectorRebuild(
         _CH(memory_chunks=_live()),
         vcr.parse(["--table", "memory_chunks", "--columns", "embedding"]),
     )
-    assert job.codec == settings()  # read before `q` below answers only keys
-    cmds: list[str] = []
-    job.q = lambda sql, **_: [("o", "n")] * (vcr.REPAIR_BATCH + 1)  # type: ignore[method-assign]
-    job.cmd = lambda sql, **_: cmds.append(sql)  # type: ignore[method-assign]
-    n = job.repair_into("SELECT *", "created_at", ["org", "namespace"])
-    assert n == vcr.REPAIR_BATCH + 1 and len(cmds) == 2
-    assert all("IN (('o', 'n')" in c and "SELECT" not in c.split(" IN ", 1)[1] for c in cmds)
+    assert job.codec == settings()  # read before the client below answers
+    job.ch = local = KeptClient(path)
+
+    def q(sql: str, parameters: Any = None, **_: Any) -> list[tuple[Any, ...]]:
+        rows = local.query(sql, parameters).result_rows
+        if sql.startswith("SELECT max("):  # the driver returns a DateTime64 as a datetime
+            return [(datetime.datetime.fromisoformat(rows[0][0]),)]
+        return rows
+
+    job.q = q  # type: ignore[method-assign]
+    job.cmd = lambda sql, parameters=None, **_: local.command(sql, parameters)  # type: ignore[method-assign]
+    return job
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_delta_copies_another_key_written_at_the_highest_version_it_holds(
+    tmp_path: Path,
+) -> None:
+    """A row of another key written after the copy at the twin's highest version, here the
+    same millisecond of a DateTime64 version, is copied by the delta; the row it copies
+    again collapses under `FINAL`."""
+    run(
+        [
+            f"CREATE TABLE loom.src {_VERSIONED}",
+            f"CREATE TABLE loom.dst {_VERSIONED}",
+            "INSERT INTO loom.src VALUES ('o', 'a', '2026-01-02 03:04:05.123')",
+            "INSERT INTO loom.dst SELECT * FROM loom.src",
+            "INSERT INTO loom.src VALUES ('o', 'b', '2026-01-02 03:04:05.123')",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    job = _local_job(tmp_path)
+    assert job.delta_into("dst", "src", _SEL, "ts", ["org", "id"], 60, ties=True) == 2
+    held = run([], "SELECT id FROM loom.dst FINAL ORDER BY id", path=tmp_path)
+    assert held == [{"id": "a"}, {"id": "b"}]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_copy_back_pass_takes_a_row_landed_at_the_version_the_last_one_reached(
+    tmp_path: Path,
+) -> None:
+    """A write in flight at the exchange may land in the new-layout copy after the first
+    copy-back pass, at the version that pass copied up to, here the same millisecond. Both
+    passes copy the versions above the floor read before the exchange, so the second takes
+    it; a floor read again would stand at that version and leave it out."""
+    run(
+        [
+            f"CREATE TABLE loom.src {_VERSIONED}",
+            f"CREATE TABLE loom.dst {_VERSIONED}",
+            "INSERT INTO loom.src VALUES ('o', 'a', '2026-01-02 03:04:05.123')",
+            "INSERT INTO loom.dst SELECT * FROM loom.src",
+            "INSERT INTO loom.src VALUES ('o', 'b', '2026-01-02 03:04:06.456')",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    job = _local_job(tmp_path)
+    floor = job.highest("dst", "ts", 60)
+    assert job.delta_into("dst", "src", _SEL, "ts", ["org", "id"], 60, ties=False, floor=floor)
+    run(
+        ["INSERT INTO loom.src VALUES ('o', 'c', '2026-01-02 03:04:06.456')"],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    job.delta_into("dst", "src", _SEL, "ts", ["org", "id"], 60, ties=False, floor=floor)
+    held = run([], "SELECT id FROM loom.dst FINAL ORDER BY id", path=tmp_path)
+    assert held == [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_copy_back_leaves_a_delete_pending_on_the_old_table_to_apply(tmp_path: Path) -> None:
+    """A delete pending on the old table, whose merges the swap stopped, applies only to
+    the parts it found. The rollback's copy back takes no row at the old table's highest
+    version, so the delete removes the row once merges start: a copy of it would land past
+    the delete and bring the row back. The copy back runs in the same process as the
+    pending delete, as stopped merges last only as long as the process."""
+    run(
+        [
+            f"CREATE TABLE loom.src {_VERSIONED}",
+            f"CREATE TABLE loom.dst {_VERSIONED}",
+            "INSERT INTO loom.src VALUES ('o', 'a', '2026-01-02 03:04:05.123')",
+            "INSERT INTO loom.dst SELECT * FROM loom.src",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+    job = _local_job(tmp_path)
+    copies: list[tuple[str, dict[str, Any]]] = []
+    job.cmd = lambda sql, parameters=None, **_: copies.append((sql, dict(parameters or {})))  # type: ignore[method-assign]
+    job.delta_into("dst", "src", _SEL, "ts", ["org", "id"], 60, ties=False)
+    held = run(
+        [
+            "SYSTEM STOP MERGES loom.dst",
+            "ALTER TABLE loom.dst DELETE WHERE id = 'a'",
+            *(sql for sql, _ in copies),
+            "SYSTEM START MERGES loom.dst",
+            # mutations apply in order, so this one done means the delete applied
+            "ALTER TABLE loom.dst DELETE WHERE 0 SETTINGS mutations_sync = 1",
+        ],
+        "SELECT id FROM loom.dst FINAL",
+        {k: v for _, params in copies for k, v in params.items()},
+        path=tmp_path,
+    )
+    assert held == []
+
+
+def test_the_twin_deltas_take_the_highest_version_and_the_copy_back_does_not(
+    capsys: Any,
+) -> None:
+    """The twin's deltas take the rows at the twin's highest version too, as another key
+    written later at that version is among them. The rollback's copy back takes only those
+    above the old table's highest, read once before its exchange: the checks found no row
+    the new table holds that the old one lacks, and a copy of one at it would bring back a
+    row a mutation pending on the old table deletes
+    (`test_a_copy_back_leaves_a_delete_pending_on_the_old_table_to_apply`), while a write in
+    flight at the exchange may land at the version the first pass reached
+    (`test_a_copy_back_pass_takes_a_row_landed_at_the_version_the_last_one_reached`)."""
+    ch = _CH(memory_chunks=_live())
+    ch.delta = 2
+    assert _run(ch, "--yes") == tr.OK
+    forward = [s for s in ch.sequence if "FROM loom.memory_chunks WHERE" in s and "{above:" in s]
+    assert forward and all("created_at >= {above:" in s for s in forward)
+    ch.sequence.clear()
+    start = len(ch.queries)
+    ch.t["memory_chunks"]["rows"] = 7  # the new layout took writes; the fake's max reads rows
+    capsys.readouterr()
+    assert _run(ch, "--rollback", "--yes") == tr.OK
+    back = [s for s in ch.sequence if "FROM loom.memory_chunks_pre_rebuild WHERE" in s]
+    assert len(back) == 4 and all("created_at > {above:" in s for s in back)
+    exchange = ch.sequence.index(
+        "EXCHANGE TABLES loom.memory_chunks AND loom.memory_chunks_pre_rebuild"
+    )
+    highest = [i for i, s in enumerate(ch.sequence) if s.startswith("SELECT max(created_at)")]
+    assert len(highest) == 1 and highest[0] < exchange
+    (floor,) = {
+        ch.params[i]["above"]
+        for i in range(start, len(ch.queries))
+        if "FROM loom.memory_chunks_pre_rebuild WHERE created_at >" in ch.queries[i]
+    }
+    assert floor == 5  # the old table's, not the new layout's 7
+    assert (
+        "rows copied back (above the old table's highest version, 5): 2" in capsys.readouterr().out
+    )
 
 
 @pytest.mark.parametrize("codec", STATES)
@@ -955,7 +1163,7 @@ def test_the_statement_timeout_caps_the_gate_reads_and_stays_within_the_read_tim
     ch = _CH(memory_chunks=_live())
     ch.cons_first = [(1, 0, 0)]
     assert _run(ch, "--statement-timeout-s", "60", "--yes") == tr.OK
-    repairs = [st for s, st in ch.sent if "WHERE (org, namespace) IN" in s]
+    repairs = [st for s, st in ch.sent if "WHERE tuple(org, namespace) IN" in s]
     assert repairs and all(st["max_execution_time"] == 60 for st in repairs)
     for needle in (
         "system.mutations",
@@ -1088,8 +1296,9 @@ def test_an_in_place_change_after_the_checks_keeps_both_tables_without_a_rollbac
 ) -> None:
     """A lightweight UPDATE after the last check keeps the row count and the version; the
     row hash of the rollback copy against the new table shows it, whether or not a merge
-    has moved its patch part. Either table may hold it, and --rollback copies back only
-    newer versions and absent keys, so the next step is inspection, not --rollback."""
+    has moved its patch part. Either table may hold it, and --rollback copies back only the
+    versions above the old table's highest (on a table without a version column, the keys
+    the old table lacks), so the next step is inspection, not --rollback."""
     ch = _CH(memory_chunks=_live())
     ch.cons_first = [(0, 0, 0), (0, 0, 0)]  # the two gate reads before the swap
     ch.cons = (1, 0, 0)
@@ -1659,8 +1868,10 @@ def test_a_delete_in_the_new_table_after_the_swap_never_names_the_rollback(
 def test_drop_pre_rebuild_after_a_rollback_keeps_a_change_only_the_new_layout_copy_holds(
     capsys: Any,
 ) -> None:
-    """A rollback copies back only newer versions and absent keys: a same-version change
-    made in the new table stays only in the new-layout copy, which is then not dropped."""
+    """A rollback copies back only the versions above the old table's highest (on a table
+    without a version column, the keys the old table lacks): a change made in the new table
+    at or below that version, which keeps its key and version, stays only in the new-layout
+    copy, which is then not dropped."""
     coded = ARRAY.replace("CODEC(NONE)", f"CODEC(Quantized('rabitq', {DIM}, 0))")
     ch = _CH(
         memory_chunks={"ddl": coded, "rows": 5, "uuid": "a"}, memory_chunks_pre_rebuild=_live()

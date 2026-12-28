@@ -169,6 +169,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "assistant",
         "all",
         "context",
+        "recall",
     )
     assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker", "context"}
 
@@ -298,15 +299,18 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     from server.transport.mcp_descriptions import (
         coding_search_description,
         every_tag_to_document_search,
+        without_facet_counts,
     )
 
     core_s = next(d for d in synthetic_descriptors("core") if d["name"] == "loom_search")
     coding_s = next(d for d in synthetic_descriptors("coding") if d["name"] == "loom_search")
     # Its schema leaves out `tags_every`, so it sends documents carrying every tag to
-    # knowledge.search.
-    assert coding_s["description"] == every_tag_to_document_search(
-        coding_search_description(core_s["description"])
+    # knowledge.search, and `facet_counts`, so the sentence on the counts goes.
+    assert coding_s["description"] == without_facet_counts(
+        every_tag_to_document_search(coding_search_description(core_s["description"]))
     )
+    assert "facet_counts" in core_s["description"]
+    assert "facet_counts" not in coding_s["description"]
     assert (
         "profile, knowledge, past conversations and readable issues and pull requests"
         in coding_s["description"]
@@ -319,12 +323,13 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options, the live deadline, the reply shaping and the linked items, which the
-    # coding listing does not list.
+    # The same schema less the date window, the entity type, the every-tag and excluded-tag
+    # filters, the section options, the live deadline, the reply shaping, the linked items
+    # and the facet options, which the coding listing does not list.
     unlisted = (
         "since",
         "until",
+        "entity_type",
         "tags_every",
         "exclude_tags",
         "sections",
@@ -334,6 +339,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "fields",
         "format",
         "expand",
+        "facets",
+        "facet_counts",
     )
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()
@@ -499,6 +506,7 @@ def test_coding_profiles_load_source_tools_upfront(monkeypatch, profile) -> None
     assert "name" not in schema.get("required", [])
     assert {"name", "names", "clues"} <= schema["properties"].keys()
     assert schema["properties"]["include_related_source"]["default"] is True
+    assert schema["properties"]["token_budget"]["default"] == 0
     assert "Batch exact `names` or declaration `clues`" in edit["description"]
     assert edit["annotations"]["readOnlyHint"]
     grep = next(tool for tool in tools if tool["name"] == "loom_code_grep")
@@ -638,7 +646,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:
@@ -776,7 +784,7 @@ def _stubbed_mcp(
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:
@@ -843,18 +851,18 @@ def test_a_tool_the_plugin_listing_leaves_out_stays_callable(monkeypatch, mode: 
 
 
 def test_the_codex_connection_lists_decision_record(monkeypatch) -> None:
-    """The Codex plugin's entry names `?toolset=coding` and no schema profile, so it lists
-    the whole `coding` roster: the decision record is listed, and the duplicate check,
-    which only the `tracker` roster lists, runs through `loom_op`."""
+    """The Codex plugin lists decision recording and runs the tracker duplicate
+    check through `loom_op`."""
     from server.core.paths import REPO_ROOT
 
     entry = json.loads((REPO_ROOT / "integrations/codex-plugin/.mcp.json").read_text())
     parts = urlsplit(entry["mcpServers"]["loom"]["url"])
-    assert parse_qs(parts.query) == {"toolset": ["coding"]}
+    assert parse_qs(parts.query) == {"toolset": ["coding"], "schema_profile": ["plugin"]}
     post, seen = _stubbed_mcp(
         monkeypatch, f"{parts.path}?{parts.query}", {"tracker.duplicate_check"}
     )
     listed = _names(post("tools/list", {})["tools"])
+    assert listed.isdisjoint(PLUGIN_UNLISTED)
     assert "loom_decision_record" in listed
     assert "loom_tracker_duplicate_check" not in listed
     # A tracker call names its index, as the plugin's hook does: no default fills it.

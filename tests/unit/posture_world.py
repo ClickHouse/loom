@@ -26,6 +26,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.clients import _http
 from server.llm import customer
 from server.settings import settings
+from tests.unit._assistant_script import passing_check, unlabelled
 
 ORG = "acme"
 MIRROR = "acl-" + "0123456789abcdef01234567"
@@ -204,12 +205,13 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
         ) -> AsyncIterator[str]:
             async with wire_client(sent) as client:
                 await client.post(LLM_URL, json={"messages": messages})
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage, turn.stop, turn.text = Usage(10, 1), "stop", "An answer."
             yield turn.text
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_rows)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(no_rows))
     monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
 
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:
@@ -224,6 +226,7 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
             state,
             reads_mirrors=reads_mirrors,
             reader_digest="reader",
+            check=passing_check,
         )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:

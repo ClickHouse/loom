@@ -8,6 +8,9 @@ compares whole entries, so it is not affected.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 PromotionKey = tuple[str, str, str, str, str, str]
 
 _FIELDS = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
@@ -27,6 +30,15 @@ def parse_promotion_source(entry: str) -> dict[str, str] | None:
     if len(parts) != len(_FIELDS) or not parts[-1]:
         return None
     return dict(zip(_FIELDS, parts, strict=True))
+
+
+def copy_source_key(copy: Mapping[str, Any]) -> str:
+    """The key of the source a `loom.shared` row's first `promoted_from` entry names: the key
+    its search excerpt ends with, as `memory.promote` cuts it. Its own key when the entry is
+    not one."""
+    entries = list(copy.get("promoted_from") or [])
+    source = parse_promotion_source(entries[0]) if entries else None
+    return source["memory_key"] if source else str(copy["memory_key"])
 
 
 # not a setting: fail-closed work ceiling for ambiguous legacy source identities.

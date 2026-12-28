@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_history_restore
+from loom import cli, cli_history, cli_history_restore
 
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_curator import _wired
@@ -332,6 +332,71 @@ def test_history_list_all_prints_each_page_as_it_arrives(
     assert out.splitlines()[-1] == "Incomplete." and "more:" not in out
 
 
+def _per_item(left_out: int | None, setting: str | None = None) -> dict[str, Any]:
+    return {
+        "field": "include_per_item",
+        "requested": None,
+        "served": {"items": "none", "rows": "own"},
+        "setting": setting,
+        "reason": "clamped" if setting else "left_out",
+        "left_out": left_out,
+    }
+
+
+def test_history_list_prints_the_count_of_keys_left_out_and_sends_the_field_when_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The keys every page says it left out of its own window for want of
+    `--include-per-item` are summed on one line before the coverage sentence, and a
+    collection limit a page names is on a line of its own; `--include-per-item` sends the
+    field, a page that left out none or whose count failed prints no line, and `--json`
+    prints the answers alone. A list that hid the count or the limit, or never sent the
+    field, fails."""
+    first = {
+        "entries": [ENTRY],
+        "next_cursor": "c-2",
+        "coverage": COVERAGE,
+        "applied": [_per_item(2)],
+    }
+    last = {"entries": [], "coverage": COVERAGE, "applied": [_per_item(1)]}
+    quiet = [
+        {"entries": [ENTRY], "coverage": COVERAGE, "applied": applied}
+        for applied in ([], [_per_item(0)], [_per_item(None)])
+    ]
+    clamped = {**last, "applied": [_per_item(4, "bulk_per_item")]}
+    args = ("--known-as-of", "2030-01-01T09:00:00Z", "--all")
+    wire = _wired(
+        monkeypatch,
+        tmp_path,
+        _Pages(first, last, first, last, *quiet, first, clamped, quiet[0]),
+    )
+    code, out, err = _run_list(capsys, *args)
+    assert (code, err) == (0, "")
+    assert out.splitlines()[-2:] == [
+        "left out: 3 keys you may read, drawn from documents read through their own access "
+        "lists (ask for them with --include-per-item)",
+        COVERAGE["summary"],
+    ]
+    assert cli_history.left_out_lines(1, set())[0].startswith("left out: 1 key you may read,")
+    code, out, _ = _run_list(capsys, *args, "--json")
+    assert code == 0 and [json.loads(line) for line in out.splitlines()] == [first, last]
+
+    for _ in quiet:
+        code, out, _ = _run_list(capsys, "--known-as-of", "2030-01-01T09:00:00Z")
+        assert code == 0 and "left out" not in out
+    # A clamped entry counts nothing for want of the flag: its line names the limit.
+    code, out, _ = _run_list(capsys, *args)
+    assert code == 0 and out.splitlines()[-3:-1] == [
+        "left out: 2 keys you may read, drawn from documents read through their own access "
+        "lists (ask for them with --include-per-item)",
+        "left out: keys drawn from documents read through their own access lists that a "
+        "collection's bulk_per_item limit withholds from you",
+    ]
+    code, _, _ = _run_list(capsys, "--known-as-of", "2030-01-01T09:00:00Z", "--include-per-item")
+    assert code == 0 and wire.calls[-1]["include_per_item"] is True
+    assert all("include_per_item" not in call for call in wire.calls[:-1])
+
+
 class _Ops:
     """A server that answers each operation with its next reply and keeps what it was
     sent, by operation."""
@@ -393,8 +458,8 @@ def test_history_changes_prints_counts_and_coverage(
     assert [body.get("cursor") for _, body in wire.calls] == [None, "c-2"]
     assert out.splitlines() == [
         "added: 1  revised: 1  retired: 0  deleted: 0  restored: 0",
-        "added  deploy/freeze  2029-12-30T10:00:00Z  human:ana",
-        "revised  deploy/window  2029-12-30T10:00:00Z  human:ana",
+        "added  deploy/freeze  2029-12-30T10:00:00Z  written by human:ana",
+        "revised  deploy/window  2029-12-30T10:00:00Z  written by human:ana",
         COVERAGE["summary"],
     ]
     # Every page read and only `cut` on the way: the read is complete.
@@ -406,6 +471,29 @@ def test_history_changes_prints_counts_and_coverage(
     assert out.splitlines()[2:4] == ["  not covered: cut (1)", "more: --cursor c-2"]
     code, out, err = _run_history(capsys, "changes")
     assert (code, out) == (2, "") and "--since" in err
+
+
+def test_a_deleted_change_labels_the_writer_it_stores() -> None:
+    """A `deleted` change stores the writer of the version that was removed. Fails when
+    its line prints the name bare, which reads as who deleted the key."""
+    deleted = {**CHANGE, "kind": "deleted"}
+    line = "deleted  deploy/window  2029-12-30T10:00:00Z  written by "
+    assert cli_history.render_change(deleted) == line + "human:ana"
+    assert cli_history.render_change({**deleted, "actor": ""}) == line + "-"
+
+
+def test_a_revised_change_with_the_same_text_says_text_unchanged() -> None:
+    """A `revised` change whose two versions hold the same text ends with
+    `text unchanged`. Fails when such a line reads like a change of the text, and when
+    the mark is on a change of the text, on a kind that says what happened, or on a
+    change whose answer does not say whether the text changed."""
+    line = "  deploy/window  2029-12-30T10:00:00Z  written by human:ana"
+    same_text = {**CHANGE, "text_changed": False}
+    assert cli_history.render_change(same_text) == "revised" + line + "  text unchanged"
+    assert cli_history.render_change(CHANGE) == "revised" + line
+    assert cli_history.render_change({**same_text, "kind": "retired"}) == "retired" + line
+    unsaid = {name: value for name, value in CHANGE.items() if name != "text_changed"}
+    assert cli_history.render_change(unsaid) == "revised" + line
 
 
 def test_history_changes_ignored_bound_is_a_failed_read(
@@ -436,9 +524,10 @@ def test_history_changes_ignored_bound_is_a_failed_read(
 def test_versions_diff_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`versions` prints one line a revision with the period it stood for; `--diff`
-    reads the two versions and prints who wrote each and a unified diff, or says which
-    side has no text to serve instead of printing one."""
+    """`versions` prints one line a revision with the writer it stores, labelled, and
+    the period it stood for; `--diff` reads the two versions and prints the writer each
+    stores, labelled the same way, and a unified diff, or says which side has no text to
+    serve instead of printing one. The side of a delete's record names no writer."""
     older, newer = 1893400000000000000, 1893488400000000000
     row = {
         "version": newer,
@@ -453,10 +542,13 @@ def test_versions_diff_command(
     a = {**ANSWER, "value": "ship on Monday\nafter the freeze", "actor": "agent:bot"}
     b = {**ANSWER, "actor": "human:ana"}
     hidden = {**b, "value": None, "verdict": "redacted"}
+    # What a read by version answers for the record of a delete: no revision, no writer.
+    deleted = {"found": False, "verdict": "no_recorded_assertion", "coverage": COVERAGE}
+    replies = [a, b, a, hidden, deleted, b]
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Ops(history=[{"rows": [row, before], "next_cursor": "c-2"}], get=[a, b, a, hidden]),
+        _Ops(history=[{"rows": [row, before], "next_cursor": "c-2"}], get=replies),
     )
     code, out, err = _run_history(
         capsys, "versions", "deploy/window", "--since", "2029-12-01", "--limit", "2"
@@ -466,8 +558,9 @@ def test_versions_diff_command(
     assert op == "history" and (body["memory_key"], body["agent"]) == ("deploy/window", "*")
     assert (body["since"], body["limit"]) == ("2029-12-01", 2) and "until" not in body
     assert out.splitlines() == [
-        f"{newer}  2029-12-30T10:00:00Z  human:ana  active  held 2029-12-30T10:00:00Z to now",
-        f"{older}  2029-12-30T10:00:00Z  human:ana  deleted"
+        f"{newer}  2029-12-30T10:00:00Z  written by human:ana  active"
+        "  held 2029-12-30T10:00:00Z to now",
+        f"{older}  2029-12-30T10:00:00Z  written by human:ana  deleted"
         "  held 2029-12-29T09:26:40Z to 2029-12-30T10:00:00Z",
         "more: --cursor c-2",
     ]
@@ -479,8 +572,8 @@ def test_versions_diff_command(
         ("get", newer, "bot"),
     ]
     assert out.splitlines() == [
-        f"version {older}  recorded 2029-12-30T10:00:00Z  by agent:bot",
-        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana",
+        f"version {older}  recorded 2029-12-30T10:00:00Z  written by agent:bot",
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana",
         f"--- version {older}",
         f"+++ version {newer}",
         "@@ -1,2 +1,2 @@",
@@ -490,9 +583,14 @@ def test_versions_diff_command(
     ]
     code, out, _ = _run_history(capsys, *diff)
     assert code == 0 and out.splitlines()[1] == (
-        f"version {newer}  recorded 2029-12-30T10:00:00Z  by human:ana  (redacted)"
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana  (redacted)"
     )
     assert "@@" not in out and "ship on Monday" not in out
+    code, out, _ = _run_history(capsys, *diff)
+    assert code == 0 and out.splitlines() == [
+        f"version {older}: no such revision",
+        f"version {newer}  recorded 2029-12-30T10:00:00Z  written by human:ana",
+    ]
 
 
 def test_versions_prints_why_a_revision_was_rejected(
@@ -520,7 +618,8 @@ def test_versions_prints_why_a_revision_was_rejected(
     _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
     code, out, err = _run_history(capsys, "versions", "deploy/window")
     assert (code, err) == (0, "")
-    line = f"{stamp}  2029-12-30T10:00:00Z  human:ana  rejected  held 2029-12-30T10:00:00Z to now"
+    line = f"{stamp}  2029-12-30T10:00:00Z  written by human:ana  rejected"
+    line += "  held 2029-12-30T10:00:00Z to now"
     named = "rejection reason: the board withdrew it\\nsee the minutes"
     assert out.splitlines() == [
         f"{line.replace('rejected', 'deleted')}  {named}",
@@ -564,7 +663,7 @@ def test_versions_prints_the_world_period_and_the_marks(
     _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
     code, out, err = _run_history(capsys, "versions", "deploy/window")
     assert (code, err) == (0, "")
-    head, held = f"{stamp}  {written}  human:ana  active", f"held {written} to now"
+    head, held = f"{stamp}  {written}  written by human:ana  active", f"held {written} to now"
     assert out.splitlines() == [
         f"{head}  holds from {start} (stated) to {end}  {held}",
         f"{head}  holds from {written} (first_write)  amended  {held}",
@@ -1035,6 +1134,8 @@ def test_history_list_records_prints_coverage(
     assert code == 2 and "--known-as-of or --as-of" in err
     code, _, err = _run_list(capsys, *args, "--prefix", "svc/", "--all")
     assert code == 2 and "without --prefix, --all" in err
+    code, _, err = _run_list(capsys, *args, "--include-per-item")
+    assert code == 2 and "without --include-per-item" in err
     code, _, err = _run_list(capsys, *args, "--filter", "tier")
     assert code == 2 and "FIELD=VALUE, not tier" in err
     code, _, err = _run_list(capsys, *_THEN[2:], "--filter", "tier=gold")
@@ -1114,6 +1215,8 @@ def test_history_list_definitions_prints_coverage(
     assert code == 2 and "name a time with --known-as-of, without --as-of" in err
     code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--records", "service_owner")
     assert code == 2 and "without --definitions" in err
+    code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--include-per-item")
+    assert code == 2 and "without --include-per-item" in err
     assert wire.calls == []
 
 

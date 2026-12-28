@@ -1,11 +1,11 @@
-"""A provider failure its client's retries could not clear (a 503, a timeout, no
-connection) raises PROVIDER_UNAVAILABLE, a 503 of category `dependency`: memory.set answers
-it and writes nothing, and so does memory.ask when its synthesis call fails. A request the
-provider refuses (a 400) still raises the provider's own error. A provider that refuses
-the deployment's key (401, 403) or does not serve its model (404) raises its own error too,
-tagged with the call, and the transports answer it as PROVIDER_REFUSED, a 503 of category
-`configuration`. Past the provider's retry share the call raises RETRY_BUDGET_EXHAUSTED,
-a PROVIDER_UNAVAILABLE that says when a retry fits again."""
+"""A provider failure its client's retries could not clear (a 503, a timeout, no connection)
+raises PROVIDER_UNAVAILABLE, a 503 of category `dependency`: a memory.set that waits for its
+verdict answers it and writes nothing, and so does memory.ask when its synthesis call fails.
+A request the provider refuses (a 400) still raises the provider's own error. A provider
+that refuses the deployment's key (401, 403) or does not serve its model (404) raises its
+own error too, tagged with the call, and the transports answer it as PROVIDER_REFUSED, a 503
+of category `configuration`. Past the provider's retry share the call raises
+RETRY_BUDGET_EXHAUSTED, a PROVIDER_UNAVAILABLE that says when a retry fits again."""
 
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.llm import openai as oa
 from server.llm.fallback import FallbackLLMClient
 from server.llm.local import LocalLLMClient
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -192,6 +192,8 @@ def _dependency(detail: dict[str, Any]) -> None:
     assert (detail["category"], detail["retryable"]) == ("dependency", True)
 
 
+# It embeds before its answer: a write answered `pending` answers once stored and leaves a
+# failed embed to the embedding worker (`test_memory_set_after_answer.py`).
 WRITE = {
     "org": "o",
     "namespace": "n",
@@ -199,6 +201,7 @@ WRITE = {
     "memory_key": "boats/tern",
     "value": "Edda Brandt sails a small boat called Tern.",
     "classify": False,
+    "wait_for_verdict": True,
 }
 
 
@@ -206,7 +209,6 @@ def _wire_set(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     store = MemoryStore()
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(write_mod, "get_embedder", _embedder)
-    monkeypatch.setattr(set_commit, "get_embedder", _embedder)
     return store
 
 
@@ -240,6 +242,27 @@ def test_a_set_past_the_retry_share_answers_when_to_resend_and_writes_nothing(
     assert detail["retry_after_s"] == 57 and BODY not in str(detail)
     assert len(sent) == 1 + 3  # the first try and the three retries the floor allows
     assert store.versions == [] and store.embeddings == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields", [{"memory_type": "episodic"}, {"sensitivity": "high"}], ids=["episodic", "high"]
+)
+async def test_a_write_that_is_not_embedded_builds_no_embedder(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """Fails when memory.set builds its embedder before it knows that it embeds: an unset
+    provider key would then refuse a write that sends no text to the provider."""
+    store = _wire_set(monkeypatch)
+
+    def unbuildable() -> Any:
+        raise RuntimeError("no provider key is set")
+
+    monkeypatch.setattr(write_mod, "get_embedder", unbuildable)
+    out = await write_mod.handle_memory_set(MemorySetInput(**WRITE | fields))
+    assert [row["memory_id"] for row in store.versions] == [out.memory_id]
+    # A `high` row's fence retires the key's vectors.
+    assert all(row["tombstoned_at"] is not None for row in store.embeddings)
 
 
 def _hit() -> _MemorySearchHit:
@@ -388,7 +411,9 @@ async def test_the_mcp_transport_answers_a_refusal_as_http_does(
     provider(how)
     with pytest.raises(httpx.HTTPStatusError) as raised:
         await _embedder().embed_many(["a text"])
-    answered = await gates.handler_refusal(OPERATIONS_BY_NAME["memory.set"], raised.value, None)
+    answered = await gates.handler_refusal(
+        OPERATIONS_BY_NAME["memory.set"], raised.value, None, transport="mcp"
+    )
     assert isinstance(answered, ProviderRefusedError)
     failure = server_failure(answered)
     assert failure is not None

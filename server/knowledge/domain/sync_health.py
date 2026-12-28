@@ -8,9 +8,13 @@ otherwise judged as its copies are (`source_worker_schedule.source_freshness`): 
 after a verified turn within `SILENT_SECONDS`, `not_syncing` past it. One Loom syncs
 itself reads `behind` or `current` by how long ago it last synced against its bound, the
 sync interval times `knowledge_source_age_objective_factor`
-(`source_contract.content_bound_s`). A source with no stamp is never `current`: a
-worker's source then reads `unknown`, and one Loom syncs reads `behind` while its first
-import runs. A status this build does not know reads `unknown`, with no bound.
+(`source_contract.content_bound_s`); for a source whose turns record containers (channels,
+projects) that is the earlier of its last turn and its live containers' earliest
+synced-through time (`source_containers.source_synced_through`, which a mirrored source's
+namespace row keeps as a time), so one container that lags holds its source behind. A
+source with no stamp is never `current`: a worker's source then reads `unknown`, and one
+Loom syncs reads `behind` while its first import runs. A status this build does not know
+reads `unknown`, with no bound.
 
 A source's freshness is dated by its last successful turn (`last_success`), never by its
 last turn alone: every turn stamps `last_synced_at`, a failed one too. A source whose
@@ -27,6 +31,7 @@ from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import as_aware_utc
 from server.core.read_envelope import SourceState
+from server.knowledge.domain import source_containers
 from server.knowledge.domain import source_worker_schedule as turns
 from server.knowledge.domain.mcp_worker_source import WorkerFailure
 from server.knowledge.domain.source_contract import content_bound_s
@@ -45,8 +50,10 @@ Schedule = Literal["pull", "worker"]
 # The statuses a turn leaves when the source stopped syncing: a failure, one only a
 # person ends (a refused credential, a revoked grant, a governance block), a worker
 # source's read that its worker refused (`WorkerFailure`), a credential that no longer
-# opens, or a worker source's owner whose account lapsed. The sync turns pass some
-# statuses as text (`TurnResult.fail`); a unit test finds each one in one of the sets.
+# opens, a worker source's owner whose account lapsed, or a recording account with more
+# active users than a source may read, which reads nothing until an admin raises the
+# bound or names the users. The sync turns pass some statuses as text
+# (`TurnResult.fail`); a unit test finds each one in one of the sets.
 FAILING: Final = frozenset(
     {
         turns.FAILED,
@@ -54,6 +61,7 @@ FAILING: Final = frozenset(
         *get_args(WorkerFailure),
         "credential_invalid",
         "owner_unavailable",
+        "too_many_users",
     }
 )
 # Every status read by age: the failing ones, a turn that did not fail
@@ -121,7 +129,9 @@ def _synced(
         verified = turns.parsed_time(turns.turn_state(detail).verified_at)
         return SourceHealth(_WORKER_STATES[freshness], verified, bound)
     shown = sync_of_state(detail)
-    at = turns.parsed_time(shown.get("last_synced_at"))
+    at = source_containers.source_synced_through(
+        turns.parsed_time(shown.get("last_synced_at")), detail
+    )
     status = shown.get("status", "")
     if status in FAILING:
         return SourceHealth("not_syncing", at, bound)

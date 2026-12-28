@@ -289,6 +289,43 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert unheld <= got.spellings and not unheld & set(got.held)
 
 
+# A service account's grants, two rows under its one spelling.
+_SA_ROWS = (
+    _grant("team-x", "sa:ci@corp.example-0a1b2c"),
+    _grant("team-y", "sa:ci@corp.example-0a1b2c"),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "SET empty_result_for_aggregation_by_empty_set = 1",
+        "SET join_default_strictness = 'ANY'",
+        "SET join_use_nulls = 1",
+    ],
+)
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "dave",  # several rows under one spelling
+        "erin",  # a held spelling with no row, and a capping one with a row
+        "sa:ci@corp.example-0a1b2c",  # two rows under its one spelling
+        "nobody@corp.example",
+    ],
+)
+async def test_a_profile_setting_leaves_the_grant_map_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, profile: str, subject: str
+) -> None:
+    """The grant read answers the same map whatever the profile sets: an aggregation over no
+    rows still answers its row, the join keeps every row of a spelling, and a spelling with
+    no row reads as none whether it joins with '' or NULL."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS))
+    expected = await grant_cache._read(ORG, subject)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS, profile))
+    assert await grant_cache._read(ORG, subject) == expected
+
+
 # The revocation key of the end user `user:u-1@acme.example` of another org, and the
 # subject of a personal token named `ci@corp.example`.
 _USER_KEY = "globex/user:u-1@acme.example"
@@ -458,6 +495,26 @@ async def test_the_verified_owner_is_the_accounts_handle_as_stored(
     # A handle that is no email first, as canonical_subject picks.
     assert await aliases.verified_owner(ORG, "carol@corp.example") == "u-carol"
     assert await aliases.verified_owner(ORG, "bob@corp.example") is None  # unverified
+
+
+@pytest.mark.asyncio
+async def test_an_accounts_handle_is_read_as_stored_whatever_its_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A password account whose handle has capitals, with no address of its own.
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'lee', 'Lee', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    assert await aliases.verified_owner(ORG, "lee") is None  # no verified email
+    assert await aliases.account_handle(ORG, "lee") == "Lee"
+    assert await aliases.account_handle(ORG, "MALLORY") == "mallory"  # an unverified email
+    assert await aliases.account_handle(ORG, "u-frank") is None  # deactivated
+    assert await aliases.account_handle(ORG, "carol@corp.example") is None  # an email alone
+    assert await aliases.account_handle(ORG, "nobody") is None
 
 
 @pytest.mark.asyncio
@@ -995,6 +1052,33 @@ async def test_only_a_verified_alias_is_a_spelling_of_its_person(
     # A grant is matched under the accounts' spellings alone, as the grant map reads them.
     assert await aliases.read_aliases(ORG, "dave", client) == ["dave", "dave@corp.example"]
     assert await aliases.read_aliases(ORG, "dave@acme.example", client) == ["dave@acme.example"]
+
+
+@pytest.mark.asyncio
+async def test_a_deactivated_account_ties_its_spellings_and_alias_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """u-frank's account is deactivated: no read that admits ties anything to it, while a
+    caller that keys a departed person reads its handle, its verified email and its
+    verified alias. An active account ties as before either way."""
+    client = _CH(
+        *SETUP,
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+        f" ('{ORG}', 'u-frank', 'f@acme.example', 'admin', 'verified', 'admin', now(), 1)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    for spelling in ("frank@corp.example", "f@acme.example"):
+        assert await aliases.verified_tie(ORG, spelling, ch=client) == ([spelling], False)
+    tied, known = await aliases.verified_tie(
+        ORG, "frank@corp.example", ch=client, include_inactive=True
+    )
+    assert known
+    assert sorted(tied) == ["f@acme.example", "frank@corp.example", "u-frank"]
+    for include_inactive in (False, True):
+        assert await aliases.verified_tie(
+            ORG, "u-carol", ch=client, include_inactive=include_inactive
+        ) == (["u-carol", "carol@corp.example"], True)
 
 
 async def _named(client: Any, subject: str) -> list[str]:

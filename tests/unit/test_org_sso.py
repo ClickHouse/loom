@@ -643,7 +643,8 @@ async def test_mcp_serves_no_op_whose_row_reads_what_its_handler_kept(
     """A subject that reads a private attribute of the input needs the input its handler
     ran on, which the HTTP transport hands it (the case above). MCP serves none of these
     ops: a call is refused before a handler runs and writes no audit row."""
-    for name in ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke"):
+    held = ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke")
+    for name in (*held, "person.alias_remove"):
         assert mcp_op.is_hidden(name), name
     (c,) = (await org_sso.handle_set(_set())).connections
     ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")
@@ -660,7 +661,7 @@ async def test_mcp_serves_no_op_whose_row_reads_what_its_handler_kept(
     assert (await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections == [c]
 
 
-async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _Table) -> None:
+async def test_the_audit_row_names_a_domain_and_keys_any_other_entry(table: _Table) -> None:
     listed = ["@Acme.example", "Acme.example.", "Robin@Other.example", "d" * 5000]
     made = _set(email_domains=listed)
     subject = org_sso.set_audit_subject(
@@ -671,10 +672,12 @@ async def test_the_audit_row_names_a_domain_and_digests_any_other_entry(table: _
     assert subject["email_domains"] == [
         "acme.example",
         "acme.example.",
-        audit.digest("d" * 5000),
-        audit.digest("robin@other.example"),
+        {"hmac": org_sso.entry_hmac("acme", "d" * 5000)},
+        {"hmac": org_sso.entry_hmac("acme", "robin@other.example")},
     ]
     assert "robin" not in repr(subject)
+    # No hash a reader computes without the root secret.
+    assert audit.digest("robin@other.example")["sha256"] not in repr(subject)
 
 
 async def test_with_clickhouse_alone_the_deployments_idp_reads_as_before(

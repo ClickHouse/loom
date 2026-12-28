@@ -1,6 +1,7 @@
-"""Whom a live leg runs as: a `connected` leg only in its owner's own sign-in session, an
-`obo` leg only for a person or a bot holding their delegation, and the runner sees that
-answer and a grant signer, never the caller's token."""
+"""Whom a live leg runs as: a `connected` leg only in its owner's own sign-in session or
+under the owner's personal agent token signed with `live_accounts`, an `obo` leg only for a
+person, their personal agent token or a bot holding their delegation, and the runner sees
+that answer and a grant signer, never the caller's token."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 
 from server.auth import reach
 from server.auth.jwt import AuthInfo
+from server.core.errors import AuthInsufficientError
 from server.core.read_envelope import (
     ABSENCE_SENTENCE,
     LEG_REASONS,
@@ -32,6 +34,7 @@ from server.live.domain import hop_grant
 from server.live.domain.leg_identity import LegIdentity, ReachView, identity_for
 from server.live.domain.model import LegContext, LegFailure, Registration, SourceRow
 from server.live.store.sources import CREDENTIAL_PURPOSE
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import source_row
@@ -44,6 +47,8 @@ OWNER = "alice"
 EMAIL = "alice@example.com"
 BOT = "helper"
 CONSENT = "c-1"
+# A personal agent token's own subject is `sa:<its name>-<hash>`; its bot is that name.
+AGENT = "laptop-ab12cd"
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,15 @@ CASES: tuple[Case, ...] = (
         _bound(person=OWNER, audience=reach.Audience("user", name=OWNER, sent="user:alice")),
         LegIdentity(run=True, person=OWNER, audience="user:alice"),
         LegIdentity(run=True, person=OWNER, audience="user:alice"),
+    ),
+    Case(
+        "the owner's own session by address for themselves as audience",
+        # Naming a person audience reads the person by login handle (`reach._resolved`);
+        # the session's subject stays the address.
+        _bound(person=OWNER, audience=reach.Audience("user", name=OWNER, sent=EMAIL)),
+        LegIdentity(run=True, person=OWNER, audience="user:alice"),
+        LegIdentity(run=True, person=OWNER, audience="user:alice"),
+        token={"subject": EMAIL},
     ),
     Case(
         "the owner's token with no sign-in session",
@@ -146,8 +160,14 @@ CASES: tuple[Case, ...] = (
 
 @pytest.fixture(autouse=True)
 def sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server that requires sign-in, where a person's session reads as them."""
+    """A server that requires sign-in, where a person's session reads as them, and whose
+    directory gives `OWNER` for `EMAIL`."""
     monkeypatch.setattr(settings, "auth_required", True)
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return OWNER if subject == EMAIL else subject
+
+    monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
 
 
 def _token(subject: str = OWNER, **fields: Any) -> AuthInfo:
@@ -187,6 +207,127 @@ async def test_a_service_or_unauthenticated_leg_runs_for_every_caller(
 ) -> None:
     view = await _view(case.bound, **case.token)
     assert identity_for(mode, view, owner=OWNER) == LegIdentity(run=True)
+
+
+def _agent(creator: str = OWNER, **fields: Any) -> AuthInfo:
+    """`creator`'s personal agent token ("My coding agent"), made from their sign-in and
+    reading as them, with `live_accounts` unless `fields` say otherwise."""
+    now = int(time.time())
+    claims: dict[str, Any] = {
+        "creator": creator,
+        "reads_as_creator": True,
+        "live_accounts": True,
+        "parents": ("t-1",),
+        "parent_subjects": (creator,),
+        "parent_iats": (now,),
+        "issued_at": now,
+        **fields,
+    }
+    return principal("viewer", org=ORG, subject=f"sa:{AGENT}", **claims)
+
+
+@dataclass(frozen=True)
+class AgentCase:
+    """A token made from a person's sign-in, read with the reach the transport binds for
+    it (`reach.for_token`), and how a `connected` leg owned by `OWNER` and an `obo` leg run
+    for it."""
+
+    name: str
+    token: AuthInfo
+    connected: LegIdentity
+    obo: LegIdentity
+
+
+AGENT_CASES: tuple[AgentCase, ...] = (
+    AgentCase(
+        "the owner's personal agent token",
+        _agent(),
+        LegIdentity(run=True, person=OWNER),
+        LegIdentity(run=True, person=OWNER, bot=AGENT),
+    ),
+    AgentCase(
+        "the owner's personal agent token minted with live accounts off",
+        _agent(live_accounts=False),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+    AgentCase(
+        "another person's personal agent token",
+        _agent("bob"),
+        _skip("owner"),
+        LegIdentity(run=True, person="bob", bot=AGENT),
+    ),
+    AgentCase(
+        "a Standard token the owner made",
+        _agent(reads_as_creator=False, live_accounts=False),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+    AgentCase(
+        "a Standard token that claims live accounts",
+        _agent(reads_as_creator=False),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+    AgentCase(
+        "a child the personal agent token delegated",
+        _agent(
+            reads_as_creator=False,
+            live_accounts=False,
+            parents=("t-1", "t-2"),
+            parent_subjects=(OWNER, f"sa:{AGENT}"),
+        ),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+    AgentCase(
+        "the owner's personal agent token with no issue time",
+        _agent(issued_at=None),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+    AgentCase(
+        "the owner's personal agent token acting for another person",
+        _agent(impersonated_by="bob"),
+        _skip("identity"),
+        _skip("identity"),
+    ),
+)
+
+
+@pytest.mark.parametrize("case", AGENT_CASES, ids=lambda c: c.name)
+async def test_whom_a_person_leg_runs_as_under_a_token_made_from_a_sign_in(
+    case: AgentCase,
+) -> None:
+    view = await _live(reach.for_token(case.token, ORG), case.token).view()
+    assert view is not None
+    assert identity_for("connected", view, owner=OWNER) == case.connected
+    assert identity_for("obo", view, owner=OWNER) == case.obo
+
+
+async def test_a_personal_agent_token_minted_without_the_claim_runs_no_person_leg() -> None:
+    """A token minted before `live_accounts` existed, or by a build that does not sign it,
+    carries no claim: it reads as its creator and runs neither mode."""
+    from server.auth.jwt import mint_token, verify_token
+
+    old = verify_token(
+        mint_token(
+            f"sa:{AGENT}",
+            ORG,
+            ["*"],
+            ["writer"],
+            creator=OWNER,
+            parents=["t-1"],
+            parent_subjects=[OWNER],
+            parent_iats=[int(time.time())],
+            reads_as_creator=True,
+        )
+    )
+    assert old.reads_as_creator and not old.live_accounts
+    view = await _live(reach.for_token(old, ORG), old).view()
+    assert view is not None and view.live_creator == ""
+    assert identity_for("connected", view, owner=OWNER) == _skip("identity")
+    assert identity_for("obo", view, owner=OWNER) == _skip("identity")
 
 
 def test_the_reach_carries_the_bound_requests_identity() -> None:
@@ -248,6 +389,37 @@ async def test_the_person_is_named_once_for_the_connected_account_check_and_the_
     assert directory == [EMAIL]
 
 
+async def test_a_personal_agent_token_reads_its_creators_accounts_and_drives_none(
+    directory: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a personal agent token with `live_accounts` cannot name its creator for a
+    live read of their connected accounts, when it can name them to connect, add or probe
+    one (`own_subject`), or when a token without the claim reads one."""
+    checked: list[tuple[str, str, int, tuple[str, ...]]] = []
+
+    async def standing(org: str, subject: str, since: int, keys: tuple[str, ...] = ()) -> None:
+        checked.append((org, subject, since, keys))
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    agent = _agent(token_id="jti-agent")
+    with reach.bound(reach.for_token(agent, ORG)):
+        assert await connected_accounts.reading_subject(agent) == (ORG, OWNER)
+        with pytest.raises(AuthInsufficientError):
+            await connected_accounts.own_subject(agent)
+    # The person's standing and the token's own lineage, from its oldest issue time.
+    assert checked == [(ORG, OWNER, min(agent.parent_iats), (f"sa:{AGENT}", "jti-agent", "t-1"))]
+    for token in (
+        _agent(live_accounts=False),
+        _agent(reads_as_creator=False),
+        _agent(issued_at=None),
+    ):
+        with reach.bound(reach.for_token(token, ORG)), pytest.raises(AuthInsufficientError):
+            await connected_accounts.reading_subject(token)
+    # The owner's own sign-in session reads them as before.
+    with reach.bound(_bound(person=OWNER)):
+        assert await connected_accounts.reading_subject(_token()) == (ORG, OWNER)
+
+
 def test_the_owner_and_credential_reasons_have_words() -> None:
     assert {"owner", "identity", "credential"} <= LEG_REASONS <= set(REASON_WORDS)
     assert {"owner", "identity"} <= NARROWING_REASONS
@@ -301,6 +473,58 @@ async def test_a_connected_leg_runs_only_in_its_owners_own_session(
     assert ctx.identity == LegIdentity(run=True, person=OWNER) and ctx.hop_grant is None
 
 
+async def test_a_connected_leg_runs_under_its_owners_personal_agent_token(
+    engine: ScriptedEngine,
+) -> None:
+    reg = registration(credential_mode="connected", owner=OWNER)
+    for token, why in (
+        (_agent(live_accounts=False), "identity"),
+        (_agent(reads_as_creator=False, live_accounts=False), "identity"),
+        (_agent("bob"), "owner"),
+    ):
+        result = await _run(engine, reg, _live(reach.for_token(token, ORG), token))
+        assert (result.state, result.reason) == ("skipped", why)
+    assert engine.calls["live:docs"] == 0
+    agent = _agent()
+    result = await _run(engine, reg, _live(reach.for_token(agent, ORG), agent))
+    assert result.state == "searched"
+    ctx = engine.contexts["live:docs"]
+    assert ctx.identity == LegIdentity(run=True, person=OWNER) and ctx.hop_grant is None
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        reach.Audience("user", name=OWNER, sent="user:alice"),
+        reach.Audience("group", name="eng", sent="group:eng"),
+        reach.Audience("everyone", sent="everyone"),
+    ],
+    ids=["its_creator", "a_group", "everyone"],
+)
+@pytest.mark.parametrize("mode", ["connected", "obo"])
+async def test_a_personal_agent_token_under_an_audience_runs_no_person_leg(
+    engine: ScriptedEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    audience: reach.Audience,
+    mode: typing.Literal["connected", "obo"],
+) -> None:
+    """A personal agent token reads as no person of its own, so every audience narrows
+    it, its creator's included: a person's account reads as one person, never for an
+    audience, even where the audience reads the namespace too."""
+    agent = _agent()
+    bound = dataclasses.replace(reach.for_token(agent, ORG), audience=audience)
+    assert bound.narrowed
+    live = _live(bound, agent)
+
+    async def both_read(namespace: str, role: Role = Role.VIEWER) -> bool:
+        return True
+
+    monkeypatch.setattr(live, "admits", both_read)
+    result = await _run(engine, registration(credential_mode=mode, owner=OWNER), live)
+    assert (result.state, result.reason) == ("skipped", "audience")
+    assert engine.calls["live:docs"] == 0
+
+
 @pytest.mark.parametrize(
     "case", [c for c in CASES if c.connected == _skip("owner")], ids=lambda c: c.name
 )
@@ -319,7 +543,7 @@ async def test_a_connected_leg_skipped_with_owner_reads_the_same_whoever_asked(
     assert cov.complete
     assert cov.summary == (
         "Searched nothing. Skipped by the request: live source docs (a connected account "
-        f"read only in its owner's own session). {ABSENCE_SENTENCE}"
+        f"read only as its owner). {ABSENCE_SENTENCE}"
     )
 
 
@@ -403,6 +627,25 @@ async def test_an_obo_leg_signs_a_new_grant_for_each_request(
     assert first.request_id == ctx.request_id
     assert 1 <= first.exp - first.iat <= hop_grant.MAX_HOP_GRANT_S
     assert first.jti != second.jti
+
+
+async def test_an_obo_leg_under_a_personal_agent_token_names_the_token_as_its_bot(
+    engine: ScriptedEngine, key_pair: tuple[str, str]
+) -> None:
+    reg = registration(credential_mode="obo", active_spec="d" * 64)
+    agent = _agent()
+    result = await _run(engine, reg, _live(reach.for_token(agent, ORG), agent))
+    assert result.state == "searched"
+    ctx = engine.contexts["live:docs"]
+    assert ctx.identity == LegIdentity(run=True, person=OWNER, bot=AGENT)
+    assert ctx.hop_grant is not None
+    grant = hop_grant.verify(
+        ctx.hop_grant(),
+        key=hop_grant.private_key(key_pair[0]).public_key(),
+        issuer=hop_grant.issuer(),
+        audience=hop_grant.audience_of(reg.source_id),
+    )
+    assert (grant.org, grant.person, grant.bot, grant.audience) == (ORG, OWNER, AGENT, "")
 
 
 async def test_an_obo_leg_whose_key_cannot_be_read_sends_nothing(

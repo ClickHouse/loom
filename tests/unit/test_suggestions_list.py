@@ -97,6 +97,7 @@ def stored(
         "target_user_id": "-",
         "reason": "one rests on the other",
         "quote": "rests on the other" if target else "",
+        "source_class": "derived",
         "said_by": "user",
         "owners": [ANA],
         "capture_id": "c-1",
@@ -364,6 +365,37 @@ async def test_high_row_has_no_excerpt(world: World) -> None:
     world.rows = [stored(long)]
     (s,) = (await page()).suggestions
     assert len(s.memory_excerpt) == domain.EXCERPT_CHARS and s.memory_excerpt.endswith("…")
+
+
+async def test_a_suggestion_names_the_strictest_class_of_its_prompt_and_its_ends(
+    world: World,
+) -> None:
+    """A suggestion's reason may draw on any row of its prompt and its excerpts are its
+    ends' text, so it names the class of copied text when the prompt it was stored with,
+    or either end, was copied; a suggestion stored with no class, by a build that kept
+    none, and an end whose class is unknown read as copied too."""
+    own, other = head("m-1", "auth/login"), head("m-2", "auth/tokens", source_class="asserted")
+    copied = head("m-3", "auth/session", source_class="external")
+    world.add(own.model_copy(update={"source_class": "extracted"}), other, copied)
+    world.rows = [
+        stored(own, other, 0),
+        stored(own, copied, 1),
+        stored(own, other, 2, relation="derived_from", source_class="imported"),
+        stored(own, other, 3, relation="supersedes", source_class=""),
+        stored(own, n=4, suggested_kind="decision"),
+    ]
+    out = await page()
+    assert [(s.relation, s.source_class) for s in out.suggestions] == [
+        ("depends_on", ""),
+        ("depends_on", "external"),
+        ("derived_from", "imported"),
+        ("supersedes", "imported"),
+        ("", ""),
+    ]
+    # An end of unknown class reads `imported`, which wins over a stored `external`.
+    world.add(other.model_copy(update={"source_class": ""}))
+    world.rows = [stored(own, other, 0), stored(own, other, 1, source_class="external")]
+    assert [s.source_class for s in (await page()).suggestions] == ["imported", "imported"]
 
 
 async def test_said_by_you_only_for_an_owner(world: World) -> None:

@@ -152,7 +152,6 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
     and named in the answer; the source's other namespace goes."""
     from server.tracker.api.models import TrackerSourceRemoveInput
     from server.tracker.app import registry_sources, sources
-    from server.tracker.store.source import qa_intel
 
     written: list[str] = []
 
@@ -185,7 +184,6 @@ def test_the_tracker_keeps_and_names_a_held_namespace(monkeypatch: pytest.Monkey
     monkeypatch.setattr(sources, "_forget_feed", nothing)
     monkeypatch.setattr(registry_sources, "deactivate_source", nothing)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", nothing)
-    monkeypatch.setattr(qa_intel, "forget", nothing)
     monkeypatch.setattr(namespace_ops, "sources_lease", lock)
     monkeypatch.setattr(namespace_ops, "account_change", lock)
     monkeypatch.setattr(namespace_ops, "get_client", lambda: None)

@@ -1,6 +1,6 @@
 ---
 title: "ClickHouse Loom: a local memory server with no Docker"
-description: ClickHouse Loom for one person on one machine, with no Docker and no separate database. The package is not on PyPI yet.
+description: ClickHouse Loom for one person on one machine, with no Docker and no separate database. A final Loom release publishes the package to PyPI and npm once the Pillow release it pins is on PyPI.
 seo:
   title: "ClickHouse Loom: a local memory server with no Docker"
 ---
@@ -13,13 +13,13 @@ ClickHouse Loom Lite is the local memory server for one person on one machine, w
 
 Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the [full server](self-hosted-clickhouse.md).
 
-The package is not on PyPI yet. Publication waits for the pinned chdb-core and Pillow releases on PyPI. Until then, run the [full server](../getting-started/quickstart.md). The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
+The package is not on PyPI yet. A final Loom release publishes it to PyPI and npm once the Pillow release Lite pins is on PyPI, and a release candidate does not. Until then, run the [full server](../getting-started/quickstart.md). The design is in [Loom Lite](../architecture/loom-lite.md) and the [package README](https://github.com/ClickHouse/loom/blob/main/lite/README.md).
 
 There is no published benchmark of Lite as a separate system. The numbers on the [results](../benchmarks/results.md) page are runs of the server.
 
 ## When not to pick ClickHouse Loom
 
-Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`, refuses a replica count above 1, and a second process cannot open the same data directory. The package is not on PyPI yet. A team runs the [full server](self-hosted-clickhouse.md).
+Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`, refuses a replica count above 1, and a second process cannot open the same data directory. A team runs the [full server](self-hosted-clickhouse.md).
 
 <script type="application/ld+json">
 {
@@ -31,7 +31,7 @@ Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`,
       "name": "How do I run ClickHouse Loom on one machine with no Docker?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. The package is not on PyPI yet. Publication waits for the pinned chdb-core and Pillow releases on PyPI. Until then, run the full server. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
+        "text": "Use it when every coding-agent session on that machine should share memory linked to code, a code index, document search, decision records and run history, and you do not want a database container. A team runs the full server. The package is not on PyPI yet. A final Loom release publishes it to PyPI and npm once the Pillow release Lite pins is on PyPI, and a release candidate does not. Until then, run the full server. The design is in Loom Lite and the package README. There is no published benchmark of Lite as a separate system. The numbers on the results page are runs of the server."
       }
     },
     {
@@ -39,7 +39,7 @@ Do not pick Loom Lite for a team or more than one process. It binds `127.0.0.1`,
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick Loom Lite for a team or more than one process. It binds 127.0.0.1, refuses a replica count above 1, and a second process cannot open the same data directory. The package is not on PyPI yet. A team runs the full server."
+        "text": "Do not pick Loom Lite for a team or more than one process. It binds 127.0.0.1, refuses a replica count above 1, and a second process cannot open the same data directory. A team runs the full server."
       }
     }
   ]
@@ -58,17 +58,11 @@ Python 3.12 or 3.13, and at least 4 GiB, are the design's floor. Platforms and b
 
 ## Moving to the full server
 
-Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It writes the selected orgs into a new or empty directory:
+Stop Lite, then move its whole data directory onto a ClickHouse server with `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI), under Lite's own settings and key. Every row moves, the code index included. It is a dry run until `--apply`, and `--to-postgres DSN` moves straight to ClickHouse with the Postgres memory authority:
 
 ```bash
-loom instance export --org <org> --out ./loom-bundle
+LOOM_MOVE_CH_PASSWORD=... \
+  clickhouse-loom-lite --move --to-clickhouse https://default@abc123.us-east-1.aws.clickhouse.cloud --apply
 ```
 
-Repeat `--org` for another org. `--namespace` exports that memory namespace, and the accounts that own it or hold grants on it, instead of every memory namespace of the org (repeat it for another). On the full server, the import prints a plan and writes nothing until `--apply` and `--expect-plan` name the digest the plan printed:
-
-```bash
-loom instance import --bundle ./loom-bundle
-loom instance import --bundle ./loom-bundle --apply --expect-plan <digest>
-```
-
-The full server embeds the memories and documents it imports. The code index stays behind. Register the repositories the manifest lists, and the full server indexes them again. The flags, the map file and everything else the bundle leaves behind are in [moving orgs into another deployment](../operations/consolidation.md).
+At the end the move prints the settings that start Loom on the target in place of Lite's ([moving a deployment](../operations/deployment-moves.md#loom-lite-to-a-clickhouse-server)). To join a deployment that already serves other teams, move onto that deployment's type first, then merge the moved one in there. Deployments merge only within one type, so `clickhouse-loom-lite --export --out DIR`, which writes Lite's orgs into a bundle, is for another Loom Lite ([moving orgs into another deployment](../operations/consolidation.md)).

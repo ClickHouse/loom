@@ -57,6 +57,21 @@ ArguAna ≈ 8.7K, SCIDOCS ≈ 25K, FiQA ≈ 57K, each embedded by its own call);
 search arm embeds only its queries, plus one model call per query when it
 reranks. Two arms pair by query id (`bench.bootstrap.paired_bootstrap`, each
 query its own cluster).
+
+`--prefix-dims DIMS` asks no server: it ranks the corpus's windows for each test query by
+an exact scan at the configured embedder's full width and at its renormalised DIMS-prefix,
+writes the two reports beside `--out` and prints the prefix's verdict against the full
+width (`bench/prefix_dims.py`). It embeds the corpus and the queries once, and not at all
+when `--vectors` holds them already:
+
+    PYTHONPATH=$PWD LOOM_EMBEDDING_MODEL=text-embedding-3-large .venv/bin/python \\
+        bench/beir_knowledge.py --data bench/datasets/beir/scifact --prefix-dims 1024 \\
+        --out /tmp/scifact.json
+
+`--sign-codes DIMS` asks no server either: on the same windows and vectors it stores each
+window's DIMS-prefix as a content shard's int8 vector of record and sign code, and prints
+whether the int8 scan keeps the float scan's top 10 and the codes' best candidates keep the
+int8 scan's (`bench/sign_codes.py`), writing its report to `--out`.
 """
 
 from __future__ import annotations
@@ -70,11 +85,13 @@ import os
 import sys
 import zipfile
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from bench import prefix_dims, sign_codes
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -100,6 +117,7 @@ from bench.knowledge_retrieval import (
 )
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING
+from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
 
@@ -235,21 +253,39 @@ def ranked_docs(hits: list[dict], query_id: str) -> list[str]:
     return out
 
 
-def score(ranked: list[str], qrels: dict[str, int]) -> dict[str, float]:
-    """nDCG@10 with the graded judgement as the gain (the BEIR convention), recall@10
-    and @100 over the documents judged relevant (> 0), and MRR@10."""
-    relevant = {d for d, g in qrels.items() if g > 0}
-    dcg = sum(qrels.get(d, 0) / math.log2(r + 2) for r, d in enumerate(ranked[:10]))
-    ideal_gains = sorted((g for g in qrels.values() if g > 0), reverse=True)[:10]
+def graded_ndcg(ranked: Sequence[str], qrels: Mapping[str, int], k: int) -> float:
+    """nDCG@k with the graded judgement as the gain (the BEIR convention); 0.0 when no
+    document is judged relevant (> 0)."""
+    dcg = sum(qrels.get(d, 0) / math.log2(r + 2) for r, d in enumerate(ranked[:k]))
+    ideal_gains = sorted((g for g in qrels.values() if g > 0), reverse=True)[:k]
     ideal = sum(g / math.log2(r + 2) for r, g in enumerate(ideal_gains))
+    return dcg / ideal if ideal else 0.0
+
+
+def graded_recall(ranked: Sequence[str], qrels: Mapping[str, int], k: int) -> float:
+    """The share of the documents judged relevant (> 0) among the first k; 0.0 when none
+    is."""
+    relevant = {d for d, g in qrels.items() if g > 0}
+    return len(relevant & set(ranked[:k])) / (len(relevant) or 1)
+
+
+def score(ranked: list[str], qrels: dict[str, int]) -> dict[str, float]:
+    """nDCG@10 with the graded judgement as the gain, recall@10 and @100 over the
+    documents judged relevant (> 0), and MRR@10."""
+    relevant = {d for d, g in qrels.items() if g > 0}
     first = next((r + 1 for r, d in enumerate(ranked[:10]) if d in relevant), None)
-    n = len(relevant) or 1
     return {
-        "ndcg@10": dcg / ideal if ideal else 0.0,
-        "recall@10": len(relevant & set(ranked[:10])) / n,
-        "recall@100": len(relevant & set(ranked[:100])) / n,
+        "ndcg@10": graded_ndcg(ranked, qrels, 10),
+        "recall@10": graded_recall(ranked, qrels, 10),
+        "recall@100": graded_recall(ranked, qrels, 100),
         "mrr@10": 1.0 / first if first else 0.0,
     }
+
+
+def means(rows: list[dict]) -> dict[str, float]:
+    """Each metric's mean over the query rows, to 4 places."""
+    keys = rows[0]["metrics"]
+    return {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
 
 
 def search(
@@ -295,16 +331,55 @@ def search(
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
     check_arm_reranked(sent, in_force, reranked, rerank_default)
-    keys = rows[0]["metrics"]
-    means = {k: round(sum(r["metrics"][k] for r in rows) / len(rows), 4) for k in keys}
     return {
         "params": sent,  # as sent
-        "metrics": means,
+        "metrics": means(rows),
         "reranked": reranked,
         "lexical_fired": lexical_fired,
         "literal_ran": literal_ran,
         "queries": rows,
     }
+
+
+def prefix_reports(
+    embedder: Embedder,
+    docs: list[dict],
+    queries: dict[str, str],
+    qrels: dict[str, dict[str, int]],
+    dataset: str,
+    dims: int,
+    store: Path | None,
+) -> tuple[dict, dict]:
+    """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
+    (`prefix_dims.rank_both`), scored as `search` scores a search's hits."""
+    ids = list(queries)
+    ranked = prefix_dims.rank_both(embedder, docs, [queries[q] for q in ids], dims, DEPTH, store)
+    instrument = {
+        "embedding_model": ranked.model,
+        "embedding_dim": ranked.full_dims,
+        "dataset": dataset,
+        "corpus": digest(docs),
+        "queries": digest(queries),
+        "qrels": digest(qrels),
+        "chunks": ranked.chunks,
+        "op": "exact",  # the scan, no op
+    }
+
+    def report(width: int, hits: list[list[dict[str, str]]]) -> dict:
+        rows = []
+        for qid, found in zip(ids, hits, strict=True):
+            in_order = ranked_docs(found, qid)
+            metrics = {**score(in_order, qrels[qid]), "depth": float(len(in_order))}
+            rows.append({"id": qid, "cluster": qid, "metrics": metrics})
+        return {
+            "instrument": instrument,
+            "params": {prefix_dims.ARM: width},
+            "settings": {},
+            "metrics": means(rows),
+            "queries": rows,
+        }
+
+    return report(ranked.full_dims, ranked.full_hits), report(dims, ranked.prefix_hits)
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
@@ -346,12 +421,49 @@ def main() -> int:
         "admin token), the arm `retrieval_gate.py --arm-setting` compares",
     )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
+    # Each mode asks no server and answers its own question: a run takes one.
+    no_server = ap.add_mutually_exclusive_group()
+    no_server.add_argument(
+        "--prefix-dims",
+        type=int,
+        metavar="DIMS",
+        help="no Loom server: rank by an exact scan at the embedder's full width and at its "
+        "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
+    )
+    no_server.add_argument(
+        "--sign-codes",
+        type=int,
+        metavar="DIMS",
+        help="no Loom server: store the windows' DIMS-prefix as int8 vectors of record and "
+        "sign codes, and print whether their scans keep the exact top 10",
+    )
+    ap.add_argument(
+        "--vectors",
+        type=Path,
+        help="where --prefix-dims and --sign-codes keep the vectors they embedded "
+        f"(default {prefix_dims.VECTORS})",
+    )
     args = ap.parse_args()
     if args.fetch:
         fetch(args.fetch, args.data_dir)
         return 0
     if not args.data:
         ap.error("--data (a dataset directory) or --fetch is required")
+    if args.prefix_dims is not None:
+        prefix_dims.refuse_server_flags(ap, args)
+        docs, queries, qrels = load(args.data)
+        full, prefix = prefix_reports(
+            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, args.vectors
+        )
+        return prefix_dims.finish(full, prefix, args.out)
+    if args.sign_codes is not None:
+        prefix_dims.refuse_server_flags(ap, args, "--sign-codes")
+        docs, queries, _ = load(args.data)
+        instrument = {"dataset": args.data.name, "corpus": digest(docs), "queries": digest(queries)}
+        found = sign_codes.report(
+            get_embedder(), docs, list(queries.values()), args.sign_codes, args.vectors, instrument
+        )
+        return sign_codes.finish(found, args.out)
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 

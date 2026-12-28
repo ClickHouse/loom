@@ -33,6 +33,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from server.core import principals
 from server.core.errors import BackendUnavailableError
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -156,7 +157,7 @@ async def _values(a: Attribution, used: frozenset[str]) -> dict[str, str]:
     from server.auth import agents
 
     found = agents.parse(subject)
-    trust = subject.removeprefix("sa:").partition(":")[0] if subject.startswith("sa:") else ""
+    trust = principals.bot_of(subject)
     raw = {
         "org": org,
         "namespace": namespace,

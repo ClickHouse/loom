@@ -6,7 +6,7 @@ import type { Identity } from "../api";
 import { amendMemory } from "../api/memoryLifecycle";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import { AMEND_OP_ABSENT, AMEND_STALE, amendedToast } from "../lib/pastTimeWords";
 import { toast } from "./Toast";
 import { Alert, fieldError } from "./ui";
@@ -23,7 +23,7 @@ function refusal(err: unknown): Refusal {
     return { field: "form", line: AMEND_STALE, stale: true };
   // memory.amend answers a missing key with `amended: false`, so a 404 with no code is a
   // server that does not serve the op.
-  if (isOpAbsentNotMissing(err)) return { field: "form", line: AMEND_OP_ABSENT };
+  if (isOpAbsent(err)) return { field: "form", line: AMEND_OP_ABSENT };
   const line = errorLine(err);
   if (!(err instanceof ApiError) || err.status !== 422) return { field: "form", line };
   return { field: TEXT_CODES.has(err.code) ? "text" : "period", line };

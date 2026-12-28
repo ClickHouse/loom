@@ -1,0 +1,7 @@
+{
+  "op": "identity.members_in",
+  "answer": {
+    "all_members": true,
+    "unresolved": 0
+  }
+}

@@ -11,17 +11,20 @@ way.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.event_source import ARGS_WITHHELD
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.observability import write_trace
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
-from server.observability.events import AgentEvent, get_emitter
+from server.observability.events import AgentEvent, for_this_cell, get_emitter
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -60,7 +63,10 @@ def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
 
     `declared` is the fields of the op's input. A `run_id` the input has no
     field for names no run: the request's receipts read the input
-    (`ledger_run_for`), and the row names the run they name.
+    (`ledger_run_for`), and the row names the run they name. An op whose
+    `run_id` names the run it reads (`RUN_ID_NAMES_RUN_READ`) is the
+    exception: the row names the run read, and its receipts the run bound to
+    the request.
 
     A request that names no run of its own takes the transport-bound ledger
     run (the MCP session's implicit run, or the SDK's ambient
@@ -178,9 +184,6 @@ def _dispatch_event(event: AgentEvent) -> bool:
     # Deliver the captured row through required, policy-witness or queued work. The usage
     # meter counts it once, where it is delivered: a second marked event of one request is
     # not, and EventEmitter.emit drops some rows (private namespaces) that still bill.
-    from server.observability.events import for_this_cell
-
-    event = for_this_cell(event)
     if event.kind == "request" and event.mirror_marked:
         from server.core import request_tail, request_work
         from server.core.diagnostics import private_work
@@ -214,6 +217,24 @@ def _meter(event: AgentEvent) -> None:
         log.exception("usage_meter: a request row was not counted")
 
 
+def _payload_free_args(op_name: str, withheld: bool, result: Any) -> dict[str, str] | None:
+    """What a row that keeps no payload keeps of its call, or None for a row that keeps
+    its payload. A payload-free op's row keeps only its closed outcome status and the
+    measurements `PRIVATE_MEASURES` names for it (`_private_args`); no such op has a
+    `memory_key` field, so one in the body is unread. So does a request's row whose
+    arguments are `withheld` (`request_work.args_withheld`): one that wrote, removed or
+    was served a labelled row is filed under the target, whose every reader reads the
+    ledger, and its key, ids, URIs and hashes name that row; one refused before anything
+    could tell repeats a call that may have touched one. Such a row says so
+    (`ARGS_WITHHELD`), so a history policy leaf that compares arguments counts it as a
+    call it may ask about."""
+    from server.operations.registry import retains_no_payload
+
+    if not (withheld or retains_no_payload(op_name)):
+        return None
+    return ({ARGS_WITHHELD: "true"} if withheld else {}) | _private_args(op_name, result)
+
+
 def _private_args(op_name: str, result: Any) -> dict[str, str]:
     """What a payload-free op's row keeps of its result: its closed `status` as
     `out_status`, and the measurements `PRIVATE_MEASURES` names for the op."""
@@ -232,16 +253,25 @@ def _read(result: Any, name: str) -> Any:
 # not a setting: the most call results a `live.query` answer holds is its input's bound on
 # `calls` (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
 _LIVE_CALLS_MAX: Final = 256
+# not a setting: the parts of composite calls one `live.query` row lists
+_COMPOSITE_PARTS_MAX: Final = 32
+# The statuses of a `live.query` call and of a composite call's part
+# (`server.live.api.models.CallStatus`, which a unit test pins this to).
+CALL_STATUSES: Final = frozenset(
+    {"ok", "partial", "cut_off", "rate_limited", "refused", "unavailable", "not_found", "skipped"}
+)
 
 
 def _live_query_measures(result: Any) -> dict[str, str]:
     """`out_calls`, the number of call results of a `live.query` answer;
     `out_upstream_calls`, the statements or requests its calls sent upstream (each call's
-    `stats.upstream_calls`, 0 for a cached answer, a page of a stored result or a refused
-    call); and `out_format`, the sorted distinct formats of the calls that returned rows
-    joined by `,` ('' when none did). A call's format is read from the shape of its rows:
-    one text is csv, a list of arrays is table and a list of objects is objects. Nothing
-    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
+    `stats.upstream_calls`: 0 for a cached answer, a page of a stored result or a call
+    refused before it sent anything, and what the run of a call refused for the reply
+    budget sent); and `out_format`, the sorted distinct formats of the calls that returned
+    rows joined by `,` ('' when none did). A call's format is read from the shape of its
+    rows: one text is csv, a list of arrays is table and a list of objects is objects.
+    Nothing when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with
+    a composite call adds the measurements of its parts (`_composite_measures`)."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -258,7 +288,62 @@ def _live_query_measures(result: Any) -> dict[str, str]:
         "out_calls": str(len(calls)),
         "out_upstream_calls": str(upstream),
         "out_format": ",".join(sorted(formats)),
+        **_composite_measures(calls),
     }
+
+
+def _composite_measures(calls: list[Any]) -> dict[str, str]:
+    """The parts of an answer's composite calls, in call order: `out_composite_parts`,
+    `<status>:<milliseconds>` of each of the first `_COMPOSITE_PARTS_MAX`, joined by `,`;
+    `out_composite_part_states` (`_part_states`). A status outside `CALL_STATUSES` reads
+    `other`. A part's id and its composite's name stay off the row, as a call's address
+    does. Nothing when no call has parts."""
+    parts = _composite_parts(calls)
+    if not parts:
+        return {}
+    shown = [
+        f"{_part_status(part)}:{ms if is_count(ms := _read(part, 'elapsed_ms')) else 0}"
+        for part in parts[:_COMPOSITE_PARTS_MAX]
+    ]
+    return {
+        "out_composite_parts": ",".join(shown),
+        "out_composite_part_states": _part_states(parts),
+    }
+
+
+def composite_part_states(results: Iterable[Any]) -> str:
+    """`out_composite_part_states` over the composite calls of the `live.query` answers
+    `results` (`_part_states`); '' when they ran none: a `live.query` row's, and an
+    answer's over its requests."""
+    return _part_states(
+        part
+        for result in results
+        if isinstance(calls := _read(result, "calls"), list)
+        for part in _composite_parts(calls)
+    )
+
+
+def _composite_parts(calls: list[Any]) -> list[Any]:
+    """Every part of the composite calls among `calls`, in call order."""
+    return [
+        part
+        for call in calls
+        if isinstance(listed := _read(call, "parts"), list)
+        for part in listed
+    ]
+
+
+def _part_status(part: Any) -> str:
+    """A part's status, `other` for one outside `CALL_STATUSES`."""
+    status = _read(part, "status")
+    return status if isinstance(status, str) and status in CALL_STATUSES else "other"
+
+
+def _part_states(parts: Iterable[Any]) -> str:
+    """`<status>=<count>` over `parts` (`_part_status`), sorted by status and joined by
+    `,`."""
+    states = Counter(map(_part_status, parts))
+    return ",".join(f"{s}={n}" for s, n in sorted(states.items()))
 
 
 def _rows_format(rows: Any) -> str:
@@ -327,6 +412,39 @@ def _judged_call_read(op_name: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         return rest
 
 
+# The field of an answer that hashes the text of the call: a capture's
+# `extract_prompt_keys`, each the SHA-256 of a rendered prompt that holds the transcript.
+# An answer's `content_sha256` is kept for `skill.get` alone (`event_args.project_result`).
+_TEXT_HASH_RESULT: Final = "extract_prompt_keys"
+
+
+def _request_args(
+    op_name: str, identity: dict[str, Any], raw_args: dict[str, Any] | None
+) -> tuple[dict[str, str], bool]:
+    """The `args` map of the row of a call of `op_name` from the call's arguments, and
+    whether the row keeps no hash of the call's text from the answer
+    (`_TEXT_HASH_RESULT`): when it withholds a text by its mark (`event_args.WITHHELD_KEY`),
+    or when a restricted namespace's redaction left out a text such a mark withholds."""
+    from server.observability.event_args import WITHHELD_KEY, project_args, withholds_text
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    if not raw_args:
+        return {}, False
+    op = OPERATIONS_BY_NAME.get(op_name)
+    model = op.input_model if op is not None else None
+    judged = _judged_call_read(op_name, raw_args)
+    # A request addressed at a restricted namespace
+    # leaves no text in the ledger — identifiers and the digest stay.
+    redacted = redact_args(
+        judged, str(identity.get("org") or ""), str(identity.get("namespace") or "")
+    )
+    args = project_args(redacted or {}, model)
+    if WITHHELD_KEY in args:
+        return args, True
+    # `redact_args` answers a call it redacts with a copy, without the texts it removed.
+    return args, redacted is not judged and model is not None and withholds_text(judged, model)
+
+
 def emit_agent_event(
     *,
     op_name: str,
@@ -374,7 +492,7 @@ def emit_agent_event(
     no check placed keeps of its arguments
     (`server.transport._common.ledger_keeps_result_names`).
     `answered`: the exception the caller was answered with, when `error` is a shortened
-    copy of it (HTTP's note for a handler's HTTPException). The request metrics read
+    copy of it (a transport's note for a handler's HTTPException). The request metrics read
     its code; None reads `error`.
 
     `transport`, `slo_class`, `budget_ms`: the SLI columns a transport fills
@@ -386,7 +504,9 @@ def emit_agent_event(
     Absent accumulator → zero cost/token attribution. `raw_args` is the
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text, and nothing of a field the
-    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`).
+    op marks as carrying a credential or `LEDGER_HIDDEN` (`event_args.read_args`),
+    nor more than the length of one its `LedgerWithheld` mark withholds, nor then a
+    hash of the call's text the answer holds (`_TEXT_HASH_RESULT`).
     """
     from server.observability.consumer import startup_recall
 
@@ -395,67 +515,56 @@ def emit_agent_event(
     # on the ledger. Its read receipts record what it served.
     if startup_recall():
         return
+    from server.core import request_work
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import project_args, project_result
+    from server.observability.event_args import RESULT_PREFIX, project_result
     from server.observability.token_estimate import estimate_value
-    from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
+    from server.operations.registry import OPERATIONS_BY_NAME
 
-    # A payload-free op's row keeps only its closed outcome status and the measurements
-    # `PRIVATE_MEASURES` names for it; the error still sets the status class. No such op
-    # has a `memory_key` field, so one in the body is unread.
-    private = retains_no_payload(op_name)
-    private_args: dict[str, str] = {}
-    if private:
-        private_args = _private_args(op_name, result)
-        raw_args = result = None
-        memory_key = ""
-    acc = cost_accumulator.current()
-    # A client's ids, as `run_id` is: a payload-free op's row keeps them.
+    # A client's ids, as `run_id` is: a payload-free row keeps them, so they are read
+    # before its arguments are dropped.
     turn = turn_identity()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
-    # A request addressed at a restricted namespace
-    # leaves no text in the ledger — identifiers and the digest stay.
-    args = (
-        project_args(
-            redact_args(
-                _judged_call_read(op_name, raw_args),
-                str(identity.get("org") or ""),
-                str(identity.get("namespace") or ""),
-            )
-            or {},
-            op.input_model if op is not None else None,
-        )
-        if raw_args
-        else {}
-    )
+    # The error still sets a payload-free row's status class (`_payload_free_args`). A row
+    # of another kind, such as a verdict a request emits on the side, carries only closed
+    # fields of its own.
+    withheld = kind == "request" and request_work.args_withheld(identity["org"])
+    private_args = _payload_free_args(op_name, withheld, result)
+    private = private_args is not None
+    if private:
+        raw_args = result = None
+        memory_key = ""
+    acc = cost_accumulator.current()
+    args, unhashed = _request_args(op_name, identity, raw_args)
     if acc is not None and acc.cost_estimated:
         args.update(out_cost_estimated="true", out_model_usage_status="unknown")
     # A row with no request arguments of its own still names what it
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        from server.core import request_work
-
         # The items of the answer the reply carried (`request_work.reply_carried`): a cut
-        # reply's, a continued page's, or the places an MCP `code.search` reply lists.
+        # reply's, a continued page's, the places an MCP `code.search` reply lists, or the
+        # rows an assistant connection's `namespace.worklist` reply keeps.
         carried = request_work.reply_carried(op_name)
         projected_result = project_result(
             result, op_name=op_name, names=keep_result_names, carried=carried
         )
+        if unhashed:
+            projected_result.pop(RESULT_PREFIX + _TEXT_HASH_RESULT, None)
         args.update(projected_result)
         if success and op_name.startswith("code."):
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    _add_request_facts(args, org=identity["org"], namespace=identity["namespace"], private=private)
+    _add_request_facts(args, identity, private=private, withheld=withheld)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
-    args.update(private_args)
+    args.update(private_args or {})
     if not success and error is not None and not private:
         args.update(_error_args(error, keep_error_message=keep_error_message))
     trace_id = current_trace_id()
@@ -510,10 +619,27 @@ def emit_agent_event(
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
     )
-    if _dispatch_event(event):
+    if _dispatch_event(filed := for_this_cell(event)):
         if sli.counts_toward_sli(event):
             _record_request(event, error if answered is None else answered)
         _record_cost_metrics(op_name, acc, success)
+    _record_write_trace(filed)
+
+
+def _record_write_trace(event: AgentEvent) -> None:
+    """The loom.write_trace row of a request's own ledger row as this cell files it
+    (`events.for_this_cell`), so none for an org the cell does not attribute, nor for
+    another kind of row, such as a verdict a request emits on the side."""
+    if event.kind != "request":
+        return
+    write_trace.record_answer(
+        operation=event.operation,
+        org=event.org,
+        namespace=event.namespace,
+        request_id=event.request_id,
+        latency_ms=event.latency_ms,
+        success=event.success,
+    )
 
 
 def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
@@ -533,15 +659,19 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
     )
 
 
-def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, private: bool) -> None:
+def _add_request_facts(
+    args: dict[str, str], identity: dict[str, Any], *, private: bool, withheld: bool
+) -> None:
     """Add the request's work bag, the labels its client declared and the source it proved,
     after the arguments are projected so a payload-free row keeps them. A label is never a
     grant: the MCP listing (`toolset`), the host event of a hook's call and what started
     its recall. The recall's cause can name a file or a command, so a payload-free
-    (`private`) row, a restricted namespace's and one under no org or namespace keep none."""
+    (`private`) row, a restricted namespace's and one under no org or namespace keep none.
+    A row whose arguments are `withheld` keeps only the closed work columns."""
     from server.observability import invocation
 
-    _add_request_work(args)
+    org, namespace = identity["org"], identity["namespace"]
+    _add_request_work(args, withheld=withheld)
     for key in ("toolset", "hook_event", "recall_trigger"):
         if value := invocation.declared(key):
             args[key] = value
@@ -552,23 +682,39 @@ def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, privat
     _add_source(args)
 
 
-def _add_request_work(args: dict[str, str]) -> None:
+def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
-    pooled Postgres statements and wait, and observed ask or code stages when the
-    result carries no partition of its own."""
+    pooled Postgres statements and wait, and observed ask or code stages when the result
+    carries no partition of its own; and the MCP revision the request spoke, from the HTTP
+    request's owner bag. A row emitted inside a step the request left after its answer
+    (`request_work.begin_step`) takes the step's provider wait. A row whose arguments are
+    `withheld` keeps only the closed columns and its stage timings
+    (`private_work_columns`): a section, a cut or an answer fact can name the labelled row
+    its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            mcp_request_columns,
+            private_work_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
+        args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
-        if _bag is not None:
+        if _bag is not None and withheld:
+            columns = request_work_columns(_bag) | request_work_stage_columns(_bag)
+            args.update(private_work_columns(columns))
+        elif _bag is not None:
             args.update(request_work_columns(_bag))
             if "out_stage_ms" not in args:
                 args.update(request_work_stage_columns(_bag))
+        step = _request_work.running_step()
+        if step is not None:
+            args.pop("out_provider_wait_ms", None)
+            if step.provider_wait_ms > 0:
+                args["out_provider_wait_ms"] = f"{step.provider_wait_ms:.1f}"
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
 

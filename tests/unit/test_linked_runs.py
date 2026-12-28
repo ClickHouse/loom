@@ -261,6 +261,21 @@ async def test_each_flag_adds_only_its_keys(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_a_runs_summary_line_is_read_only_by_a_list_that_serves_the_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run whose summary carries items notes its line's item set for the run's record
+    only when the list serves the summary: one without `with_summary` reads no line."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    Reads(monkeypatch, [_head("ns", "r1", item_set_id=7, kept_person="")])
+    links = [_link(5, "ns", "r1")]
+    for flags, noted in (({"with_checks": True}, set()), ({"with_summary": True}, {7})):
+        with request_work.collect_served() as served:
+            await views_for_links("o", REPO_ID, links, **flags)
+        assert served.item_sets == noted, flags
+
+
+@pytest.mark.asyncio
 async def test_decision_runs_reads_the_first_runs_and_says_so(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

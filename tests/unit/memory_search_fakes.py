@@ -76,7 +76,7 @@ def install_search_fakes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     async def fake_vector_search(q: Any, *, ch: Any = None) -> list[SearchHit]:
         state.search_queries.append(q)
-        return list(state.hits_by_ns.get(q.namespace, []))
+        return list(state.hits_by_ns.get(q.namespace, []))[: q.top_k]
 
     monkeypatch.setattr(msearch, "vector_search", fake_vector_search)
 

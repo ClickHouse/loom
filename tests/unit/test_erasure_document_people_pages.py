@@ -103,9 +103,11 @@ def test_the_postgres_name_rewrite_runs_in_pages_each_committed_and_waited_out(
     waited = _scrubbing(monkeypatch, conn)
     assert _scrub() == (3 + 5, [A, B, C])
     sql = [s for s, _ in conn.statements]
-    # The org's fences first, under no lock; the step marks nothing.
-    assert "max(d.fenced_until) - now()) FROM loom.knowledge_deliveries d" in sql[0]
-    assert conn.statements[0][1] == ("o",) and sql[1] == "BEGIN"
+    # The values a spelling widens by, then the org's fences, under no lock; the step marks
+    # nothing.
+    assert "octet_length(v) > length(v)" in sql[0] and conn.statements[0][1] == ("o",)
+    assert "max(d.fenced_until) - now()) FROM loom.knowledge_deliveries d" in sql[1]
+    assert conn.statements[1][1] == ("o",) and sql[2] == "BEGIN"
     assert not any("erasure_ledger" in s for s in sql)
     # Each page commits, then waits out the leases it read, before the next begins.
     assert [s for s in sql if s in ("BEGIN", "COMMIT", "WAIT")] == ["BEGIN", "COMMIT", "WAIT"] * 3
@@ -198,7 +200,7 @@ def test_a_rerun_after_a_run_stopped_between_a_page_and_its_wait_waits_out_its_p
     waited = _scrubbing(monkeypatch, conn)
     assert _scrub() == (2, [B])
     sql = [s for s, _ in conn.statements]
-    assert "max(d.fenced_until)" in sql[0] and sql.index("BEGIN") == 1
+    assert "max(d.fenced_until)" in sql[1] and sql.index("BEGIN") == 2
     assert waited == [[30.0, 8.0], []]
 
     # A run that finds every row rewritten still waits out the fence.
@@ -212,3 +214,22 @@ def test_a_rerun_after_a_run_stopped_between_a_page_and_its_wait_waits_out_its_p
     waited = _scrubbing(monkeypatch, conn)
     _scrub()
     assert waited == [[7.0], []]
+
+
+def test_a_name_with_a_capital_beyond_ascii_is_rewritten_as_clickhouse_only_rewrites_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page matches a name only by its fold under "C": a head naming
+    `JOSÉ@x.io` keeps it for the spelling `josé@x.io`, which ClickHouse-only's lowerUTF8
+    matches. The pages bind the spelling with the fold of each wide name that lowers to it,
+    and another person's wide name is left."""
+    conn = _conn(heads=[A, B])
+    key = next(iter(PERSON_COLUMNS))
+    conn.rows[HEADS][0][key] = "human:JOSÉ@x.io"
+    conn.rows[HEADS][1][key] = "human:JOSÈ@x.io"
+    _scrubbing(monkeypatch, conn)
+    with mutations.saga_scope(SAGA), mutations.step_scope("document_people.scrub"):
+        assert asyncio.run(steps_pg.scrub_pg_document_people("o", ["josé@x.io"])) == (1, [A])
+    assert [r[key] for r in conn.rows[HEADS]] == [ERASED, "human:JOSÈ@x.io"]
+    heads_args = next(a for s, a in conn.statements if "FROM loom.knowledge_heads WHERE" in s)
+    assert heads_args[1] == ["josÉ@x.io", "josé@x.io"]

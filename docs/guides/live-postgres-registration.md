@@ -11,9 +11,11 @@ before its next call. The operations are experimental.
 
 Loom connects to port 5432 by default, with TLS 1.2 or later, and checks the server's
 certificate against the system's roots and the registered host name. A plain connection
-is accepted only to a loopback address. The host is vetted as a ClickHouse source's is:
-public addresses only, unless the operator lists it in `LOOM_LIVE_PRIVATE_HOSTS`, and the
-outbound host allowlist under `enforce`
+is accepted only to loopback addresses, at the checks and at every later connection:
+while the host of a source registered with `secure: false` resolves to another address,
+its calls read `unavailable: registration_refused` and a check fails item 2. The host is
+vetted as a ClickHouse source's is: public addresses only, unless the operator lists it in
+`LOOM_LIVE_PRIVATE_HOSTS`, and the outbound host allowlist under `enforce`
 ([before you register](live-clickhouse-registration.md#before-you-register)).
 
 Connect Loom to the database server itself, or to a proxy that keeps one server
@@ -115,7 +117,7 @@ text is never shown or logged. The command prints each failing item as
 | Item                          | What must hold                                                                                                                                                    | Fix when it fails                                                                      |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | 1 `host`                      | The host resolves to an address Loom may reach.                                                                                                                   | List a private host in `LOOM_LIVE_PRIVATE_HOSTS`.                                      |
-| 2 `tls`                       | `secure` is true unless the address is loopback.                                                                                                                  | Send `secure: true`.                                                                   |
+| 2 `tls`                       | `secure` is true unless every address the host resolves to is loopback.                                                                                           | Send `secure: true`.                                                                   |
 | 3 `login`                     | The server accepts the login over TLS with a certificate valid for the host; a refused login, a certificate and an unreachable host each read their own sentence. | Check the login, the password and the certificate.                                     |
 | 4 `pg_read_only_default`      | The `default_transaction_read_only` stored for the role or the database is on.                                                                                    | `ALTER ROLE "<login>" SET default_transaction_read_only = on;`                         |
 | 5 `pg_role_attributes`        | The role holds no attribute that bypasses privileges.                                                                                                             | `ALTER ROLE "<login>" NOSUPERUSER ...;`                                                |
@@ -175,7 +177,7 @@ statement bounded at 10 seconds: each operation's statement is prepared, the col
 returns are compared with `columns`, and it runs with its golden parameters to its first
 row. A failing check names the operation and, for a column mismatch, the first column that
 differs ("column note: the target reports text, the spec declares varchar"). The approval
-connects as a call does: a plain connection to an address that is not loopback fails
+connects as a call does: a plain connection of a host that resolves off loopback fails
 item 2, and one cut at the approval's deadline names the operation it did not finish.
 
 ## Ad hoc SQL

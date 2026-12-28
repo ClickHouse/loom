@@ -25,9 +25,14 @@ Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
 equality on the map. The fields the op marks as carrying a credential are
 left out first, and so are the fields it marks `LEDGER_HIDDEN`, whose value
-its other records hold only as a keyed hash, and an argument that could be
-either under another name (`read_args`): the digest and the entries are the
-same whatever such an argument holds.
+the row keeps nothing of, and an argument that could be either under another
+name (`read_args`): the digest and the entries are the same whatever such an
+argument holds. A field the op marks `LedgerWithheld` is left out the same way
+when its mark withholds the text sent there, text a secret's screen or the
+`high` tier keeps from a reader the row has; the row keeps its length under
+`_withheld`. An argument named for a SHA-256 (`if_match_sha256`) is left out
+of any call, and of an answer only `skill.get`'s `content_sha256` is kept
+(`project_result`): such a hash of a stored text confirms a guess of the text.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -39,19 +44,24 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final, get_args
 
 from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
+from server.core.naming import is_reserved_name
 from server.core.operation_privacy import PRIVATE_STATUSES
-from server.observability.audit import marks_credential
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.operations.base import LEDGER_HIDDEN
+from server.core.request_work import IDEMPOTENT_ANSWERS
+from server.core.vectors.index.classes import VECTOR_CLASSES, Method
+from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
+from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
+from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
 
@@ -98,6 +108,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "source",
         # The registered source a request proved or a sync turn ran for: an id.
         "source_id",
+        # The privacy removal a worker's call answers (a decision's re-derivation): an id.
+        "removal_id",
         "subject",
         "entity",
         "category",
@@ -107,6 +119,7 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # memory.set_from_messages: whether the capture asked to wait for its writer's
         # review, so the share of held captures is one GROUP BY away.
         "proposed",
+        # A fixed word only where the op declares one (`_VOCABULARY_KEYS`).
         "outcome",
         "kind",
         "scope",
@@ -148,6 +161,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # How many top per-item hits a search asked to recheck live, as sent; a bounded number.
         # A request that rechecked a hit read mirrored copies, so its marked row drops it.
         "recheck_permissions",
+        # The facet fields a search counted: field names a source profile declares, never
+        # values (`facets`, whose values may name people, is not one).
+        "facet_counts",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -201,7 +217,6 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # share of guarded writes and of their conflicts is one GROUP BY away.
         "expected_revision",
         "conflict",
-        "content_sha256",
         "duplicate_of",
         # What the write-time check decided and whether the
         # call wrote anything — `out_conflict_verdict='merge'` +
@@ -369,10 +384,12 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
-        # knowledge.citations.check: how many citations got each verdict and each
-        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        # knowledge.citations.check: how many citations got each verdict, each reason
+        # and each state, as `name=count` pairs, so the verdict mix of a deployment is a
+        # query.
         "verdict_counts",
         "reason_counts",
+        "state_counts",
         # memory.instructions_plan: whether the call only counted rules (the session-start
         # offer's refresh) and when the plugin last printed that offer, so offer → plan
         # conversion is one query.
@@ -391,7 +408,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
 # symbol, a name, a subject, an entity, a source, a source org or namespace, a date a
 # stored row states, a digest of stored content, or a word its writer chose, and is left
 # out there with every text key. A test lists the keys left out, so a new identifier key
-# is classified when it is added.
+# is classified when it is added. An answer's list under one of these keys is a list of
+# names and is left out of such a row too (`project_result`).
 UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
     {
         # The dashboard's paint telemetry.
@@ -412,6 +430,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "limit",
         "offset",
         "page_offset",
+        "reply_offset",
+        "reply_item_offset",
         "top_k",
         "top_k_ceiling",
         "token_budget",
@@ -555,6 +575,7 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "count_recomputed",
         "verdict_counts",
         "reason_counts",
+        "state_counts",
     }
 )
 
@@ -640,6 +661,13 @@ def _clip(text: str, limit: int = _MAX_IDENT_CHARS) -> str:
     return text[: limit - 1] + "…"
 
 
+def stored_identifier(text: str) -> str:
+    """`text` as a row's `args` keep an identifier: whole up to `_MAX_IDENT_CHARS`
+    characters, cut there with an ellipsis past them. An org's name can be longer, so a
+    reader that looks for a name it holds in a stored identifier looks for this form."""
+    return _clip(text)
+
+
 def _identifier(value: Any) -> str | None:
     """Render an identifier-class value. Scalars verbatim, short lists joined,
     anything else is not an identifier and is skipped."""
@@ -713,6 +741,11 @@ def text_digest(value: Any) -> str:
 # The mark `redact_args` adds to the arguments of a call addressed at a restricted
 # namespace.
 _RESTRICTED = "_restricted"
+# The entry that names each field a row withholds by its mark, with its length
+# (`project_args`).
+WITHHELD_KEY = "_withheld"
+# The entry that holds the digest of a call's arguments (`project_args`).
+DIGEST_KEY = "_sha256"
 
 
 def namespace_is_restricted(org: str, namespace: str) -> bool:
@@ -741,7 +774,7 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
 
 # The keys a call carries whatever its op declares: its identity, the keys the transports
 # read, and the mark `redact_args` adds.
-_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+_ANY_OP_KEYS = CARRIED_KEYS | {_RESTRICTED}
 
 
 def _read_of_any_op(key: Any, value: Any) -> bool:
@@ -761,6 +794,32 @@ def _declared(model: type[BaseModel]) -> frozenset[str]:
     return known_fields(model, include_forbidden=True) or frozenset()
 
 
+# Identifier keys an argument is kept verbatim under only where the op's model declares
+# the field a fixed set of words (`memory.outcome`'s `outcome`). Under another op the same
+# name holds the caller's text (`decision.record`'s `outcome`), kept as a text is, or an
+# object (`task.complete`'s), which is not rendered.
+_VOCABULARY_KEYS: Final = frozenset({"outcome", "connectivity"})
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _vocabulary_fields(model: type[BaseModel] | None) -> frozenset[str]:
+    """The keys of `_VOCABULARY_KEYS` that `model` declares as a Literal or an Enum."""
+    if model is None:
+        return frozenset()
+    return frozenset(
+        key
+        for name, info in model.model_fields.items()
+        if is_vocabulary(info.annotation)
+        for key in _field_keys(info, name)
+        if key in _VOCABULARY_KEYS
+    )
+
+
+def _field_keys(info: FieldInfo, name: str) -> tuple[str, ...]:
+    """The keys a field of an input model is read under: its name and each alias."""
+    return (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+
+
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
     """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
@@ -769,36 +828,120 @@ def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
         key
         for name, info in model.model_fields.items()
         if any(m is LEDGER_HIDDEN for m in info.metadata)
-        for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+        for key in _field_keys(info, name)
     )
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _ledger_withheld(model: type[BaseModel]) -> tuple[tuple[str, LedgerWithheld], ...]:
+    """Each key of a field of `model` marked `LedgerWithheld`, with its mark."""
+    return tuple(
+        (key, mark)
+        for name, info in model.model_fields.items()
+        for mark in info.metadata
+        if isinstance(mark, LedgerWithheld)
+        for key in _field_keys(info, name)
+    )
+
+
+def _withholds(mark: LedgerWithheld, value: Any, text: str) -> bool:
+    """Whether `mark` withholds `value`, `text` being its canonical form: unread past
+    `WITHHELD_READ_CHARS`, and whenever its check fails, so an odd value never keeps a
+    digest the check would have withheld."""
+    if len(text) > WITHHELD_READ_CHARS:
+        return True
+    try:
+        return bool(mark.when(value))
+    except Exception:  # noqa: BLE001 — a check that cannot read the value withholds it
+        return True
+
+
+def _withheld(sent: dict[Any, Any], model: type[BaseModel]) -> dict[Any, int]:
+    """The keys of `sent` whose field `model` marks `LedgerWithheld` and whose mark
+    withholds the value sent there, each with the length of that value's canonical form.
+    A null holds no text and stays."""
+    out: dict[Any, int] = {}
+    for key, mark in _ledger_withheld(model):
+        if sent.get(key) is None or key in out:
+            continue
+        text = _canonical(sent[key])
+        if _withholds(mark, sent[key], text):
+            out[key] = len(text)
+    return out
+
+
+def _without_hashes(value: Any) -> Any:
+    """`value` without each key named for a SHA-256 (`audit.names_a_hash`), at any depth of
+    its objects and lists: an entry's hash (`conflicts.bulk_accept`'s
+    `items[].memory_sha256`) would stay inside the digest of the list that holds it."""
+    if isinstance(value, dict):
+        return {k: _without_hashes(v) for k, v in value.items() if not names_a_hash(k)}
+    if isinstance(value, list):
+        return [_without_hashes(v) for v in value]
+    return value
+
+
+def _read(
+    raw: dict[Any, Any], model: type[BaseModel] | None
+) -> tuple[dict[Any, Any], dict[Any, int]]:
+    """`read_args(raw, model)`, and the keys it withheld by their mark (`_withheld`).
+    An argument named for a SHA-256 (`if_match_sha256`, `approved_sha256`, a suite
+    result's `content_sha256`), at any depth, is left out under any op, declared or not:
+    it holds a hash the server answered of a stored text."""
+    unhashed = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    sent: dict[Any, Any] = _without_hashes(unhashed)
+    if model is None:
+        return sent, {}
+    known = _declared(model)
+    hidden = _ledger_hidden(model)
+    # A model that marks a field `LEDGER_HIDDEN` drops every argument it does not declare.
+    drops_undeclared = bool(hidden)
+    # Measured as sent: a withheld value keeps its own length, a hash inside it included.
+    withheld = _withheld(unhashed, model)
+    kept = {
+        key: value
+        for key, value in sent.items()
+        if key not in hidden
+        and key not in withheld
+        and (
+            _read_of_any_op(key, value)
+            if key in _ANY_OP_KEYS
+            else key in known
+            or not (drops_undeclared or (isinstance(key, str) and marks_credential(key)))
+        )
+    }
+    return kept, withheld
+
+
+def withholds_text(raw: dict[Any, Any], model: type[BaseModel]) -> bool:
+    """Whether the row of a call of an op whose input model is `model`, sent `raw`,
+    withholds a field by its `LedgerWithheld` mark."""
+    try:
+        return bool(_read(raw, model)[1])
+    except Exception:  # noqa: BLE001 — a call that cannot be read is taken to withhold one
+        return True
 
 
 def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
     """The arguments `raw` of a call that the map of its row is built from, `model` being
-    the input model of the op called. Left out: the fields `model` marks as carrying a
-    credential, at any depth, and the fields it marks `LEDGER_HIDDEN`, whose value the
-    op's other records hold only as a keyed hash; every argument `model` does not
-    declare, when it carries a credential or marks such a field; and, whatever `model`
-    carries, an argument it does not declare whose name marks a credential
-    (`audit.marks_credential`). The undeclared ones are where such a value sent under
-    another name than its field's lands. A key of `_ANY_OP_KEYS` stays, whether `model`
-    declares it or not, with a value the server reads there (`_read_of_any_op`), and is
-    left out with any other. With no `model`, `raw` as it is."""
-    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
-    if model is None:
-        return sent
-    known = _declared(model)
-    hidden = _ledger_hidden(model)
-    return {
-        key: value
-        for key, value in sent.items()
-        if key not in hidden
-        and (
-            _read_of_any_op(key, value)
-            if key in _ANY_OP_KEYS
-            else key in known or not (hidden or (isinstance(key, str) and marks_credential(key)))
-        )
-    }
+    the input model of the op called. Left out:
+
+    - the fields `model` marks as carrying a credential, at any depth;
+    - the fields it marks `LEDGER_HIDDEN`;
+    - each field it marks `LedgerWithheld` whose mark withholds the text sent there
+      (`_withheld`): a secret's screen or tier would keep that text from a reader the row
+      has, so the row keeps only its length (`project_args`);
+    - every argument named for a SHA-256 (`audit.names_a_hash`), at any depth, whatever
+      `model` carries;
+    - every argument `model` does not declare, when it carries a credential or marks a
+      field `LEDGER_HIDDEN`, since a value sent under another name than its field's lands
+      there; and, whatever `model` carries, an undeclared argument whose name marks a
+      credential (`audit.marks_credential`).
+
+    A key of `_ANY_OP_KEYS` stays, whether `model` declares it or not, with a value the
+    server reads there (`_read_of_any_op`), and is left out with any other. With no
+    `model`, `raw` without its arguments named for a SHA-256."""
+    return _read(raw, model)[0]
 
 
 def declared_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
@@ -862,28 +1005,43 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     garbage) and always returns a plain `dict[str, str]`. `model` is the input
     model of the op called, None for a name no op has: what `read_args` leaves
     out of its arguments is left out before anything is digested or rendered.
+    A field it withholds by its mark is named under `WITHHELD_KEY` with its
+    length (`name=<chars>`), and nothing else of it is kept.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
     out: dict[str, str] = {}
     try:
-        sent = read_args(raw, model)
+        sent, withheld = _read(raw, model)
         # The identity keys are columns of the row, never part of the map.
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
-            out["_sha256"] = _digest(_canonical(stripped))
+            out[DIGEST_KEY] = _digest(_canonical(stripped))
+        if lengths := _numeric_map({str(k): n for k, n in withheld.items()}):
+            out[WITHHELD_KEY] = lengths
         for key in sorted(stripped):
             if len(out) >= _MAX_ENTRIES:
                 break
             value = stripped[key]
             rendered: str | None
-            if key == "links":
+            if key == "connectivity":
+                # A refused request can still have an arbitrary string under this name.
+                rendered = (
+                    value
+                    if key in _vocabulary_fields(model)
+                    and isinstance(value, str)
+                    and value in ("off", "support", "pagerank", "weighted")
+                    else None
+                )
+            elif key == "links":
                 rendered = _links_arg(value)
             elif key == "expand":  # a search's links request, under `links`
                 rendered = _links_arg(value.get("links")) if isinstance(value, dict) else None
-            elif key in IDENTIFIER_KEYS:
+            elif key in IDENTIFIER_KEYS and (
+                key not in _VOCABULARY_KEYS or key in _vocabulary_fields(model)
+            ):
                 rendered = _identifier_of(key, value)
-            elif key in TEXT_KEYS:
+            elif key in TEXT_KEYS or (key in _VOCABULARY_KEYS and isinstance(value, str)):
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
                 rendered = str(len(value)) if isinstance(value, (list, tuple)) else None
@@ -899,7 +1057,32 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
 RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
-_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+# What stands around the apostrophe of a word's contraction or possessive ("can't",
+# "namespace's", "eu-1's", "I'm"), read from behind the mark: such a mark is part of the
+# word, and no quote mark. Two word characters stand before it, or a digit, or the word
+# "I", so the mark after a one-letter string prefix (b'…') is not one. A value quoted
+# directly after such characters reads the same way where it starts as a word ends, so a
+# message puts a character that is no word character before the mark that opens a value.
+_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=[\dI]'))(?=(?:s|t|d|m|re|ve|ll)\b)"
+# A quoted span: two marks of one kind, read left to right. A single mark opens a span
+# only where no word character stands before it, so neither a word's apostrophe nor the
+# mark that ends "holders'" opens one.
+_QUOTED_RE = re.compile(r"(?<!\w)'[^']*'|\"[^\"]*\"")
+# A line the spans account for, read in one pass: text without marks, words' apostrophes
+# and spans no word character follows. A span that stands directly before a word
+# character ('it's …', "say "no" now") may end inside a value, and a mark outside the
+# spans may open a value the line does not close.
+_PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\w))*+")
+# A mark an odd number of backslashes stands before: an escaped mark, which is part of
+# a value and ends no span. An even number escapes no mark (a value that ends in a
+# backslash is written with two). The pattern starts at a backslash, which the search of
+# a long line looks for before anything else, and reads a run of them once.
+_ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*+['\"]")
+# A line whose only mark ends a word: a `'` after two word characters ("holders'") or a
+# mark of either kind after a digit (`5"`), with no word character after it. The text
+# before the mark is read once: what stands before the mark is read from behind it.
+_LONE_MARK_RE = re.compile(r"[^'\"]*+(?:(?<=\w{2})'|(?<=\d)['\"])(?!\w)[^'\"]*+")
+_FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
 # UnboundLocalError("cannot access local variable 'x' …"),
@@ -912,26 +1095,37 @@ _IDENTIFIER_ERRORS = frozenset(
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 
+def _without_quoted(line: str, *, identifiers: bool) -> str:
+    """`line` with each quoted span (`_QUOTED_RE`) replaced by `'…'`, a span shaped like an
+    identifier kept when `identifiers`. A line with no mark, or whose only mark ends a
+    word (`_LONE_MARK_RE`), is returned as it is. Where the spans do not account for the
+    line (`_PAIRED_RE`) or a mark is escaped, a span may have ended inside a value and
+    the line may hold a value it does not close: there one `'…'` stands for everything
+    from the line's first `'` or `"`, a word's apostrophe included, to its end, kept by
+    no rule."""
+    if ("'" not in line and '"' not in line) or _LONE_MARK_RE.fullmatch(line):
+        return line
+    if not _PAIRED_RE.fullmatch(line) or _ESCAPED_QUOTE_RE.search(line):
+        return _FROM_FIRST_MARK_RE.sub("'…'", line, count=1)
+    if identifiers:
+        return _QUOTED_RE.sub(lambda m: m[0] if _IDENT_RE.match(m[0][1:-1] or "-") else "'…'", line)
+    return _QUOTED_RE.sub("'…'", line)
+
+
 def bounded_error(error: BaseException | str) -> tuple[str, str]:
     """`(error_class, message)` for a failed request's ledger row.
 
     The class is the exception type's name (`str` for a plain
     message). The message is the FIRST line only, quoted spans replaced by
-    `'…'` so a value the caller sent never lands on the row through an
-    exception that echoed it, whitespace collapsed, cut at 200 characters.
+    `'…'` (`_without_quoted`) because an exception often echoes a value the caller
+    sent between quote marks, whitespace collapsed, cut at 200 characters.
     Never raises.
     """
     try:
         cls = type(error).__name__ if isinstance(error, BaseException) else "str"
         text = str(error) if isinstance(error, BaseException) else error
         first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-        if cls in _IDENTIFIER_ERRORS:
-            first = _QUOTED_RE.sub(
-                lambda m: m.group(0) if _IDENT_RE.match(m.group(0)[1:-1] or "-") else "'…'",
-                first,
-            )
-        else:
-            first = _QUOTED_RE.sub("'…'", first)
+        first = _without_quoted(first, identifiers=cls in _IDENTIFIER_ERRORS)
         first = " ".join(first.split())
         if len(first) > _MAX_ERROR_CHARS:
             first = first[: _MAX_ERROR_CHARS - 1] + "…"
@@ -940,19 +1134,96 @@ def bounded_error(error: BaseException | str) -> tuple[str, str]:
         return "unknown", ""
 
 
-def validation_error_text(errors: list[dict[str, Any]]) -> str:
+# What `validation_error_text` ends with when it leaves out an error that does not fit.
+_MORE_ERRORS = "; …"
+
+
+def _row_keeps(place: list[Any]) -> bool:
+    """Whether an error text `bounded_error` bounds holds `place` as it is: written with
+    `.` between its segments, within `LINE_PLACE_CHARS`, and holding nothing the bound
+    changes (white space other than single spaces between words, a quote mark)."""
+    text = ".".join(str(x) for x in place)
+    return (
+        len(text) <= LINE_PLACE_CHARS
+        and " ".join(text.split()) == text
+        and not ("'" in text or '"' in text)
+    )
+
+
+def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
-    (a VALIDATION_FAILED row says which field). Takes the
-    JSON-safe list `validation_errors()` builds for the 422 body, so the
-    response and the two ledgers describe the failure in the same words."""
+    (a VALIDATION_FAILED row says which field). A field names each segment whole or not
+    at all: a key, field name or label the bound would cut or change (`_row_keeps`) ends
+    the field at its parent, and an index never ends it. A note after the field says so,
+    as does the note a listed message ends with (`line_place`); the bound then cuts only
+    the message. The errors after the first follow in order while each fits the bound
+    whole: the text ends at the first that does not, and `; …` ends a text that leaves
+    errors out. The bound reads the joined text as one line, so where it cannot pair the
+    quote marks of one message with certainty, the row's text ends at the first mark of
+    the whole text, which can stand in an earlier error's message. Takes the JSON-safe
+    list `validation_errors()` builds for the 422 body, so the response and the two
+    ledgers describe the failure in the same words, or a pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
-        if not isinstance(err, dict):
+        if not isinstance(err, Mapping):
             continue
-        loc = ".".join(str(x) for x in (err.get("loc") or ())) or "body"
-        parts.append(f"{loc}: {err.get('msg') or err.get('type') or 'invalid'}")
-    return "; ".join(parts)
+        said = str(err.get("msg") or err.get("type") or "invalid")
+        at, note, msg = line_place(err.get("loc") or (), said, fits=_row_keeps)
+        loc = ".".join(str(x) for x in at) or "body"
+        parts.append(f"{loc}{note}: {msg}")
+    text = parts[0] if parts else ""
+    for count, part in enumerate(parts[1:], start=2):
+        # Room for the mark the text ends with when a later error does not fit.
+        mark = _MORE_ERRORS if count < len(parts) else ""
+        if len(text) + len("; ") + len(part) + len(mark) > _MAX_ERROR_CHARS:
+            return text + _MORE_ERRORS
+        text += "; " + part
+    return text
+
+
+_CODE_RANK_COUNTS = (
+    "connectivity_support",
+    "connectivity_pagerank",
+    "connectivity_weighted",
+    "connectivity_seeds",
+    "connectivity_reads",
+    "connectivity_nodes",
+    "connectivity_edges",
+    "connectivity_compiler",
+    "connectivity_candidates",
+    "connectivity_ms",
+    "connectivity_sampled",
+    "connectivity_partial",
+)
+_SESSION_RANK_COUNTS = (
+    "focus_paths",
+    "focus_swaps",
+    "delivered_ranges",
+    "overlap_units",
+    "overlap_swaps",
+    "overlap_unavailable",
+)
+
+
+def _code_rank_columns(work: Any) -> dict[str, str]:
+    """Preserve a skipped ranking separately from an answer with no instrumentation."""
+    if not isinstance(work, dict):
+        return {}
+    graph = {key: work[key] for key in _CODE_RANK_COUNTS if key in work}
+    session = {key: work[key] for key in _SESSION_RANK_COUNTS if key in work}
+    if any(
+        type(n) is not int or not 0 <= n <= 2**32 - 1 for n in (*graph.values(), *session.values())
+    ):
+        return {}
+    out = {}
+    for label, counters in (("code_rank", {"observed": 1, **graph}), ("session_rank", session)):
+        if counters:
+            packed = _numeric_map(counters)
+            if not packed or packed.endswith("…"):
+                return {}
+            out[RESULT_PREFIX + label] = packed
+    return out
 
 
 def _retrieval_work_columns(work: Any) -> dict[str, str]:
@@ -1024,6 +1295,28 @@ def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
 
+# not a setting: a row names at most 32 vector legs, so this keeps every leg of a
+# request whose namespaces have names of common length
+_MAX_VECTOR_LEG_CHARS = 2048
+
+
+def _vector_leg_columns(work: Any) -> dict[str, str]:
+    """`out_vector_legs`: the vector legs as a JSON array, the legs past
+    `_MAX_VECTOR_LEG_CHARS` left out whole, so the array always parses; none when the bag
+    noted none or not even the first fits."""
+    legs = getattr(work, "vector_legs", None)
+    if not isinstance(legs, list):
+        return {}
+    kept: list[Any] = []
+    size = 2  # the brackets
+    for leg in legs:
+        size += len(json.dumps(str(leg), ensure_ascii=False)) + (1 if kept else 0)
+        if size > _MAX_VECTOR_LEG_CHARS:
+            break
+        kept.append(leg)
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
+
+
 def request_work_columns(work: Any) -> dict[str, str]:
     """The request's own work bag (`core.request_work`) flattened onto the row:
     `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from
@@ -1036,16 +1329,25 @@ def request_work_columns(work: Any) -> dict[str, str]:
     time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
+    `out_vector_fallback`, why a vector leg read a namespace's fallback in place of its
+    graph (`cold`, or the read plan's skip reason), comma-joined;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
-    budget and its cut (`_reply_columns`); each of an assistant answer's facts as
-    `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
-    and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
-    stage columns from the bag's partition. Pure; anything odd yields
-    nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; `out_vector_legs`, the vector legs it ran, a JSON array
+    of `namespace|class|scope|method|skipped|would_skip|stage` (`note_vector_leg`), the
+    legs past a character bound left out whole (`_vector_leg_columns`);
+    `out_idempotent_replay`, how the call's idempotency key answered it (`replayed`,
+    `committed` or `refused`); `writer_rule` and `writer_kind`, the writer rule and kind of
+    the label a write computed; `out_screen_verdict`, `out_screen_spans` and
+    `out_screen_revision`, the outbound screen it ran (never its text or a term);
+    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
+    assistant answer's facts as `out_<key>` (`_answer_fact_columns`), the five figures of
+    its quality trail among them on its row however the request ends once its checks ran;
+    and, when the handler marked stages of its own and the result carries no
+    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the
+    bag's partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
+    nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1081,26 +1383,28 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if facts or chunks:
             out[RESULT_PREFIX + "injected_facts"] = str(facts)
             out[RESULT_PREFIX + "injected_chunks"] = str(chunks)
-        skipped = getattr(work, "schema_skipped", None)
-        if isinstance(skipped, list) and skipped:
-            out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
-        marked = getattr(work, "marked_sections", None)
-        if isinstance(marked, list) and marked:
-            # JSON, as a source URI may hold a comma; bounded where it is noted (ten
-            # entries, each URI cut at 160 characters)
-            out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
-        sections = getattr(work, "document_sections", None)
-        if isinstance(sections, list) and sections:
-            # bounded where it is noted: three entries, each URI cut at 160 characters
-            out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        out.update(_list_columns(work))
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_reply_columns(work))
-        out.update(_answer_fact_columns(work))
+        out.update(
+            _writer_columns(work)
+            | _screen_columns(work)
+            | _reply_columns(work)
+            | _answer_fact_columns(work)
+            | _vector_leg_columns(work)
+        )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
+
+
+def mcp_request_columns(owner: Any) -> dict[str, str]:
+    """`mcp_revision`, the MCP revision the request spoke (a built revision or `other`),
+    and `mcp_client_version`, a stateless client's version, from the HTTP request's owner
+    bag (`request_work.note_mcp_request`); each absent when there is none."""
+    names = ("mcp_revision", "mcp_client_version")
+    return {n: v for n in names if isinstance(v := getattr(owner, n, ""), str) and v}
 
 
 def _answer_fact_columns(work: Any) -> dict[str, str]:
@@ -1116,6 +1420,41 @@ def _answer_fact_columns(work: Any) -> dict[str, str]:
         for key, value in facts.items()
         if isinstance(key, str) and key.isidentifier() and isinstance(value, str) and value
     }
+
+
+def _list_columns(work: Any) -> dict[str, str]:
+    """The bag's lists that are not empty, each as its column holds it."""
+    out: dict[str, str] = {}
+    skipped = getattr(work, "schema_skipped", None)
+    if isinstance(skipped, list) and skipped:
+        out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
+    fallback = getattr(work, "vector_fallback", None)
+    if isinstance(fallback, list) and fallback:
+        # bounded where it is noted: four reasons
+        out[RESULT_PREFIX + "vector_fallback"] = ",".join(str(r) for r in fallback)
+    marked = getattr(work, "marked_sections", None)
+    if isinstance(marked, list) and marked:
+        # JSON, as a source URI may hold a comma; bounded where it is noted (ten
+        # entries, each URI cut at 160 characters)
+        out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
+    sections = getattr(work, "document_sections", None)
+    if isinstance(sections, list) and sections:
+        # bounded where it is noted: three entries, each URI cut at 160 characters
+        out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+    return out
+
+
+def _writer_columns(work: Any) -> dict[str, str]:
+    """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
+    names = ("writer_rule", "writer_kind")
+    return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
+
+
+def _screen_columns(work: Any) -> dict[str, str]:
+    """`out_screen_verdict`, `out_screen_spans` and `out_screen_revision`, the outbound
+    screen the request ran (`request_work.note_screen`); none when it ran none."""
+    names = ("screen_verdict", "screen_spans", "screen_revision")
+    return {RESULT_PREFIX + n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:
@@ -1271,12 +1610,17 @@ def _deferred_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "deferred": str(deferred)}
 
 
+# The scheme of an entity address, whose fresh reads `out_fresh` counts apart.
+_ENTITY_SCHEME: Final = "entity:"
+
+
 def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read. Counts only, never a value the source sent; nothing for a read
-    without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call answered,
+    rows or none, else `entity:` and why it did not. Counts only, never a value the source
+    sent; nothing for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}
@@ -1284,12 +1628,16 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
         if not isinstance(answer, dict):
             continue
         live, reason = answer.get("fresh"), answer.get("fresh_unavailable")
+        entity = str(answer.get("source_uri") or "").lower().startswith(_ENTITY_SCHEME)
         if isinstance(live, dict):
-            outcome = fresh_outcome(str(live.get("state") or ""), bool(live.get("changed")))
+            state, changed = str(live.get("state") or ""), bool(live.get("changed"))
+            outcome = "ok" if entity else fresh_outcome(state, changed)
         elif isinstance(reason, str):
             outcome = reason
         else:
             continue
+        if entity:
+            outcome = _ENTITY_SCHEME + outcome
         counts[outcome] = counts.get(outcome, 0) + 1
     rendered = _numeric_map(counts)
     return {RESULT_PREFIX + "fresh": rendered} if rendered else {}
@@ -1384,13 +1732,37 @@ def _held(
 ) -> list[Any] | None:
     """The list at the dotted `path` of `result` as the reply carried it: the answer's items
     from `first` to `end` where `carried` names (first, end, held) for `path`, the reply of
-    a cut, of a continued page or of an MCP `code.search`'s places carrying less of it
+    a cut, of a continued page, of an MCP `code.search`'s places or of an assistant
+    connection's `namespace.worklist` rows carrying less of it
     (`request_work.reply_carried`), else all of it; None where `result` holds no list."""
     rows = _at(result, path)
     if not isinstance(rows, list):
         return None
     span = carried.get(path)
     return rows if span is None else rows[span[0] : span[1]]
+
+
+def _locate_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a `knowledge.source.locate` answer found: `out_entries`, how many entries it
+    answered, and `out_states`, its matches by state as `state=count`, a match in an item
+    the caller is not admitted to as `listing` and an entry that names nothing as
+    `unrecognised`. Counts and state codes only: never a link, an address or an entry id."""
+    entries = result.get("entries")
+    if not isinstance(entries, list):
+        return {}
+    states: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        found = [
+            m.get("state") or "listing" for m in entry.get("matches") or [] if isinstance(m, dict)
+        ]
+        for state in found or (["unrecognised"] if entry.get("unrecognised") else []):
+            states[str(state)] = states.get(str(state), 0) + 1
+    out = {RESULT_PREFIX + "entries": str(len(entries))}
+    if (packed := _numeric_map(states)) is not None:
+        out[RESULT_PREFIX + "states"] = packed
+    return out
 
 
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
@@ -1407,6 +1779,8 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
 SERVED_LISTS: dict[str, tuple[str, ...]] = {
     **ASSISTANT_FOUND_FIELD,
     "memory.search": ("results", "taken_up_results"),
+    # A decision's versions are items beside its rows: the reply budget cuts both.
+    "memory.history": ("rows", "decision_versions"),
     "knowledge.search": ("results", "live.results"),
     "knowledge.get": ("items",),
     "namespace.worklist": ("items", "entries"),
@@ -1430,19 +1804,23 @@ SERVED_LISTS: dict[str, tuple[str, ...]] = {
 
 _TABLE_FORM = "the table form the transport renders in place of `results`, from the same hits"
 _APPLIED = "the request options served otherwise than sent"
+_IGNORED = "the request fields the answer did not apply"
 _SKIPPED = "the parts of the read that did not run, each with why"
 _COUNTS = "counts by a property, not the rows they count"
 _IDENTITY = "the names the namespace's identity widened or hides"
 _NAMED = "named by the one document a single read serves, not served"
 _OF_THE_HITS = "of the hits in `results`, not hits"
 _DEGRADED = "what the answer fell back on or left out"
+_PRIVATE = "the caller's private notes, which a row the team reads never counts"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
 _MEMORY_SEARCH_NOTES = {
-    "namespaces_searched": "the namespaces the search read",
+    "applied": _APPLIED,
+    "namespaces_searched": "the namespaces in the search's scope",
     "namespaces_skipped": "the namespaces the search left unread",
     "degraded": _DEGRADED,
     "identity": _IDENTITY,
+    "private_results": _PRIVATE,
 }
 _KNOWLEDGE_SEARCH_NOTES = {
     "columns": _TABLE_FORM,
@@ -1460,7 +1838,7 @@ _KNOWLEDGE_SEARCH_NOTES = {
 # `SERVED_LISTS` or here (tests/unit/test_ledger_served_items.py).
 UNSERVED_LISTS: dict[str, dict[str, str]] = {
     "memory.search": _MEMORY_SEARCH_NOTES,
-    "memory.list": {"degraded": _DEGRADED},
+    "memory.list": {"applied": _APPLIED, "degraded": _DEGRADED, "private_entries": _PRIVATE},
     "memory.ask": {
         "memory_keys": "the keys " + _OF_THE_HITS,
         "memory_key_versions": "the versions of `memory_keys`",
@@ -1480,6 +1858,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         },
         "own.refs": "the identity column and scope the view's definition names",
         "others.refs": "the identity column and scope the view's definition names",
+    },
+    "memory.chain": {
+        "edges": "the links between the shown nodes, each naming two of them",
+        "suggested": "the pending suggestions about the shown nodes, apart from the path",
     },
     "facts.traverse": {
         "hubs": "the entities the walk reported but did not expand",
@@ -1514,11 +1896,13 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "passages": "the one document's text, by passage",
         "hidden_passages": "where the document's hidden passages are",
         "hold_ids": "the holds that preserve the document",
+        "facet_explain": "the rule and source of each of the document's facet values",
         "applied": _APPLIED,
-        "ignored_args": "the request fields the answer did not apply",
+        "ignored_args": _IGNORED,
     },
     "search.query": {
         "applied": _APPLIED,
+        "ignored_args": _IGNORED,
         **{f"memory.{path}": reason for path, reason in _MEMORY_SEARCH_NOTES.items()},
         **{f"knowledge.{path}": reason for path, reason in _KNOWLEDGE_SEARCH_NOTES.items()},
         **{
@@ -1530,10 +1914,12 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "tracker.namespaces": "the trackers a duplicate check or a tracker search read",
     },
     "code.search": {
+        "applied": _APPLIED,
         "lessons": "the memories about the top hits' files, beside the hits",
         "legs_timed_out": _SKIPPED,
     },
     "code.symbol": {
+        "applied": _APPLIED,
         "lead": "the first definition's callers and tests",
         "candidates": "source pointers when nothing resolved, which are no find",
         "uses": "the lines that mention the definitions' name",
@@ -1542,13 +1928,30 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "edit_targets": "each name an edit context resolved, over the same definitions",
         "names_not_read": "the names the call did not answer",
         "read_sources": "the source an edit context read beside the definitions",
+        "overlay_unused": "the sent changed files the answer did not use, each with why",
+        "overlay_changes": "what the sent edits changed among the rows the answer read",
+        "registrations": "where the first definition is put in a table, an event emitter or a list",
     },
     "insights.query": {
         "columns": "the columns of `rows`",
         "doc_sets": "the document sets the statement read",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
+    },
+    "live.query": {"applied": _APPLIED, "ignored_args": _IGNORED},
+    "knowledge.query": {
+        "columns": "the columns of `rows`",
+        "row_ids": "the dataset row ids of each of `rows`",
+        "incomplete": "why the result may not cover the source, one reason per dataset",
+        "applied": _APPLIED,
+        "ignored_args": _IGNORED,
+    },
+    "grants.list": {
+        "defined_field_classes": "the field classes the deployment defines, built in and "
+        "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
-    "namespace.validate": {"skipped": _SKIPPED},
+    "namespace.validate": {"applied": _APPLIED, "skipped": _SKIPPED},
     "namespace.tune": {
         "skipped": _SKIPPED,
         "code_skipped": "why the code source drafted less, beside `skipped`",
@@ -1577,8 +1980,8 @@ def _served_column(
     and count the whole answer: the finds of the lists `SERVED_LISTS` names for the op, of
     a list the reply carries less of only the items `carried` names (`_held`, from
     `request_work.reply_carried`: a cut reply's, a continued page's, an MCP
-    `code.search`'s places). A count only; nothing for an answer that holds no such list,
-    or of an op it names none for."""
+    `code.search`'s places, an assistant connection's `namespace.worklist` rows). A count
+    only; nothing for an answer that holds no such list, or of an op it names none for."""
     count = _list_count(op_name, SERVED_LISTS.get(op_name), result, carried, SERVED_FINDS)
     return {} if count is None else {RESULT_PREFIX + "served_n": str(count)}
 
@@ -1621,12 +2024,27 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
-# The rows of an op's list that are a find only when they say so, by (op, path): every
-# other row of a counted list is one. `out_hits` reads these.
+def _composite_found(call: Mapping[str, Any]) -> bool:
+    """Whether a part of a composite call answered an item: a leg of its coverage counts
+    hits."""
+    coverage = call.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    return any(isinstance(leg, Mapping) and _positive(leg.get("hits")) for leg in legs or ())
+
+
+# The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows, a composite call when a part answered
+    # an item; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial")
+        and (_positive(row.get("row_count")) or _composite_found(row))
+    ),
 }
+# `out_hits` reads these: the rows of an op's list that are a find only when they say so,
+# by (op, path); every other row of a counted list is one.
 HIT_FINDS: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     **_PRESENT,
     # A kind is a find when something of it waits.
@@ -1656,6 +2074,27 @@ def _found_rows(
     return sum(1 for row in rows if isinstance(row, dict) and find(row))
 
 
+def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
+    """`skill.get`'s `out_content_sha256`, the hash of the revision it served, which its
+    fetch census reads (`identity/store/skill_fetches.py`). No other row keeps an answer's
+    `content_sha256`: on the row of a `memory.get` or a write it would hand a viewer the
+    hash of a value they may not read, which `policy.check` compares with a guess
+    (`args_equal`)."""
+    sha = result.get("content_sha256")
+    return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
+
+
+# The ops with columns of their own read from their answer alone, and what reads them.
+_ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = MappingProxyType(
+    {
+        "context.pack": _pack_size_columns,
+        "knowledge.source.locate": _locate_columns,
+        "memory.for_file": _documents_columns,
+        "search.query": _catalog_column,
+    }
+)
+
+
 def project_result(
     result: Any,
     *,
@@ -1669,13 +2108,15 @@ def project_result(
     (`::response{eventResource: resource}`); a rule like "permit the delete
     only if a prior get returned this memory" needs the get's `memory_id` on
     the event, not just its arguments. Only identifiers are kept (no text
-    digests: outputs are read back through the memory plane, not the trace);
+    digests: outputs are read back through the memory plane, not the trace),
+    and `content_sha256` only for `skill.get` (`_fetched_hash_column`);
     a pydantic model is dumped first. Never raises, always bounded.
 
     `names` False keeps, of the identifier fields, the keys of `UNPLACED_ROW_KEYS`
-    alone: the row of a call no check placed in a namespace holds no key, id, path or
-    other name its answer states. The counts, flags and measurements derived from the
-    answer are kept either way.
+    alone, and no list under one: the row of a call no check placed in a namespace holds
+    no key, id, path or other name its answer states, and a list there is a list of
+    names (the members a repository group edit `removed`, where most answers count).
+    The counts, flags and measurements derived from the answer are kept either way.
 
     `carried` names each list of the answer that the reply carried less of, as (first, end,
     held) (`request_work.reply_carried`): `out_served_n` counts the items the reply carried.
@@ -1687,11 +2128,13 @@ def project_result(
             return {}
         out: dict[str, str] = {}
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
+        if op_name == "code.search":
+            out.update(_code_rank_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))
-        if op_name == "memory.for_file":
-            out.update(_documents_columns(result))
+        if (columns := _ANSWER_COLUMNS.get(op_name)) is not None:
+            out.update(columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
@@ -1699,15 +2142,13 @@ def project_result(
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
-        if op_name == "search.query":
-            out.update(_catalog_column(result))
+        if op_name == "skill.get" and names:
+            out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
             out.update(_graph_columns(result.get("graph")))
-        if op_name == "context.pack":
-            out.update(_pack_size_columns(result))
         if op_name == "insights.query":
             out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
@@ -1728,7 +2169,9 @@ def project_result(
         for key in sorted(result):
             if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
                 continue
-            if not names and key not in UNPLACED_ROW_KEYS:
+            if not names and (
+                key not in UNPLACED_ROW_KEYS or isinstance(result[key], (list, tuple))
+            ):
                 continue
             rendered = _identifier_of(key, result[key])
             if rendered is not None:
@@ -1746,9 +2189,32 @@ def project_result(
         return {}
 
 
+# A writer rule or kind (`request_work.note_writer`): a closed word of the label's writer,
+# which names no row; `doctor rollback` finds a bot's writes by it.
+_WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
+
+
+def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
+    """What a row whose arguments are withheld keeps of its request's work columns
+    (`request_work_columns`): the numeric counters, waits, stage timings and vector legs a
+    marked row keeps (`marked_request_args`), how its idempotency key answered it, and the
+    writer rule and kind of the label its write computed, each a closed word. Never a
+    section, a table, a cut or an answer fact: a marked or covering section names a
+    document's address, a shadow's among them, before the answer renames it."""
+    kept = marked_request_args(columns)
+    replay = columns.get(RESULT_PREFIX + "idempotent_replay")
+    if replay in IDEMPOTENT_ANSWERS:
+        kept[RESULT_PREFIX + "idempotent_replay"] = replay
+    for key in ("writer_rule", "writer_kind"):
+        if _WRITER_WORD.fullmatch(word := columns.get(key) or ""):
+            kept[key] = word
+    return kept
+
+
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work, a closed outcome status and the MCP listing the
-    request came from (a closed label), never result identifiers or error prose."""
+    """A marked row keeps numeric work, a closed outcome status, the MCP listing the
+    request came from (a closed label), its stage timings (`private_stages`) and its
+    vector legs (`private_vector_legs`), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -1781,27 +2247,80 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         kept["out_status"] = args["out_status"]
     if toolset := named_toolset(args.get("toolset")):
         kept["toolset"] = toolset
-    return kept
+    return kept | private_stages(args) | private_vector_legs(args)
+
+
+# A stage of `out_stage_ms` a marked or withheld row keeps: a stage name the code
+# declares and its whole milliseconds, as `_retrieval_work_columns` packs it.
+_PRIVATE_STAGE: Final = re.compile(r"[a-z][a-z0-9_.]{0,63}=[0-9]{1,12}")
+
+
+def private_stages(args: Mapping[str, str]) -> dict[str, str]:
+    """`out_stage_ms` as a marked or withheld row keeps it: the stages of the packed
+    shape, timings that name no row, so the threshold watch reads the `conflict` stage of
+    a write that touched a labelled row."""
+    packed = args.get(RESULT_PREFIX + "stage_ms")
+    if not isinstance(packed, str):
+        return {}
+    kept = [stage for stage in packed.split(",") if _PRIVATE_STAGE.fullmatch(stage)]
+    return {RESULT_PREFIX + "stage_ms": ",".join(kept)} if kept else {}
+
+
+# A vector leg a marked or withheld row keeps (`request_work.note_vector_leg`): a
+# namespace, then closed words, the scope's among them.
+_PRIVATE_LEG: Final = re.compile(
+    rf"(?P<namespace>[^|]+)\|(?:{'|'.join(VECTOR_CLASSES)})\|[a-z_]{{0,32}}"
+    rf"\|(?:{'|'.join(get_args(Method))})\|(?:[a-z_]{{1,32}}|-)\|(?:[a-z_]{{1,32}}|-)"
+    r"\|(?:search|conflict)"
+)
+
+
+def private_vector_legs(args: Mapping[str, str]) -> dict[str, str]:
+    """`out_vector_legs` as a marked or withheld row keeps it: the legs of the shape
+    `note_vector_leg` writes that name no mirror, code store or derived shadow, so the
+    threshold watch counts the reads of a request that touched a labelled row or read a
+    mirror. A leg names a namespace an admin sets and closed words, never a row."""
+    try:
+        legs = json.loads(args.get(RESULT_PREFIX + "vector_legs") or "[]")
+    except ValueError:
+        return {}
+    if not isinstance(legs, list):
+        return {}
+    kept = [
+        leg
+        for leg in legs
+        if isinstance(leg, str)
+        and (m := _PRIVATE_LEG.fullmatch(leg)) is not None
+        and not is_reserved_name(m["namespace"])
+    ]
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
 
 
 __all__ = [
     "COUNTED_KEYS",
     "COVERAGE_OPS",
+    "DIGEST_KEY",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
     "NAME_LIST_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
+    "WITHHELD_KEY",
     "bounded_error",
     "coverage_columns",
     "declared_args",
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_stages",
+    "private_vector_legs",
+    "private_work_columns",
     "project_args",
     "project_result",
     "read_args",
     "request_work_columns",
     "request_work_stage_columns",
+    "stored_identifier",
+    "withholds_text",
 ]

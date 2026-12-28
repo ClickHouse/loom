@@ -11,6 +11,7 @@ from typing import TypedDict
 from pydantic import TypeAdapter
 
 from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
+from server.code.domain.index.remote import without_user_info
 from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
@@ -39,8 +40,22 @@ def written_at(entry: StateEntry | None) -> int:
 
 # The state key of an entry's bootstrap stage, whose detail is JSON.
 STAGE_KEY = "bootstrap_stage"
+# The state key of the remote an entry's mirror was cloned from (`gitrepo.shown_remote`).
+REMOTE_KEY = "repo_remote"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
+# Count the records owed after writes, queued files and unfinished reverse lookups, and mark
+# a lap that re-derives every file's edges.
+DEPENDENTS_OWED_KEY = "dependents_owed"
+DEPENDENTS_PENDING_KEY = "dependents_pending"
+DEPENDENTS_SCANS_KEY = "dependents_scans"
+DEPENDENTS_REDERIVE_KEY = "dependents_rederive"
+REPAIR_KEYS = (
+    DEPENDENTS_OWED_KEY,
+    DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_SCANS_KEY,
+    DEPENDENTS_REDERIVE_KEY,
+)
 # Where a namespace's calibration took its probes: `namespace`, or, for the fixed
 # corpus, the chunk-stage stamp (`extractor_stamp_chunk`) its chunks were at then.
 CALIBRATION_SOURCE_KEY = "calibration_source"
@@ -131,9 +146,9 @@ UNCHECKED_NETWORK_REFUSAL = (
 )
 EGRESS_REFUSALS = (EGRESS_REMOTE_REFUSAL, EGRESS_PROXY_REFUSAL, UNCHECKED_NETWORK_REFUSAL)
 # Why a git job did not run for an entry's remote: a job starts for a network remote
-# `parse_remote` takes, the one `code.repo.add` stores, and for an `https://` URL it
-# refuses for its user info alone. A fixed sentence with no part of the remote: a clone's
-# stage, a fetch's error and a tier's record show it.
+# `parse_remote` takes, the one `code.repo.add` stores, and for no other. A fixed
+# sentence with no part of the remote: a clone's stage, a fetch's error and a tier's
+# record show it.
 UNREAD_REMOTE_REFUSAL = (
     "repository job refused: the entry's remote is not a path on the server or a remote "
     "code.repo.add takes"
@@ -226,19 +241,35 @@ def _texts(held: object) -> dict[str, str]:
 
 
 def recorded_settings(state: IndexState) -> dict[str, str]:
-    """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, or
-    the row is not what the apply writes."""
+    """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, when
+    the row is not what the apply writes, and once a pass of this deployment recorded
+    stamps after the snapshot that wrote it (`stamps_shipped`), as for `shipped_stamps`."""
+    if not stamps_shipped(state):
+        return {}
     return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
+
+
+_STAGE_ROW = "extractor_stamp_"
+_LANGUAGE_ROW = "extractor_stamp_lang_"
 
 
 def stage_stamp_key(stage: str) -> str:
     """The state row that holds the extractor stamp of ingest stage `stage`."""
-    return f"extractor_stamp_{stage}"
+    return _STAGE_ROW + stage
 
 
 def language_stamp_key(family: str) -> str:
     """The state row that holds the extractor stamp of language family `family`."""
-    return f"extractor_stamp_lang_{family}"
+    return _LANGUAGE_ROW + family
+
+
+def stamps_held(state: IndexState) -> tuple[list[str], list[str]]:
+    """The stages and the language families `state` holds a stamp of, whichever build
+    wrote it. No stage name holds `_` (`PathsHeader`), so a family's row is never a stage's."""
+    held = [k for k, row in state.items() if k.startswith(_STAGE_ROW) and row.get("value")]
+    families = [k.removeprefix(_LANGUAGE_ROW) for k in held if k.startswith(_LANGUAGE_ROW)]
+    stages = [k.removeprefix(_STAGE_ROW) for k in held if not k.startswith(_LANGUAGE_ROW)]
+    return stages, families
 
 
 def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
@@ -260,13 +291,32 @@ def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
     )
 
 
+def shown_value(key: str, value: str) -> str:
+    """State row `key`'s value as `code.index_status` returns it to a viewer and
+    `loom code stats` prints it. The entry's remote (`REMOTE_KEY`) is shown without the
+    user info of its URL (`without_user_info`), which can be a credential: a row keeps
+    the remote an older build stored for an entry that is not read with one
+    (`repos._credential_in_remote`), and that check reads https and ssh URLs alone. Any
+    other value is as stored."""
+    return without_user_info(value) if key == REMOTE_KEY else value
+
+
 def shown_detail(key: str, detail: str) -> str:
     """State row `key`'s detail as `code.index_status` and `code.repos` return it to a
     viewer. The bootstrap stage's `{"reason": ...}` keeps a reason only in a shape the
-    mirror job writes (`shown_clone_reason`); a tier's `base unknown` detail drops the
-    harness output after it, which names this host's paths; a shipment's chain
-    (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to 200 commits, and is not
-    shown. Any other detail is as stored."""
+    mirror job writes (`shown_clone_reason`), and its `{"remote": ...}`, which the
+    `cloning` stage holds, is shown as `shown_value` shows the entry's remote; a tier's
+    `base unknown` detail drops the harness output after it, which names this host's
+    paths; a shipment's chain (`SHIPMENT_CHAIN_KEY`) is the apply's own record, up to
+    200 commits, and is not shown. Pending reverse lookups show when the backlog
+    began. Any other detail is as stored."""
+    if key == DEPENDENTS_SCANS_KEY:
+        try:
+            data = json.loads(detail)
+        except ValueError:
+            return ""
+        since = data.get("since") if isinstance(data, dict) else None
+        return json.dumps({"since": since}) if isinstance(since, int) else ""
     if key == SHIPMENT_CHAIN_KEY:
         return ""
     if detail.startswith(_BASE_UNKNOWN):
@@ -277,12 +327,14 @@ def shown_detail(key: str, detail: str) -> str:
         parsed = json.loads(detail)
     except ValueError:
         return detail
-    if not isinstance(parsed, dict) or "reason" not in parsed:
+    if not isinstance(parsed, dict):
         return detail
-    shown = shown_clone_reason(str(parsed["reason"]))
-    if shown == parsed["reason"]:
-        return detail
-    return json.dumps({**parsed, "reason": shown})
+    shown = dict(parsed)
+    if "reason" in parsed:
+        shown["reason"] = shown_clone_reason(str(parsed["reason"]))
+    if isinstance(parsed.get("remote"), str):
+        shown["remote"] = shown_value(REMOTE_KEY, parsed["remote"])
+    return detail if shown == parsed else json.dumps(shown)
 
 
 def shown_clone_reason(reason: str) -> str:

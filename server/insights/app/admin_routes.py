@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Final
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from server.auth import authz, machines
 from server.auth.authz import unwielded_note
@@ -58,11 +59,16 @@ from server.insights.app.admin_models import (
     EventsTailOutput,
     FleetCostInput,
     FleetCostOutput,
+    MirrorPrerequisite,
+    MirrorReadiness,
     NamespaceAdoptInput,
     PromptsEvaluateInput,
     PromptsEvaluateOutput,
     RatelimitSetInput,
     RatelimitSetOutput,
+    RequestAlert,
+    RequestAlertsInput,
+    RequestAlertsOutput,
     SchemaStatusOutput,
     SettingChange,
     SettingRow,
@@ -119,21 +125,42 @@ async def require_org_admin(request: Request) -> AuthInfo | None:
 
 async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
-    `ns_roles`) is not deployment or org authority and never passes."""
-    from server.auth.bearer import missing_bearer, verify_request_bearer
+    `ns_roles`) is not deployment or org authority and never passes. The gate
+    judges the identity the op transports run the call as
+    (`gateway.effective_auth`), and a call acting for another subject
+    (`X-Loom-On-Behalf-Of`) never passes either, whatever its token holds: an admin
+    route acts and records under the caller's own name. A verified caller refused a
+    setting change is told the setting it named is a platform setting."""
+    from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
+    from server.auth.gateway import effective_auth
 
     info = await verify_request_bearer(request)
     if not settings.auth_actually_required():
         return None
     if info is None:
         raise missing_bearer()
+    try:
+        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
+    except PermissionError as e:  # a subject no trusted caller may act for
+        raise refused_acting_for(e) from e
+    # effective_auth returns the bearer itself unless a trusted caller's header names a subject.
+    if acting is not info:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "this admin endpoint acts under the caller's own name and"
+                " serves no call sent with X-Loom-On-Behalf-Of",
+            },
+        )
     if info.has_ns_roles() or not info.has_role(needed):
         raise HTTPException(
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
                 "message": unwielded_note(
-                    f"this admin endpoint requires the {needed.name} role",
+                    await _platform_setting_refusal(request, needed)
+                    or f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
                     info,
                 ),
@@ -148,6 +175,24 @@ def _admin_actor(info: AuthInfo | None) -> str:
     from server.auth.single_user import single_user_subject
 
     return info.subject if info is not None else (single_user_subject() or "dev-admin")
+
+
+async def _platform_setting_refusal(request: Request, needed: Role) -> str:
+    """The refusal of a settings change (`admin_settings_set`, the endpoint the request
+    was routed to) that names a setting of this build: that setting, a platform
+    setting; '' for any other request, and for a body that names none. The body read
+    here is the one the handler reads: Starlette keeps it."""
+    from server.settings import Settings
+
+    if needed is not Role.PLATFORM_ADMIN or request.scope.get("endpoint") is not admin_settings_set:
+        return ""
+    try:
+        name = (await request.json()).get("name")
+    except (ValueError, AttributeError, RecursionError):  # nested past the parser's depth
+        return ""
+    if not isinstance(name, str) or name not in Settings.model_fields:
+        return ""
+    return f"{name} is a platform setting: changing it requires the PLATFORM_ADMIN role"
 
 
 # Router-level dependencies run the gate before every handler, so no admin
@@ -182,12 +227,15 @@ async def admin_schema_status() -> SchemaStatusOutput:
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
     expected.update(RUNNER_TABLES)
-    if settings.ch_users_per_statement():
+    if settings.analysis_runs():
         # The analyst user's setup writes them, and only where it runs.
         expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
+    if not settings.ch_analysis_enabled:
+        # Switching insights.query off drops nothing: the views its setup wrote stay.
+        expected.update(present.intersection(EVENT_VIEWS))
     if pg.enabled() and link_queue_view.VIEW not in present:
         # The Postgres authority drops it once the code-link worker's first pass has run.
         expected.discard(link_queue_view.VIEW)
@@ -1105,11 +1153,13 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
     inferred, default) and whether it is live; the oldest ClickHouse replica's
-    version against Loom's floor; and the notices that hold while a value is in force."""
+    version against Loom's floor; the notices that hold while a value is in force; and
+    mirror readiness, in the words `loom doctor` prints."""
     from server.core import settings_overrides
     from server.core.ch import get_client
     from server.core.schema import preflight
     from server.insights.app import setting_notices
+    from server.knowledge.app import mirror_readiness
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
     set_query_tag("admin.settings_list")
@@ -1126,10 +1176,20 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         admitted=None if version is None else preflight.admitted(version),
     )
     notices = await setting_notices.standing_within(settings.readiness_check_timeout_s)
+    readiness = await mirror_readiness.state()
     return SettingsListOutput(
         settings=[SettingRow(**r) for r in rows],
         clickhouse=clickhouse,
         notices=[SettingWarning(**n) for n in notices],
+        mirror_readiness=MirrorReadiness(
+            state=readiness.state.value,
+            switch=mirror_readiness.asked(),
+            prerequisites=[
+                MirrorPrerequisite(name=p.name, state=p.state.value, means=p.means)
+                for p in readiness.prerequisites
+            ],
+            summary=mirror_readiness.describe(readiness),
+        ),
     )
 
 
@@ -1143,9 +1203,11 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once. A change of a copy bound or of the full sync interval also answers
-    `warnings`: the sources whose turns arrive less often than the new value, and the
-    value to set back."""
+    this one at once. A change can also answer `warnings`: of a copy bound, the sources
+    whose turns arrive less often than the new value; of the full sync interval, that it
+    reaches a copy bound; of `audit_reads_required`, what one replica's loss means for the
+    reads it covers. Each names the value to set back, except the `advice_unavailable`
+    answered when working out the warnings raised."""
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
@@ -1256,11 +1318,15 @@ async def _rubric_scores(
             c, path, {"traceId": tid, "name": rubric, "limit": _EVAL_SCORES_PER_TRACE}
         )
         r.raise_for_status()
-        for row in r.json().get("data") or []:
+        rows, _meta = backend.read_page(r, "score lookup")
+        for row in rows:
             try:
-                scores.append(float(row.get("value")))
-            except (TypeError, ValueError):
-                pass
+                score = float(row["value"])
+            # No value, one that is no number, or an integer past a float.
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(score):  # JSON reads 1e999 as infinity
+                scores.append(score)
     return scores
 
 
@@ -1435,6 +1501,7 @@ async def admin_token_mint(
                     scoped=bool(input.ns_roles),
                     ttl_seconds=input.ttl_seconds,
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Capped at the caller's own grant there; read before anything is saved.
                 roles_on = await token_grants.restricted_roles(
@@ -1457,6 +1524,7 @@ async def admin_token_mint(
                     parent_iats=[],
                     creator="",
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Every namespace of the token; the grant below keeps only the restricted ones.
                 flat_role = (delegated.roles or ["viewer"])[0]
@@ -1752,17 +1820,61 @@ async def _audit_mint(
     )
 
 
+@org_admin_router.post("/v1/admin/requests.alerts")
+async def admin_request_alerts(
+    request: Request, response: Response, input: RequestAlertsInput
+) -> RequestAlertsOutput:
+    """Current request alerts for a signed-in administrator's own organization.
+
+    The body confirms the dashboard's org. Even a platform administrator opening
+    a second org must never receive another tenant's notifications here.
+    """
+    from server.auth.context import process_caller, resolve_org_scope, set_current_auth
+    from server.identity.domain.read_scope import request_read_narrowed
+    from server.observability.store import request_health
+
+    response.headers["Cache-Control"] = "private, no-store"
+    info = await require_org_admin(request)
+    if (
+        info is None
+        or not info.subject
+        or info.org != input.org
+        or process_caller(info)
+        or not authz.org_reach(info, input.org)
+        or request_read_narrowed(info)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "AUTH_INSUFFICIENT",
+                "message": "Request alerts require an administrator of the signed-in organization.",
+            },
+        )
+    set_current_auth(info)
+    set_query_tag("admin.requests.alerts")
+    await admit_org(info, info.org, "read request alerts for")
+    scope = await resolve_org_scope(info.org)
+    if not scope.accessible:
+        raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
+    rows = await request_health.org_alerts(info.org, scope.where, scope.params)
+    return RequestAlertsOutput(
+        org=info.org,
+        alerts=[RequestAlert.model_validate(row) for row in rows[:20]],
+        truncated=len(rows) > 20,
+    )
+
+
 @org_admin_router.post("/v1/admin/namespace.adopt")
 async def admin_namespace_adopt(
     request: Request,
     input: NamespaceAdoptInput,
 ) -> dict[str, object]:
-    """Install a new admin on a standard namespace that has no remaining active
-    admin grant: the recovery path for an orphaned one. Refuses if the namespace
-    already has an active admin — use `grants.create` from that session instead.
-    A collection, an unregistered name, a restricted namespace the restricted gate
-    refuses the caller at admin and an unreadable classification get one 404; an
-    orphaned restricted namespace is an operator's to repair."""
+    """Install a new admin on a namespace that has no remaining active admin grant:
+    the recovery path for an orphaned one, a restricted one included, which an org admin
+    of the org may adopt. Refuses if the namespace already has an active admin — use
+    `grants.create` from that session instead. A collection, an unregistered name, a
+    restricted namespace `may_administer` refuses the caller and an unreadable
+    classification get one 404."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)

@@ -17,6 +17,7 @@ from server.cli import decisions as cli
 from server.clients.github import MergedPR
 from server.code.app import repo_scope
 from server.code.app.index import repo_registry
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index import repos
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import Head
@@ -96,6 +97,8 @@ class _Cli:
             github_token="tok",
         )
 
+        self.repo_id = repo_id_of_entry(cfg)
+
         async def refresh(**_: Any) -> list[Any]:
             return [cfg]
 
@@ -129,6 +132,7 @@ def test_extract_pr_too_short_calls_no_model(
     call no model, and neither does the command."""
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
+    stub.queued = [Head("b" * 64, 0, datetime(2026, 9, 22, 12), 1, "elsewhere", False)]
     assert len(BLOCK) > 280 and isinstance(pr_block.find_block(BLOCK), pr_block.Found)
     assert cli._cmd_extract_pr(_args()) == 0
     out = capsys.readouterr().out
@@ -147,7 +151,7 @@ def test_a_short_edit_after_read_back_read_the_pr_is_read(
 
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
-    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1)]
+    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1, stub.repo_id, False)]
     stub.report = ExtractReport("pr:github.com/acme/shop#7", True)
     assert cli._cmd_extract_pr(_args()) == 0
     assert "too short" not in capsys.readouterr().out
@@ -345,12 +349,15 @@ def _extract_copy(
 ) -> tuple[int, str, list[str]]:
     """`loom decisions extract` of a stored copy at `uri` with `metadata`, `source` the
     source its `source_name` names: the exit code, what it printed to stderr, and the chunk
-    reads. No model is called: a run that reads the chunks finds none."""
+    reads. No model is called: a run that reads the chunks finds none, and its decisions
+    would carry no label."""
     from types import SimpleNamespace
 
     from server.erasure.app import speaker_saga
     from server.knowledge.app import document_reads
     from server.knowledge.store import sources as source_store
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
 
     parser = argparse.ArgumentParser()
     cli.register_decisions_cli(parser.add_subparsers(dest="cmd"))
@@ -361,10 +368,17 @@ def _extract_copy(
     async def may(org: str, namespace: str, role: Any) -> bool:
         return True
 
-    async def get(body: Any) -> Any:
-        return SimpleNamespace(
+    async def read(body: Any) -> tuple[Any, Any]:
+        doc = SimpleNamespace(
             found=True, metadata=metadata, content="# Plan", title="Plan", tags=[], revision=1
         )
+        head = SimpleNamespace(
+            namespace="docs", input_namespaces=[], reach_removed=[], label_set_id=0, revision=1
+        )
+        return doc, head
+
+    async def row(body: Any) -> Any:
+        return (await read(body))[1]
 
     async def chunks(org: str, namespace: str, uri: str) -> list[Any]:
         chunk_reads.append(uri)
@@ -376,13 +390,18 @@ def _extract_copy(
     async def no_saga(*_: Any) -> None:
         return None
 
+    async def unlabelled(*_: Any) -> LabelSet:
+        return LabelSet((), (), "bot", "workload")
+
     monkeypatch.setattr(decision_extract, "no_model_error", lambda: "")
     monkeypatch.setattr(decision_extract, "_may", may)
     monkeypatch.setattr(repo_scope, "repo_trunk", lambda org, repo: (TRUNK, "repo:abc"))
-    monkeypatch.setattr(document_reads, "ordinary_get", get)
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(document_reads, "ordinary_row", row)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(source_store, "get_source", get_source)
     monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
+    monkeypatch.setattr(labels, "derive_label", unlabelled)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
     code = cli._cmd_extract(args)
     return code, capsys.readouterr().err, chunk_reads

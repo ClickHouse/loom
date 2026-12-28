@@ -334,6 +334,74 @@ def test_the_verify_chain_route_stops_on_a_file_it_cannot_load(
     assert capsys.readouterr().err.startswith("✗ cannot load .env: ")
 
 
+_CLIENT_ONLY = """
+import json
+import os
+import sys
+
+from server.cli import main
+
+try:
+    code = main(sys.argv[1:])
+except SystemExit as exc:
+    code = exc.code
+from server.settings import settings
+
+print(json.dumps({
+    "code": code,
+    "env_file": os.environ.get("LOOM_ENV_FILE"),
+    "settings_file": os.environ.get("LOOM_SETTINGS_FILE"),
+    "read": sorted(settings.loaded_from("env_file") | settings.loaded_from("settings_file")),
+}))
+"""
+
+
+@pytest.mark.parametrize("argv", [["lite", "--help"], ["whoami", "--help"]], ids=["lite", "sdk"])
+@pytest.mark.parametrize("selection", ["default", "selected", "settings-file"])
+def test_a_command_that_reads_no_settings_files_runs_beside_ones_that_do_not_decode(
+    tmp_path: Path, argv: list[str], selection: str
+) -> None:
+    """Lite reads its data directory's file and an SDK command its session, so the
+    process-wide settings of either read no dotenv or settings file: not the working
+    directory's `.env`, here undecodable, nor the one LOOM_ENV_FILE names, nor the YAML
+    file LOOM_SETTINGS_FILE names, here undecodable too, and both variables are in the
+    environment as before when the command runs. Fails when importing the CLI reads a
+    file, which ends the command in a traceback or loads LOOM_ENV_FILE's values, or when
+    either variable is left changed."""
+    (tmp_path / ".env").write_bytes(b"LOOM_LLM_PROVIDER=\xff\xfe\n")
+    selected = tmp_path / "keys.env"
+    selected.write_text("LOOM_LLM_PROVIDER=openai\n")
+    yaml_file = tmp_path / "loom.yaml"
+    yaml_file.write_bytes("version: 1\nsettings: {}\n".encode("utf-16"))
+    root = Path(__file__).resolve().parents[2]
+    env = {
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "PATH": os.defpath,
+        "PYTHONPATH": os.pathsep.join([str(root), str(root / "sdk/python")]),
+    }
+    if selection == "selected":
+        env["LOOM_ENV_FILE"] = str(selected)
+    if selection == "settings-file":
+        env["LOOM_SETTINGS_FILE"] = str(yaml_file)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", _CLIENT_ONLY, *argv],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "code": 0,
+        "env_file": env.get("LOOM_ENV_FILE"),
+        "settings_file": env.get("LOOM_SETTINGS_FILE"),
+        "read": [],
+    }
+
+
 def test_a_python_dotenv_whose_reader_moved_raises(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

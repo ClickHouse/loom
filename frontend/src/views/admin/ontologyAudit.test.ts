@@ -12,7 +12,7 @@ const rows = text === null ? [] : (JSON.parse(text) as { rows: FixtureRow[] }).r
 
 describe("ontologySentence over the shared fixture", () => {
   it.each(rows.map((r) => [r.case, r] as const))("words %s as loom audit term does", (_, row) => {
-    expect(ontologySentence(row.event_type, row.subject)).toBe(row.sentence);
+    expect(ontologySentence(row.event_type, row.subject, "acme")).toBe(row.sentence);
   });
 
   it("has no sentence for a row of another event", () => {
@@ -54,6 +54,7 @@ describe("the term's words", () => {
   it("labels the term events by op, and leaves the other namespace events to their group", () => {
     expect(eventLabel("namespace.register_ontology")).toBe("Term saved");
     expect(eventLabel("namespace.confirm_ontology")).toBe("Term confirmed");
+    expect(eventLabel("namespace.set_inherited_ontology")).toBe("Inherited term changed");
     expect(eventLabel("namespace.register")).toBe("Namespace register");
   });
 });

@@ -68,6 +68,7 @@ def _title_row(address: tuple[str, str], title: str) -> PageDocument:
         metadata="{}",
         version=1,
         content_sha256="sha",
+        revision=1,
     )
 
 

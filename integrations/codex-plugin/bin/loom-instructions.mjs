@@ -55,7 +55,14 @@ import {
   targetFile,
   textLines,
 } from "../lib/instructions.mjs";
-import { gitToplevel, postBoundedResult, redactSecrets, resolveScope, resolveToken } from "../lib/loom-client.mjs";
+import {
+  gitToplevel,
+  hookRunsThisProcess,
+  postBoundedResult,
+  redactSecrets,
+  resolveScope,
+  resolveToken,
+} from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, useHooksServer } from "../lib/plugin-options.mjs";
 import { readJsonFile, removeFile } from "../lib/tmp-state.mjs";
@@ -129,6 +136,19 @@ export function refusalLine(refusal, context) {
     words = detail || REFUSAL_WORDS[refusal.reason]?.(context, refusal) || String(refusal.reason);
   }
   return `  x Not added ${refusal.memory_id}: ${words}.`;
+}
+
+/** The line for a memory the plan left out because its text was copied from outside
+ *  Loom (`copied`): its key and id, and the server's reason. */
+export function copiedLine(copied) {
+  const reason = String(copied.reason || "copied from outside Loom");
+  return `  x Left out ${copied.key} (${copied.memory_id}): ${reason}.`;
+}
+
+/** The line for a rule the plan left out because it drew on items only some readers may
+ *  open (`restricted`): its key and id, never the items. */
+export function restrictedLine(entry) {
+  return `  x Left out ${entry.key} (${entry.memory_id}): it drew on items only some readers may open.`;
 }
 
 /** The line for a plan's `reason`; "" for none. */
@@ -257,6 +277,8 @@ export function renderPlan(
 
   const context = { namespaces: list(out.scanned?.namespaces).join(", "), slug, target };
   for (const refusal of list(out.refused)) lines.push(refusalLine(refusal, context));
+  for (const copied of list(out.copied)) lines.push(copiedLine(copied));
+  for (const entry of list(out.restricted)) lines.push(restrictedLine(entry));
 
   entries.forEach(({ op, line }, i) => {
     if (op !== "+") return;
@@ -917,9 +939,11 @@ function offer(args) {
 
 /** SessionStart's detached offer plan: the job file holds {root, client};
  *  it is read and removed first, then the count-only plan runs
- *  (lib/instructions.mjs maybeRefreshOffer). Nothing is printed: no one reads
- *  a detached process's output. */
+ *  (lib/instructions.mjs maybeRefreshOffer). Only SessionStart starts it, so
+ *  its plan is the plugin's own read, marked and held as the hooks' are.
+ *  Nothing is printed: no one reads a detached process's output. */
 async function offerRefresh(args) {
+  hookRunsThisProcess();
   const file = args.args[0];
   if (!file) throw stop(2, "Loom: name the offer job file.");
   const job = readJsonFile(file, null);

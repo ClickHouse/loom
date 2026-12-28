@@ -229,6 +229,16 @@ describe("downloadKnowledge blob", () => {
 });
 
 describe("listKnowledge", () => {
+  it("sends a partial path as written and omits it for an empty query", async () => {
+    const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
+    await listKnowledge(id, { uriContains: "BÜCHER" });
+    await listKnowledge(id, { uriContains: "" });
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].uri_contains).toBe("BÜCHER");
+    expect(bodies[0]).not.toHaveProperty("uri_prefix");
+    expect(bodies[1]).not.toHaveProperty("uri_contains");
+  });
+
   it("sends a uri prefix as uri_prefix, and none when unset", async () => {
     const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
     await listKnowledge(id, { uriPrefix: ["docs/late.md"] });
@@ -279,8 +289,15 @@ describe("uploading a file", () => {
   });
 
   it("reads a server that predates knowledge.formats as listing nothing", async () => {
-    stubFetch(404, '{"detail":{"code":"NOT_FOUND"}}');
+    stubFetch(404, '{"detail":{"code":"UNKNOWN_OP","message":"no such operation"}}');
     await expect(knowledgeFormats(id)).resolves.toBeNull();
+  });
+
+  // Fails if a 404 that carries a code, which a server that serves the op answers, reads
+  // as a server that predates it.
+  it("rejects a knowledge.formats 404 that carries a code", async () => {
+    stubFetch(404, '{"detail":{"code":"NAMESPACE_NOT_FOUND","message":"no namespace team"}}');
+    expect((await rejection(knowledgeFormats(id))).code).toBe("NAMESPACE_NOT_FOUND");
   });
 });
 
@@ -310,6 +327,7 @@ describe("guarded writes", () => {
     // As the dashboard: no agent read is counted.
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
       consumer: "loom-ui",
+      include_per_item: true,
       org: "dev",
       namespace: "team",
       source_uri: "a",
@@ -406,6 +424,7 @@ describe("searchKnowledge", () => {
     });
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "namespace",
       "namespace_scope",
       "org",
@@ -424,6 +443,7 @@ describe("searchKnowledge", () => {
     expect(heard).toEqual(["req-9"]);
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "namespace",
       "namespace_scope",
       "org",
@@ -459,6 +479,7 @@ describe("searchKnowledgeLive", () => {
     // Every request names the dashboard as its consumer.
     const { consumer: _every, ...body } = JSON.parse(String(init?.body));
     expect(body).toEqual({
+      include_per_item: true,
       org: "acme",
       namespace: "team",
       query: "retention",
@@ -492,6 +513,7 @@ describe("searchKnowledgeLive", () => {
     expect(heard).toEqual(["req-9"]);
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
       "consumer",
+      "include_per_item",
       "live_sources",
       "namespace",
       "namespace_scope",
@@ -508,16 +530,21 @@ describe("searchKnowledgeLive", () => {
   });
 });
 
-describe("the document vector search method", () => {
+describe("the vector search method", () => {
   const STATUS = {
-    method: "brute_force",
-    state: "off",
-    serving: false,
-    chunks_live: 250000,
-    estimate: { storage_bytes: 1, memory_bytes: 1, build_seconds: 60 },
-    reference: null,
-    eligible: true,
-    refusal: "",
+    classes: [
+      {
+        vector_class: "documents",
+        default: "hnsw",
+        exact_tables: [],
+        embedding_model: "m",
+        embedding_dim: 3072,
+        vector_copy: null,
+        scopes: [],
+      },
+    ],
+    can_change_defaults: false,
+    org_budget: null,
   };
 
   it("reads the status of the namespace named", async () => {
@@ -528,23 +555,56 @@ describe("the document vector search method", () => {
     expect(JSON.parse(String(init?.body))).toMatchObject({ org: "acme", namespace: "team" });
   });
 
-  // Fails when a set is sent as a dry run by default (nothing would be built), or a dry
-  // run as a real call (a preview would build).
-  it("sets the method, and changes nothing on a dry run", async () => {
-    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, method: "hnsw", state: "building", changed: true }));
+  // Fails when an older server's flat answer, which has no class blocks, reaches the
+  // control as a status whose classes cannot be read.
+  it("reads an older server's answer as no class to choose for", async () => {
+    stubFetch(200, JSON.stringify({ method: "brute_force", state: "off", changed: false }));
+    expect((await vectorSearchStatus({ org: "acme", namespace: "team" })).classes).toEqual([]);
+    expect((await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw")).classes).toEqual([]);
+  });
+
+  // Fails when a set is sent as a dry run by default (nothing would be built), a dry run
+  // as a real call (a preview would build), or the class and scope are named at their
+  // defaults, which a server a release behind ignores.
+  it("sets the method, changes nothing on a dry run, and names a class only away from documents", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, changed: true }));
     const after = await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw");
-    expect(after.state).toBe("building");
-    await vectorSearchSet({ org: "acme", namespace: "team" }, "brute_force", true);
+    expect(after.changed).toBe(true);
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "codes_first", { dryRun: true });
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "default", { vectorClass: "memory", scope: "shared" });
     const sent = fetchMock.mock.calls.map(([url, init]) => [String(url), JSON.parse(String(init?.body))]);
+    const path = expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/);
+    expect(
+      sent.map(([, body]) =>
+        Object.keys(body)
+          .filter((k) => k !== "consumer")
+          .sort(),
+      ),
+    ).toEqual([
+      ["dry_run", "method", "namespace", "org"],
+      ["dry_run", "method", "namespace", "org"],
+      ["dry_run", "method", "namespace", "org", "scope", "vector_class"],
+    ]);
     expect(sent).toMatchObject([
-      [
-        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
-        { org: "acme", namespace: "team", method: "hnsw", dry_run: false },
-      ],
-      [
-        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
-        { org: "acme", namespace: "team", method: "brute_force", dry_run: true },
-      ],
+      [path, { org: "acme", namespace: "team", method: "hnsw", dry_run: false }],
+      [path, { org: "acme", namespace: "team", method: "codes_first", dry_run: true }],
+      [path, { method: "default", vector_class: "memory", scope: "shared", dry_run: false }],
+    ]);
+  });
+
+  // Fails when a fallback-only set names a method, which would set it again and queue a
+  // failed build, or a set drops the fallback it was given.
+  it("names the method and the fallback only when given", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, changed: true }));
+    await vectorSearchSet({ org: "acme", namespace: "team" }, null, { fallback: "exact", dryRun: true });
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw", { fallback: "copy" });
+    const sent = fetchMock.mock.calls.map(([, init]) => {
+      const { consumer: _consumer, ...body } = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return body;
+    });
+    expect(sent).toEqual([
+      { org: "acme", namespace: "team", fallback: "exact", dry_run: true },
+      { org: "acme", namespace: "team", method: "hnsw", fallback: "copy", dry_run: false },
     ]);
   });
 });

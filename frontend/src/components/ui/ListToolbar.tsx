@@ -32,6 +32,8 @@ export interface ListToolbarProps {
   selection?: {
     count: number;
     onClear: () => void;
+    /** Under their number: the rows of the list the actions leave out. */
+    note?: string;
     actions: ListToolbarAction[];
     /** The actions' labels need more than 680 px, as four or fewer short ones do not: they
      *  fold below 960 px, as more than four do. */
@@ -101,8 +103,14 @@ export function ListToolbar({ label, search = true, children, count, selection }
               />
             )}
             {/* Said by the live region at the end of the bar. */}
-            <span aria-hidden="true" className="text-sm font-medium tabular whitespace-nowrap">
+            <span aria-hidden="true" className="text-sm leading-tight font-medium tabular whitespace-nowrap">
               {selection.count} selected
+              {/* On a phone it wraps, and three such lines fit the bar. */}
+              {selection.note && (
+                <span className="block text-xs leading-tight font-normal whitespace-normal text-text-muted">
+                  {selection.note}
+                </span>
+              )}
             </span>
             <Button type="empty" htmlType="button" onClick={selection.onClear} aria-label="Clear selection">
               Clear
@@ -163,7 +171,7 @@ export function ListToolbar({ label, search = true, children, count, selection }
           aria-atomic="true"
           className={selecting ? "sr-only" : "shrink-0 whitespace-nowrap text-xs text-text-muted tabular"}
         >
-          {selecting && selection ? `${selection.count} selected` : count}
+          {selecting && selection ? [`${selection.count} selected`, selection.note].filter(Boolean).join(". ") : count}
         </span>
       </Bar>
     </>

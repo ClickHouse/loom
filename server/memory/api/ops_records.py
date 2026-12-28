@@ -22,11 +22,12 @@ from server.memory.app.records import (
     handle_memory_record_conflicts,
     handle_memory_record_history,
     handle_memory_record_query,
-    handle_memory_record_write,
+    handle_memory_record_write_op,
     handle_memory_schema_approve,
     handle_memory_schema_list,
     handle_memory_schema_propose,
     handle_memory_schema_register,
+    record_write_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -77,10 +78,12 @@ memory_record_write = Operation(
     name="memory.record.write",
     input_model=MemoryRecordWriteInput,
     output_model=MemoryRecordWriteOutput,
-    handler=handle_memory_record_write,
+    handler=handle_memory_record_write_op,
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+    # The write's label fields and the label of the record it stored.
+    audit_subject=record_write_audit_subject,
 )
 
 memory_record_query = Operation(

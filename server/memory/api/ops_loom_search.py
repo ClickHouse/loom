@@ -18,7 +18,7 @@ search = Operation(
     handler=records_served(search_query_keys)(records_receipts(search_query_items)(handle_search)),
     idempotent=True,
     required_role=Role.VIEWER,
-    maturity="experimental",
+    contract=1,
     reply_shape=ReplyShape(
         kind="items",
         paths=(
@@ -30,6 +30,7 @@ search = Operation(
             "live.results",
         ),
         narrow=("top_k", "sections", "bodies", "fields", "snippet_chars"),
+        narrow_items=(("snippet_chars", "knowledge.results"),),
         # The connected sources' hits come last, and a cut names the live handle that pages
         # the ones it left out (`cut.next_live`).
         live_paths=("live.results",),
@@ -45,6 +46,7 @@ search = Operation(
         # `next`: the reply names one.
         replaced_by_next=("knowledge.cut",),
         shed=shed_hit_links,
+        spare=("memory.private_results",),
     ),
 )
 

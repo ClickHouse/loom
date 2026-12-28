@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- stores a labelled write in its target's derived shadow (`WRITE_LABELS_MIGRATION` in
+-- server/core/label_scope.py). ops.capabilities and /v1/whoami answer `write_labels:
+-- enforced` only once every live process runs this version (`machines.fleet_at`): an
+-- older build computes no label and stores such a write unlabelled in its target, where
+-- every reader of the target reads it.

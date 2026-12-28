@@ -48,6 +48,10 @@ class DemonstrationRow(BaseModel):
     text: str
     label: Annotated[str, CONTENT]
     similarity: float
+    # `imported` or `external` when the example's memory was copied from outside Loom (a
+    # memory whose class is unknown counts as `imported`); '' for any other. Over MCP its
+    # text and label are fenced as data.
+    source_class: str = ""
 
 
 class MemoryDemonstrateOutput(AudienceEcho):
@@ -71,8 +75,15 @@ class MemoryDemonstrateOutput(AudienceEcho):
     abstain_reason: str = ""
     # The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within
     # `max_block_chars`; absent from a reply a reply budget cut, since it would show the
-    # examples the cut left out.
+    # examples the cut left out. On every transport a copied example's pair is fenced as
+    # data, and a block that fences one opens with the sentence that says what the markers
+    # mean.
     few_shot_block: Annotated[str, CONTENT] = ""
+    # The strictest copied class of the examples the vote counted, or a page serves:
+    # `imported` over `external`; '' when none was copied from outside Loom. Over MCP the
+    # vote and the predicted label of such an answer are fenced as data, and so is every
+    # example's text and label.
+    source_class: str = ""
     # How many nearest memories were examined and how many carried a label.
     examined: int = 0
     # How many of them carried a label (the demonstrations used, at most `k`).

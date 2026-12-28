@@ -60,6 +60,7 @@ from server.observability.budget_notifications import writer_lease_name
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import repo as task_repo
+from server.tasks.store.rows import NONE_LEFT_OUT
 from server.workers import pass_context
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_worker_copy_withhold import _stamp_source
@@ -177,7 +178,9 @@ class _Api:
 @pytest.fixture
 async def api(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Api]:
     org = unique_org("reminder")
-    token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    token = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=OWNER
+    )
     async with httpx.AsyncClient(
         base_url=control_plane_url,
         headers={"Authorization": f"Bearer {token}"},
@@ -1035,7 +1038,7 @@ async def test_a_proposal_posts_once_it_has_waited_14_whole_days(
 
 
 async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
-    api: _Api, ch_client: Any, own_passes: Pass
+    api: _Api, ch_client: Any, own_passes: Pass, mint_test_token: Any
 ) -> None:
     """Fails when a proposal that has waited 15 days, an open report or a pending
     definition draft is missing from the next week's task, when a proposal filed today
@@ -1049,8 +1052,13 @@ async def test_next_weeks_task_shows_the_proposal_the_report_and_the_draft(
 
     # This week: the item under stewardship posts for `main`, with the zeros beside it.
     proposal_key, proposal_text = "runbook/failover", f"Fail over by hand, note {uuid.uuid4().hex}."
+    # The setup account sees both teams. The proposal comes from a writer on this one.
+    author = mint_test_token(
+        org=org, namespaces=[main], roles=["writer"], subject="author", is_service_account=False
+    )
     filed = await api.post(
         "memory.set",
+        token=author,
         namespace=main,
         agent="-",
         memory_key=proposal_key,
@@ -1272,7 +1280,9 @@ async def test_a_pass_over_500_namespaces_stays_inside_its_budget(
 
     # Each reminder is dismissed, as a reader of the inbox would: the 50 namespaces then
     # hold the week's task and no open reminder.
-    posted = await task_repo.list_tasks(org, kinds=[REMINDER_KIND], limit=len(names))
+    posted = await task_repo.list_tasks(
+        org, kinds=[REMINDER_KIND], limit=len(names), left_out=NONE_LEFT_OUT
+    )
     assert len(posted) == 50
     for task in posted:
         assert await reminder_tasks.cancel_reminder(task, "read")

@@ -52,6 +52,7 @@ def _names(query: str, name: str) -> bool:
         ("ดูยอดขาย", "ยอดขาย", True),
         ("กิ", "ก", False),
         ("年度经常性收入是什么", "经常性收入", True),
+        ("我々の売上", "我々", True),
         ("cafés nearby", "café", False),
         ("le café?", "café", True),
         ("le cafe\u0301?", "café", True),  # é as e and a combining accent

@@ -6,8 +6,10 @@ written only when this deployment's `config_generation` is newer than the one st
 and an equal generation with another value applies only what both allow (and is
 reported as drift, since a configuration changed without a new generation). Before the
 write the change is audited once, under an id that stays the same on a retry, and the
-write is journalled. The reader narrows the stored value by this process's entry at
-once, so a narrowing never waits for this step. docs/features/code-index/repositories.md.
+write is journalled under the configuration's generation, so a restore that lacks it
+reports it as made again by the configuration. The reader narrows the stored value by this
+process's entry at once, so a narrowing never waits for this step.
+docs/features/code-index/repositories.md.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from server.code.domain.audience import Decision, Local, config_decision, entry_
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
-from server.core import grant_cache, leases, readiness
+from server.core import governance_journal, grant_cache, leases, readiness
 from server.core.ch import query_tag
 from server.core.logging_config import log_value, request_id_var
 from server.observability import audit
@@ -182,7 +184,8 @@ async def _apply(entry: RepoConfig, local: Local) -> int:
         )
         token = request_id_var.set(f"code_repo_audience:{org}:{namespace}:{change}")
         try:
-            await store.write(row, held=held)
+            with governance_journal.configuration(ACTOR, d.generation):
+                await store.write(row, held=held)
         finally:
             request_id_var.reset(token)
     log.info(
@@ -203,13 +206,15 @@ def drift() -> list[str]:
 
 
 def readiness_check() -> readiness.CheckResult:
-    """Reported, not required: an entry served with no audience grants, or a configuration
-    changed without a new generation, serves narrower than the operator meant, never
-    wider."""
+    """Reported, not required: an entry whose `audience_grants` cannot be used, which is
+    served with none or not at all, and a configuration changed without a new generation
+    serve narrower than the operator meant, never wider."""
     errors = repos.audience_error_count()
     if errors:
         return readiness.result(
-            False, f"code repo audience grants: {errors} entries served with none (see the log)"
+            False,
+            f"code repo audience grants: {errors} entries have audience_grants that cannot "
+            "be used; an entry that is served is served with none (see the log)",
         )
     return readiness.result(
         not _drift,

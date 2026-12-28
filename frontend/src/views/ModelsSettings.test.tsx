@@ -240,6 +240,89 @@ describe("Saving", () => {
   });
 });
 
+describe("Jobs that are not running", () => {
+  const resolver = {
+    code: "job_model_key_missing:conflict_resolver_model",
+    severity: "warn",
+    message: "The conflict resolver is not working.",
+    fix: "Set OPENAI_API_KEY.",
+  };
+  const ranking = {
+    code: "job_model_key_missing:code_bisect_llm_rerank_model",
+    severity: "info",
+    message: "The model ranking is not working.",
+    fix: "Set LOOM_CODE_BISECT_LLM_RERANK_MODEL.",
+  };
+  const leftOff = { ...resolver, code: "conflict_resolver_off", message: "The conflict resolver is off." };
+  const other = { code: "fake_embedder", severity: "warn", message: "Search is lexical.", fix: "Pick one." };
+  /** Health answers with `problems` until the returned call replaces them. */
+  const answer = (problems: unknown) => {
+    let body = { status: "ok", problems };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(body))),
+    );
+    return (next: unknown) => (body = { status: "ok", problems: next });
+  };
+  const HEADING = "Jobs that are not running";
+  const SAVE_LINE = /Saving an LLM below replaces the environment's per-job models/;
+
+  // Fails when the page where a missing key is added does not say which jobs wait for one.
+  it("lists each job health names, with its fix, and no other problem", async () => {
+    answer([other, resolver, ranking]);
+    render(<ModelsSettings />);
+    const notice = (await screen.findByText(HEADING)).closest<HTMLElement>('[role="status"]');
+    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      `${resolver.message}${resolver.fix}`,
+      `${ranking.message}${ranking.fix}`,
+    ]);
+    expect(screen.queryByText(other.message)).toBeNull();
+    expect(await axeViolations(notice as HTMLElement)).toEqual([]);
+  });
+
+  it("lists a conflict resolver that a saved LLM left off", async () => {
+    answer([leftOff]);
+    render(<ModelsSettings />);
+    expect(await screen.findByText(leftOff.message)).toBeInTheDocument();
+  });
+
+  // Fails when a save made to fix a job leaves it listed.
+  it("drops the list after a save whose health answer has none", async () => {
+    const replace = answer([resolver]);
+    vi.mocked(validateModelConfiguration).mockResolvedValue({ ready: true, checks: [] });
+    vi.mocked(saveModelConfiguration).mockImplementation(async () => {
+      replace([]);
+      vi.mocked(getModelStatus).mockResolvedValue({ ...status, version: "1791195706575122050" });
+      return { config_id: "saved-id", state: "active" };
+    });
+    render(<ModelsSettings />);
+    await screen.findByText(HEADING);
+    fireEvent.click(await screen.findByRole("button", { name: "Test & apply" }));
+    await waitFor(() => expect(screen.queryByText(HEADING)).toBeNull());
+  });
+
+  it("draws nothing for a server that names no such job", async () => {
+    answer([other]);
+    render(<ModelsSettings />);
+    await screen.findByRole("button", { name: "Test & apply" });
+    await sharedHealth();
+    expect(screen.queryByText(HEADING)).toBeNull();
+  });
+
+  // Fails when someone about to save an LLM for one job is not told that it moves the others.
+  it("says what saving an LLM moves only while the environment's serves", async () => {
+    answer([resolver]);
+    vi.mocked(getModelStatus).mockResolvedValue({ ...status, source: "dashboard", llm_source: "environment" });
+    render(<ModelsSettings />);
+    expect(await screen.findByText(SAVE_LINE)).toBeInTheDocument();
+    cleanup();
+    vi.mocked(getModelStatus).mockResolvedValue({ ...status, llm_source: "dashboard" });
+    render(<ModelsSettings />);
+    await screen.findByText(HEADING);
+    expect(screen.queryByText(SAVE_LINE)).toBeNull();
+  });
+});
+
 describe("Failed reads and writes", () => {
   it("says why the settings could not load instead of blaming the role", async () => {
     vi.mocked(getModelStatus).mockRejectedValue(

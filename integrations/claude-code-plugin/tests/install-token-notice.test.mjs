@@ -142,11 +142,13 @@ test("an install token written over a config that named another server is saved 
       pointers: "auto",
       context: "",
       recall: "",
+      errorRecall: "",
       noRecallAgents: "",
       native: "",
       review: "",
       localFirst: "",
       prDecisions: "",
+      workingTree: "",
     });
     const second = await run(dir, env);
     assert.equal(second.includes(NOTICE), false, "the saved token is the one the MCP entry sends");
@@ -159,11 +161,13 @@ test("an install token written over a config that named another server is saved 
       pointers: "auto",
       context: "",
       recall: "",
+      errorRecall: "",
       noRecallAgents: "",
       native: "",
       review: "",
       localFirst: "",
       prDecisions: "",
+      workingTree: "",
     });
     await run(dir, { LOOM_BASE_URL: url }, GENERIC);
     assert.equal(stateFile(), undefined);

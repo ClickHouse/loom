@@ -30,6 +30,7 @@ from loom.agent import Agent
 from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem
 from loom.retry import RetryPolicy
 from loom.session_protection import SessionProtection
 
@@ -62,6 +63,8 @@ class Datapack:
         auth: StoredLogin | MachineLogin | None = None,
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
+        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         self.org = org
         self.namespace = namespace
@@ -82,6 +85,8 @@ class Datapack:
             "auth": auth,
             "audience": audience,
             "membership_cache_s": membership_cache_s,
+            "require_write_labels": require_write_labels,
+            "automatic_per_item": automatic_per_item,
         }
 
     def agent(self, name: str, **overrides: Any) -> Agent:

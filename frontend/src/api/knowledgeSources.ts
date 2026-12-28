@@ -20,6 +20,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceProgress,
   KnowledgeSourceRate,
   KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
@@ -36,9 +37,16 @@ import type {
   UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
+import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
+import type { LocateAnswer } from "../lib/sourceLocate";
 import { sourceAddBody } from "../lib/knowledgeSources";
+import { requireApplied } from "../lib/notApplied";
+import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
+import type { SourceDerivation } from "../lib/sourceDerivation";
+import type { MiningOptionsChange } from "../lib/decisionMining";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -57,8 +65,11 @@ export interface KnowledgeSourceUpdateChanges {
   remove_items?: Record<string, unknown>[];
   remove_links?: string[];
   include?: string[];
-  /** A shared source only: turn decision mining on or off. */
+  /** A source shown to every reader of its namespace: turn decision mining on or off. */
   mine_decisions?: boolean;
+  /** The same source's mining options: only a field sent changes, and one named in `reset`
+   *  goes back to the deployment's default. */
+  mining?: MiningOptionsChange;
   /** A slack source adding channels or widening its backfill window: the person posted the
    *  notice in each channel. Without it the server checks the change and answers the notice
    *  and the channels to post it in, writing nothing. */
@@ -75,6 +86,11 @@ export interface KnowledgeSourceUpdateChanges {
   /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
    *  changed since is refused `notice_changed`, with the new one. */
   expected_notice_sha256?: string;
+  /** A recording source: its whole config, which replaces the stored one. A change that
+   *  reads more people or days, or shows them to more readers, than the source's notice
+   *  said needs `participants_notified: true` in it; without it the server answers
+   *  BAD_CONFIG `notice_required` with the notice in `detail.notice`, writing nothing. */
+  config?: Record<string, unknown>;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -91,6 +107,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
    *  `kind_options.rolling_days`. */
   modes?: Record<string, RungView | null>;
+  /** A namespace admin's choice of what reads do once the deletion clock is past its
+   *  bound: `flag` shows the clock behind, `withhold` leaves the documents out. */
+  deletion_lag_action?: "flag" | "withhold";
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -125,7 +144,30 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
    *  connected source whose copies are read per item; 0 turns it off. */
   recheck_after_s?: number;
+  /** A namespace admin's environment tier for the source, "" for the deployment's, and the
+   *  override reason that lets one of another tier sync; sent with no other change. */
+  tier?: string;
+  tier_override_reason?: string;
+  /** A namespace admin's unfurl option, whole, sent with no other change: the hosts whose
+   *  pages the links of the source's items are quoted from, each limit (null takes the
+   *  deployment's) and the key patterns; `{hosts: []}` turns it off. */
+  unfurl?: KnowledgeSourceUnfurlChange;
+  /** A namespace admin's disclosure setting, sent with no other change: whether a holder
+   *  of the declassify role may publish rows drawn from the source's items. */
+  disclosure?: SourceDisclosure;
 }
+
+export interface KnowledgeSourceUnfurlChange {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
+}
+
+/** Who may publish rows drawn from a source's items past their lists: a holder of the
+ *  collection's declassify role, or nobody. */
+export type SourceDisclosure = "declassify_role" | "off";
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
  *  deployment default. */
@@ -157,6 +199,12 @@ export interface KnowledgeSourceUpdateResult {
   confirmed?: string[];
   /** A card change: the card as stored, and this call's advice in `card_lint`. */
   card?: Partial<SourceCardSummary> | null;
+  /** A tier change: the source's tier check as stored. */
+  tier_check?: TierCheck | null;
+  /** A github source: the boards (`<owner>/<number>`) this call added to or removed from
+   *  its repository items; absent from an older server. */
+  boards_added?: string[];
+  boards_removed?: string[];
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -179,14 +227,85 @@ export function updateKnowledgeSource(
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
 }
 
+interface ProfileUpdateResult {
+  preview?: ProfilePreview | null;
+  profile?: ProfileAnswer | null;
+  ignored_args?: string[] | null;
+}
+
+const UPDATE_OP = "knowledge.source.update";
+
+function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+  return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
+}
+
+/** What a change of the source's link profile would do, with nothing written: `profile`
+ *  holds only the keys changed. A server that ignores `profile` or `dry_run` throws
+ *  NotAppliedError. A writer may preview; an apply needs a namespace admin. */
+export async function previewSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfilePreview> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
+  return answer.preview;
+}
+
+/** Apply a change of the source's link profile: a key left out keeps what is stored, and
+ *  [] clears a list. */
+export async function setSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfileAnswer> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  if (!answer.profile) throw new Error("The server answered no stored profile.");
+  return answer.profile;
+}
+
+/** Cancel the running backfill of a source's items, or resume a cancelled one: a namespace
+ *  admin's, sent with no other change. The backfill as the server answers it, the change
+ *  applied; a server that ignores `derivation` throws NotAppliedError, and one with no
+ *  backfill to cancel or resume answers 409. */
+export async function setSourceDerivation(
+  id: Ns,
+  name: string,
+  action: "cancel" | "resume",
+  opts: RequestOpts = {},
+): Promise<SourceDerivation> {
+  const body = { org: id.org, namespace: id.namespace, name, derivation: action };
+  const sent = await post<{ derivation?: SourceDerivation | null; ignored_args?: string[] | null }>(
+    `/v1/${UPDATE_OP}`,
+    body,
+    opts.signal,
+  );
+  const answer = requireApplied(UPDATE_OP, sent, ["derivation"]);
+  if (!answer.derivation) throw new Error("The server answered no backfill state.");
+  return answer.derivation;
+}
+
 /** Pause or resume a worker source: `paused` is the one change the request names, since
- *  the server refuses it beside any other. */
+ *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
 export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
-export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
-  return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
+/** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
+ *  report, which a namespace admin is answered; it is sent only when true, so the body is
+ *  otherwise unchanged. */
+export async function listKnowledgeSources(
+  id: Ns,
+  opts: RequestOpts & { unresolved?: boolean } = {},
+): Promise<KnowledgeSourceList> {
+  return post<KnowledgeSourceList>(
+    "/v1/knowledge.source.list",
+    { org: id.org, namespace: id.namespace, ...(opts.unresolved ? { unresolved: true } : {}) },
+    opts.signal,
+  );
 }
 
 /** One document source of an org as Health → Sources lists it (`knowledge.source.list_org`). */
@@ -225,6 +344,17 @@ export interface OrgSourceRow {
   /** Seconds since its last successful pass, or since it was registered when none has
    *  succeeded; null when no time is known; absent from an older server. */
   last_success_age_s?: number | null;
+  /** When its first complete listing ended, as `knowledge.source.list` shows the caller in
+   *  its `sync`; "" until then and for a source whose sync it is not shown; absent from an
+   *  older server. */
+  first_full_at?: string;
+  /** How far its current listing has come, as `knowledge.source.list` shows it to the
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The channel, project or repository past the row's bound longest, as the source's
+   *  `sync.lagging_container` names it (a Linear project by its id); "" when none is, and
+   *  absent from an older server. */
+  lagging_container?: string;
 }
 
 /** The sources of every page of the caller's scope together, whatever the filters. */
@@ -315,6 +445,17 @@ export async function explainAccess(
   );
 }
 
+/** Where Loom stands on `entries`, links or stored addresses, across the place's sources:
+ *  read from stored state, with no upstream call. Closing the dialog aborts the call
+ *  through `opts.signal`. */
+export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts = {}): Promise<LocateAnswer> {
+  return post<LocateAnswer>(
+    "/v1/knowledge.source.locate",
+    { org: id.org, namespace: id.namespace, entries },
+    opts.signal,
+  );
+}
+
 /** `dryRun` probes the credential and stores nothing. */
 export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
   return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
@@ -384,6 +525,19 @@ export async function syncKnowledgeSourceNow(
   });
 }
 
+/** Ask the worker of a source assigned to a worker subject to qualify the source's spec at
+ *  its next claim, or, with `profileDigest`, the revision of that digest mounted beside it.
+ *  `qualify` runs alone; `profile_digest` is sent only for a revision. */
+export function requestQualification(id: Ns, name: string, profileDigest = ""): Promise<KnowledgeSourceSyncNowResult> {
+  return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    qualify: true,
+    ...(profileDigest ? { profile_digest: profileDigest } : {}),
+  });
+}
+
 /** A partial update of a source's retention. A change that deletes stored documents sends
  *  a dry run first, then `confirm` (the source's name) with the dry run's
  *  `preview_sha256`; `cancel_pending` alone stops a pending change. */
@@ -394,6 +548,12 @@ export interface SetRetentionBody {
   follow_store?: boolean;
   /** A recording source: start a Zoom check, or answer the one running; sent alone. */
   start_store_check?: boolean;
+  /** A source assigned to a worker: how many days before it was added its first run reads;
+   *  0 reads nothing from before. It deletes nothing stored. */
+  backfill_days?: number;
+  /** A source assigned to a worker: its first run reads every item; not with
+   *  `backfill_days`. */
+  backfill_all?: boolean;
   cancel_pending?: string;
   dry_run?: boolean;
   confirm?: string;
@@ -408,7 +568,15 @@ export interface SetRetentionResult {
   changed: boolean;
   would_delete: WouldDelete | null;
   pending_change: PendingChange | null;
-  previous: { retention_days: number; retention_scope: string; follow_store?: boolean } | null;
+  previous: {
+    retention_days: number;
+    retention_scope: string;
+    follow_store?: boolean;
+    backfill_days?: number | null;
+  } | null;
+  /** A source assigned to a worker: its first-run window after the call; null when it
+   *  reads every item and on any other source, absent from an older server. */
+  backfill_days?: number | null;
   /** What a cancel kept, as a sentence. */
   restored: string;
   retention_unreadable: boolean;
@@ -422,6 +590,14 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Stops a chat source's archive import job, or counts what an undo of an ended one
+ *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
+ *  confirm may have queued the undo. The import's own preview and confirm are the command
+ *  line's, which uploaded the export. */
+export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any
@@ -604,6 +780,41 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
+  /** `email_thread`: a mail source, which reads the mailboxes `mailboxes` names. */
+  shape?: "email_thread";
+  /** A mail source's mailboxes or list archives, each an email address. */
+  mailboxes?: string[];
+  /** A person admin's attestation of a mailbox's purpose and owning team, by address, or
+   *  `{address, withdraw: true}`; addresses not sent keep theirs. */
+  mailbox_attestations?: MailboxAttestation[];
+  /** A person admin's acknowledgement that the credential's reach cannot be checked. */
+  mailbox_credential_ack?: boolean;
+}
+
+export type MailboxAttestation =
+  | { address: string; purpose: string; owner: string }
+  | { address: string; withdraw: true };
+
+/** One mailbox of a mail source with the personal-mailbox guard's verdict. The texts are
+ *  the server's: `text` the card's line, `scope_text` a second line, `refusal` a refused
+ *  mailbox's full refusal; never a person's name or address. */
+export interface MailboxVerdict {
+  address: string;
+  verdict: "ok" | "pending" | "refused";
+  rule: string;
+  text: string;
+  scope_text: string;
+  refusal: string;
+  credential_scope_verified: boolean;
+  purpose: string;
+  owner: string;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -632,6 +843,11 @@ export interface AssignmentPreview {
   access_stale?: number;
   readers?: number;
   preview_sha256?: string;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
+   *  assignment would answer it. Absent from a server a release behind, which names the
+   *  mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
 }
 
 export interface AssignmentSaved {
@@ -639,6 +855,10 @@ export interface AssignmentSaved {
   source_id: string;
   created: boolean;
   changed: boolean;
+  /** Of a call that sends a mail field: each mailbox with the verdict decided now. Absent
+   *  from a server a release behind, which names the mail fields in `ignored_args`. */
+  mailboxes?: MailboxVerdict[];
+  ignored_args?: string[];
   /** How the call switched who reads the copies; "" for no switch. */
   switch?: "" | "narrow" | "widen";
 }
@@ -656,11 +876,21 @@ export function previewAssignment(
   );
 }
 
-/** Whether every live process stores and checks a mirrored source's access lists
- *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
-export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
-  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
-  return out.access_lists === "enforced";
+/** Whether a source may be assigned as mirrored: `off`, `pending` or `enforced`. Only at
+ *  `enforced` is a source assigned as mirrored. */
+export type AccessLists = "off" | "pending" | "enforced";
+
+/** The deployment's `AccessLists`, from `ops.capabilities`: `off` while it has mirrored
+ *  sources off (`mirrored_sources: false`), `enforced` once every live process stores and
+ *  checks a mirrored source's access lists (`access_lists`), `pending` before. */
+export async function accessListsState(signal?: AbortSignal): Promise<AccessLists> {
+  const out = await post<{ access_lists?: string; mirrored_sources?: boolean | null }>(
+    "/v1/ops.capabilities",
+    {},
+    signal,
+  );
+  if (out.mirrored_sources === false) return "off";
+  return out.access_lists === "enforced" ? "enforced" : "pending";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */
@@ -682,6 +912,8 @@ export interface WorkerAccountChoice {
   approved_team_access: boolean;
   /** Who creates an account on the profile; a server that does not say reads as `operator`. */
   authorization?: "person" | "operator";
+  /** Whether the profile's worker enrolls accounts; absent from a server that does not say. */
+  enrollment_configured?: boolean;
   account_linked: boolean;
   connection_id?: string | null;
   /** Exact decimal text; "0" when the caller has no account. */
@@ -723,6 +955,149 @@ export function disconnectWorkerAccount(
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
     opts.signal,
   );
+}
+
+export interface WorkerEnrollResult {
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+}
+
+/** Enroll the connection an operator provisions for the caller on one approved profile.
+ *  The generation is the typed decimal text: a number would round one above 2^53. Like
+ *  the link and the unlink below, the call takes no abort signal, since the server may
+ *  have applied a write whose answer the caller stopped waiting for, and no idempotency
+ *  key. */
+export function enrollWorkerAccount(
+  org: string,
+  namespace: string,
+  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
+): Promise<WorkerEnrollResult> {
+  return post("/v1/knowledge.source.worker_enroll", {
+    org,
+    namespace,
+    worker_id: account.workerId,
+    profile_digest: account.profileDigest,
+    connection_id: account.connectionId,
+    connection_generation: account.connectionGeneration,
+  });
+}
+
+export interface WorkerLinkResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+}
+
+/** Read the team source `name` through the caller's own account `connectionId`. */
+export function linkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  connectionId: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
+}
+
+/** End the caller's own link to the worker source `name`, or, with `reader`, the links of
+ *  that reader, which the server takes from a collection administrator. `ok` says none of
+ *  them is active, whether or not this call ended one. A reader that is given is sent as
+ *  it is, an empty one included, which the server refuses: only a call that passes no
+ *  reader is the caller's own unlink. */
+export function unlinkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  reader?: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_unlink", {
+    org,
+    namespace,
+    name,
+    ...(reader === undefined ? {} : { reader }),
+  });
+}
+
+/** One worker profile the operator provisions for the organization, or a stored approval
+ *  of one the operator removed, with what the collection approves on it: ids only. */
+export interface WorkerProfileChoice {
+  worker_id: string;
+  profile_digest: string;
+  /** The modes the operator allows; none for an approval of a removed profile. */
+  provisioned_modes: string[];
+  approved_modes: string[];
+  provisioned_team_access: boolean;
+  approved_team_access: boolean;
+  enrollment_configured: boolean;
+  /** A stored approval is active, even where the operator allows none of its modes now. */
+  approval_active: boolean;
+  /** Exact decimal text, sent back as it was read; "0" when the collection has none. */
+  approval_generation: string;
+  /** What the operator states the profile lets leave the worker: null when it states
+   *  nothing, absent from a server that sends no statement. */
+  fields?: { keep: string[]; redact: string[] } | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its
+   *  digest on a source of this collection: null when no source here holds one, absent
+   *  from a server that sends none. */
+  spec?: WorkerSpecSummary | null;
+}
+
+/** A worker profile's spec as its newest report proves it: the highest ceiling of its data
+ *  sets, and each data set's declared words and ceiling. */
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against; "" for none. */
+  api_version: string;
+  /** `http` or `mcp`; a later server may send another. */
+  transport: string;
+  ceiling: string;
+  data_sets: { name: string; declared_words: string[]; ceiling: string }[];
+  qualified_at?: string | null;
+}
+
+export interface WorkerProfilesPage {
+  status: "ok" | "denied" | "unavailable";
+  profiles?: WorkerProfileChoice[];
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface WorkerApprovalResult {
+  status: "ok" | "denied" | "stale" | "unavailable";
+  /** The approval's generation after the change, when `status` is `ok`. */
+  approval_generation?: string | null;
+}
+
+/** The worker profiles the operator provisions for the organization, with what the
+ *  collection approves on each; the server answers a collection administrator. */
+export function listWorkerProfiles(
+  org: string,
+  namespace: string,
+  page: { limit: number; after?: WorkerProfileCursor | null },
+  opts: RequestOpts = {},
+): Promise<WorkerProfilesPage> {
+  const body = { org, namespace, limit: page.limit, ...(page.after ? { after: page.after } : {}) };
+  return post("/v1/knowledge.source.worker_profiles", body, opts.signal);
+}
+
+/** Set what a collection approves on one profile; no mode revokes the approval. The call
+ *  takes no abort signal, since the server may have applied a change whose answer the
+ *  caller stopped waiting for, and no idempotency key: it applies only to
+ *  `expectedGeneration`, the text the list answered, so a repeat answers `stale`. */
+export function approveWorkerProfile(
+  org: string,
+  namespace: string,
+  approval: {
+    workerId: string;
+    profileDigest: string;
+    modes: string[];
+    teamAccess: boolean;
+    expectedGeneration: string;
+  },
+): Promise<WorkerApprovalResult> {
+  return post("/v1/knowledge.source.worker_approve", {
+    org,
+    namespace,
+    worker_id: approval.workerId,
+    profile_digest: approval.profileDigest,
+    modes: approval.modes,
+    team_access: approval.teamAccess,
+    expected_generation: approval.expectedGeneration,
+  });
 }
 
 /** What the server behind a worker account supports. With `ok`, a word for each key:

@@ -147,7 +147,8 @@ async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:
     # under a plan that reads mirrors too: only a timeout goes unnamed there
     base = SimpleNamespace(marked=True)
     search = repo_docs.RepoSearch(SimpleNamespace(), base, extra)  # type: ignore[arg-type]
-    return await search._renew_extra()
+    await search._renew_extra()
+    assert search.dropped
 
 
 async def _repo_docs_scope(mp: pytest.MonkeyPatch) -> Any:
@@ -286,7 +287,10 @@ async def _fix_releases(mp: pytest.MonkeyPatch) -> Any:
 async def _fix_links(mp: pytest.MonkeyPatch) -> Any:
     from server.tracker.app import dupcheck
 
-    src = _src("fix_prs_of_issues", known=True, repos=lambda: ["r"])
+    async def repos() -> list[str]:
+        return ["r"]
+
+    src = _src("fix_prs_of_issues", known=True, repos=repos)
     mp.setattr(dupcheck.tsource, "tracker_source", lambda _o, _n: src)
     return await dupcheck._attach_links([{"number": 1}], "o", "n")
 
@@ -348,7 +352,7 @@ async def _rerank_pool(mp: pytest.MonkeyPatch) -> Any:
         return None
 
     out = _dupcheck_output(verdict="none")
-    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: None)
+    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: SimpleNamespace(reads_loom=_none))
     mp.setattr(dupcheck, "candidates", _none)
     mp.setattr(dupcheck, "_rerank_pool", _boom)
     mp.setattr(dupcheck, "_draft_text", lambda *_a: ("t", "b"))
@@ -792,7 +796,8 @@ async def test_a_mirror_reading_docs_leg_names_no_timeout(
     monkeypatch: pytest.MonkeyPatch, failure: BaseException
 ) -> None:
     """Under a plan that reads mirrors, the docs search and listing run their candidate
-    checks inside the bound, so a timeout names nothing; any other failure is named."""
+    checks inside the bound, so a timeout names nothing, and an empty answer does not say
+    the search was dropped; any other failure is named."""
     from server.code.app import repo_scope
     from server.knowledge.app import document_reads, knowledge_search, repo_docs, source_access
     from server.knowledge.app.source_access import ReadPlan
@@ -816,7 +821,9 @@ async def test_a_mirror_reading_docs_leg_names_no_timeout(
     monkeypatch.setattr(document_reads, "run_checked_list", _fail)
     request = SimpleNamespace(extra=object(), extra_deadline=float("inf"))
     degradations.begin()
-    assert await repo_docs.search_repo_docs(request, ReadPlan("o", marked=True)) is None  # type: ignore[arg-type]
+    named = not isinstance(failure, TimeoutError)
+    found = await repo_docs.search_repo_docs(request, ReadPlan("o", marked=True))  # type: ignore[arg-type]
+    assert found == (None, named)
     assert (await repo_docs.list_repo_docs("o", "code")).docs == []
-    named = [] if isinstance(failure, TimeoutError) else ["repo_docs_dropped", "repo_docs_unlisted"]
-    assert degradations.current() == [f"knowledge: {effect}" for effect in named]
+    effects = ["repo_docs_dropped", "repo_docs_unlisted"] if named else []
+    assert degradations.current() == [f"knowledge: {effect}" for effect in effects]

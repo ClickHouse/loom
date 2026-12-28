@@ -15,10 +15,12 @@ from server.memory.app.extract import (
     extract_from_messages,
 )
 from server.memory.app.extract.extract import _is_nontrivial
+from server.memory.app.extract.judge import _judge_facts
 from server.memory.app.extract.keys import _sanitize_key
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.typed import (
     _coerce_field,
+    _coerce_one_field,
     _parse_detected_fields,
     _validate_schema,
 )
@@ -31,6 +33,18 @@ def test_parse_fact_list_preserves_source_message_indices() -> None:
     facts = _parse_fact_list(raw)
 
     assert facts[0].source_message_indices == [1, 2]
+
+
+def test_parse_fact_list_reads_a_linked_index_sent_as_text_from_ascii_digits() -> None:
+    """Fails when a linked index sent as text is read with `str.isdigit` alone, which
+    passes digits `int` refuses and sets no length: the reply would raise an error its
+    callers do not handle, where any other text that is no index is dropped."""
+    linked = ["\u00b2", " 3 ", "9" * 5000]
+    raw = json.dumps({"facts": [{"key": "k1", "value": "v1", "linked_keys": linked}]})
+
+    facts = _parse_fact_list(raw)
+
+    assert facts[0].linked_keys == ["__idx:3"]
 
 
 def test_sanitize_key_clamps_to_snake_case() -> None:
@@ -91,6 +105,76 @@ def test_parse_fact_list_raises_on_no_json() -> None:
 def test_parse_fact_list_raises_on_invalid_json() -> None:
     with pytest.raises(ExtractionError):
         _parse_fact_list('{"facts": [unterminated')
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param('{"facts": [], "n": ' + "9" * 5000 + "}", id="5000 digits"),
+        pytest.param('{"facts": ' + "[" * 100_000 + "]" * 100_000 + "}", id="nesting"),
+    ],
+)
+def test_parse_fact_list_raises_its_own_error_for_json_the_reader_refuses(reply: str) -> None:
+    """Fails when a reply `json.loads` refuses with an error that is no JSON error (an
+    integer of more digits than `int` converts, nesting past the interpreter's limit)
+    raises that error, which no caller of the parser handles."""
+    with pytest.raises(ExtractionError, match="invalid JSON"):
+        _parse_fact_list(reply)
+
+
+def test_parse_fact_list_drops_a_number_too_large_to_convert() -> None:
+    """Fails when a source index that is an infinite float, or a numeric value or a
+    confidence past a float, raises `OverflowError` out of the parser, which no caller
+    handles, or when a numeric value that is not finite is kept as inf or nan: an index
+    or a value is dropped as one that is no number is, and the confidence is clamped as
+    an infinite one is."""
+    values = ["1" + "0" * 400, "1e999", "Infinity", "-Infinity", "NaN", '"inf"', "7"]
+    derived = ", ".join(
+        f'{{"predicate": "raise", "object": "bake sale", "numeric_value": {value}}}'
+        for value in values
+    )
+    raw = (
+        '{"facts": [{"key": "k1", "value": "v1", "source_message_indices": [1e999, 2], '
+        f'"temporal_anchor": "2026-01-01", "temporal_confidence": {values[0]}, '
+        f'"derived": [{derived}]}}]}}'
+    )
+    [fact] = _parse_fact_list(raw)
+    assert fact.source_message_indices == [2]
+    assert (fact.temporal_anchor, fact.temporal_confidence) == ("2026-01-01T00:00:00", 1.0)
+    assert [d["numeric_value"] for d in fact.derived] == [None] * 6 + [7.0]
+
+
+def test_the_typed_reader_reads_a_reply_the_json_reader_refuses_as_unreadable() -> None:
+    """Fails when the typed extraction's reader lets out an error of `json.loads` that is
+    no JSON error: the field detection then raises where an unreadable reply is None."""
+    for reply in (
+        '{"fields": ' + "9" * 5000 + "}",
+        '{"fields": ' + "[" * 100_000 + "]" * 100_000 + "}",
+    ):
+        assert _parse_detected_fields(reply, {"name": "string"}) is None
+
+
+@pytest.mark.asyncio
+async def test_the_judge_keeps_every_fact_on_a_reply_the_json_reader_refuses() -> None:
+    """Fails when the judge lets out an error of `json.loads` that is no JSON error
+    (nesting past the interpreter's limit): the extract would fail, where a judge reply
+    that is unreadable gives no verdict and every fact is kept."""
+    from server.llm.client import LLMResult
+
+    class _Nested:
+        provider, model = "judge", "judge-model"
+
+        async def complete(self, **_kw: object) -> LLMResult:
+            text = '{"verdicts": ' + "[" * 100_000 + "]" * 100_000 + "}"
+            return LLMResult(
+                text=text, tokens_in=1, tokens_out=1, provider=self.provider, model=self.model
+            )
+
+    facts = [ExtractedFact(memory_key="k1", value="v1")]
+    verdicts, result = await _judge_facts(
+        [{"role": "user", "content": "hi"}], facts, client=_Nested()
+    )
+    assert verdicts == {} and result is not None
 
 
 def test_parse_fact_list_raises_on_non_list_facts() -> None:
@@ -316,6 +400,47 @@ def test_coerce_field_bool_is_not_integer() -> None:
 def test_coerce_field_number_rejects_a_container() -> None:
     with pytest.raises(ValueError, match="list"):
         _coerce_field([1.5], "number")
+
+
+@pytest.mark.parametrize(
+    ("value", "spec"),
+    [(float("inf"), "integer"), (10**400, "number")],
+    ids=["infinite integer", "400-digit number"],
+)
+def test_a_field_value_too_large_to_convert_is_the_gates_own_error(
+    value: object, spec: str
+) -> None:
+    """Fails when a value that overflows `int` or `float` (a reply's `1e999` for an
+    integer, a 400-digit integer for a number) raises `OverflowError` out of the field
+    gate: its callers handle `ExtractionError`, which any other value that does not
+    coerce raises."""
+    with pytest.raises(ExtractionError, match="could not coerce"):
+        _coerce_one_field("amount", value, spec)
+
+
+@pytest.mark.parametrize(
+    ("value", "spec"),
+    [
+        (3.9, "integer"),
+        (float("nan"), "integer"),
+        (float("inf"), "number"),
+        (float("nan"), "number"),
+        ("NaN", "number"),
+    ],
+    ids=["a fraction", "nan integer", "infinite number", "nan number", "nan text"],
+)
+def test_a_field_value_its_type_does_not_hold_is_the_gates_own_error(
+    value: object, spec: str
+) -> None:
+    """Fails when a number with a fraction is cut to an integer, or a value that is no
+    finite number is kept for a number field: the gate refuses each, so the field is
+    asked for again and never stored as a value the reply did not give."""
+    with pytest.raises(ExtractionError, match="could not coerce"):
+        _coerce_one_field("amount", value, spec)
+
+
+def test_a_whole_float_is_an_integer_fields_value() -> None:
+    assert _coerce_one_field("count", 3.0, "integer") == 3
 
 
 def test_parse_detected_fields_keeps_schema_names() -> None:

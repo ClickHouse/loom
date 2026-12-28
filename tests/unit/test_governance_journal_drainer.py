@@ -9,6 +9,7 @@ that holds an object claiming another's records, fails each pass."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -20,12 +21,16 @@ from server.core import audit_keys, leases, pg, replica_shape
 from server.core import governance_journal as journal
 from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import OUTBOX_MIGRATION
+from server.core.governance_journal_store import Pending
 from server.core.store import governance_outbox as outbox
+from server.settings import settings
 from server.workers import governance_journal_drainer as drainer
 from server.workers import pass_context
 from tests.fixtures.governance import (
     AuditKeyRing,
+    JournalPg,
     MemoryJournalStore,
+    genesis_pending,
     journal_env,
     outbox_row,
 )
@@ -41,6 +46,7 @@ class FakeOutbox:
         self.now = datetime.now(UTC)
         self.dropped: list[date] = []
         self.calls: list[str] = []
+        self.fenced: set[str] = set()  # the orgs a move fences now
 
     def add(self, committed_at: datetime, **kw: Any) -> dict[str, Any]:
         row = outbox_row(committed_at, **kw)
@@ -80,15 +86,28 @@ class FakeOutbox:
         return [dict(r) for r in self._window(a, b) if r["record_id"] in ids]
 
     async def oldest_day(self, **_: Any) -> date | None:
-        return min((r["committed_at"].date() for r in self.rows), default=None)
+        days = (r["committed_at"].date() for r in self.rows if r["org"] not in self.fenced)
+        return min(days, default=None)
 
-    async def day_ids(self, day: date, after: str, limit: int, **_: Any) -> list[Any]:
+    async def day_ids(
+        self, day: date, after: str, limit: int, *, fenced: Any = (), **_: Any
+    ) -> list[Any]:
         found = sorted(
             (r["record_id"], r["committed_at"])
             for r in self.rows
-            if r["committed_at"].date() == day and r["record_id"] > after
+            if r["committed_at"].date() == day and r["record_id"] > after and r["org"] not in fenced
         )
         return found[:limit]
+
+    async def fenced_orgs(self) -> list[str]:
+        return sorted(self.fenced)
+
+    async def delete_journalled(self, day: date, fenced: list[str]) -> None:
+        self.dropped.append(day)
+        left_out = self.fenced | set(fenced)
+        self.rows = [
+            r for r in self.rows if r["committed_at"].date() != day or r["org"] in left_out
+        ]
 
     async def drop_day(self, day: date, **_: Any) -> None:
         self.dropped.append(day)
@@ -113,6 +132,8 @@ class FakeOutbox:
             "oldest_day",
             "day_ids",
             "drop_day",
+            "delete_journalled",
+            "fenced_orgs",
             "undrained",
             "store_now",
             "replica_delay",
@@ -132,7 +153,9 @@ class Env:
         asyncio.run(drainer.run_pass())
         return self.counts
 
-    def records(self, st: MemoryJournalStore | None = None) -> list[journal_store.StoredRecord]:
+    def records(
+        self, st: journal_store.JournalStore | None = None
+    ) -> list[journal_store.StoredRecord]:
         async def go() -> list[journal_store.StoredRecord]:
             return [r async for r in (st or self.st).read()]
 
@@ -214,6 +237,7 @@ def test_the_genesis_waits_for_the_fleet_and_takes_the_outbox_clock(
     assert body["coverage_start"] == "2026-03-01T09:58:00.000000Z"
     assert body["outbox_migration"] == OUTBOX_MIGRATION
     assert body["current_kid"] == "ak-1"
+    assert body["previous_store"] is None  # no other store this deployment can open
 
 
 def test_rows_land_once_in_commit_order_across_passes(env: Env) -> None:
@@ -296,6 +320,37 @@ def test_a_day_past_the_keep_period_drops_only_once_the_journal_holds_it(
     assert env.box.dropped == [old.date()]
     ids = env.journalled()
     assert held["record_id"] in ids and ids.count(missed["record_id"]) == 1
+
+
+def test_a_postgres_day_delete_leaves_out_every_org_its_check_left_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a Postgres outbox day leaves out only the orgs a move fences
+    at delete time: an org fenced while the check read the day, held again before the
+    delete, would lose its rows of the day unchecked, an unjournalled one with them."""
+    monkeypatch.setattr(journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(drainer, "DROP_CHECKS_PER_PASS", 1)
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=2))
+    env.run()
+    # Two rows of an old day the watermark passed long ago, so only the day's check reads
+    # them; `x` sorts first and is moving when the check begins.
+    old = now - timedelta(days=9)
+    moving = env.box.add(old, record_id="00000000-0000-4000-8000-000000000001")
+    moving["org"] = "x"
+    other = env.box.add(old, record_id="00000000-0000-4000-8000-000000000002")
+    env.box.fenced = {"x"}
+    env.run()  # checks the day's first id it reads, the other org's
+    env.box.fenced = set()  # the move ends with `x` held again
+    env.run()  # no id past it: the day's delete
+    assert env.box.dropped == [old.date()]
+    assert moving in env.box.rows and other not in env.box.rows
+    assert moving["record_id"] not in env.journalled()
+    # The next check reads the row its org's move kept, and journals it before the delete.
+    env.run()
+    env.run()
+    assert env.box.dropped == [old.date(), old.date()] and moving not in env.box.rows
+    assert moving["record_id"] in env.journalled()
 
 
 def test_an_outage_freezes_the_watermark_so_nothing_undrained_is_dropped(env: Env) -> None:
@@ -425,6 +480,54 @@ def test_a_key_made_before_the_genesis_that_signs_later_gets_its_rotation(env: E
     assert len(rotations) == 1
     assert journal_store.control_body(rotations[0])["kid"] == "ak-2"
     assert asyncio.run(env.st.key_history()).current_kid() == "ak-2"
+
+
+@pytest.mark.parametrize("previous", ["postgres", "bucket"])
+def test_a_genesis_after_a_change_of_store_names_the_previous_store_and_its_head(
+    env: Env, monkeypatch: pytest.MonkeyPatch, previous: journal_store.StoreKind
+) -> None:
+    """Fails when the journal of a store configured in place of another starts with no link
+    to that store's chain: a restore to a point before the change could then read none of
+    the changes journalled before it. While that store does not answer, no genesis is
+    appended, since it is appended once."""
+    db = JournalPg()
+    db.install(monkeypatch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    # The store written before the change, the one written now, the previous one as the
+    # drainer reads it, and what serves that read.
+    writer: journal_store.JournalStore
+    now: journal_store.JournalStore
+    before: journal_store.JournalStore
+    source: JournalPg | MemoryJournalStore
+    if previous == "postgres":
+        writer, now, source = journal_store.PostgresStore(), env.st, db
+        before = journal_store.PostgresStore(read_only=True)
+    else:
+        bucket = MemoryJournalStore()
+        writer, now = bucket, journal_store.PostgresStore()
+        before = source = bucket.twin(read_only=True)
+    monkeypatch.setattr(
+        journal_store, "open_store", lambda kind=None, **_: before if kind == previous else now
+    )
+    asyncio.run(writer.append([genesis_pending(env.ring, store=previous)]))
+    asyncio.run(writer.append([Pending.from_row(outbox_row(datetime.now(UTC)))]))
+    source.down = True
+    assert env.run()["store_failed"] == 1
+    assert env.records(now) == []
+    assert f"the previous journal store ({before.shown}) was not read" in (
+        drainer.state().store_error
+    )
+
+    source.down = False
+    env.run()
+    head = asyncio.run(before.head())
+    assert head is not None
+    assert journal_store.control_body(env.records(now)[0])["previous_store"] == {
+        "store": previous,
+        "seq": 2,
+        "record_hash": base64.b64encode(head.record_hash).decode(),
+    }
 
 
 def test_an_audit_key_with_no_private_part_is_named_and_stops_no_later_pass(env: Env) -> None:
@@ -693,6 +796,30 @@ def test_rows_another_writer_appended_meanwhile_are_not_counted(env: Env) -> Non
     assert (out.appended, out.lag_seconds) == (0, 0)
     ids = [r.record_id for r in env.records(env.st.twin(read_only=True))]
     assert ids.count(rows[0]["record_id"]) == 1
+
+
+def test_rows_another_writer_appended_are_not_appended_by_a_later_call_of_the_same_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append split into several calls over one `holds` read takes the rows
+    of its later calls as absent after its first call read them in another writer's
+    object: those calls would append them a second time, into the locked journal."""
+    monkeypatch.setattr(drainer, "APPEND_BATCH", 1)
+    now = datetime.now(UTC)
+    env.run()
+    rows = [env.box.add(now - timedelta(seconds=s)) for s in (3, 2, 1)]
+    pending = [journal_store.Pending.from_row(r) for r in rows]
+    other = env.st.twin()
+
+    async def race() -> None:
+        assert await env.st.holds([p.record_id for p in pending]) == set()
+        await other.head()
+        await other.append(pending)
+        assert await drainer._append(env.st, pending, drainer._Out()) == []
+
+    asyncio.run(race())
+    ids = [r.record_id for r in env.records(env.st.twin(read_only=True))]
+    assert all(ids.count(r["record_id"]) == 1 for r in rows), ids
 
 
 def test_an_object_whose_answer_was_lost_gets_its_markers(env: Env) -> None:

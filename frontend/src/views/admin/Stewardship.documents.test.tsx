@@ -1,5 +1,6 @@
 // A document under stewardship: its row in the register, its review dialog and its item
 // dialog. The memory side is in Stewardship.test.tsx.
+import { phoneLayout } from "../../test/phone";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,6 +101,15 @@ const LIST: StewardshipList = {
   fallback_problem: null,
 };
 
+// A file the extraction read part of.
+const PARTLY_READ = {
+  unit: "lines",
+  total: 120,
+  extracted: 96,
+  failed: [{ unit: "97", reason: "x" }],
+  lost: ["tables"],
+};
+
 const served = (over: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({
   found: true,
   source_uri: URI,
@@ -112,7 +122,7 @@ const served = (over: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({
 /** The rows of the register that name the address, in order. */
 async function rows() {
   render(<StewardshipPanel />);
-  const table = await screen.findByRole("table", { name: "Stewardship" });
+  const table = await screen.findByRole("table", { name: "Owners & review dates" });
   return within(table).getAllByRole("row", { name: new RegExp(URI.replace(".", "\\.")) });
 }
 
@@ -159,14 +169,14 @@ describe("a document in the register", () => {
     expect(within(memory).queryByText("Document")).toBeNull();
 
     await userEvent.click(within(document).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenCalledWith(SCOPE, TARGET, { steward: "", review_every_days: 0 }),
     );
     expect(vi.mocked(confirmAction).mock.calls[0][0].message).toMatch(/^The document stays as it is\./);
 
     await userEvent.click(within(memory).getByRole("button", { name: `Actions for ${URI}` }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "End stewardship" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Stop tracking reviews" }));
     await waitFor(() =>
       expect(assignStewardship).toHaveBeenLastCalledWith(
         SCOPE,
@@ -188,7 +198,7 @@ describe("a document in the register", () => {
     });
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const [marked] = within(table).getAllByRole("row", { name: new RegExp(URI.replace(".", "\\.")) });
     expect(within(marked).getByText("Open marks: 2")).toBeVisible();
     expect(within(table).getAllByText(/^Open marks:/)).toHaveLength(1);
@@ -198,7 +208,7 @@ describe("a document in the register", () => {
   it("an unavailable document says why in a document's words", async () => {
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const gone = within(table).getByRole("row", { name: /handbook\/gone\.md/ });
     await userEvent.hover(within(gone).getByText("Item unavailable"));
     expect(
@@ -241,13 +251,12 @@ describe("the review of a document", () => {
   });
 
   // Fails when a reviewer of a partly extracted file is not told the text is partial.
-  it("shows the coverage line when the extraction failed or lost anything", async () => {
+  it.each([
+    ["the extraction report", { extraction: PARTLY_READ, coverage: null }],
+    ["an older server's report under coverage", { coverage: PARTLY_READ }],
+  ])("shows the coverage line when the extraction failed or lost anything: %s", async (_, over) => {
     seed("writer");
-    vi.mocked(getKnowledge).mockResolvedValue(
-      served({
-        coverage: { unit: "lines", total: 120, extracted: 96, failed: [{ unit: "97", reason: "x" }], lost: ["tables"] },
-      }),
-    );
+    vi.mocked(getKnowledge).mockResolvedValue(served(over));
     const box = await review();
     expect(
       await within(box).findByText(
@@ -269,6 +278,28 @@ describe("the review of a document", () => {
     expect(coverageLine({ failed: [{}] })).toBe(
       "The extraction did not read the whole file. The text shown is what was read.",
     );
+  });
+
+  it("shows the reviewed document revision even after the document changes", async () => {
+    seed("writer");
+    vi.mocked(getKnowledge).mockResolvedValue(served());
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item(),
+      reviews: [
+        {
+          reviewed_by: "human:peer@example.com",
+          reviewed_at: "2026-09-18T09:00:00Z",
+          result: "confirmed",
+          target_version_text: "1765000000000000123",
+          target_revision: 4,
+          of_current_content: false,
+        },
+      ],
+    });
+    const box = await review();
+    expect(await within(box).findByText("Revision 4")).toBeVisible();
+    expect(within(box).queryByText(/1765000000000000123/)).toBeNull();
   });
 
   // Fails when a review is offered on content whose hash the server did not send: the
@@ -406,7 +437,7 @@ describe("the review of a document", () => {
     const box = await review();
     expect(
       await within(box).findByText(
-        "This item is unavailable: the document was deleted or moved. A namespace admin can end its stewardship.",
+        "This shared document is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
       ),
     ).toBeVisible();
     expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
@@ -425,10 +456,10 @@ describe("the item dialog of a document", () => {
     render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
-    expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
+    expect(box).toHaveTextContent("Choose who checks this document for accuracy and how often.");
     expect(getStewardship).toHaveBeenCalledWith(SCOPE, TARGET, expect.anything());
-    await userEvent.type(await within(box).findByRole("combobox", { name: "Steward" }), "ana@example.com");
+    await userEvent.type(await within(box).findByRole("combobox", { name: "Review owner" }), "ana@example.com");
     expect(within(box).getByRole("spinbutton", { name: "Review every (days)" })).toHaveValue(90);
     await userEvent.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -438,7 +469,7 @@ describe("the item dialog of a document", () => {
       }),
     );
     expect(await within(box).findByRole("alert")).toHaveTextContent(
-      "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source.",
+      "Choose a shared document stored in this namespace. This one may be unavailable, personal or stored only in a source mirror.",
     );
     const gone = new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no live memory k in team" });
     expect(assignRefusal(gone).text).toMatch(/^This memory is not live any more/);
@@ -488,6 +519,36 @@ describe("a document whose text was stored again since its review", () => {
     useStore.setState({ pendingDocSourceUri: null });
   });
 
+  it.each(["mark", "link", "blur"])("keeps the rewritten document's %s across layout changes", async (action) => {
+    const resize = phoneLayout(false);
+    try {
+      vi.mocked(listStewardship).mockResolvedValue(list([reviewed("due", true), reviewed("current", true)]));
+      seed("viewer");
+      render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Owners & review dates" });
+      const row = () => within(within(table).getByRole("row", { name: /handbook\/current\.md/ }));
+      const target = () =>
+        action === "mark"
+          ? row().getByText(MARK).closest<HTMLElement>('[role="note"]')
+          : row().getByRole("button", { name: action === "link" ? "Open the document" : "Review history" });
+      target()?.focus();
+      expect(target()).toHaveFocus();
+      if (action === "blur") target()?.blur();
+      for (const phone of [true, false]) {
+        await resize(phone);
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        if (action === "blur") expect(document.body).toHaveFocus();
+        else expect(target()).toHaveFocus();
+      }
+      if (action === "link") {
+        await userEvent.keyboard("{Enter}");
+        expectOpensInLibrary("handbook/current.md");
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Fails when the mark takes the place of the state's badge, when a state that can carry
   // it draws none, when its help or its link is missing, or when the link opens another
   // address than the document's or leaves the Library with no document to open.
@@ -495,7 +556,7 @@ describe("a document whose text was stored again since its review", () => {
     vi.mocked(listStewardship).mockResolvedValue(list(CARRIES.map(([state]) => reviewed(state, true))));
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     for (const [state, label] of CARRIES) {
       const row = within(table).getByRole("row", { name: new RegExp(`handbook/${state}\\.md`) });
       // The State cell holds the state's own badge, then the mark. The Last review cell
@@ -517,7 +578,7 @@ describe("a document whose text was stored again since its review", () => {
     vi.mocked(listStewardship).mockResolvedValue(list([reviewed("current"), reviewed("due", false)]));
     seed("viewer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     expect(within(table).getByText("Up to date")).toBeVisible();
     expect(within(table).getByText("Due soon")).toBeVisible();
     expect(within(table).queryByText(MARK)).toBeNull();
@@ -554,7 +615,7 @@ describe("a document whose text was stored again since its review", () => {
     const view = render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={onClose} />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(await within(box).findByText("Up to date")).toBeVisible();
     expect(within(box).getByText(MARK)).toBeVisible();
     await userEvent.hover(within(box).getByText(MARK));
@@ -569,7 +630,7 @@ describe("a document whose text was stored again since its review", () => {
     render(
       <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
     );
-    const plain = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const plain = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     expect(await within(plain).findByText("Up to date")).toBeVisible();
     expect(within(plain).queryByText(MARK)).toBeNull();
   });
@@ -593,7 +654,7 @@ describe("a document whose text was stored again since its review", () => {
         onOpenDocument={() => order.push("open")}
       />,
     );
-    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    const box = await screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
     await userEvent.click(await within(box).findByRole("button", { name: "Open the document" }));
     expect(order).toEqual(["open", "close"]);
     expect(useStore.getState().view).toBe("admin:review_queue");
@@ -618,7 +679,7 @@ describe("a document with agent drafts waiting", () => {
     });
     seed("writer");
     render(<StewardshipPanel />);
-    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const table = await screen.findByRole("table", { name: "Owners & review dates" });
     const row = within(table).getByRole("row", { name: /handbook\/a\.md/ });
     expect(within(row).getByText("2 drafts waiting")).toBeVisible();
     expect(within(table).getAllByText(/drafts? waiting/)).toHaveLength(1);

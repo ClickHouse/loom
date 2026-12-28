@@ -131,22 +131,24 @@ def gate_default_refused() -> Exception | None:
 NAMESPACES_NAMED = 20
 
 
-def name_a_namespace(readable: Sequence[str] | None = None) -> str:
+def name_a_namespace(
+    readable: Sequence[str] | None = None, *, shown: int = NAMESPACES_NAMED
+) -> str:
     """What a code call that names no namespace is told to do: name one of `readable`,
-    the code namespaces its caller reads (the first `NAMESPACES_NAMED`, then how many
-    more), or, with none or where they were not read (None), find one in `code.repos`."""
+    the code namespaces its caller reads (the first `shown`, then how many more), or,
+    with none or where they were not read (None), find one in `code.repos`."""
     if not readable:
         return "name the code namespace to read (code.repos lists them)"
-    more = len(readable) - NAMESPACES_NAMED
+    more = len(readable) - shown
     rest = f" and {more} more; code.repos lists them" if more > 0 else ""
-    named = ", ".join(readable[:NAMESPACES_NAMED])
+    named = ", ".join(readable[:shown])
     return f"name one of the code namespaces you can read: {named}{rest}"
 
 
 def namespaces_field(readable: Sequence[str] | None) -> dict[str, list[str]]:
-    """The `namespaces` the body of such a refusal carries: the names its message gives,
-    possibly none. No field where the names were not read (None): an empty list would
-    say the caller reads none."""
+    """The `namespaces` the body of such a refusal carries: the first `NAMESPACES_NAMED` of
+    `readable`, possibly none; the message may give fewer. No field where the names were
+    not read (None): an empty list would say the caller reads none."""
     return {} if readable is None else {"namespaces": list(readable[:NAMESPACES_NAMED])}
 
 
@@ -154,12 +156,15 @@ class NoCodeNamespaceError(ValidationError):
     """A code call in `org` names no namespace and the deployment sets no default. Its
     body lists as `namespaces` the code namespaces the caller reads there, where they
     were read. A handler does not know them and raises it without: the transport that
-    answers it reads them, within the caller's budget (`gates.handler_refusal`)."""
+    answers it reads them, within the caller's budget (`gates.handler_refusal`), and may
+    say in its own words what to do (`remedy`)."""
 
-    def __init__(self, org: str, readable: Sequence[str] | None = None) -> None:
+    def __init__(
+        self, org: str, readable: Sequence[str] | None = None, *, remedy: str = ""
+    ) -> None:
         super().__init__(
             "no code namespace given and this deployment sets no default "
-            f"(LOOM_CODE_NAMESPACE); {name_a_namespace(readable)}",
+            f"(LOOM_CODE_NAMESPACE); {remedy or name_a_namespace(readable)}",
             **namespaces_field(readable),
         )
         self.org = org
@@ -300,14 +305,15 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     note = ""
     try:
         from server.code.app.index_status import _counts_max_age_s, coverage_fields
-        from server.code.store.index import state_fingerprint
+        from server.code.store.index import counts_fingerprint
 
         state = await repo.all_state(org, ns)
         counts = await repo.table_counts(
             org,
             ns,
-            fingerprint=state_fingerprint(state),
+            fingerprint=counts_fingerprint(state),
             max_age_s=_counts_max_age_s(state),
+            shared_state=state.get("table_counts"),
         )
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory
@@ -386,6 +392,7 @@ def _shipped_as_of(
 
 async def _local_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
     """`index_as_of` of an entry this deployment indexes: cached 30 s per namespace."""
+    generation = _AS_OF_CACHE.generation
     hit = _AS_OF_CACHE.get((org, ns))
     if hit is not None:
         block = dict(hit[0])
@@ -434,7 +441,8 @@ async def _local_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         if failing := failing_tiers(state, cfg, ingest_lag=lag):
             # A failing tier stops moving: what it answers may trail the head, and why.
             block["failing_tiers"] = failing
-        _AS_OF_CACHE.put((org, ns), (block, lag_failure))
+        # An ingest or refresh may have invalidated this head during the read.
+        _AS_OF_CACHE.put((org, ns), (block, lag_failure), generation=generation)
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
         _as_of_unread(org, ns, err)
@@ -468,6 +476,7 @@ class AsOfAcross:
     _early: asyncio.Future[dict[str, Any]] | None = field(
         default=None, init=False, compare=False, repr=False
     )
+    _early_generation: int | None = field(default=None, init=False, compare=False, repr=False)
     # the sequential-reads flag as the read-your-writes window found it; None when the
     # window is not open
     _window: bool | None = field(default=None, init=False, compare=False, repr=False)
@@ -484,6 +493,7 @@ class AsOfAcross:
         if rnd is None or not rnd.covers(ns):
             across = cls(repo, org, ns, None)
             if beside:
+                across._early_generation = _AS_OF_CACHE.generation
                 across._early = _beside(index_as_of(repo, org, ns))
             return across
         across = cls(repo, org, ns, rnd.watch(ns))
@@ -523,17 +533,20 @@ class AsOfAcross:
             sequential_reads_var.set(self._window)
             self._window = None
 
-    async def after(self, *, settled: bool = False) -> dict[str, Any]:
+    async def after(self, *, settled: bool = False, one_build: bool = False) -> dict[str, Any]:
         """The block, made once: one state read of this namespace and the `also` ones,
         unless a fan-out reads them itself (`shipments.Round.reads_after`). `settled`: the
         answer has read no index row since the call's last state read (a build at one head
         reads the state after its rows, `at_stable_head`), so the block is made from that
-        read; a namespace not read after yet is still read."""
+        read; a namespace not read after yet is still read. `one_build`: the answer serves
+        one build at one head and no row read before it, so the block is judged from the
+        read that build started from, which a retry moves on; otherwise from the call's
+        first read."""
         if self._made is None:
-            self._made = await self._make(settled)
+            self._made = await self._make(settled, one_build)
         return dict(self._made)
 
-    async def _make(self, settled: bool) -> dict[str, Any]:
+    async def _make(self, settled: bool, one_build: bool) -> dict[str, Any]:
         self.end_window()
         rnd = shipments.current(self.org)
         pending = [
@@ -544,9 +557,21 @@ class AsOfAcross:
         if rnd is not None and pending and rnd.reads_after():
             await rnd.settle(pending)
         if self.watch is not None:
-            block = await index_as_of(self.repo, self.org, self.ns, since=self.watch)
+            since = self.watch
+            if one_build and rnd is not None and rnd.covers(self.ns):
+                since = rnd.watch(self.ns)  # a retried build drops its attempt's rows
+            block = await index_as_of(self.repo, self.org, self.ns, since=since)
         elif self._early is not None:
             block = await self._early
+            # The cached head can expire or change while the answer is being read.
+            live = _AS_OF_CACHE.get((self.org, self.ns))
+            # An empty read before the first publication leaves no cache entry.
+            if live is None:
+                changed = bool(block) or self._early_generation != _AS_OF_CACHE.generation
+            else:
+                changed = block != live[0]
+            if changed:
+                block = await index_as_of(self.repo, self.org, self.ns)
         else:
             block = await index_as_of(self.repo, self.org, self.ns)
         if not block or rnd is None:
@@ -1258,6 +1283,28 @@ def record_code_outcome(*, action: str, reason: str) -> None:
         pass
 
 
+_OVERLAY_COUNTER: Any = None
+
+
+def record_code_overlay(*, kind: str, outcome: str) -> None:
+    """Add to `loom.code.overlay` (attrs kind = pr | working, outcome = hit, answered from a
+    kept parse; built; partial, built with a changed file left on its index rows; refused, a
+    working tree of another repository). Never raises."""
+    global _OVERLAY_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _OVERLAY_COUNTER is None:
+            _OVERLAY_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.overlay",
+                description="Changed files read over the code index, by kind and outcome",
+                unit="1",
+            )
+        _OVERLAY_COUNTER.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
 _HOOK_EVENTS_COUNTER: Any = None
 
 
@@ -1285,6 +1332,31 @@ def record_hook_events(
             attrs = {"client": client, "decision": decision, "reason": reason}
             _HOOK_EVENTS_COUNTER.add(n, attributes=attrs)
     except Exception:  # noqa: BLE001 — metrics never fail an op
+        pass
+
+
+_CONNECTIONS_COUNTER: Any = None
+
+
+def record_code_connection(client: str, binding: str) -> None:
+    """Add one to `loom.code.connections`: an MCP connection that lists code tools, by
+    `client` (a `CallIdentity.client`) and `binding`, where its code reads that name no
+    namespace are sent: `bound` (the repository the connection names, whether or not the
+    caller may read it), `defaulted` (the one repository its caller reads, or the
+    deployment's default, which a connection that says nothing of where it works takes only
+    where its caller reads it) or `refused`. Never raises."""
+    global _CONNECTIONS_COUNTER
+    try:
+        from opentelemetry import metrics as _metrics
+
+        if _CONNECTIONS_COUNTER is None:
+            _CONNECTIONS_COUNTER = _metrics.get_meter("loom.code").create_counter(
+                name="loom.code.connections",
+                description="MCP connections that list code tools, by client and binding",
+                unit="1",
+            )
+        _CONNECTIONS_COUNTER.add(1, attributes={"client": client, "binding": binding})
+    except Exception:  # noqa: BLE001 — metrics never fail a handshake
         pass
 
 

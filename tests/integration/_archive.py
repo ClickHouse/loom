@@ -131,8 +131,9 @@ async def seed_imported_document(
     return row
 
 
-async def seed_chat_source(org: str, ns: str, name: str) -> str:
-    """Register a chat source as `knowledge.source.add` stores one; its source id."""
+async def seed_chat_source(org: str, ns: str, name: str, *, source_id: str = "") -> str:
+    """Register a chat source as `knowledge.source.add` stores one, under `source_id` (a
+    new one by default); its source id."""
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as sources_store
 
@@ -141,7 +142,7 @@ async def seed_chat_source(org: str, ns: str, name: str) -> str:
         namespace=ns,
         name=name,
         kind="slack",
-        source_id=str(uuid4()),
+        source_id=source_id or str(uuid4()),
         config={"team_id": "T0123ABCD", "backfill_days": 30},
         items=[{"type": "channel", "id": "C0123ABCD", "read_from": "2026-12-01T00:00:00Z"}],
     )

@@ -48,7 +48,7 @@ from server.core.schema import table_rebuild
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION, is_searchable_type
-from server.memory.domain.promotion_source import parse_promotion_source
+from server.memory.domain.promotion_source import copy_source_key, parse_promotion_source
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.sealed_memory import key_sql, open_row, seal_row
 from server.memory.domain.search_types import SHARED_AGENT
@@ -185,9 +185,6 @@ def stub_vector(
     names the embedding model. None for a type no search embeds."""
     if not is_searchable_type(str(row.get("memory_type") or "")):
         return None
-    entries = list(row.get("promoted_from") or [])
-    source = parse_promotion_source(entries[0]) if entries else None
-    source_key = source["memory_key"] if source else str(row["memory_key"])
     return {
         "org": org,
         "namespace": namespace,
@@ -197,7 +194,9 @@ def stub_vector(
         "memory_key": row["memory_key"],
         "memory_type": row["memory_type"],
         "scope": "shared",
-        "content_excerpt": build_excerpt(str(row.get("value") or ""), memory_key=source_key),
+        "content_excerpt": build_excerpt(
+            str(row.get("value") or ""), memory_key=copy_source_key(row)
+        ),
         "content_sha256": content_sha256,
         "embedding_model": "",
         "embedding_dim": 0,

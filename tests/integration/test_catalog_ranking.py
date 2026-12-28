@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from tests.fixtures.catalog_cards import card_names, seed
 from tests.integration import _in_process
 from tests.integration._resources import past_rate_limit_sync, unique_org
@@ -34,13 +35,12 @@ def test_the_card_a_question_asks_for_is_among_the_first_hits(
     require_real_embedder: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.auth import machines
     from server.knowledge.app import catalog_section
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     org, ns = unique_org("catalog-ranking"), "handbook"
 
     async def indexed() -> bool:

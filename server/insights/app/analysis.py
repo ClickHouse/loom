@@ -1,6 +1,6 @@
 """`insights.query` and `insights.catalog`, and the analyst user's boot step.
 
-A statement runs as the ClickHouse user `loom_analyst`, whose grants, settings
+Loom compiles a scoped report and runs it as `loom_analyst`, whose grants, settings
 profile and signed row policies hold it to the allowlist and to the request's
 org and namespace (`server.insights.domain.analysis`). This module loads the
 user's password and the scope key from `loom.analysis_secrets` (drawing them
@@ -57,7 +57,10 @@ from server.insights.api.models_analysis import (
 from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
 from server.insights.domain.doc_sets import DocSetForm
+from server.insights.domain.report import Report, parse
 from server.insights.store import analysis as store
+from server.insights.store import report as reports
+from server.knowledge.app import field_masking
 from server.observability.event_args import text_digest
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
 from server.settings import settings
@@ -66,8 +69,8 @@ log = logging.getLogger(__name__)
 
 
 # The ClickHouse codes a statement's own shape causes, answered as a 422 that
-# quotes ClickHouse: a refused table, column or function, bad SQL, a missing
-# name, a type error, a cap.
+# names the code, never ClickHouse's message: a refused table, column or function,
+# bad SQL, a missing name, a type error, a cap.
 _AUTHENTICATION_FAILED = 516
 _TOO_MANY_SIMULTANEOUS_QUERIES = 202
 _STATEMENT_CODES = frozenset(
@@ -78,6 +81,8 @@ _STATEMENT_CODES = frozenset(
         10,  # NOT_FOUND_COLUMN_IN_BLOCK
         16,  # NO_SUCH_COLUMN_IN_TABLE
         boundary.BAD_ARGUMENTS,
+        38,  # CANNOT_PARSE_DATE
+        41,  # CANNOT_PARSE_DATETIME
         42,  # NUMBER_OF_ARGUMENTS_DOESNT_MATCH
         43,  # ILLEGAL_TYPE_OF_ARGUMENT
         44,  # ILLEGAL_COLUMN
@@ -89,6 +94,7 @@ _STATEMENT_CODES = frozenset(
         62,  # SYNTAX_ERROR
         69,  # ARGUMENT_OUT_OF_BOUND
         70,  # CANNOT_CONVERT_TYPE
+        72,  # CANNOT_PARSE_NUMBER
         81,  # UNKNOWN_DATABASE
         115,  # UNKNOWN_SETTING
         158,  # TOO_MANY_ROWS
@@ -100,9 +106,12 @@ _STATEMENT_CODES = frozenset(
         241,  # MEMORY_LIMIT_EXCEEDED
         291,  # DATABASE_ACCESS_DENIED: a file() path outside user_files
         307,  # TOO_MANY_BYTES
+        321,  # VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
         352,  # AMBIGUOUS_COLUMN_NAME
+        376,  # CANNOT_PARSE_UUID
         386,  # NO_COMMON_TYPE
         396,  # TOO_MANY_ROWS_OR_BYTES
+        407,  # DECIMAL_OVERFLOW
         452,  # SETTING_CONSTRAINT_VIOLATION
         477,  # INVALID_USAGE_OF_INPUT: input() outside an INSERT
     }
@@ -370,7 +379,12 @@ _LOST_ROW = (
 async def rewrite() -> None:
     """Write the analyst user whatever is stored (`loom ch-setup`). It draws
     the secrets only while no analyst user exists, so a lost row never puts
-    a new key beside replicas that still hold the old one."""
+    a new key beside replicas that still hold the old one. A deployment that
+    switched insights.query off gets no analyst user."""
+    if not settings.ch_analysis_enabled:
+        raise SetupRefused(
+            "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+        )
     if not await store.secrets_table_exists():
         raise SetupRefused(NOT_MIGRATED)
     async with lease():
@@ -450,7 +464,7 @@ async def reprobe() -> None:
         if not problem:
             _probe_failed(f"checking for row policies {_LOOM_DID_NOT_WRITE} failed", e)
             return
-        detail = f"{detail}; the repair or its re-check did not finish: {error_line(e)}"
+        detail = f"{detail}; the repair or its re-check did not finish: {quoted_line(e)}"
     fix = ""
     if problem and repairable and not manages:
         # The write that repairs it never comes from this server.
@@ -574,12 +588,12 @@ def _probe_failed(what: str, e: BaseException) -> None:
         return
     if not _no_answer(e):
         cause, fix = shown_cause(e)
-        _set_problem(f"{what}: {cause}", error_line(e), fix)
+        _set_problem(f"{what}: {cause}", quoted_line(e), fix)
         return
     kind = error_kind(e)
     if kind != _unreached_kind:
         _unreached_kind = kind
-        log.warning("the analysis probe got no answer (%s): %s", kind, _scrubbed(error_line(e)))
+        log.warning("the analysis probe got no answer (%s): %s", kind, quoted_line(e))
     if _ready is False:
         return  # a finding stands until a probe that runs clears it
     now = time.monotonic()
@@ -640,20 +654,20 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, bool, str]:
             raise  # no answer about the key
         if error_code(e) == _AUTHENTICATION_FAILED:
             if settings.ch_analyst_host and await _serving_accepts_login(password, extra):
-                return _ANALYST_HOST_LOGIN, False, error_line(e)
+                return _ANALYST_HOST_LOGIN, False, quoted_line(e)
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
                 "or its password is not the one this replica holds; a write never changes "
                 "an existing user's password, so drop the user "
                 f"(`DROP USER IF EXISTS {boundary.ANALYST_USER}`) and the next write creates it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         cause, _ = shown_cause(e)
         return (
             f"the canary read as {boundary.ANALYST_USER} failed with {cause}",
             True,
-            error_line(e),
+            quoted_line(e),
         )
     return "the analyst's policies do not accept this replica's key", True, ""
 
@@ -704,9 +718,16 @@ def _set_problem(problem: str, detail: str = "", fix: str = "") -> None:
 
 
 def _scrubbed(text: str) -> str:
-    """The text with any `unhex('…')` literal cut out: a policy's raw text
-    holds the key, and an older policy its pads."""
+    """The text with any `unhex('…')` literal cut out: the form a policy's raw
+    text holds the key and its pads in."""
     return boundary.KEY_LITERAL.sub("unhex(…)", text)
+
+
+def quoted_line(e: BaseException, limit: int = 200) -> str:
+    """ClickHouse's first line as Loom quotes it in the log or the CLI: its
+    `unhex('…')` literals cut out before the line is cut to `limit`, so no part of
+    one is left."""
+    return _scrubbed(error_line(e, None))[:limit]
 
 
 async def _probe() -> tuple[str, bool, str]:
@@ -756,7 +777,7 @@ async def _probe() -> tuple[str, bool, str]:
                 f"{t.name}'s count in the probe's empty scope failed with {cause}: "
                 f"{boundary.ANALYST_USER} may have no scope policy on it",
                 True,
-                error_line(e),
+                quoted_line(e),
             )
         if admitted:
             # Seen as the analyst, a missing policy (under the server default a
@@ -780,7 +801,7 @@ async def _probe() -> tuple[str, bool, str]:
             return (
                 f"{boundary.ANALYST_USER} was not refused {shown}: {cause}",
                 False,
-                error_line(e),
+                quoted_line(e),
             )
         return f"{boundary.ANALYST_USER} may read {shown}: its grants are too wide", True, ""
     for table in [*(t.name for t in boundary.TABLES), boundary.CANARY_TABLE]:
@@ -788,12 +809,20 @@ async def _probe() -> tuple[str, bool, str]:
             problem = f"{boundary.ANALYST_USER} reads {table} unsigned: it has no scope policy"
             return problem, True, ""
     granted = await store.own_grants(password=_password(), extra={})
-    if extra_grants := sorted(granted - boundary.allowed_columns()):
+    required = boundary.allowed_columns()
+    if extra_grants := sorted(granted - required):
         # The grants can name other databases and tables: they go to the log only.
         return (
             f"{boundary.ANALYST_USER} holds grants outside the allowlist",
             True,
             f"grants: {extra_grants[:5]}",
+        )
+    # A bare count can succeed without the columns used to filter removed rows.
+    if missing := sorted(required - granted):
+        return (
+            f"{boundary.ANALYST_USER} lacks its grants on {missing[0][0]}",
+            True,
+            f"missing grants: {missing[:5]}",
         )
     return "", False, ""
 
@@ -829,40 +858,42 @@ def _json_value(value: Any) -> Any:
 
 
 def _refusal(e: BaseException) -> ValidationError | None:
-    """A 422 quoting ClickHouse for an error the statement caused, else None.
-    A message that names the scope settings may quote a row policy, whose
-    text holds the scope key, so it is never quoted."""
+    """Never quote a database message. It can contain row or policy text."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
-    # A 241 here is the statement's own memory cap: the client answers the server's or the
-    # user's memory running short as OverloadedError.
-    text = str(e)
-    quotes_scope = any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES)
-    if quotes_scope or boundary.KEY_LITERAL.search(text):
-        return ValidationError(
-            f"ClickHouse refused the statement (code {code}) while checking the analysis "
-            "scope; a statement must not set the scope settings"
-        )
+    cause, _ = shown_cause(e)
     if code in {158, 159, 241, 307, 396}:
         return ValidationError(
-            f"the statement needs more rows, time or memory than one analysis may use "
-            f"({error_line(e)}); add a time or key filter, aggregate, or lower the limit"
+            f"The report exceeds the row, time or memory cap ({cause}). "
+            "Add a time or key filter, aggregate, or lower the limit."
         )
-    return ValidationError(f"ClickHouse refused the statement: {error_line(e, 400)}")
+    return ValidationError(f"ClickHouse refused the report with {cause}")
 
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:
-    """Run one read-only statement as the analyst user, held to the request's
-    org and namespace by ClickHouse's row policies."""
-    if (input.org, input.namespace) == (boundary.CANARY_ORG, boundary.CANARY_NAMESPACE):
-        raise ValidationError("the empty org and namespace are reserved for the analysis probe")
-    if "," in input.namespace:
-        raise ValidationError("a namespace name cannot hold a comma")
+    """Authorize all sources before resolving any sets or running a report."""
+    if not settings.ch_analysis_enabled:
+        raise AnalysisUnavailableError(
+            "insights.query is switched off on this deployment (LOOM_CH_ANALYSIS_ENABLED)"
+        )
     if not settings.ch_users_per_statement():
         raise AnalysisUnavailableError(
             "insights.query runs each statement as the analyst ClickHouse user, which chDB "
             "(Loom Lite) cannot do: it needs the full server"
+        )
+    if (input.org, input.namespace) == (boundary.CANARY_ORG, boundary.CANARY_NAMESPACE):
+        raise ValidationError("the empty org and namespace are reserved for the analysis probe")
+    if "," in input.namespace:
+        raise ValidationError("a namespace name cannot hold a comma")
+    report = parse(input.sql)
+    if input.doc_sets or report.reads_documents:
+        # The documents' titles and tags, which a statement's rows serve unmasked.
+        await field_masking.refuse_hidden(
+            input.org,
+            [input.namespace],
+            "insights.query",
+            instead="run a statement that reads neither doc_sets nor the documents table",
         )
     if _ready is None:
         raise OverloadedError(
@@ -883,34 +914,35 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:
-        return await _run(input)
+        return await _run(input, report)
     finally:
         _running[input.org] -= 1
         if not _running[input.org]:
             del _running[input.org]
 
 
-async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
+async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput:
     limit = min(input.limit, int(settings.ch_analysis_max_result_rows))
-    specs = doc_sets.checked(input)
+    specs = doc_sets.checked(input, report)
     statement = doc_sets.statement_of(input.sql, specs)
     sets = None
     if specs:
         sets = await doc_sets.resolve(
             input.org, input.namespace, specs, form=_doc_set_form_for_call()
         )
-    sql = boundary.wrap_statement(statement, limit, ctes=sets.ctes if sets else ())
+    query, params = reports.statement(report, store.target_database(), input.org, input.namespace)
+    sql = boundary.wrap_statement(query, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:
         # The client waits a little past this replica's time cap, so ClickHouse's
         # own timeout answers first. During a roll that raises the stored cap,
         # a statement can outlive its call by the difference.
         with statement_timeout(float(settings.ch_analysis_max_execution_s) + 5):
-            names, types, rows = await store.run_statement(
+            _, types, rows = await store.run_statement(
                 sql,
                 password=_password(),
                 extra=extra,
-                params=sets.params if sets else None,
+                params={**params, **(sets.params if sets and sets.params else {})} or None,
                 external_data=sets.external if sets else None,
             )
     except Exception as e:
@@ -927,8 +959,12 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
         raise refusal from None
     truncated = len(rows) > limit
     rows = rows[:limit]
+    # The native driver can return no column metadata for an empty result.
+    fields = report.fields if rows or types else ()
     return InsightsQueryOutput(
-        columns=[AnalysisColumn(name=n, type=t) for n, t in zip(names, types, strict=True)],
+        columns=[
+            AnalysisColumn(name=f.label(), type=t) for f, t in zip(fields, types, strict=True)
+        ],
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),
         truncated=truncated,

@@ -1,38 +1,43 @@
 """The engines a registration may name, each one adapter: the one engine registry.
 
 An adapter says what its engine accepts on an add (its credential modes, the fields it
-needs and the ones it refuses, the defaults a field left unset takes), whether it seals a
-secret, how it keeps its own options, which checklist proves a candidate, and how it
-parses a spec and proves its operations with their golden parameters, which runners run
-an approved operation and an ad hoc statement, and the dialect the ad hoc guard reads a
-statement in. The handlers name no engine: they read the adapter.
+needs and the ones it refuses, the defaults a field left unset takes, whether this
+deployment can serve it at all), whether it seals a secret or an `obo` registration's
+signing key, whose account a person's operation reads, how it keeps its own options,
+which checklist proves a candidate, how it parses a spec, gives a stored one back to
+parse again and proves its operations with their golden parameters, which approved
+operations an admin attested only read, which runners run an approved operation and an
+ad hoc statement, and the dialect the ad hoc guard reads a statement in. The handlers
+name no engine: they read the adapter.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 from server.live.api.models_sources import LiveSourceAddInput, PromqlOptions
 from server.live.app import checklist
 from server.live.app.checklist import Candidate
-from server.live.app.engines import clickhouse, postgres, promql
+from server.live.app.engines import clickhouse, mapped, postgres, promql
 from server.live.domain import promql as promql_text
 from server.live.domain import spec
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Runner, Spec
+from server.live.domain.model import Operation, Runner, Spec
 from server.live.domain.spec import SpecRefusal
 from server.live.domain.sqltext import Dialect
 
 # (candidate, secret, *, principal) -> (results, the target's version, objects JSON)
 Checklist = Callable[..., Awaitable[tuple[list[CheckResult], str, str]]]
-# (raw, *, namespace, source_name, limits, now, cluster_reads) -> the spec or its refusals
+# (raw, *, namespace, source_name, limits, now, cluster_reads, attest_read_posts) -> the
+# spec or its refusals
 SpecParser = Callable[..., Spec | list[SpecRefusal]]
-# (row, spec, *, deadline, principal) -> the golden check's result, which vets every host
-# of the row first: an approval lists them all for the org's live calls
+# (row, spec, *, deadline, principal, approver) -> the golden check's result, which vets
+# every host of the row first: an approval lists them all for the org's live calls.
+# `approver` is the subject of the approving person's own sign-in session, '' for any
+# other caller.
 SpecCheck = Callable[..., Awaitable[CheckResult]]
 
 
@@ -46,6 +51,18 @@ def _no_option_fields(_: str) -> Mapping[str, Any]:
 
 def _no_target(_: str) -> tuple[Any, ...]:
     return ()
+
+
+def _canonical_input(s: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
+    return spec.canonical(s), ()
+
+
+def _spec_field(i: int, _: Operation, loc: Sequence[int | str]) -> str:
+    return spec.field_path(("operations", i, *loc))
+
+
+def _attests_nothing(_: Operation) -> bool:
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,14 +85,39 @@ class EngineAdapter:
     option_fields_of: Callable[[str], Mapping[str, Any]] = _no_option_fields
     # An engine whose credential mode follows from its options; None: the input's.
     mode_of: Callable[[LiveSourceAddInput], str] | None = None
-    # What of an `engine_json` decides where, and as whom, the stored secret goes, beside
-    # the host, port, TLS, login and replica hosts (`checklist.target`): a re-add that
-    # changes it sends the credential again and drops the golden check.
+    # What of an `engine_json` decides where, and as whom, the stored secret goes or the
+    # operations run, beside the host, port, TLS, login and replica hosts
+    # (`checklist.target`): a re-add that changes it sends the credential again and drops
+    # the golden check.
     target_of: Callable[[str], tuple[Any, ...]] = _no_target
+    # Refuses, before the checklist runs and anything is stored, an add this deployment
+    # cannot serve (`ValidationError`, reason `engine_unavailable`); None admits all.
+    admits: Callable[[Candidate], None] | None = None
+    # Whether an `obo` registration holds the key its runner signs a grant to the upstream
+    # with for each call (`hop_grant`); the mapped engine's source worker reads as the
+    # person itself.
+    signs_hop_grants: bool = True
+    # Whether a `connected` or `obo` operation reads each caller's own account
+    # (`leg_identity.account_owner`) rather than the registration owner's.
+    reads_callers_account: bool = False
     # How a spec of the engine is parsed, and its golden check; None: the engine serves
-    # no spec.
+    # no spec. The parser never sees the document's entity catalogues, which the handlers
+    # read around it for every engine (`spec.with_catalogues`).
     parse_spec: SpecParser | None = None
     check_spec: SpecCheck | None = None
+    # The spec and attestations of the set that gives a stored spec again, which an
+    # approval parses against the source as it is now.
+    spec_input: Callable[[Spec], tuple[Mapping[str, Any], tuple[str, ...]]] = _canonical_input
+    # What a refusal of an operation's card text names: for the operation at an index of a
+    # parsed spec and a location in its stored definition, the path of that field in the
+    # spec the set sent.
+    op_field: Callable[[int, Operation, Sequence[int | str]], str] = _spec_field
+    # Whether an approved operation is one its admin attested only reads, which no stored
+    # spec holds unattested.
+    attested: Callable[[Operation], bool] = _attests_nothing
+    # Whether each operation names the credential mode it runs under
+    # (`Operation.credential_mode`), so the registration's own decides none of its calls.
+    op_modes: bool = False
     # What runs one approved operation of a leg; None: the engine runs none.
     runner: Runner | None = None
     # What runs one ad hoc statement or query that a reader wrote, and the call field
@@ -95,12 +137,24 @@ def _always(_: Candidate) -> bool:
     return True
 
 
+def _never(_: Candidate) -> bool:
+    return False
+
+
+# A mapped registration's own add fields, which every other engine refuses.
+_MAPPED_FIELDS: Final = frozenset(
+    {"worker_id", "profile_digest", "account_profile_digest", "placement_values"}
+)
+
+
 def _promql_options(i: LiveSourceAddInput) -> str:
     return (i.promql or PromqlOptions()).model_dump_json()
 
 
 def _promql_fields(engine_json: str) -> Mapping[str, Any]:
-    return {"promql": json.loads(engine_json or "{}")}
+    """The stored options as the `promql` add field: the validated model, which an admin's
+    view and a re-add's merge take without validating it again."""
+    return {"promql": promql.options_of(engine_json)}
 
 
 def _promql_mode(i: LiveSourceAddInput) -> str:
@@ -119,7 +173,7 @@ ENGINES: dict[str, EngineAdapter] = {
         "clickhouse",
         modes=frozenset({"service"}),
         required=frozenset({"host", "login", "objects"}),
-        refused=frozenset({"promql"}),
+        refused=frozenset({"promql", *_MAPPED_FIELDS}),
         needs_secret=_always,
         checklist=checklist.run_full,
         defaults=MappingProxyType({"port": 8443, "database": "default"}),
@@ -144,6 +198,7 @@ ENGINES: dict[str, EngineAdapter] = {
                 "cluster_reads",
                 "database",
                 "replica_hosts",
+                *_MAPPED_FIELDS,
             }
         ),
         needs_secret=promql.needs_secret,
@@ -173,6 +228,7 @@ ENGINES: dict[str, EngineAdapter] = {
                 "attested_objects",
                 "replica_hosts",
                 "promql",
+                *_MAPPED_FIELDS,
             }
         ),
         needs_secret=_always,
@@ -185,11 +241,85 @@ ENGINES: dict[str, EngineAdapter] = {
         dialect="postgres",
         database_moves=True,
     ),
+    # The source worker holds every upstream credential and reaches the upstream: the
+    # registration names no host and seals no secret or key, refuses a database's and a
+    # metrics API's fields, and runs no ad hoc statement.
+    "mapped": EngineAdapter(
+        "mapped",
+        modes=frozenset({"service", "connected", "obo", "none"}),
+        required=frozenset({"worker_id", "profile_digest"}),
+        refused=frozenset(
+            {
+                "host",
+                "port",
+                "secure",
+                "database",
+                "login",
+                "credential",
+                "objects",
+                "replica_hosts",
+                "cluster_reads",
+                "attested_objects",
+                "value_columns",
+                "required_filters",
+                "ad_hoc_sql",
+                "promql",
+            }
+        ),
+        needs_secret=_never,
+        checklist=mapped.check,
+        options=mapped.options_of,
+        option_fields_of=mapped.option_fields_of,
+        target_of=mapped.target_of,
+        admits=mapped.admits,
+        signs_hop_grants=False,
+        reads_callers_account=True,
+        parse_spec=mapped.parse_spec,
+        check_spec=mapped.check_spec,
+        spec_input=mapped.spec_input,
+        op_field=mapped.op_field,
+        attested=mapped.attested,
+        op_modes=True,
+        runner=mapped.run,
+    ),
 }
 
 
 def adapter(engine: str) -> EngineAdapter | None:
     return ENGINES.get(engine)
+
+
+def op_mode_engines() -> list[str]:
+    """The engines whose operations each name the mode they run under (`op_modes`)."""
+    return sorted(e for e, a in ENGINES.items() if a.op_modes)
+
+
+def holds_signing_key(engine: str, credential_mode: str) -> bool:
+    """Whether a registration of `engine` under `credential_mode` holds the key its grants
+    to the upstream are signed with: an `obo` one, unless its engine signs none."""
+    a = adapter(engine)
+    return credential_mode == "obo" and (a is None or a.signs_hop_grants)
+
+
+def reads_callers_account(engine: str) -> bool:
+    """Whether a person's operation of `engine` reads each caller's own account
+    (`reads_callers_account`); False for an engine this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.reads_callers_account
+
+
+def attested(engine: str, op: Operation) -> bool:
+    """Whether `op`, an approved operation of an `engine` source, is one its admin attested
+    only reads (`attested`); False for an engine this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.attested(op)
+
+
+def runs_sql(engine: str) -> bool:
+    """Whether a source of `engine` whose ad hoc switch is on runs SQL a reader wrote:
+    False for an engine that runs other text or none, or one this build does not serve."""
+    a = adapter(engine)
+    return a is not None and a.adhoc_runner is not None and a.adhoc_field == "sql"
 
 
 def dialect_of(engine: str) -> Dialect:

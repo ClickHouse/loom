@@ -254,11 +254,15 @@ async def test_native_mirror_inventory_excludes_legacy_worker_history(registry: 
         {
             "namespace": NAMESPACE,
             "name": "native",
+            "kind": "",
+            "source_kind": "notion",
             "credential_mode": "shared",
             "source_id": native_id,
             "owner_subject": OWNER,
             "worker_subject": "",
             "discover_org_wide": False,
+            "recheck_after_s": 0,
+            "group_evidence": "",
         }
     ]
 

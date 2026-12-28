@@ -2,9 +2,9 @@
 
 A child gets requested ∩ the parent token's ceiling ∩ the creator's live
 grants, never more; for a per-namespace child of a primary flat parent the
-ceiling on a standard namespace is the grant itself (`_primary`). On a
+ceiling on a standard namespace is the grant itself (`is_primary`). On a
 collection the creator's grants are read as the gate's creator cap reads them
-(`_creator_role`). The rules and the recheck on every request are in
+(`creator_role`). The rules and the recheck on every request are in
 docs/guides/tokens-and-grants.md (Delegated tokens). `loom mint-token` holds
 the signing secret and is not a delegation.
 """
@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -24,14 +25,14 @@ from server.auth import authz, sharing
 from server.auth import jwt as jwt_mod
 from server.auth.bearer import refused_token
 from server.auth.bot_flags import NO_FLAGS, BotFlags, to_claim
-from server.auth.fail_closed import note_unreadable, unreadable
+from server.auth.fail_closed import gather_noted, note_unreadable, unreadable
 from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
 from server.core import pg, pg_grants, pg_mirrors
-from server.core.errors import LOC_SEGMENT_CHARS, cut_text
+from server.core.errors import cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
-from server.core.pg_registry import equals_any, folded
+from server.core.pg_registry import each_spelling, equals, folded
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank, rank_role
@@ -43,6 +44,12 @@ log = logging.getLogger(__name__)
 DEFAULT_TTL_DAYS = 90
 # The longest parent chain a token may carry.
 MAX_CHAIN_DEPTH = 8
+# The most characters of an unknown role's entry its refusal repeats.
+_ROLE_SHOWN_CHARS = 64  # not a setting: a wire bound of the refusal
+# The creator's grants one mint reads at once, each holding a connection: an assistant
+# answer's token names up to 100 namespaces.
+# not a setting: one mint's fan-out; the ClickHouse and Postgres pools bound the total
+_GRANT_READS_AT_ONCE = 8
 
 
 @dataclass(frozen=True)
@@ -79,6 +86,9 @@ class Delegated:
     delegation_group: str = ""
     # The parent's bound audience (`aud_principal`): a child never reads for a wider one.
     aud_principal: str = ""
+    # The kind of credential the child is (the `ck` claim, `principals.CREDENTIAL_KINDS`),
+    # which decides the label rules its writes follow.
+    credential_kind: str = ""
 
     @property
     def ttl_days(self) -> int:
@@ -97,6 +107,7 @@ class Delegated:
         consumer: str | None = None,
         capture_origin: str | None = None,
         reads_as_creator: bool = False,
+        live_accounts: bool = False,
         reads_as_bot: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
@@ -121,6 +132,7 @@ class Delegated:
             parent_iats=self.parent_iats,
             creator=self.creator,
             reads_as_creator=reads_as_creator,
+            live_accounts=live_accounts,
             reads_as_bot=reads_as_bot,
             session_protection=session_protection,
             answer_mirrors=answer_mirrors,
@@ -132,6 +144,7 @@ class Delegated:
             delegation_id=self.delegation_id or None,
             delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -158,6 +171,7 @@ class Delegated:
             delegation_id=self.delegation_id,
             delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
+            credential_kind=self.credential_kind,
         )
 
     def writes(self, namespace: str) -> bool:
@@ -194,6 +208,16 @@ def _refuse(message: str) -> HTTPException:
     return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message})
 
 
+class NothingToDelegate(HTTPException):
+    """403 AUTH_INSUFFICIENT: no requested namespace is left to delegate. A type of its
+    own, so a caller that leaves refused names out (`skip_refused`) can tell it from a
+    refusal of the parent."""
+
+    def __init__(self) -> None:
+        refusal = _refuse("cannot delegate access to any of the requested namespaces")
+        super().__init__(refusal.status_code, refusal.detail)
+
+
 async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: list[str]) -> None:
     """401 when ClickHouse says `parent` is revoked, judged as the gate judges it
     (`jwt._check_revoked`): this replica's snapshot may not have the revocation
@@ -206,7 +230,8 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     chain = zip(parent.parent_subjects, parent.parent_iats, strict=True)
     judged = [(parent.subject, issued_at), *chain]
     judged.append((parent.creator or parent.subject, min(iat for _, iat in judged)))
-    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)), org=parent.org)
+    subjects = sorted({s for s, _ in judged} | set(tokens))
+    cut = await revocation.cutoffs(subjects, org=revocation.token_scope(parent.org))
     by_subject = any(s in cut and revocation.kills(cut[s], iat) for s, iat in judged)
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
@@ -231,7 +256,9 @@ async def delegate(
     scoped: bool,
     ttl_seconds: int | None,
     is_service_account: bool,
+    credential_kind: str = "",
     ends_with_session: bool = False,
+    skip_refused: bool = False,
 ) -> Delegated:
     """The child `parent` may mint in `org`. `requested` maps each namespace,
     in read-priority order, to the role asked for there; None asks for the
@@ -243,8 +270,12 @@ async def delegate(
     it (`loom.service_accounts`). `ends_with_session` also names a first-party
     sign-in session among the child's `parents`, so the child ends at sign-out as
     a third-party client's always does (the assistant's per-answer token). A list
-    child that may write its parent's `saves_to` namespace saves there too. Raises
-    403 AUTH_INSUFFICIENT naming what was refused."""
+    child that may write its parent's `saves_to` namespace saves there too.
+    `credential_kind`: the kind of credential the child is (the `ck` claim).
+    `skip_refused` leaves out a requested namespace the parent or the creator may not
+    delegate instead of refusing it (the assistant's answer set, which counts what is
+    left out). Raises 403 AUTH_INSUFFICIENT naming what was refused, and
+    `NothingToDelegate` when nothing is left to delegate."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
@@ -266,7 +297,7 @@ async def delegate(
         raise _refuse("the parent token carries no issue time")
     await _refuse_a_revoked_parent(parent, parent.issued_at, parents)
     creator = parent.creator or parent.subject
-    roles = await _allowed_roles(parent, child_org, creator, requested, scoped)
+    roles = await _allowed_roles(parent, child_org, creator, requested, scoped, skip_refused)
     if scoped:
         ns_roles: dict[str, str] | None = {ns: r.name.lower() for ns, r in roles.items()}
         flat: list[str] = []
@@ -293,6 +324,7 @@ async def delegate(
         delegation_id=parent.delegation_id,
         delegation_group=parent.delegation_group,
         aud_principal=parent.aud_principal,
+        credential_kind=credential_kind,
     )
     # A `*` token records no target (`token_saves_to`); a child that keeps `*` (a parent
     # `_expand_wildcard` does not narrow) takes none from its parent either.
@@ -359,29 +391,35 @@ def _child_ttl(parent: AuthInfo, ttl_seconds: int | None) -> int | None:
 
 
 async def _allowed_roles(
-    parent: AuthInfo, org: str, creator: str, requested: dict[str, str | None], scoped: bool
+    parent: AuthInfo,
+    org: str,
+    creator: str,
+    requested: dict[str, str | None],
+    scoped: bool,
+    skip_refused: bool = False,
 ) -> dict[str, Role]:
     """The role the child gets on each namespace. A namespace the caller named
-    and may not have is refused; one that came from expanding `*` over a
-    narrow parent's list is left out instead. A scoped child asking to write
+    and may not have is refused, or with `skip_refused` left out; one that came from
+    expanding `*` over a narrow parent's list is left out. A scoped child asking to write
     a namespace needs the parent to be able to write it; one naming no role
     there gets at most viewer."""
     expanded = _expand_wildcard(parent, requested)
+    grants = await _creator_grants(org, expanded, creator)
     out: dict[str, Role] = {}
     for ns, asked in expanded.items():
         want = delegable_role(asked)
         writes = scoped and want is not None and want >= Role.WRITER
         allowed = ceiling_role(parent, org, ns, write=writes)
         if ns != "*":
-            grant = await _creator_role(org, ns, creator)
-            if scoped and _primary(parent) and not await authz.may_be_restricted(org, ns):
+            grant = grants[ns]
+            if scoped and is_primary(parent) and not await authz.may_be_restricted(org, ns):
                 allowed = grant
             else:
                 # A flat child keeps the parent's cap: its one role also
                 # answers ops that name no namespace.
                 allowed = _lower(allowed, grant)
         if allowed is None or (want is not None and want > allowed):
-            if ns not in requested:
+            if ns not in requested or skip_refused:
                 continue
             asked_for = want.name.lower() if want else "access"
             raise _refuse(f"cannot delegate {asked_for} on {quoted_name(ns)}")
@@ -390,19 +428,20 @@ async def _allowed_roles(
             allowed = min(allowed, Role.VIEWER)
         out[ns] = want or allowed
     if not out:
-        raise _refuse("cannot delegate access to any of the requested namespaces")
+        raise NothingToDelegate()
     return out
 
 
-async def _creator_role(org: str, namespace: str, creator: str) -> Role | None:
+async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
     """The role `creator` holds on `namespace` through grants alone, no token counted. On a
     collection, the rule the gate's creator cap reads (`authz.subject_grant_role`): its own,
     its groups' and everyone's grants there or on a collection above, and a public grant
-    there at viewer. Elsewhere its direct grant (`authz.grant_role_for`), so a service
+    there at viewer. Elsewhere its direct grant (`authz.grant_role_for`, through the
+    request's memo of it that the gate fills for a delegated token), so a service
     account's inheritance from its own creator does not count. A read that fails answers
     None, noted: the namespace is refused, never admitted."""
     if not sharing.is_collection(namespace):
-        return await authz.grant_role_for(org, namespace, creator)
+        return await authz.creator_grant(org, namespace, creator)
     try:
         return await authz.subject_grant_role(org, namespace, creator)
     except Exception as e:  # noqa: BLE001 — an unreadable grant refuses, never admits
@@ -414,6 +453,20 @@ async def _creator_role(org: str, namespace: str, creator: str) -> Role | None:
         )
         note_unreadable()
         return None
+
+
+async def _creator_grants(
+    org: str, namespaces: Iterable[str], creator: str
+) -> dict[str, Role | None]:
+    """The creator's role on each of `namespaces` but `*`, None where it holds none or the
+    read failed (`creator_role`). The reads run side by side, at most
+    `_GRANT_READS_AT_ONCE` at once, so a child over many namespaces waits for a few reads,
+    not one after another."""
+    names = [ns for ns in namespaces if ns != "*"]
+    roles = await gather_noted(
+        _GRANT_READS_AT_ONCE, (creator_role(org, ns, creator) for ns in names)
+    )
+    return dict(zip(names, roles, strict=True))
 
 
 def _expand_wildcard(parent: AuthInfo, requested: dict[str, str | None]) -> dict[str, str | None]:
@@ -445,8 +498,8 @@ def delegable_role(name: str | None) -> Role | None:
     named = Role.__members__.get(name.strip().upper())
     if named is not None and named > Role.ADMIN:
         raise _refuse(f"{named.name.lower()} is never delegated")
-    # The entry is the caller's text: cut to the bound of a name in a validation refusal.
-    shown = cut_text(name, LOC_SEGMENT_CHARS)
+    # The entry is the caller's text: cut, so the refusal stays one short line.
+    shown = cut_text(name, _ROLE_SHOWN_CHARS)
     raise HTTPException(
         status_code=422,
         detail={
@@ -456,7 +509,7 @@ def delegable_role(name: str | None) -> Role | None:
     )
 
 
-def _primary(token: AuthInfo) -> bool:
+def is_primary(token: AuthInfo) -> bool:
     """A flat token minted from no other: Loom's own sign-in, or
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
@@ -539,8 +592,13 @@ async def creator_best_grant(org: str, creator: str) -> Role | None:
 
 
 async def _creator_account(org: str, creator: str) -> _Account:
-    """Cached for the revocation refresh interval; a failed read is not cached."""
-    from server.auth.aliases import lowered, subject_aliases
+    """Cached for the revocation refresh interval; a failed read is not cached. The
+    creator's accounts are those any of its spellings owns (`aliases.account_spellings`),
+    and its grants the rows under the spellings that hold an account's
+    (`aliases.account_grant_spellings`). A creator with no spelling but `public` holds no
+    grant, and no token carries its name: it is not active, whatever namespaces it owns,
+    and no statement is sent."""
+    from server.auth.aliases import account_grant_spellings, account_spellings, lowered
 
     key = (org, creator)
     hit = _account_active.get(key)
@@ -548,12 +606,15 @@ async def _creator_account(org: str, creator: str) -> _Account:
         return hit
     started = time.monotonic()
     try:
-        subjects = await subject_aliases(org, creator)
+        subjects = await account_spellings(org, creator)
+        owners, holders = lowered(subjects), lowered(account_grant_spellings(subjects))
+        if not holders:
+            return _Account(active=False, best_grant=None)
         if pg.enabled():
-            found = await pg.fetch_rows(_PG_ACCOUNT, org, lowered(subjects))
+            found = await pg.fetch_rows(_PG_ACCOUNT, org, owners, holders)
             row = found[0] if found else None
         else:
-            row = await _clickhouse_account(org, lowered(subjects))
+            row = await _clickhouse_account(org, owners, holders)
     except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
         log.warning(
             "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
@@ -567,8 +628,11 @@ async def _creator_account(org: str, creator: str) -> _Account:
     return account
 
 
-async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] | None:
-    """The creator's registry rows and grants, counted in ClickHouse."""
+async def _clickhouse_account(
+    org: str, owners: list[str], holders: list[str]
+) -> dict[str, Any] | None:
+    """The creator's registry rows, owned under any of `owners`, and its grants, held
+    under any of `holders`, counted in ClickHouse; both lists lower-cased."""
     from server.core.ch import get_client
 
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
@@ -579,33 +643,44 @@ async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] |
                 FROM (
                     SELECT count() AS owned, countIf(active = 1) AS owned_live
                     FROM loom.namespaces FINAL
-                    WHERE org = {{org:String}} AND lower(owner_email) IN {{subs:Array(String)}}
+                    WHERE org = {{org:String}} AND lower(owner_email) IN {{owners:Array(String)}}
                 ) AS o
                 CROSS JOIN (
                     SELECT countIf(status = 'active') AS granted,
                            maxIf({GRANT_RANK_SQL}, {LIVE_GRANT}) AS best_rank
                     FROM loom.namespace_grants FINAL
-                    WHERE org = {{org:String}} AND lower(subject) IN {{subs:Array(String)}}
+                    WHERE org = {{org:String}} AND lower(subject) IN {{holders:Array(String)}}
                 ) AS g
                 """,
-            params={"org": org, "subs": subjects},
+            params={"org": org, "owners": owners, "holders": holders},
         )
     return row
 
 
-# `_clickhouse_account` on the Postgres heads.
+# `_clickhouse_account` on the Postgres heads: `$2` the owners, `$3` the holders, each
+# list summed over one probe of its person index per spelling (`each_spelling`).
 _PG_ACCOUNT = f"""
 SELECT o.owned, o.owned_live, g.granted, g.best_rank
 FROM (
-    SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
-    FROM loom.namespaces
-    WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
+    SELECT coalesce(sum(p.owned), 0)::bigint AS owned,
+           coalesce(sum(p.owned_live), 0)::bigint AS owned_live
+    FROM {each_spelling("$2::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
+        FROM loom.namespaces
+        WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
+    ) AS p
 ) AS o
 CROSS JOIN (
-    SELECT count(*) FILTER (WHERE status = 'active') AS granted,
-           coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
-    FROM loom.namespace_grants
-    WHERE org = $1 AND lower(subject) = ANY($2::text[])
+    SELECT coalesce(sum(p.granted), 0)::bigint AS granted,
+           coalesce(max(p.best_rank), 0) AS best_rank
+    FROM {each_spelling("$3::text[]")} AS s
+    CROSS JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE status = 'active') AS granted,
+               coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
+        FROM loom.namespace_grants
+        WHERE org = $1 AND lower(subject) = s.spelling
+    ) AS p
 ) AS g
 """
 
@@ -621,10 +696,13 @@ def _account_from_row(row: dict[str, Any]) -> _Account:
 __all__ = [
     "DEFAULT_TTL_DAYS",
     "Delegated",
+    "NothingToDelegate",
     "ceiling_role",
     "creator_account_active",
     "creator_best_grant",
+    "creator_role",
     "delegable_role",
     "delegate",
+    "is_primary",
     "write_ceiling",
 ]

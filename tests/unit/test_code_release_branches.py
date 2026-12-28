@@ -206,6 +206,9 @@ async def test_ingest_file_embeds_only_what_it_could_not_reuse(
         async def name_candidates(self, *_: Any) -> dict[str, Any]:
             return {}
 
+        async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+            return []
+
         async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
             self.inserts.append((table, rows))
 

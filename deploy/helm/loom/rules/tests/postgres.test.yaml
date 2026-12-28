@@ -103,6 +103,34 @@ tests:
       - eval_time: 30m
         alertname: LoomSweepBehind
         exp_alerts: []
+  - name: content key retirement work a day and an hour past due for 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_pg_content_keys_overdue_s_seconds{job="loom/loom.loom",instance="web-1"}
+        values: 90000x45
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Content key retirements are behind
+              description: "Retirement work that key deletes made owed has been past due for longer than the chart's contentKeyRetireBehindSeconds for 30 minutes: the deleted keys stay readable in Postgres's files until it is done."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcontentkeyretirebehind
+  - name: content key retirement work an hour past due
+    interval: 1m
+    input_series:
+      - series: loom_pg_content_keys_overdue_s_seconds{job="loom/loom.loom",instance="web-1"}
+        values: 3600x45
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoomContentKeyRetireBehind
+        exp_alerts: []
   - name: no rescan completed for 1,300 s
     interval: 1m
     input_series:
@@ -613,6 +641,77 @@ tests:
     alert_rule_test:
       - eval_time: 1m
         alertname: LoomJournalPartitionsShort
+        exp_alerts: []
+  - name: no published copies partition added for 6 hours and a minute
+    interval: 1m
+    input_series:
+      - series: loom_pg_published_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 151140-60x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomPublishedPartitionRefused
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LoomPublishedPartitionRefused
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: No published document copies partition has been added for at least 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the knowledge retention worker's DDL is refused pass after pass, its reads fail, or it does not run."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompublishedpartitionrefused
+  - name: the published copies readings stop at 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="workers-1"}
+        values: 100x420
+      - series: loom_pg_published_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 172800x30
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: LoomPublishedPartitionRefused
+        exp_alerts: []
+      - eval_time: 400m
+        alertname: LoomPublishedPartitionRefused
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: No published document copies partition has been added for at least 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the knowledge retention worker's DDL is refused pass after pass, its reads fail, or it does not run."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompublishedpartitionrefused
+  - name: published copies partitions 23 hours ahead
+    interval: 1m
+    input_series:
+      - series: loom_pg_published_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 82800x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoomPublishedPartitionsShort
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LoomPublishedPartitionsShort
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The published document copies' partitions run less than 24 hours ahead
+              description: A document publication whose hour has no partition fails and leaves its delivery owed; the knowledge retention worker is not adding them.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompublishedpartitionsshort
+  - name: published copies partitions 48 hours ahead
+    interval: 1m
+    input_series:
+      - series: loom_pg_published_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 172800x5
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LoomPublishedPartitionsShort
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: LoomPublishedPartitionRefused
         exp_alerts: []
   - name: a journal partition 2 hours and a minute past the horizon
     interval: 1m

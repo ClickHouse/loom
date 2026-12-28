@@ -54,7 +54,12 @@ async def test_a_term_read_is_the_terms_ontology_rows(admitted: None, ch: Record
         AuditListInput(org=ORG, namespace=NS, term_kind="entity_type", term_name="Sales/Order")
     )
     sql, params = _sql(ch)
-    assert "AND namespace = {ns:String}" in sql
+    # the namespace's rows and the org layer's, which it inherits
+    assert (
+        "AND (namespace = {ns:String} OR (namespace = '-' AND event_type IN "
+        "{org_ontology_events:Array(String)}))"
+    ) in sql
+    assert params["org_ontology_events"] == list(audit_store.ORG_ONTOLOGY_EVENTS)
     assert "AND event_type IN {term_events:Array(String)}" in sql
     assert "AND JSONExtractString(subject, 'kind') = {term_kind:String}" in sql
     assert "AND JSONExtractString(subject, 'name') = {term_name:String}" in sql

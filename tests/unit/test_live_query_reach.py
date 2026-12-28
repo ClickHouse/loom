@@ -31,8 +31,8 @@ def test_the_census_rows_name_the_command_the_roster_and_the_reason() -> None:
 def test_the_python_sdk_posts_it_from_its_own_client() -> None:
     """Fails when `agent.live.query` stops posting the op itself, leaving the generated
     method its only Python reach."""
-    from scripts.codegen.op_reach_census import _sdk_index
+    from scripts.codegen.op_reach_census import sdk_index
 
-    classes, attrs = _sdk_index(ROOT)
+    classes, attrs = sdk_index(ROOT)
     assert classes["LiveClient"]["query"] == {"live.query"}
     assert attrs["live"] == "LiveClient"

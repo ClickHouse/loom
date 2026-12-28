@@ -20,13 +20,14 @@ from typing import Any, Final
 
 from server.auth.directory import ClassificationUnavailable
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
+from server.code.app.index import repo_registry
 from server.code.domain import inheritance
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import CodeRepo
 from server.core import leases
 from server.core.ch import decision_reads, mark_write_in_flight, sequential_reads
-from server.core.errors import BackendUnavailableError, GrantBusyError
+from server.core.errors import BackendUnavailableError, GrantBusyError, ValidationError
 from server.core.logging_config import log_value
 from server.identity.app import namespace_classification as nc
 from server.identity.app.registration import namespace_row
@@ -128,9 +129,7 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
                 # The trunk's registry row is read under its claim, as an access change
                 # reads it: an opening that stopped after the directory row leaves the
                 # registry row alone restricted, which the pass's copy may not hold.
-                registered = _registered(
-                    trunk, await store.code_repo_row(trunk.org, trunk.namespace)
-                )
+                registered = await _registered(trunk, ch)
                 if branch is None or registered is None:
                     return 0
                 trunk_access = await _access(trunk, registered, ch)
@@ -173,18 +172,19 @@ async def _decide(store: CodeRepo, cfg: RepoConfig, trunk: RepoConfig, ch: Any |
     return 1
 
 
-def _registered(trunk: RepoConfig, row: dict[str, Any] | None) -> str | None:
-    """The classification `trunk`'s registry row `row` gives it, as an access change reads
+async def _registered(trunk: RepoConfig, ch: Any | None) -> str | None:
+    """The classification `trunk`'s registry row gives it, read as an access change reads
     that row (`repo_registry.live_row`): the active row's, or with none an operator
     entry's own, whose configuration then stands. None for a trunk that reads as no
-    repository: an entry added from the page whose row is gone or inactive, or an operator
-    entry whose namespace holds a page row."""
-    operator = trunk.source == "config"
-    if operator and (row or {}).get("row_kind") == "page":
+    repository, which that read refuses as NOT_A_REPO: an entry added from the page whose
+    row is gone or inactive, or an operator entry whose namespace holds a page row."""
+    try:
+        row = await repo_registry.live_row(trunk, ch)
+    except ValidationError as e:
+        if e.extra.get("code") != "NOT_A_REPO":
+            raise
         return None
-    if row and row.get("active"):
-        return str(row.get("classification") or "")
-    return str(trunk.classification) if operator else None
+    return str(trunk.classification if row is None else row.get("classification") or "")
 
 
 async def _access(

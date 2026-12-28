@@ -198,6 +198,7 @@ def test_tool_projects_never_run_vendor_lifecycle_scripts() -> None:
         ".devcontainer/start-loom.sh",
         "examples/course-starter/.devcontainer/start-loom.sh",
         ".github/workflows/plugin-platforms.yml",
+        ".github/workflows/memory-evaluation.yml",
         ".github/workflows/n8n-publish.yml",
         "bench/issue_fix_long/Dockerfile",
     ]

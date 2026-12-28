@@ -14,29 +14,39 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token.
+refuses it as contended. `as_person` runs an in-process handler call as a person's token,
+and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
-namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
-sync test seeding an org no server has read. `grant_row` builds a live grant row for
-`grant_rows` to write. `in_postgres` runs a Postgres call from a sync helper.
+sensitivity. `auth_on` tells whether the server checks bearers, and
+`require_mirrored_sources` skips a case on a server that takes no new mirrored source.
+`register_rows` writes namespace registry rows where the server keeps them, and
+`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
+builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
+a sync helper.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
+`SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 _ORG_SHAPE = re.compile(r"^it-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{8}$")
 _minted: set[str] = set()
@@ -99,6 +109,51 @@ async def past_admission_contention(
     return await send()
 
 
+# What a write may declare its content derives from: any one of them is a declaration.
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry. A write
+    that takes `derived_from_run` declares, `memory.record.write` among them, which stores
+    no content of its own; an ingest op stands on its implicit `labels: []`."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        fields = op.input_model.model_fields
+        if "derived_from_run" in fields and not op.ingest:
+            writes.add(op.name)
+            continue
+        if not op.stores_content:
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    writes, bulk = _declaring_ops()
+    if op in writes:
+        return declared(body)
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
+    return body
+
+
 def unique_org(label: str) -> str:
     """A fresh org id `it-<label>-<8 hex>`, registered for the session purge."""
     org = f"it-{label}-{secrets.token_hex(4)}"
@@ -142,6 +197,39 @@ def auth_on_sync(url: str) -> bool:
     """`auth_on` for a synchronous fixture. Sent straight to the server, never through a
     proxy the environment names, whose answer would not be the server's."""
     return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0, trust_env=False).status_code == 401
+
+
+def require_mirrored_sources(url: str, token: str) -> None:
+    """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off, or whose mirror readiness is not
+    green, refuses a new mirrored assignment with `mirrored_sources_off`. CI runs the cases
+    that make one on servers with the setting on; `make test` runs against one with it off
+    (docs/development/testing.md)."""
+    caps = httpx.post(
+        f"{url}/v1/ops.capabilities",
+        json={},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    assert caps.status_code == 200, caps.text[:300]
+    if caps.json().get("mirrored_sources") is not True:
+        pytest.skip(
+            "needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true and mirror "
+            "readiness green"
+        )
+
+
+def mirrored_sources_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on in this process: the switch set and mirror readiness kept green,
+    as on a deployment past its fleet mark, so a handler run here serves them whatever the
+    fleet this test's ClickHouse records."""
+    import math
+
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, True))
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
@@ -214,6 +302,16 @@ def ch_target() -> dict[str, Any]:
     }
 
 
+# Insert settings for a client whose rows a test reads back at once: each insert is
+# stored before it returns, and no block is dropped as a duplicate, since two identical
+# event rows are two events.
+SYNCHRONOUS_INSERTS: typing.Final = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "insert_deduplicate": 0,
+}
+
+
 def ch_client_from_env(**kwargs: Any) -> Any:
     """A ClickHouse client on the store the server under test writes to;
     `kwargs` add to or replace its arguments (another user, say). The only
@@ -222,6 +320,14 @@ def ch_client_from_env(**kwargs: Any) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(**{**ch_target(), **kwargs})
+
+
+def vector_copy_settings(ch_client: Any) -> dict[str, int]:
+    """CREATE TABLE AS checks the inherited Quantized codec on the copy too."""
+    from server.core.schema.vector_codec_ddl import CODEC_SETTING, CODEC_SETTINGS_SQL, CodecSettings
+
+    codec = CodecSettings.from_rows(ch_client.query(CODEC_SETTINGS_SQL).result_rows)
+    return {CODEC_SETTING: 1} if codec.settable(CODEC_SETTING) else {}
 
 
 async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -309,6 +415,8 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "role": role,
         "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
         "granted_by": "it",
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
 
@@ -316,9 +424,11 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`
-    through `ch`, a `server.core.ch` client."""
+    through `ch`, a `server.core.ch` client. A seed that names no expiry or no reason is
+    written with none: the head's write refuses a row that leaves either out."""
     from server.core import pg, pg_grants
 
+    rows = [{"expires_at": None, "reason": "", **row} for row in rows]
     if pg.enabled():
         await pg_grants.write(rows)
     else:
@@ -610,6 +720,17 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         set_current_auth(before)
 
 
+async def as_caller[T](caller: AuthInfo, call: Callable[[], Awaitable[T]]) -> T:
+    """`call()` awaited in process as `caller`, whose token it acts under."""
+    from server.auth.context import current_auth_var
+
+    token = current_auth_var.set(caller)
+    try:
+        return await call()
+    finally:
+        current_auth_var.reset(token)
+
+
 def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:
     """Whether `memory.proposal_decide` decided nothing for a caller with no reach of the
     keys it sent: refused whole with 403 where sign-in is on, and each key answered
@@ -649,29 +770,41 @@ def decides_as_single_user(base_url: str) -> bool:
 def require_independent_review(client: Any, org: str, namespace: str) -> None:
     """Store `review_policy = 'independent'` for a namespace, as a person's turn-on stores
     it on a server that requires sign-in; a server without sign-in, as CI's main pass
-    runs, refuses the turn-on itself. A namespace with no record gets one that holds the
-    rule and nothing else, so no grant is made. Under the Postgres authority the stored
-    row goes to the registry's head too, which the review gate reads uncached
-    (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
-    params = {"org": org, "ns": namespace}
+    runs, refuses the turn-on itself. Its readers see it as `_store_rule` says."""
+    _store_rule(client, org, namespace, "review_policy", "independent")
+
+
+def protect_from_agents(client: Any, org: str, namespace: str, *, on: bool = True) -> None:
+    """Store `memory_protection = 'people'` for a namespace, or '' (not `on`): only a person
+    changes the memories a person pinned or verified. Its readers see it as `_store_rule`
+    says."""
+    _store_rule(client, org, namespace, "memory_protection", "people" if on else "")
+
+
+def _store_rule(client: Any, org: str, namespace: str, column: str, value: str) -> None:
+    """Store a namespace's rule on its registry row. A namespace with no record gets one that
+    holds the rule and nothing else, so no grant is made. Under the Postgres authority the
+    stored row goes to the registry's head too, which the commit's read of the rules reads
+    uncached (`server.memory.store.review_gate.read`). `client` is the sync `ch_client`."""
+    params = {"org": org, "ns": namespace, "value": value}
     where = "WHERE org = {org:String} AND namespace = {ns:String}"
     [(registered,)] = client.query(
         f"SELECT count() FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
     if registered:
         client.command(
-            "INSERT INTO loom.namespaces SELECT * REPLACE ('independent' AS review_policy, "
+            f"INSERT INTO loom.namespaces SELECT * REPLACE ({{value:String}} AS {column}, "
             f"updated_at + INTERVAL 1 SECOND AS updated_at) FROM loom.namespaces FINAL {where}",
             parameters=params,
         )
     else:
         client.command(
-            "INSERT INTO loom.namespaces (org, namespace, owner_email, review_policy) "
-            "VALUES ({org:String}, {ns:String}, '', 'independent')",
+            f"INSERT INTO loom.namespaces (org, namespace, owner_email, {column}) "
+            "VALUES ({org:String}, {ns:String}, '', {value:String})",
             parameters=params,
         )
     stored = client.query(
-        f"SELECT toString(review_policy) FROM loom.namespaces FINAL {where}", parameters=params
+        f"SELECT toString({column}) FROM loom.namespaces FINAL {where}", parameters=params
     ).result_rows
-    assert stored == [("independent",)], stored
+    assert stored == [(value,)], stored
     _copy_to_heads(client, {(org, namespace)})

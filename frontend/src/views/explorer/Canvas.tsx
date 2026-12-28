@@ -15,6 +15,7 @@ import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
 import {
   edgeSource,
+  nodeLabel,
   relationLabel,
   shorten,
   viaText,
@@ -23,7 +24,7 @@ import {
   type WalkModel,
   type XNode,
 } from "./model";
-import { DirectionIcon, directionWord } from "./Direction";
+import { DirectionIcon, edgeText } from "./Direction";
 
 /**
  * Canvas — the walk's picture: a fixed `aspect-[820/560]` box, hover as DOM attributes
@@ -233,12 +234,6 @@ function badgeWidth(n: number): number {
   return String(n).length * 9 + 16;
 }
 
-function edgeText(n: XNode, typed: boolean): string {
-  return typed && n.via_relation
-    ? `${relationLabel(n.via_relation)} (${directionWord(n.via_direction)})`
-    : `co-mentioned ${n.via_co_occur}×`;
-}
-
 function window_(n: XNode): string {
   if (!n.valid_from && !n.valid_to) return "";
   return `${n.valid_from ? n.valid_from.slice(0, 10) : "…"} – ${n.valid_to ? n.valid_to.slice(0, 10) : "now"}`;
@@ -341,7 +336,7 @@ const GraphNode = memo(function GraphNode({
           fontWeight={selected ? 600 : 400}
           style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "var(--color-surface)", strokeWidth: 3 }}
         >
-          {shorten(n.entity, labelFit(n.labelRoom, scale))}
+          {shorten(nodeLabel(n), labelFit(n.labelRoom, scale))}
         </text>
       )}
       {/* HTML in the picture, so the direction is Click UI's arrow icon, not a text glyph. */}

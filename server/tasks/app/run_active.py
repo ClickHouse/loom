@@ -52,7 +52,7 @@ from server.tasks.api.models_run import (
     RunActiveInput,
     RunActiveOutput,
 )
-from server.tasks.app import linked_runs, repo_ref, run_board, run_visibility
+from server.tasks.app import linked_runs, per_item, repo_ref, run_board, run_visibility
 from server.tasks.app.run_progress import WAIT_KEYS, RunWaits, run_waits, state_facts
 from server.tasks.app.run_visibility import NO_REACH, RepoReach
 from server.tasks.domain.repo_ref import NO_REPO, RepoRef, run_repo_name
@@ -596,9 +596,10 @@ async def _views(
             own=plan.own,
             scope=scope,
         )
+    refused = await per_item.refused_sets(input.org, [run.stored for run in listed])
     views = [
         project_active(
-            _view(input, run, intents.get(_pair(run.stored)), scope, readable),
+            _view(input, run, intents.get(_pair(run.stored)), scope, readable, refused=refused),
             run.tier,
             own=run.own,
         )
@@ -613,6 +614,8 @@ def _view(
     intents: dict[str, Any] | None,
     scope: PresenceScope,
     readable: Collection[str],
+    *,
+    refused: frozenset[int],
 ) -> dict[str, Any]:
     """The whole `ActiveRun` of a run listed, before its tier's projection: its identity
     and live state, its goal, its state, its checks, its open questions (counted wherever
@@ -620,8 +623,9 @@ def _view(
     namespace), whether it is the caller's own, its intents when asked for, on the
     caller's own runs shown in full its working directory and who sees it under `scope`,
     and, with `pr_number`, the pull request it is linked to. A run with no live-state row
-    takes its identity from its run row."""
-    stored, head, facts = run.stored, run.head, run.facts
+    takes its identity from its run row. Its `doing` and `last_action` read as its line
+    allows (`per_item.board_row`, over the `refused` item sets)."""
+    stored, head, facts = per_item.board_row(run.stored, refused), run.head, run.facts
     closed = facts.status in CLOSED_STATUSES
     whole_own = run.own and run.tier is Tier.FULL
     return {

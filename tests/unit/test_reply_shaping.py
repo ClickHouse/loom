@@ -14,24 +14,30 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from server.core.errors import ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import NextCall, ReplyBudget, lists_at
-from server.knowledge.api.models_docset import TABLE_KEYS
+from server.knowledge.api.models_docset import FIELDS_MAX, TABLE_KEYS
 from server.knowledge.api.models_knowledge import (
     KNOWLEDGE_HIT_FIELDS,
+    KNOWLEDGE_HIT_MODELS,
+    FetchItemOut,
     KnowledgeGetOutput,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
     _SearchHit,
 )
 from server.knowledge.api.models_live_search import KnowledgeLiveHit, KnowledgeLiveResults
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_loom_search import (
     SEARCH_HIT_FIELDS,
+    SEARCH_HIT_MODELS,
     LiveRowHit,
     LiveSearchHit,
     LiveSearchResults,
     SearchInput,
+    SearchSectionHit,
 )
 from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
@@ -41,6 +47,7 @@ from server.transport import lean_results
 from server.transport.reply_budget import HTTP_MEASURE, Measure, fit_reply
 from server.transport.reply_shaping import (
     HIT_LISTS,
+    PROJECTED_ONLY,
     PROJECTION_ALWAYS,
     list_form,
     project_items,
@@ -162,6 +169,58 @@ def test_a_projection_keeps_the_fields_asked_and_each_sections_address():
     assert out["knowledge"]["cut"] == {"reason": "limit"} and out["memory"]["total"] == 2
 
 
+def test_the_callers_private_notes_are_projected_and_never_a_table():
+    """A table of them would take the place of the memory section's own."""
+    payload = _payload()
+    note = {"memory_key": "n1", "namespace": "personal-a", "private": True, "value": "v3"}
+    payload["memory"]["private_results"] = [note]
+    asked = _search(fields=["title"], format="table")
+    out = shaped(payload, "search.query", asked)["memory"]
+    lean = {"memory_key": "n1", "namespace": "personal-a", "private": True}
+    assert out["private_results"] == [lean]
+    assert [hit["memory_key"] for hit in _objects(out)] == ["m1", "m2"]
+    form = list_form("search.query", asked)
+    assert form is not None and form("memory.private_results", [note]) == (None, [lean])
+    whole = list_form("search.query", asked, whole_hits=True)
+    assert whole is not None and whole("memory.private_results", [note]) == (None, [note])
+
+
+def test_a_list_that_is_no_hit_list_of_the_op_is_measured_as_it_is_sent():
+    """A list of the reply that is no hit list of the op (`HIT_LISTS`, `PROJECTED_ONLY`),
+    such as one paired with a hit list, is sent as it is, and `list_form` gives it so.
+    Fails when an entry of such a list is measured as a row of a table the reply does not
+    hold."""
+    asked = _search(fields=["title"], format="table")
+    entries = [{"id": 1, "title": "a", "kind": "note"}, {"id": 2, "title": "b", "kind": "note"}]
+    payload = {"memory": {"results": entries, "row_ids": entries}}
+    out = shaped(payload, "search.query", asked)["memory"]
+    assert out["row_ids"] == entries and "results" not in out
+    form = list_form("search.query", asked)
+    assert form is not None and form("memory.row_ids", entries) == (None, entries)
+    head, rows = form("memory.results", entries)
+    assert head == {"columns": out["columns"], "constants": out["constants"]}
+    assert rows == out["rows"] == [["a"], ["b"]]
+
+
+def test_a_projection_keeps_each_hits_audience_label():
+    """Fails when `fields` leaves a hit of any section without its label: a client that
+    checks each hit before it repeats it could repeat none of them."""
+    payload = _payload()
+    payload["memory"]["private_results"] = [{"memory_key": "n1", "audience_label": "personal"}]
+    payload["live"] = {"results": [{"id": "p1", "url": "https://wiki.example.com/p1"}]}
+    paths = [*HIT_LISTS["search.query"], "memory.private_results"]
+    for path, hits in lists_at(payload, paths):
+        for i, hit in enumerate(hits):
+            hit.setdefault("audience_label", f"{path}#{i}")
+    out = shaped(payload, "search.query", _search(fields=["content_excerpt"]))
+    projected = lists_at(out, paths)
+    assert [path for path, _ in projected] == paths
+    for path, hits in projected:
+        assert hits and all("audience_label" in hit for hit in hits), path
+    assert out["memory"]["private_results"][0]["audience_label"] == "personal"
+    assert out["tracker"]["results"][1]["audience_label"] == "tracker.results#1"
+
+
 def test_shaping_leaves_the_reply_unchanged_when_nothing_is_asked():
     payload = _payload()
     assert shaped(payload, "search.query", _search()) is payload
@@ -190,6 +249,27 @@ def test_a_live_result_keeps_its_address_on_both_ops():
     # The live results' field names are names knowledge.search serves.
     assert set(KnowledgeLiveHit.model_fields) <= KNOWLEDGE_HIT_FIELDS
     assert set(LiveSearchHit.model_fields) <= SEARCH_HIT_FIELDS
+
+
+# Each item a `fields` list projects, by op, with the keys it carries beside its model's:
+# a search.query hit is counted with `SearchSectionHit`'s, which a memory or knowledge
+# section's hit carries, an upper bound for the other sections' hits.
+_SECTION_KEYS = frozenset(SearchSectionHit.__annotations__)
+_PROJECTED = [
+    *(pytest.param(m, _SECTION_KEYS, id=f"search.query:{m.__name__}") for m in SEARCH_HIT_MODELS),
+    *(
+        pytest.param(m, frozenset(), id=f"knowledge.search:{m.__name__}")
+        for m in KNOWLEDGE_HIT_MODELS
+    ),
+    pytest.param(FetchItemOut, frozenset(), id="knowledge.get:FetchItemOut"),
+]
+
+
+@pytest.mark.parametrize(("model", "beside"), _PROJECTED)
+def test_fields_can_name_every_field_of_one_item(model: type[BaseModel], beside: frozenset[str]):
+    """Fails when one hit or one document a `fields` list projects has more fields than the
+    list takes names: a call could not ask for all of them, or for all but its text."""
+    assert len(set(model.model_fields) | beside) <= FIELDS_MAX
 
 
 def test_shaping_copies_rather_than_changes_the_reply():
@@ -323,6 +403,7 @@ def test_the_shaped_lists_are_the_lists_each_op_fits():
         shape = OPERATIONS_BY_NAME[op].reply_shape
         assert shape is not None and set(shape.paths) <= set(lists), op
         assert set(lists.values()) <= set(PROJECTION_ALWAYS), op
+        assert set(PROJECTED_ONLY.get(op, {})) == set(shape.spare), op
 
 
 # ------------------------------------------------------------------ the fence
@@ -416,6 +497,36 @@ def test_a_shaped_loom_search_answer_fences_what_came_from_outside(asked):
         assert _fenced(row["title"], "title") and _fenced(row["content"], "content")
 
 
+@pytest.mark.parametrize(
+    "asked", [{"fields": ["owner"]}, {"fields": ["owner"], "format": "table"}, {"format": "table"}]
+)
+def test_a_shaped_answer_fences_a_decision_owner_a_source_gave(asked):
+    """Fails when `fields` keeps a decision hit's owner without the basis beside it, which
+    the fence tells a name a source gave by, or a table's cell of it is not fenced as the
+    hit's field is: a mined decision's owner would reach a model unfenced."""
+    hits = [
+        {
+            "memory_key": "decision:a",
+            "memory_type": "decision",
+            "source_class": "derived",
+            "owner": "Bo Chen",
+            "owner_basis": "field",
+        },
+        {
+            "memory_key": "decision:b",
+            "memory_type": "decision",
+            "source_class": "asserted",
+            "owner": "Ana Ruiz",
+            "owner_basis": "asserted",
+        },
+    ]
+    out = shaped({"memory": {"results": hits}}, "search.query", _search(**asked))
+    for read in _model_reads(out):
+        mined, recorded = _hits(read["memory"])
+        assert _fenced(mined["owner"], "owner") and mined["owner_basis"] == "field"
+        assert (recorded["owner"], recorded["owner_basis"]) == ("Ana Ruiz", "asserted")
+
+
 @pytest.mark.parametrize("asked", SHAPES)
 def test_a_shaped_answer_keeps_a_hits_linked_items_and_fences_them(asked):
     """Fails when `fields` or a table drops the linked items `expand` added to a knowledge
@@ -458,6 +569,37 @@ def test_a_projected_document_read_fences_what_came_from_outside():
         assert _fenced(read["content"], "content")
 
 
+@pytest.mark.parametrize("model", [KnowledgeGetOutput, FetchItemOut])
+def test_a_projected_document_read_keeps_the_label_of_a_labelled_document(
+    model: type[KnowledgeGetOutput] | type[FetchItemOut],
+) -> None:
+    """Fails when `knowledge.get`'s `fields` drop a labelled document's `label` from the
+    answer of a read of one or an item of a read of several, whose text then reads as
+    hidden from no reader, or when a document with no label answers one."""
+
+    def served(label: LabelView | None) -> dict[str, Any]:
+        answer = model(
+            found=True, source_uri="handbook/1.md", title="Refunds", content="text", label=label
+        )
+        answer._projection = read_projection.resolve(
+            model, ["title"], always=read_projection.FETCH_ALWAYS
+        )
+        return answer.model_dump(mode="json")
+
+    labelled = served(LabelView(namespaces=["hr"]))
+    assert labelled["label"] == {
+        "namespaces": ["hr"],
+        "person_only": False,
+        "lapsed": [],
+        "can_disclose": False,
+        "disclosure_target": None,
+        "can_share": False,
+        "can_request_publication": False,
+    }
+    assert labelled["title"] == "Refunds" and "content" not in labelled
+    assert "label" not in served(None)
+
+
 # ------------------------------------------------------------------ the fit
 
 
@@ -496,7 +638,8 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     """Fails when a table of copied hits sent to a client whose model reads the structured
     content is measured with its rows unfenced: each row is fenced as the hit it stands
     for, by the columns and constants beside it, and a cut table fits its budget fenced.
-    `shaped_measure` keeps the transport's `fenced`."""
+    `shaped_measure` keeps the transport's `fenced`. A list projected and made no table
+    measures each hit as its projection, fenced under the list's key."""
     from server.code.domain.units import reply_chars
 
     op, asked = "knowledge.search", _knowledge(format="table")
@@ -508,7 +651,8 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     def sent(payload: dict[str, Any]) -> int:
         return fenced_chars(shaped(payload, op, asked))
 
-    measure = shaped_measure(Measure(whole=fenced_chars, ascii=True, fenced=True), op, asked)
+    fenced = Measure(whole=fenced_chars, ascii=True, fenced=True)
+    measure = shaped_measure(fenced, op, asked)
     assert measure.fenced and measure.whole({"results": hits}) == sent({"results": hits})
     table, _ = prompt_fence.fence_untrusted(
         tabulate_items({"results": hits}, ["results"]), prompt_fence.new_nonce()
@@ -518,6 +662,14 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     assert measure.entries("results", hits) == [rows[0] + 2, *rows[1:]]
     plain = dataclasses.replace(measure, fenced=False).entries("results", hits)
     assert all(a > b for a, b in zip(measure.entries("results", hits), plain, strict=True))
+    fields = _knowledge(fields=["title"])
+    projected, _ = prompt_fence.fence_untrusted(shaped({"results": hits}, op, fields), "0a1b2c3d")
+    assert all(
+        _fenced(hit["title"], "title") and "content" not in hit for hit in projected["results"]
+    )
+    assert shaped_measure(fenced, op, fields).entries("results", hits) == [
+        len(json.dumps(hit)) + 2 for hit in projected["results"]
+    ]
     budget = sent({"results": hits}) // 2
     shape = OPERATIONS_BY_NAME[op].reply_shape
     assert shape is not None
@@ -776,7 +928,7 @@ def test_a_field_only_the_live_sections_op_results_carry_is_unknown():
 
 
 def test_every_hit_field_of_every_section_is_a_known_name():
-    assert set(_SearchHit.model_fields) <= SEARCH_HIT_FIELDS
+    assert read_projection.wire_names(_SearchHit) <= SEARCH_HIT_FIELDS
     assert read_projection.resolve_names(SEARCH_HIT_FIELDS, ["title", "memory_key"]) == {
         "title",
         "memory_key",

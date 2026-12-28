@@ -31,6 +31,8 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
     isAuthDisabled: vi.fn(() => false),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
+    // A revoke's dry run that withholds no row: the confirm says nothing of rows.
+    revokeGrant: vi.fn(async () => ({ revoked: false, dry_run: true, withheld: [] })),
   };
 });
 
@@ -51,7 +53,16 @@ const grant = (subject: string) => ({
 beforeEach(() => {
   vi.mocked(api.listGrants).mockReset();
   confirm.mockClear();
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["ADMIN"] } });
+  useStore.setState({
+    whoami: {
+      authenticated: true,
+      subject: "alice",
+      org: "acme",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
+  });
 });
 
 /** Pages that never end: the reader stops at its limit. */
@@ -88,6 +99,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("bob")], cut: true }]}
       />,
     );
@@ -134,6 +146,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         inherited={[{ namespace: "col-top", title: "Engineering", rows: theirs }]}
       />,
     );
@@ -148,7 +161,7 @@ describe("MembersDialog paging", () => {
   it("says nothing of an empty list while who else can see it is read", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
     const { rerender } = render(
-      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" inherited={null} />,
+      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage inherited={null} />,
     );
     expect(await screen.findByText("Loading who else can see it")).toBeInTheDocument();
     expect(screen.queryByText(/No members yet|No one is named here/)).not.toBeInTheDocument();
@@ -158,6 +171,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("bob")] }]}
       />,
     );
@@ -188,6 +202,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         inherited={[{ namespace: "col-top", title: "Engineering", rows: theirs }]}
       />,
     );
@@ -218,6 +233,20 @@ describe("MembersDialog paging", () => {
     expect(screen.getByRole("button", { name: "Add member" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  // Fails if a `*` admin claim is read as admin on a collection, which only a grant
+  // reaches: a caller that does not pass the collection's role would offer its controls.
+  it("gives a `*` admin claim no controls on a collection it holds no grant on", async () => {
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob")] });
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
+    await screen.findByText("bob");
+    expect(screen.queryByLabelText("Role for bob")).not.toBeInTheDocument();
+    const remove = screen.getByRole("button", { name: "Remove bob" });
+    await waitFor(() => expect(remove).toHaveAttribute("aria-disabled", "true"));
+    fireEvent.click(remove);
+    expect(screen.getByRole("button", { name: "Add member" })).toHaveAttribute("aria-disabled", "true");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it("takes admin rights from the person's grant under another spelling, with no claim", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: [] } });
     vi.mocked(api.listGrants).mockResolvedValue({
@@ -246,6 +275,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [] }]}
       />,
     );
@@ -259,7 +289,7 @@ describe("MembersDialog paging", () => {
     vi.mocked(api.listGrants).mockResolvedValue({
       rows: [grant("group:eng"), grant("everyone"), grant("sa:reporter-a1b2c3")],
     });
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage />);
     const row = (await screen.findByText("group eng")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("group:eng");
     expect(screen.getByText("Everyone in acme").closest("li")).toHaveTextContent("everyone");
@@ -324,6 +354,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         label="Runbooks"
         inherited={[
           { namespace: "col-top", title: "Engineering", rows: [{ ...grant("bob@example.com"), also: ["bob"] }] },
@@ -349,6 +380,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         label="Runbooks"
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("everyone")] }]}
       />,
@@ -360,7 +392,7 @@ describe("MembersDialog paging", () => {
     );
     unmount();
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob"), grant("everyone")] });
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage label="Runbooks" />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove bob" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     expect(confirm.mock.calls[1][0].message).toBe("Their grant here is revoked. Everyone in acme can still see it.");
@@ -369,7 +401,7 @@ describe("MembersDialog paging", () => {
   it("words removing the grant to everyone as no longer sharing, and still names a parent's", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob"), grant("everyone")] });
     const { unmount } = render(
-      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />,
+      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage label="Runbooks" />,
     );
     expect(await screen.findByLabelText("Role for Everyone in acme")).toBeInTheDocument();
     // Its tooltip says what its press does, as its name does.
@@ -390,6 +422,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         label="Runbooks"
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("everyone")] }]}
       />,
@@ -403,7 +436,7 @@ describe("MembersDialog paging", () => {
 
   it("names a service account by its label in Remove, its confirm and its role", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("sa:reporter-a1b2c3")] });
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage label="Runbooks" />);
     expect(await screen.findByLabelText("Role for Reporter bot")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove Reporter bot" }));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
@@ -412,7 +445,7 @@ describe("MembersDialog paging", () => {
 
   it("names a collection by its title alone, never by its address", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage label="Runbooks" />);
     const dialog = await screen.findByRole("dialog", { name: "Members of Runbooks" });
     expect(dialog).not.toHaveTextContent("col-a");
   });
@@ -446,7 +479,7 @@ describe("MembersDialog paging", () => {
   it("shares a collection as viewer unless another role is picked, each described by what it does with documents", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
     const user = userEvent.setup();
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage />);
     await user.click(await screen.findByRole("button", { name: "Add member" }));
     expect(screen.getByText("Read its documents")).toBeInTheDocument();
     await user.click(screen.getByLabelText("Role for the new member"));
@@ -464,7 +497,7 @@ describe("MembersDialog paging", () => {
       "Their JWT keeps any org-level roles, but the namespace-specific grant is revoked. They can re-request access later.",
     );
     unmount();
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove bob" }));
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     expect(confirm.mock.calls[1][0].message).toBe("Their grant here is revoked.");
@@ -484,7 +517,15 @@ describe("MembersDialog paging", () => {
     ];
     for (const [i, p] of unknown.entries()) {
       const { unmount } = render(
-        <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" inherited={[p]} />,
+        <MembersDialog
+          open
+          onOpenChange={() => {}}
+          org="acme"
+          namespace="col-a"
+          manage
+          label="Runbooks"
+          inherited={[p]}
+        />,
       );
       fireEvent.click(await screen.findByRole("button", { name: "Stop sharing with everyone in acme" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(i + 1));
@@ -498,7 +539,15 @@ describe("MembersDialog paging", () => {
   it("says a collection it sits in may still let others in while its parents are still being read", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob"), grant("everyone")] });
     render(
-      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" inherited={null} />,
+      <MembersDialog
+        open
+        onOpenChange={() => {}}
+        org="acme"
+        namespace="col-a"
+        manage
+        label="Runbooks"
+        inherited={null}
+      />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Stop sharing with everyone in acme" }));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
@@ -510,7 +559,15 @@ describe("MembersDialog paging", () => {
   it("says a member removed may still get in through a collection it sits in while its parents are unknown", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob")] });
     render(
-      <MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" inherited={null} />,
+      <MembersDialog
+        open
+        onOpenChange={() => {}}
+        org="acme"
+        namespace="col-a"
+        manage
+        label="Runbooks"
+        inherited={null}
+      />,
     );
     fireEvent.click(await screen.findByRole("button", { name: "Remove bob" }));
     await waitFor(() => expect(confirm).toHaveBeenCalled());
@@ -523,7 +580,7 @@ describe("MembersDialog paging", () => {
     vi.mocked(api.isAuthDisabled).mockReturnValue(true);
     try {
       vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("bob"), grant("everyone")] });
-      render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" label="Runbooks" />);
+      render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage label="Runbooks" />);
       expect(
         await screen.findByText(/^Sign-in is off: everyone who can reach this server can see it/),
       ).toBeInTheDocument();
@@ -545,6 +602,7 @@ describe("MembersDialog paging", () => {
           onOpenChange={() => {}}
           org="acme"
           namespace="col-a"
+          manage
           inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("bob")] }]}
         />,
       );
@@ -558,7 +616,7 @@ describe("MembersDialog paging", () => {
 
   it("names an added group by its label in the toast", async () => {
     vi.mocked(api.listGrants).mockResolvedValue({ rows: [] });
-    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" />);
+    render(<MembersDialog open onOpenChange={() => {}} org="acme" namespace="col-a" manage />);
     fireEvent.click(await screen.findByRole("button", { name: "Add member" }));
     // A collection's field names what only a collection takes.
     const field = screen.getByLabelText("Login handle, email, group, agent or everyone to share with");
@@ -576,6 +634,7 @@ describe("MembersDialog paging", () => {
         onOpenChange={() => {}}
         org="acme"
         namespace="col-a"
+        manage
         label="Runbooks"
         inherited={[{ namespace: "col-top", title: "Engineering", rows: [grant("carol")] }]}
       />,

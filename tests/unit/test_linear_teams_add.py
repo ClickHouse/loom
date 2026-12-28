@@ -1,15 +1,17 @@
 """What `knowledge.source.add` and `.update` refuse of a tracker source's team and
 workspace items before anything is asked of the tracker: data sets named outside an item,
 items no one source reads together, customer requests outside a restricted namespace, and
-the migration gate the new item shapes need, and the check's count of withheld teams. The
-handler cases run over the source registry of test_knowledge_source_slack and the API of
-`tests.unit.linear_fake`."""
+the migration gate the new item shapes need, the check's count of withheld teams, and the
+project entries an update to team items drops. The handler cases run over the source
+registry of test_knowledge_source_slack and the API of `tests.unit.linear_fake`."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
+import httpx
 import pytest
 
 from server.auth.directory import ClassificationUnavailable
@@ -22,6 +24,8 @@ from server.core.errors import (
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceSync,
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import source_gates
@@ -102,10 +106,10 @@ CUSTOMER = [{"type": "team", "id": "t1", "include": ["issues", "customer_request
 def test_customer_requests_need_a_restricted_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     _restricted(monkeypatch, False)
     with pytest.raises(BadConfigError, match="only on a restricted namespace") as refused:
-        asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+        asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
     assert refused.value.extra["reason"] == "namespace_not_restricted"
     _restricted(monkeypatch, True)
-    asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+    asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
 
 
 def test_an_unread_classification_refuses_customer_requests(
@@ -113,7 +117,7 @@ def test_an_unread_classification_refuses_customer_requests(
 ) -> None:
     _restricted(monkeypatch, None)
     with pytest.raises(BackendUnavailableError, match="classification unavailable"):
-        asyncio.run(app._require_customer_requests("acme", "eng", CUSTOMER))
+        asyncio.run(app._require_customer_requests("acme", "eng", "linear", CUSTOMER))
 
 
 def test_items_without_customer_requests_read_no_classification(
@@ -121,7 +125,7 @@ def test_items_without_customer_requests_read_no_classification(
 ) -> None:
     asked = _restricted(monkeypatch, None)
     items = [{"type": "team", "id": "t1"}, {"type": "workspace"}, {"id": "p1"}]
-    asyncio.run(app._require_customer_requests("acme", "eng", items))
+    asyncio.run(app._require_customer_requests("acme", "eng", "linear", items))
     assert asked == []
 
 
@@ -256,3 +260,39 @@ def test_only_an_unresolved_removed_team_key_says_to_remove_by_id(
     asyncio.run(app.handle_knowledge_source_update(_update(add_items=removed[1:])))
     asyncio.run(app.handle_knowledge_source_update(_update(remove_items=removed[:1])))
     assert world.store.rows[(ORG, NS, "tracker")].items == removed[1:]
+
+
+def _listed_sync() -> KnowledgeSourceSync:
+    out = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    return out.sources[0].sync
+
+
+def test_a_project_source_moved_to_a_team_keeps_no_project_entries(
+    world: _World, tracker: FakeTracker
+) -> None:
+    """Fails when an update that replaces a source's projects with a team keeps their
+    entries: no team turn moves them again, so the source reads behind in a project it no
+    longer reads, and its listing names that project."""
+    eng = tracker.team(1, "ENG")
+    world.fleet["runs"] = LINEAR_ISSUES_MIGRATION
+    # The add's probe reads one page of the project: it holds no document.
+    page = {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
+    found = {"data": {"project": {"id": PROJECT, "documents": page}}}
+    tracker.answers["ProjectDocuments"] = httpx.Response(200, json=found)
+    project = {"type": "project", "id": PROJECT}
+    asyncio.run(app.handle_knowledge_source_add(_add(project)))
+    lagging = "2026-01-01T00:00:00+00:00"
+    entry = {"name": "", "health": "failing", "synced_through": lagging, "health_since": lagging}
+    detail = {"status": "ok", "containers": {PROJECT: entry}, "containers_synced_through": lagging}
+    world.store.states["tracker"] = {"state_value": "", "detail": json.dumps(detail)}
+    assert _listed_sync().lagging_container == PROJECT
+    team = {"type": "team", "id": eng}
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(remove_items=[project], add_items=[team]))
+    )
+    kept = json.loads(world.store.states["tracker"]["detail"])
+    assert not {"containers", "containers_synced_through"} & set(kept)
+    shown = _listed_sync()
+    assert (shown.containers, shown.containers_total, shown.lagging_container) == ([], 0, "")

@@ -483,6 +483,51 @@ async def test_rows_their_head_does_not_serve_are_dropped_under_postgres(
     assert asked == [[("team", "a.md"), ("team", "b.md")]]
 
 
+@pytest.mark.parametrize(
+    ("docs", "heads", "probed"),
+    [
+        pytest.param({}, {}, ["acme"], id="no-document"),
+        pytest.param({("team", "a.md"): (1, "miss\n")}, {}, ["acme"], id="no-match"),
+        pytest.param(
+            {("team", "a.md"): (1, "hit\n")},
+            {("team", "a.md"): Serving(True, 1, None, None)},
+            [],
+            id="dropped",
+        ),
+        pytest.param({("team", "a.md"): (1, "hit\n")}, {}, [], id="served"),
+    ],
+)
+async def test_a_page_that_checks_no_text_against_a_head_reads_the_heads_once(
+    store: FakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+    docs: dict[Key, tuple[int, str]],
+    heads: dict[Key, Serving],
+    probed: list[str],
+) -> None:
+    # Fails when a page that read no head (no document, or none whose text matched)
+    # answers without asking Postgres under its authority: with Postgres down its empty
+    # page would read as nothing to find. Also when a page whose texts were checked
+    # against their heads asks again, or a page asks without that authority.
+    store.docs = docs
+    store.hit = lambda text: "hit" in text
+    asked: list[str] = []
+
+    async def serving(org: str, keys: list[Key]) -> dict[Key, Serving]:
+        return heads
+
+    async def heads_answer(org: str) -> None:
+        asked.append(org)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "serving", serving)
+    monkeypatch.setattr(pg_documents, "heads_answer", heads_answer)
+    await _grep()
+    assert asked == probed
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await _grep()
+    assert asked == probed
+
+
 def _hiding(store: FakeStore, *parts: hidden_text.Part, key: Key = ("team", "a.md")) -> None:
     rendered = hidden_text.join_parts(parts)
     store.docs[key] = (1, rendered.content)
@@ -673,3 +718,30 @@ def test_grep_imports_no_model_provider() -> None:
         "assert not loaded, loaded\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+async def test_a_line_and_its_context_are_masked_for_a_reader_without_the_class(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import field_access
+    from server.core.field_classes import MASKED, Declaration, Held, OrgClasses
+    from server.knowledge.app import field_masking
+    from server.knowledge.store import field_classes
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build([Declaration("team", "customer", "customer_id", "facet:t/c")])
+
+    async def held(org: str, namespace: str) -> Any:
+        return Held(False)
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_classes.ItemValue("team", "a.md", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    monkeypatch.setattr(field_access, "held", held)
+    monkeypatch.setattr(field_classes, "item_values", item_values)
+    store.docs = {("team", "a.md"): (1, "for ACME-7\nhit ACME-7\n")}
+    store.hit = lambda text: "hit" in text
+    out = await _grep(context=1)
+    (line,) = out.lines
+    assert line.text == f"hit {MASKED}" and line.context_before == [f"for {MASKED}"]

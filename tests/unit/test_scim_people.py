@@ -659,6 +659,9 @@ async def test_standalone_read_failure_retains_the_sign_in_exception(people, mon
         await scim.refuses_subject("alice@example.test", org="acme")
 
 
+_UNREAD = "the account state behind this token could not be read; retry shortly"
+
+
 @pytest.mark.parametrize("answer", ["refused", "provisioned", "another person's", "unreadable"])
 async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
     people, arm, monkeypatch, answer
@@ -702,8 +705,9 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
         assert e.value.status_code == 403
         assert "the subject this token acts for is refused there" in e.value.detail["message"]
     else:
-        with pytest.raises(BackendUnavailableError, match="SCIM provisioning cannot be checked"):
+        with pytest.raises(BackendUnavailableError) as unread:
             await call
+        assert str(unread.value) == _UNREAD
     assert held.await_count == unlinked.await_count == int(answer == "provisioned")
 
 
@@ -730,6 +734,32 @@ def _person(subject: str = "pat", org: str = "acme", **fields: Any) -> Any:
         service_account=subject.startswith("sa:"),
         **fields,
     )
+
+
+@pytest.mark.parametrize(
+    ("subject", "scim_on"),
+    [(_PAT, False), (_PAT, True), ("sa:ci", True)],
+    ids=["an address, no SCIM", "an address, SCIM", "a bot, SCIM"],
+)
+async def test_a_token_whose_account_state_is_unread_is_refused_in_words_of_no_feature(
+    people, monkeypatch, subject, scim_on
+):
+    """A token that names an address is checked against the store with SCIM configured or
+    not, and a bot's token on a cell that requires provisioning. When that read fails the
+    token is a retryable `AuthUnavailable`, and its text names what could not be read: no
+    feature the install may not have, and no person."""
+    from server.auth import jwt
+
+    if not scim_on:
+        monkeypatch.setattr(settings, "scim_token", "")
+    assert scim.requires_provisioning() is scim_on
+    monkeypatch.setattr(jwt, "verify_token", lambda *_a, **_k: _person(subject))
+    people.unavailable = True
+    with pytest.raises(jwt.AuthUnavailable) as refused:
+        await jwt.authenticate_token("a-verified-token", secret="unit")
+    assert isinstance(refused.value.__cause__, login.SignInUnavailable)
+    assert (refused.value.reason, refused.value.retry_after_s) == ("unavailable", 5)
+    assert str(refused.value) == _UNREAD
 
 
 async def test_an_account_that_shares_only_the_name_admits_no_one(people, arm):

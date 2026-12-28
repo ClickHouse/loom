@@ -61,7 +61,9 @@ from scripts.codegen.common import (  # noqa: E402
     no_default_namespace_ops,
     pascal,
     past_time_ops,
+    reason_classes,
     reply_chars_max,
+    stores_content_ops,
     toolset_max_chars,
 )
 
@@ -291,7 +293,11 @@ def build() -> str:
     em = Emitter(names)
     rows: list[tuple[OpFacts, str, str]] = []  # (facts, input type, output type)
     for op in ops:
-        in_name = em.declare(names[op.input_model.__name__], op.input_model.model_json_schema())
+        inputs = op.input_model.model_json_schema()
+        if op.name == "conflicts.list":
+            # The server accepts the cursor's decimal text. A JS number rounds a UInt64.
+            inputs["properties"]["before_version"]["anyOf"].insert(1, {"type": "string"})
+        in_name = em.declare(names[op.input_model.__name__], inputs)
         out_name = em.declare(names[op.output_model.__name__], op.output_model.model_json_schema())
         rows.append((OpFacts.of(op), in_name, out_name))
     lines: list[str] = [
@@ -312,6 +318,8 @@ def build() -> str:
         "  readonly idempotent: boolean;",
         "  readonly role: string;",
         '  readonly maturity: "stable" | "experimental" | "";',
+        "  /** The op's contract number (`Operation.contract`); absent while its schema is not pinned. */",  # noqa: E501
+        "  readonly contract?: number;",
         "  readonly budgetP99Ms: number;",
         "  readonly audit: boolean;",
         "  readonly readOnly: boolean;",
@@ -327,6 +335,8 @@ def build() -> str:
         "  readonly coverageField?: string;",
         '  /** Request fields a client checks were applied, each with the answer field that proves it (`""`: `ignored_args` alone tells); `entries[].<name>` is a field of each entry. */',  # noqa: E501
         "  readonly appliedFields?: Readonly<Record<string, string>>;",
+        "  /** The op stores content under a label the server computes: a client built with `requireWriteLabels` sends it only once the server reports labels enforced. */",  # noqa: E501
+        "  readonly storesContent?: true;",
         "}",
         "",
         "export type OpName =",
@@ -345,6 +355,7 @@ def build() -> str:
     lines += ["}", "", "export const OPS: readonly OpSpec[] = ["]
     past_time = past_time_ops()
     applied = applied_fields()
+    stores = set(stores_content_ops())
     for f, _, _ in rows:
         group, _, method = f.name.partition(".")
         fields = ", ".join(
@@ -355,6 +366,7 @@ def build() -> str:
                 f"idempotent: {_ts_bool(f.idempotent)}",
                 f"role: {json.dumps(f.role)}",
                 f"maturity: {json.dumps(f.maturity)}",
+                *([f"contract: {f.contract}"] if f.contract else []),
                 f"budgetP99Ms: {f.budget_p99_ms}",
                 f"audit: {_ts_bool(f.audit)}",
                 f"readOnly: {_ts_bool(f.read_only)}",
@@ -370,6 +382,7 @@ def build() -> str:
                     else []
                 ),
                 *([f"appliedFields: {json.dumps(applied[f.name])}"] if f.name in applied else []),
+                *(["storesContent: true"] if f.name in stores else []),
             ]
         )
         lines.append(f"  {{ {fields} }},")
@@ -425,6 +438,14 @@ def build() -> str:
         " */",
         "export const CODE_STATUS: ReadonlyMap<string, number> = new Map([",
         *[f"  [{json.dumps(code)}, {status}]," for code, status in code_statuses().items()],
+        "]);",
+        "",
+        "/**",
+        " * Each refusal reason with an error class of its own, by the class's name: an answer",
+        " * whose code is the class's code and whose `reason` is listed raises that class.",
+        " */",
+        "export const REASON_CLASSES: ReadonlyMap<string, string> = new Map([",
+        *[f"  [{json.dumps(r)}, {json.dumps(c)}]," for r, c in reason_classes().items()],
         "]);",
         "",
         "/** The writes whose body takes the call's run when it names none, as the Python SDK stamps them. */",  # noqa: E501

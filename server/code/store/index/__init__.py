@@ -56,10 +56,10 @@ from server.code.store.index.status import (
     counts_kept_s,
     parse_shared_counts,
     parse_shared_coverage,
-    state_fingerprint,
 )
 from server.code.store.index.symbol_rank import (
     SYMBOL_NOISE_PATH_RE,
+    ScipSite,
     collapse_outline_rows,
     demote_generated_paths,
     demote_member_rows,
@@ -68,6 +68,7 @@ from server.code.store.index.symbol_rank import (
     is_noise_path,
     prefer_scip_edges,
     return_type_from_signature,
+    scip_site,
 )
 
 __all__ = [
@@ -77,6 +78,7 @@ __all__ = [
     "CODE_SYMBOL_STATS_COLS",
     "CodeRepo",
     "SYMBOL_NOISE_PATH_RE",
+    "ScipSite",
     "VERSION_INVARIANT_COLS",
     "build_row",
     "closest_scores",
@@ -95,8 +97,8 @@ __all__ = [
     "parse_shared_coverage",
     "prefer_scip_edges",
     "return_type_from_signature",
+    "scip_site",
     "skip_tests_sql",
-    "state_fingerprint",
     "summary_stamp",
     "version_now",
 ]
