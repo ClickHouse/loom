@@ -4502,12 +4502,16 @@ its answers to the group, and the person accountable for it.
   discovery keys of the bindings' accountable people, which every admitted copy's list
   holds, and then judge each hit as the fetch does.
 - **A conversation's member list identifies every member.** It is the union of the
-  addresses the lists of the conversation's private-channel copies hold, read in one
-  statement that ClickHouse refuses past a bounded number of rows, which reads as no
-  list. A member whose identity the chat sync could not read is not on it, so the sync
-  stamps beside the time it read the members (`members_read_at`) whether that read
-  identified every human member (`members_identified_at`, that same time when it did).
-  A conversation whose last read left one unidentified, or whose entry an older build
+  addresses the lists of the conversation's private-channel copies hold, as the storage
+  authority holds them (under the Postgres authority the committed heads, which
+  ClickHouse's rows lag until they are published), read in one statement bounded to a
+  number of rows, past which it reads as no list. A member whose identity the chat sync
+  could not read is not on it, so the sync stamps beside the time it read the members
+  (`members_read_at`) whether that read identified every human member
+  (`members_identified_at`, that same time when it did), and only once every copy holds
+  that read's list: a turn that left a list unwritten, stopped before it rewrote them,
+  or found a publication owed when it read the copies stamps nothing. A conversation
+  whose last read left one unidentified or unstamped, or whose entry an older build
   wrote and so says neither, is `conversation_unverified`. A bot, an app's user or a
   deactivated account reads nothing as a person and is not counted: the answering app's
   own user cannot be told apart from another app's.

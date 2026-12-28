@@ -185,7 +185,7 @@ def _audience_read(audience: str, principal: str) -> audience_admission.Audience
     """The bot's read under a group audience an explain asks of: None without `audience`.
     An audience that is no group, or a principal that names no bot, refuses 422 and
     repeats neither value."""
-    if not audience.strip():
+    if not audience:
         return None
     parsed = reach.parse_audience(audience, field="audience")
     if parsed.kind != "group":
@@ -194,7 +194,7 @@ def _audience_read(audience: str, principal: str) -> audience_admission.Audience
             reason="audience_not_group",
             field="audience",
         )
-    bot = bot_of(principal.strip())
+    bot = bot_of(principal)
     if not bot:
         raise ValidationError(
             "with an audience, the principal is the bot that reads under it: sa:<bot>",
@@ -573,7 +573,10 @@ async def _admission_judged(
     evidence: dict[Pair, _Evidence] = {}
     reads = audience_admission.BindReads()
     for key, copy in {c.key: c for c in held}.items():
-        source = await _bound_source(org, copy.source)
+        row = copy.source
+        source = await audience_admission.bound_source(
+            org, row["namespace"], row["name"], row["source_id"]
+        )
         bounds[key] = (
             audience_admission.Bound(code="audience_unbound")
             if source is None
@@ -615,21 +618,6 @@ async def _admission_judged(
                 )
             )
     return judged
-
-
-async def _bound_source(org: str, row: dict[str, Any]) -> KnowledgeSource | None:
-    """The latest registration of the source `row` names while it is still that source,
-    active, and one that takes an enrolment (`audience_admission.admits`); None
-    otherwise, whose bindings admit nothing."""
-    source = await source_store.latest_source(org, row["namespace"], row["name"])
-    if (
-        source is None
-        or source.source_id != row["source_id"]
-        or not source.active
-        or not audience_admission.admits(source)
-    ):
-        return None
-    return source
 
 
 @dataclass(frozen=True)

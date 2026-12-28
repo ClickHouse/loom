@@ -101,11 +101,11 @@ TITLE_SEPARATOR = " · "
 # of it is read, whether the app was in it at the last turn that listed the app's
 # channels (`in_channel` "1", else ''). A private source's channel also holds when its
 # members were last read (`members_read_at`) and how many (`members_count`, decimal), the
-# `members_read_at` of that read when it identified every member (`members_identified_at`,
-# `identified`; '' when it left one out), and its member list state (`acl_state`, one of
-# ACL_STATES). A channel that is read holds
-# whether the notice its members were last told named mining (`mining_notice`, one of
-# MINING_NOTICE; '' on an entry an older build wrote, read by `normalize_mining_notice`).
+# `members_read_at` of that read once it identified every member (`identified`) and every
+# copy holds its list (`members_identified_at`, '' otherwise), and its member list state
+# (`acl_state`, one of ACL_STATES). A channel that is read holds whether the notice its
+# members were last told named mining (`mining_notice`, one of MINING_NOTICE; '' on an
+# entry an older build wrote, read by `normalize_mining_notice`).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",

@@ -469,21 +469,24 @@ async def _groups(
 
 @dataclass(frozen=True, slots=True)
 class _Presence:
-    """An observed source's presenters as one dry run reads them: the spellings each person
-    asked about is named by, none for a person not resolved to one account, and those of
-    every person who presents with a fresh listing."""
+    """An observed source's presenters as a dry run or a bound read reads them: the
+    spellings each person asked about is named by, none for a person not resolved to one
+    account, and when the fresh listing of each spelling of a person who presents with one
+    ended."""
 
-    spellings: Mapping[str, Sequence[str]]
-    fresh: frozenset[str]
+    spellings: Mapping[str, tuple[str, ...]]
+    ended: Mapping[str, datetime]
 
     def presents(self, person: str) -> bool:
-        return not self.fresh.isdisjoint(self.spellings.get(person, ()))
+        return not self.ended.keys().isdisjoint(self.spellings.get(person, ()))
 
 
 async def _presence(src: KnowledgeSource, people: Sequence[str]) -> _Presence:
+    """The `_Presence` of `people` on the observed `src`, from the presenter rows of
+    their spellings alone."""
     identities = await reader_identity.resolve_readers(src.org, people)
     spellings = {
-        p: source_access.person_spellings(r.subject) if (r := identities.get(p)) else []
+        p: tuple(source_access.person_spellings(r.subject)) if (r := identities.get(p)) else ()
         for p in people
     }
     rows = await presenter_store.people_rows(
@@ -491,13 +494,13 @@ async def _presence(src: KnowledgeSource, people: Sequence[str]) -> _Presence:
     )
     bound = int(settings.knowledge_source_acl_stale_seconds)
     at = source_access.now()
-    presenting = frozenset(
-        s
+    ended = {
+        s: r.last_complete_listing_at
         for r in rows
         if observed.fresh(r, bound, at)
         for s in source_access.person_spellings(r.person)
-    )
-    return _Presence(spellings, presenting)
+    }
+    return _Presence(spellings, ended)
 
 
 # Each distinct list of the source's copies, with how many copies hold it and whom of
@@ -714,11 +717,12 @@ class AudienceRead:
 
 def audience_read() -> AudienceRead | None:
     """The bound request's read under a group audience, when a bot makes it
-    (`reach.Reach.bot`): the one read under an audience that may serve a per-item copy,
-    through the bindings of the copy's source. None for any other: no audience, the
-    caller alone, a person or the whole-org audience, or no bot behind the call."""
+    (`reach.Reach.bot_for_group`): the one read under an audience that may serve a
+    per-item copy, through the bindings of the copy's source. None for any other: no
+    audience, the caller alone, a person or the whole-org audience, or no bot behind the
+    call."""
     r = reach.current()
-    if r is None or not r.narrowed or r.audience.kind != "group" or not r.bot:
+    if r is None or not r.bot_for_group:
         return None
     return AudienceRead(r.bot, r.audience.wire(), r.person)
 
@@ -733,6 +737,19 @@ def row_binds(row: Mapping[str, Any], read: AudienceRead) -> bool:
     options = domain.json_object(str(row.get("options_json") or ""))
     enrolments = admission.parse(options.get(admission.AUDIENCE_ADMISSION)) or ()
     return bool(admission.bound_for(enrolments, read.bot, read.group))
+
+
+async def bound_source(
+    org: str, namespace: str, name: str, source_id: str
+) -> KnowledgeSource | None:
+    """The latest registration of the source `name` in `namespace` while it is still the
+    source `source_id`, active, and one that takes an enrolment (`admits`): what a bot's
+    read under a group audience binds (`bind`). None otherwise, whose bindings admit
+    nothing."""
+    src = await source_store.latest_source(org, namespace, name)
+    if src is None or src.source_id != source_id or not src.active or not admits(src):
+        return None
+    return src
 
 
 @dataclass(slots=True)
@@ -826,35 +843,16 @@ async def bind(
 
 async def _presenting_bound(src: KnowledgeSource, bound: Bound) -> Bound:
     """`bound` of the observed `src`, with who of its people present with a fresh listing
-    and the spellings their presenter sets name them by; its evidence leaves the bound
-    with the oldest of their listings."""
-    identities = await reader_identity.resolve_readers(src.org, bound.people)
-    spellings = {
-        p: tuple(source_access.person_spellings(r.subject)) if (r := identities.get(p)) else ()
-        for p in bound.people
-    }
-    stale_s = int(settings.knowledge_source_acl_stale_seconds)
-    at = source_access.now()
-    rows = await presenter_store.people_rows(
-        src.org, src.source_id, {s for held in spellings.values() for s in held}
-    )
-    ended = {
-        spelling: as_aware_utc(row.last_complete_listing_at)
-        for row in rows
-        if observed.fresh(row, stale_s, at)
-        for spelling in source_access.person_spellings(row.person)
-    }
-    presenting = frozenset(p for p in bound.people if ended.keys() & set(spellings[p]))
-    ends = [ended[s] for p in presenting for s in spellings[p] if s in ended]
+    and the spellings their presenter sets name them by (`_presence`); its evidence leaves
+    the bound with the oldest of their listings."""
+    presence = await _presence(src, bound.people)
+    presenting = frozenset(p for p in bound.people if presence.presents(p))
+    ends = [e for p in presenting for s in presence.spellings[p] if (e := presence.ended.get(s))]
     until = bound.until
     if presenting == set(bound.people) and ends:
-        until = min(filter(None, (until, min(ends) + timedelta(seconds=stale_s))))
-    return replace(
-        bound,
-        until=until,
-        spellings=spellings,
-        presenting=presenting,
-    )
+        stale_s = timedelta(seconds=int(settings.knowledge_source_acl_stale_seconds))
+        until = min(filter(None, (until, min(ends) + stale_s)))
+    return replace(bound, until=until, spellings=presence.spellings, presenting=presenting)
 
 
 async def active_people(
@@ -890,12 +888,14 @@ async def conversation_members(
     """The member list of `conversation`, as the chat sources of `src`'s collection that
     read private channels into its mirror last synced it, with when it was read (the
     oldest of their reads): the lower-cased addresses of its human members, the union of
-    its copies' lists while a turn rewrites them. None when its members are not known: no
-    such source holds it with a list read within `knowledge_source_acl_stale_seconds`; a
-    source of the collection reports it public or a group conversation; the last read of
-    its members left one unidentified (`slack.identified`), which a list leaves out, or was
-    an older build's, which does not say; or its copies' lists do not read as one list of
-    addresses within the rows one read takes (`access_store.conversation_lists`)."""
+    its copies' lists as the storage authority holds them while a turn rewrites them.
+    None when its members are not known: no such source holds it with a list read within
+    `knowledge_source_acl_stale_seconds`; a source of the collection reports it public or
+    a group conversation; the last read of its members left one unidentified
+    (`slack.identified`), which a list leaves out, left a copy's list unwritten (the sync
+    stamps a read only once every copy holds its list), or was an older build's, which
+    does not say; or its copies' lists do not read as one list of addresses within the
+    rows one read takes (`access_store.conversation_lists`)."""
     with sequential_reads():
         chats = [
             s
@@ -1048,6 +1048,7 @@ __all__ = [
     "answer",
     "audience_read",
     "bind",
+    "bound_source",
     "conversation_members",
     "conversation_states",
     "dry_run",

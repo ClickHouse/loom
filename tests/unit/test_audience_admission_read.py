@@ -29,7 +29,7 @@ from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, named_only, to_json
 from server.knowledge.domain.audience_admission import Binding, Enrolment
-from server.knowledge.domain.slack import channel_entry
+from server.knowledge.domain.slack import channel_entry, channel_prefix
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import labels, read_receipts, run_reads
 from server.memory.domain.read_receipts import DOCUMENT, Item, Noted
@@ -331,8 +331,9 @@ async def test_a_conversations_members_are_its_copies_listed_addresses(
         {"entry": {"acl_state": "unread"}},
         {"entry": {"members_read_at": (AT - timedelta(days=30)).isoformat()}},
         {"entry": {"status": "channel_public"}},
-        # The last read left a member unidentified, whom no list names, or an older
-        # build's read said nothing of it.
+        # The last read left a member unidentified, whom no list names, or a copy's list
+        # unwritten, which keeps an older read's members, or an older build's read said
+        # nothing of it.
         {"entry": {"members_identified_at": ""}},
         {"entry": {"members_read_at": AT.isoformat()}},
         {"lists": []},
@@ -350,6 +351,38 @@ async def test_a_conversation_whose_members_are_not_known_reads_as_none(
     if "lists" in change:
         chat["lists"] = change["lists"]
     assert await app.conversation_members(_source(), "C0ENG") is None
+
+
+async def test_under_the_postgres_authority_a_conversations_lists_are_its_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the conversation's lists are read from ClickHouse under the Postgres
+    authority, whose rows lag the committed lists until they are published, or when a
+    key range past its bound or lists past theirs read as known."""
+    asked: list[tuple[Any, ...]] = []
+    answer: list[dict[str, Any]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "loom.knowledge_heads" in sql
+        asked.append(args)
+        return answer
+
+    store = app.access_store
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg, "fetch", fetch)
+    prefix = channel_prefix("T1", "C0ENG")
+    held = to_json(AccessList(emails=(BO, CY)))
+    answer[:] = [{"n": 3, "access_json": held}]
+    assert await store.conversation_lists(ORG, MIRROR, CHAT, prefix) == [held]
+    # The conversation's key range: its prefix up to the prefix with its last character
+    # raised by one.
+    assert asked[0][:5] == (ORG, MIRROR, prefix, prefix[:-1] + "0", CHAT)
+    answer[:] = [{"n": 1, "access_json": None}]
+    assert await store.conversation_lists(ORG, MIRROR, CHAT, prefix) == []
+    answer[:] = [{"n": store.CONVERSATION_ROWS_MAX + 1, "access_json": held}]
+    assert await store.conversation_lists(ORG, MIRROR, CHAT, prefix) is None
+    answer[:] = [{"n": 3, "access_json": to_json(AccessList(emails=(e,)))} for e in (BO, CY, DEE)]
+    assert await store.conversation_lists(ORG, MIRROR, CHAT, prefix) is None
 
 
 # ------------------------------------------------------------------ the copies
@@ -518,16 +551,23 @@ def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
 async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a binding whose accountable person left is not listed for each source
+    that holds it, or when a person two sources name is read once a source."""
     ops = Binding("group:ops", "", True, BO)
     src = dataclasses.replace(_source(Enrolment(BOT, (ENG, ops))), created_at=AT, updated_at=AT)
+    other = dataclasses.replace(src, name="plans", source_id="5" * 8 + SOURCE[8:])
     monkeypatch.setattr(
-        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src, other])
     )
+    resolved: list[list[str]] = []
+    checked: list[list[str]] = []
 
     async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        resolved.append(sorted(subjects))
         return {s: ReaderIdentity(s, frozenset({s}), frozenset()) for s in subjects}
 
     async def any_deactivated(emails: list[str], *, org: str) -> bool:
+        checked.append(emails)
         return ANN in emails
 
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
@@ -538,17 +578,14 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
         10,
         None,  # type: ignore[arg-type]
     )
-    assert (total, capped) == (1, False)
-    (entry,) = entries
-    assert (entry.target_kind, entry.target_key, entry.ref, entry.label, entry.state) == (
-        "binding",
-        "design-decks",
-        BOT,
-        "group:eng",
-        "accountable_person_inactive",
-    )
+    assert (total, capped) == (2, False)
+    assert resolved == [[ANN, BO]] and sorted(checked) == [[ANN], [BO]]
+    assert [(e.target_kind, e.target_key, e.ref, e.label, e.state) for e in entries] == [
+        ("binding", name, BOT, "group:eng", "accountable_person_inactive")
+        for name in ("design-decks", "plans")
+    ]
     # The entry never names the person.
-    assert ANN not in repr(dataclasses.asdict(entry))
+    assert ANN not in repr([dataclasses.asdict(e) for e in entries])
 
 
 # ------------------------------------------------------------------ the plan

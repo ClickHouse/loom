@@ -1599,7 +1599,6 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     the bindings read of their accountable people go to the plan's discovery keys. A read
     that fails raises, and `prepare` serves no copy."""
     from server.knowledge.app import audience_admission
-    from server.knowledge.store import sources as source_store
 
     names = {(r["namespace"], r["source_id"]): str(r["name"]) for r in rows}
     held = plan.sources | {key: o.namespace for key, o in plan.observed.items()}
@@ -1607,17 +1606,14 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
     reads = audience_admission.BindReads()
     # Decision statements: each binding's evidence decides what the audience reads.
     with decision_reads():
-        for key, original in sorted(held.items()):
-            src = await source_store.latest_source(plan.org, original, names[(original, key[1])])
-            if (
-                src is None
-                or src.source_id != key[1]
-                or not src.active
-                or not audience_admission.admits(src)
-            ):
-                bound[key] = audience_admission.Bound(code="audience_unbound")
-                continue
-            bound[key] = await audience_admission.bind(src, key[0], read, reads)
+        for (mirror, source_id), original in sorted(held.items()):
+            name = names[(original, source_id)]
+            src = await audience_admission.bound_source(plan.org, original, name, source_id)
+            bound[(mirror, source_id)] = (
+                audience_admission.Bound(code="audience_unbound")
+                if src is None
+                else await audience_admission.bind(src, mirror, read, reads)
+            )
     accountable = {p for b in bound.values() if b.code is None for p in b.accountable}
     plan.audience_identities.update({p: reads.people.get(p) for p in accountable})
     plan.admission = bound

@@ -346,12 +346,13 @@ async def accountable_people_needed(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The audience bindings of the namespace's active sources whose accountable person
-    is no active person of the org (`audience_admission.inactive_people`), one entry a
-    source, bot and group, by source, bot and group: the whole count, and at most `limit`
-    of them. The kind's listing role already asked the caller for admin, the role that
-    names a new accountable person. An entry names the source, the bot (its ref) and the
-    group audience, and waits since the source's registration was last written; never
-    the person. The count is exact: a source holds a bounded set of bindings."""
+    is no active person of the org (`audience_admission.inactive_people`, each person
+    read once however many sources name them), one entry a source, bot and group, by
+    source, bot and group: the whole count, and at most `limit` of them. The kind's
+    listing role already asked the caller for admin, the role that names a new
+    accountable person. An entry names the source, the bot (its ref) and the group
+    audience, and waits since the source's registration was last written; never the
+    person. The count is exact: a source holds a bounded set of bindings."""
     # Imported here: the bindings' check reads the read plan, which imports this plane.
     from server.knowledge.app import audience_admission
 
@@ -361,17 +362,16 @@ async def accountable_people_needed(
             for s in await sources_store.list_sources(org, namespace)
             if s.active and s.audience_admission
         ]
+    inactive = await audience_admission.inactive_people(
+        org, {b.accountable for s in bound for e in s.audience_admission for b in e.bindings}
+    )
     rows: list[tuple[str, str, str, Any]] = []
     for s in bound:
-        enrolments = s.audience_admission or ()
-        inactive = await audience_admission.inactive_people(
-            org, {b.accountable for e in enrolments for b in e.bindings}
-        )
         since = s.updated_at or s.created_at or utc_now()
         rows += sorted(
             {
                 (s.name, e.bot, b.group, since)
-                for e in enrolments
+                for e in s.audience_admission
                 for b in e.bindings
                 if b.accountable in inactive
             }

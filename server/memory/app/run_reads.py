@@ -300,11 +300,10 @@ def person_read_as(auth: AuthInfo) -> str:
 
 def item_reader(auth: AuthInfo) -> str:
     """The person a request's item entries name as their reader: none for a bot's read
-    under a group audience, the one read that serves a per-item item for an audience
-    (`audience_admission.audience_read`), whose items its group's members read and no one
-    person; else the person the request reads as (`person_read_as`)."""
+    under a group audience (`reach.Reach.bot_for_group`), whose items its group's members
+    read and no one person; else the person the request reads as (`person_read_as`)."""
     bound = reach.current()
-    if bound is not None and bound.narrowed and bound.audience.kind == "group" and bound.bot:
+    if bound is not None and bound.bot_for_group:
         return ""
     return person_read_as(auth)
 

@@ -348,3 +348,11 @@ async def test_an_audience_names_a_group_and_a_bot(world: World) -> None:
         KnowledgeAccessExplainInput(
             org=ORG, namespace=NS, item=ITEM, principal="sa:x", audience="g" * 300
         )
+    # The audience is stripped as the other fields are, and blank asks of a person.
+    stripped = KnowledgeAccessExplainInput(
+        org=ORG, namespace=NS, item=ITEM, principal="sa:x", audience=" group:eng "
+    )
+    blank = KnowledgeAccessExplainInput(
+        org=ORG, namespace=NS, item=ITEM, principal="sa:x", audience="  "
+    )
+    assert (stripped.audience, blank.audience) == ("group:eng", "")

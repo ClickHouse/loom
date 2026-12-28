@@ -13,9 +13,10 @@ from server.knowledge.domain.access_explain import AccessCode
 __all__ = ["AccessCode", "KnowledgeAccessExplainInput", "KnowledgeAccessExplainOutput"]
 
 
-def _stripped(*, max_length: int) -> StringConstraints:
-    """Text that is stripped of surrounding whitespace, then holds 1 to `max_length` characters."""
-    return StringConstraints(strip_whitespace=True, min_length=1, max_length=max_length)
+def _stripped(*, max_length: int, min_length: int | None = 1) -> StringConstraints:
+    """Text that is stripped of surrounding whitespace, then holds at most `max_length`
+    characters and at least `min_length` (None: it may be empty)."""
+    return StringConstraints(strip_whitespace=True, min_length=min_length, max_length=max_length)
 
 
 class KnowledgeAccessExplainInput(BaseModel):
@@ -45,9 +46,8 @@ class KnowledgeAccessExplainInput(BaseModel):
             "subject names it: `sa:<bot>`."
         ),
     )
-    audience: str = Field(
+    audience: Annotated[str, _stripped(max_length=256, min_length=None)] = Field(
         "",
-        max_length=256,
         description=(
             "A group audience, `group:<id>`: explain the read of the bot `principal` names "
             "under it, as the bindings of each copy's source admit it. Empty for a person."

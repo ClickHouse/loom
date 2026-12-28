@@ -211,14 +211,17 @@ async def people_rows(
     org: str, source_id: str, persons: Collection[str], *, ch: _CHClient | None = None
 ) -> list[PresenterRow]:
     """The latest row on the source of each of `persons` who ever presented to it, stopped
-    ones included, by person, read on the sort key. None of `persons` reads nothing."""
-    if not persons:
+    ones included, by person, read on the sort key: one row a person at most. None of
+    `persons` reads nothing."""
+    wanted = sorted(set(persons))
+    if not wanted:
         return []
     with query_tag("knowledge.presenters.people"), decision_reads(), own_write_reads():
         found = await (ch or _default_client()).query_all(
             f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}} "
-            "AND source_id = {id:String} AND person IN {persons:Array(String)} ORDER BY person",
-            params={"org": org, "id": source_id, "persons": sorted(persons)},
+            "AND source_id = {id:String} AND person IN {persons:Array(String)} "
+            "ORDER BY person LIMIT {limit:UInt32}",
+            params={"org": org, "id": source_id, "persons": wanted, "limit": len(wanted)},
         )
     return [_row(org, r) for r in found]
 

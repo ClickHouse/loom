@@ -25,7 +25,7 @@ from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY
 from server.settings import settings
 
 # not a setting: the distinct lists one conversation's copies may hold mid-turn, and the
-# rows of loom.documents one read of them takes, past which the conversation's members
+# rows of its key range one read of them takes, past which the conversation's members
 # read as unknown
 CONVERSATION_LISTS_MAX = 2
 CONVERSATION_ROWS_MAX = 200_000
@@ -400,13 +400,16 @@ async def conversation_lists(
 ) -> list[str] | None:
     """The distinct stored access lists (`access_json`) of a chat source's live copies of
     one conversation in `mirror`: those whose address starts with `prefix`, the
-    conversation's (`slack.channel_prefix`). A sync writes every copy of a conversation
-    under its one member list, so a turn that rewrote them answers one; [] when the
-    mirror holds none. None when they hold more than CONVERSATION_LISTS_MAX, or the
-    conversation's key range more than CONVERSATION_ROWS_MAX rows, which ClickHouse
-    refuses from the parts' index before it reads. One decision statement on the key's
-    prefix, for the read-time check of a binding's conversation: the list never leaves
-    the private work it is read in."""
+    conversation's (`slack.channel_prefix`), as the storage authority holds them, so a
+    list committed and not yet published under the Postgres authority is read
+    (`_pg_conversation_lists`). A sync writes every copy of a conversation under its one
+    member list, so a turn that rewrote them answers one; [] when the mirror holds none.
+    None when they hold more than CONVERSATION_LISTS_MAX, or the conversation's key range
+    more than CONVERSATION_ROWS_MAX rows, which ClickHouse refuses from the parts' index
+    before it reads. One decision statement on the key's prefix, for the read-time check
+    of a binding's conversation: the list never leaves the private work it is read in."""
+    if pg.enabled():
+        return await _pg_conversation_lists(org, mirror, source_id, prefix)
     try:
         with decision_reads():
             rows = await (ch or _default_client()).query_all(
@@ -432,6 +435,43 @@ async def conversation_lists(
             raise
         return None
     lists = [str(r["access_json"]) for r in rows]
+    return None if len(lists) > CONVERSATION_LISTS_MAX else lists
+
+
+# The conversation's key range read at most $6 rows deep (`n`, how many were), and the
+# distinct lists of the live copies of source $5 among them; one row with no list for none.
+_PG_CONVERSATION_LISTS = (
+    "WITH span AS MATERIALIZED (SELECT h.row -> 'access_json' AS access_json, "
+    "NOT h.deleted AND h.row ->> 'superseded_at' IS NULL AND length(h.source_uri) > 37 "
+    "AND right(h.source_uri, 37) = '#' || $5::text AS live FROM loom.knowledge_heads h "
+    "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri >= $3 AND h.source_uri < $4 "
+    "LIMIT $6) "
+    "SELECT c.n, d.access_json FROM (SELECT count(*) AS n FROM span) c "
+    "LEFT JOIN (SELECT DISTINCT access_json FROM span WHERE live LIMIT $7) d ON true"
+)
+
+
+async def _pg_conversation_lists(
+    org: str, mirror: str, source_id: str, prefix: str
+) -> list[str] | None:
+    """`conversation_lists` from the heads under the Postgres authority, on the key's
+    range: the addresses from `prefix` up to the prefix with its last character raised by
+    one, which the columns' bytewise order (COLLATE "C") makes the addresses under it."""
+    if pg.unstorable([org, mirror, prefix]):
+        return []
+    rows = await pg.fetch(
+        _PG_CONVERSATION_LISTS,
+        org,
+        mirror,
+        prefix,
+        prefix[:-1] + chr(ord(prefix[-1]) + 1),
+        source_id,
+        CONVERSATION_ROWS_MAX + 1,
+        CONVERSATION_LISTS_MAX + 1,
+    )
+    if int(rows[0]["n"]) > CONVERSATION_ROWS_MAX:
+        return None
+    lists = [str(pg.restore_text(r["access_json"])) for r in rows if r["access_json"] is not None]
     return None if len(lists) > CONVERSATION_LISTS_MAX else lists
 
 
