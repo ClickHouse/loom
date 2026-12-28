@@ -768,7 +768,12 @@ async def test_a_page_answered_200_with_a_body_not_json_every_time_is_stuck(
     # The last answer's status, named as an answer that could not be read.
     assert stuck.value.status == 200 and str(stuck.value).endswith("(bad_answer)")
     assert len(fake.requests) == 3 and clock.sleeps == [1, 2]
-    # Outside a page step, the request fails at once with the answer's status.
+
+
+async def test_a_single_request_answered_200_with_a_body_not_json_fails_at_once(
+    fake: FakeGitHub,
+) -> None:
+    """Outside a page step, the request fails at once with the answer's status."""
     fake.queue(f"/repos/{REPO}", _html())
     with pytest.raises(github_issues.NotJson) as failed:
         await github_issues.repository(_inst(), REPO)

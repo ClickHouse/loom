@@ -1228,12 +1228,12 @@ def _stuck(
     repo.state.update(status="no_access", status_reason=reason, reset_at="")
     log.warning(
         "knowledge_source_sync: github source %s repository %s: page stuck at size %d after "
-        "%d tries (status %d)",
+        "%d tries (%s)",
         src.source_id,
         repo.key,
         e.size,
         e.tries,
-        e.status,
+        reason,
     )
     repo.failed_with = repo.failed_with or f"listing_stuck: {repo.key} {e}"
     return False

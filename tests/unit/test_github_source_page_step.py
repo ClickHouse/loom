@@ -1,10 +1,10 @@
-"""A `github` source's listing page that fails with a server error or no answer
-(server/knowledge/app/source_sync_github.py, `server.clients.page_step`): it is asked again
-at smaller sizes, from the same place, before the repository is stuck there; a stuck
-repository keeps what the turn read before the page, its stamp at the last whole page and
-every stored issue, and the next turn asks the page again. Over the registry, documents and
-GitHub API fakes of test_knowledge_source_sync_github; every repository, issue and comment
-is made up there, and no pause is waited out: the pauses move a manual clock that
+"""A `github` source's listing page that fails with a server error, no answer or a body that is
+not JSON (server/knowledge/app/source_sync_github.py, `server.clients.page_step`): it is
+asked again at smaller sizes, from the same place, before the repository is stuck there; a
+stuck repository keeps what the turn read before the page, its stamp at the last whole page
+and every stored issue, and the next turn asks the page again. Over the registry, documents
+and GitHub API fakes of test_knowledge_source_sync_github; every repository, issue and
+comment is made up there, and no pause is waited out: the pauses move a manual clock that
 `page_step` reads on top of the pass's own."""
 
 from __future__ import annotations

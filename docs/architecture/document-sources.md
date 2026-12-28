@@ -6406,8 +6406,8 @@ deployment's operator creates and installs:
   listing's own stamp still matches. One GitHub answers missing for is counted `gone`,
   and a complete pass retires it; one of a repository whose item no longer sets `pulls`,
   or every one while the installation does not read pull requests, is `skipped`, and so
-  is one whose page fails with a server error or no answer, asked once. A rate limit ends
-  the pass `rate_limited`.
+  is one whose page fails with a server error, no answer or a body that is not JSON, asked
+  once. A rate limit ends the pass `rate_limited`.
 - **People.** Each author and commenter is a participant named by login and keyed by
   GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a

@@ -1,16 +1,16 @@
 """A listing page that fails is asked again smaller before its listing is declared stuck.
 
-A page a server error or a missing answer kept from being read may answer when asked for
-fewer entries: an upstream that times out on a page of large entries can still serve a
-smaller one. `fetch_stepping` asks the page again up to the operator's number of times
-(`knowledge_page_retries`), each at half the size before and never below the floor
-(`knowledge_page_size_floor`), with a growing pause between tries. A page still failing
-raises `PageStuck`, which says where, at which size, after how many tries and with which
-last status, and holds no response text; the caller keeps what it read before the page.
-Which failures are worth a smaller try is the client's to say (`transient`): a refusal, a
-rate limit or a bound passed is not, and raises at once. A caller with a deadline gives it
-(`StepPolicy.until`): no try starts past it, so the steps never outlast the work around
-them, and the page is stuck there with the tries it had.
+A page a server error, a missing answer or a body that is not JSON kept from being read may
+answer when asked for fewer entries: an upstream that times out on a page of large entries
+can still serve a smaller one. `fetch_stepping` asks the page again up to the operator's
+number of times (`knowledge_page_retries`), each at half the size before and never below the
+floor (`knowledge_page_size_floor`), with a growing pause between tries. A page still
+failing raises `PageStuck`, which says where, at which size, after how many tries and with
+which last status, and holds no response text; the caller keeps what it read before the
+page. Which failures are worth a smaller try is the client's to say (`transient`): a
+refusal, a rate limit or a bound passed is not, and raises at once. A caller with a deadline
+gives it (`StepPolicy.until`): no try starts past it, so the steps never outlast the work
+around them, and the page is stuck there with the tries it had.
 
 Every try goes through the caller's `fetch`, so it draws from the upstream budget as any
 request does; a budget that refuses one raises the client's rate-limit error, which no
