@@ -1009,6 +1009,7 @@ async def _scope(
     reason = fields["reason"]
     detail = rules.detail(
         reason,
+        scope=scope,
         serving=serving,
         configured=state.configured,
         limit=facts.get("limit", ""),

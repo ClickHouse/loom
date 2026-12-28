@@ -24,6 +24,7 @@ import json
 import time
 import types
 from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -395,7 +396,7 @@ async def test_a_recall_check_the_budget_cut_goes_on_from_its_kept_reference(
 ) -> None:
     """A check cut after its first exact scan keeps its sample and that scan in the
     build row's detail; the next pass reads the sampled vectors again by key and scans
-    only the rest, and a serve or a failure drops the reference."""
+    only the rest."""
     copy = _Copy(needs=1, sampled=2)
     _recall_copy(monkeypatch, copy)
     clusters, runs = _clusters()
@@ -1037,17 +1038,24 @@ async def test_the_builds_in_flight_count_a_shadow_build_under_way(
 
 
 def test_the_shadows_turns_take_builds_under_way_first_and_the_queued_oldest_first() -> None:
+    """The queued wait their turn by when their wait began: a row written again for a
+    changed wait, younger than a row queued after it, keeps its place ahead."""
+
+    def queued(at: datetime, age_ms: int) -> dict[str, Any]:
+        return {"value": vi.QUEUED, "detail": {vi.QUEUED_AT: vi.stamp_text(at)}, "age_ms": age_ms}
+
+    began = datetime(2030, 1, 1, tzinfo=UTC)
     rows = {
-        "queued_new": {"value": vi.QUEUED, "age_ms": 10},
+        "queued_new": queued(began + timedelta(minutes=5), age_ms=500),
         "unbegun": {},
         "ready": {"value": vi.READY},
-        "queued_old": {"value": vi.QUEUED, "age_ms": 500},
+        "queued_old_rewritten": queued(began, age_ms=10),
         "verifying": {"value": vi.VERIFYING},
     }
     assert sorted(rows, key=lambda name: app._turn_order(rows[name])) == [
         "verifying",
         "ready",
-        "queued_old",
+        "queued_old_rewritten",
         "queued_new",
         "unbegun",
     ]
@@ -1130,6 +1138,41 @@ async def test_a_build_that_waits_on_its_deletes_fails_once_it_waited_the_limit(
     _value, detail = world.written(methods.SHADOW_BUILD_SLOT)[-1]
     assert detail["reason"] == vi.DELETES_UNAPPLIED and detail["prune"] == 7
     assert world.failed == [(vector_ivf_build.COPY_TABLE_NAME, vi.DELETES_UNAPPLIED)]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "value"), [(vector_ivf_build.PASSED, vi.READY), (vi.FAILED, vi.FAILED)]
+)
+async def test_a_served_or_failed_check_drops_its_kept_reference(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, value: str
+) -> None:
+    """The sample and exact scans a cut check kept serve that check alone: the build row
+    a serve or a failure writes holds none of them."""
+    kept = vector_ivf_build.reference_detail([("u1", 0, 1)], [{("n0", 0, 1): 0.1}])
+    verifying: dict[str, Any] = {
+        "phase": vi.PHASE_VERIFY,
+        "generation": 6,
+        "sets": SETS,
+        vector_ivf_build.RECALL_REFERENCE: {**kept, "sets": [1]},
+    }
+    world = _World(
+        monkeypatch,
+        **{
+            methods.SHADOW_BUILD_SLOT: _build(vi.VERIFYING, **verifying),
+            methods.SHADOW_GENERATION_SLOT: _named(0, age_ms=UNREAD_MS),
+        },
+    )
+    world.generations = {6: _generation(10, 11, 12, 13)}
+
+    async def check_recall(*_: Any, **__: Any) -> app.Recall:
+        return app.Recall(2, 0.97 if verdict == vector_ivf_build.PASSED else 0.5, verdict)
+
+    monkeypatch.setattr(app, "check_recall", check_recall)
+
+    assert await world.turn() == value
+    _value, detail = world.written(methods.SHADOW_BUILD_SLOT)[-1]
+    assert vector_ivf_build.RECALL_REFERENCE not in detail
+    assert bool(world.written(methods.SHADOW_GENERATION_SLOT)) == (value == vi.READY)
 
 
 async def test_a_failed_build_begins_again_a_day_after_its_last_write(

@@ -76,6 +76,7 @@ import functools
 import json
 import logging
 import secrets
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -220,6 +221,12 @@ class _Turn:
         self.build, self.build_age_ms = value, 0
         return value
 
+    async def set_sizes(self) -> tuple[dict[int, dict[int, int]], dict[int, int]]:
+        """The shadow's copy rows of the serving model by label set, then by cluster
+        (`copy_repo.set_sizes`), and each set's rows of every cluster."""
+        sizes = await copy_repo.set_sizes(self.org, self.shadow, model=self.env.model)
+        return sizes, {s: sum(by.values()) for s, by in sizes.items()}
+
     def numbered(self) -> dict[str, int]:
         """The highest generation number the shadow's builds used, as a build row carries
         it to the next build (`NUMBERED`); none before the first."""
@@ -357,14 +364,16 @@ def _asked(held: Mapping[tuple[str, str, str], Mapping[str, Any]], org: str, tar
 def _turn_order(row: Mapping[str, Any]) -> tuple[int, int]:
     """Builds under way first, then the settled ones, then the queued oldest first, as
     the documents build takes its turns: a build that holds a slot goes on before one
-    that waits for it."""
+    that waits for it. A queued build's age is its wait's (`vi.QUEUED_AT`), which a
+    write of a changed wait keeps (`_queue`), not the row's, which that write restarts."""
     value = str(row.get("value") or "")
     if budget.clusters_in_flight(value):
         return (0, 0)
     if value in (vi.READY, vi.FAILED):
         return (1, 0)
     if value == vi.QUEUED:
-        return (2, -int(row.get("age_ms") or 0))
+        queued_ms = vi.stamp_ms((row.get("detail") or {}).get(vi.QUEUED_AT))
+        return (2, sys.maxsize if queued_ms is None else queued_ms)
     return (3, 0)
 
 
@@ -477,8 +486,7 @@ async def _train(t: _Turn) -> str | None:
         if not await t.still_asked():
             return "waiting"
         env, d = t.env, t.detail
-        sizes = await copy_repo.set_sizes(t.org, t.shadow, model=env.model)
-        rows = {s: sum(by.values()) for s, by in sizes.items()}
+        sizes, rows = await t.set_sizes()
         present = {cid for by in sizes.values() for cid in by}
         g = await t.next_generation()
         planned = domain.plan(
@@ -602,8 +610,8 @@ async def _rewrite(t: _Turn) -> str | None:
     range of its own (`copy_repo.rewrite_rows(within_set=True)`), in set order, so no
     row of a set read whole is read. The moved rows' deletes, the cursor and the batches
     that wait for unapplied deletes are the documents build's
-    (`vector_ivf_build._rewrite`). Then every centroid moves to the mean of the rows
-    its id holds (`_to_members`)."""
+    (`vector_ivf_build.rewrite_in_batches`). Then every centroid moves to the mean of
+    the rows its id holds (`_to_members`)."""
     async with vector_ivf_maintenance.clusters_lease(t.org, t.shadow) as mine:
         if not mine:
             return vi.CLUSTERING
@@ -614,67 +622,56 @@ async def _rewrite(t: _Turn) -> str | None:
 async def _rewrite_held(t: _Turn) -> str | None:
     env, d = t.env, t.detail
     runs = t.runs
-    by_set = {r.set_id: r for r in runs}
     cents = await _generation(t, int(d["generation"]), runs)
     rows_wanted = vector_ivf_build.batch_rows(env.dim)
-    after = _cursor(d.get(CURSOR), runs)
-    moved: list[copy_repo.RewriteKey] = []
 
-    async def deletes(keys: Sequence[copy_repo.RewriteKey]) -> None:
-        await vector_ivf_build.delete_moved(t.org, t.shadow, keys, model=env.model, detail=d)
-
-    while not env.spent():
-        unapplied = await copy_repo.rewrites_unapplied(t.org, t.shadow)
-        if unapplied >= copy_repo.REWRITE_DELETES_AHEAD:
-            await deletes(moved)
-            return await _waits(t, unapplied, vi.CLUSTERING)
-        d.pop(WAITING, None)
-        if not await t.still_asked():
-            await deletes(moved)
-            return "waiting"
-        run = by_set[after[0]]
-        if run.set_id not in cents:
-            raise GenerationGone(f"generation {d['generation']} holds no cluster of a set")
-        began = time.monotonic()
-        rows = await copy_repo.rewrite_rows(
-            t.org,
-            t.shadow,
-            model=env.model,
-            ids=(run.first, run.last),
-            after=after,
-            rows=rows_wanted,
-            within_set=True,
-        )
-        if not rows:
-            following = [r for r in runs if r.set_id > run.set_id]
-            if following:
-                after = (following[0].set_id, 0, "", 0, 0)
+    async def read(after: copy_repo.RewriteKey) -> vector_ivf_build.Batch:
+        """The next batch of the set `after` is in, else of the first set after it that
+        holds rows to move, each set read within its own key range and moved into its
+        own run."""
+        for run in runs:
+            if run.set_id < after[0]:
                 continue
-            await deletes(moved)
-            await _to_members(t, runs)
-            d.pop(CURSOR, None)
-            d["phase"] = vi.PHASE_VERIFY
-            await t.write(vi.VERIFYING)
-            return None
-        keys = await vector_ivf_maintenance.rewrite_batch(
-            t.org,
-            t.shadow,
-            model=env.model,
-            cents=cents[run.set_id],
-            ids=(run.first, run.last),
-            rows=rows,
-            deadline=began + vector_ivf_build.INSERT_BY_SECONDS,
-        )
-        if not keys:
-            break  # too late to commit inside the fill limit: read again
-        moved += keys
-        after = keys[-1]
-        *full, moved = copy_repo.rewrite_groups(moved)
-        for group in full:
-            await deletes(group)
-    await deletes(moved)
-    await t.write(vi.CLUSTERING)
-    return vi.CLUSTERING
+            if run.set_id not in cents:
+                raise GenerationGone(f"generation {d['generation']} holds no cluster of a set")
+            if run.set_id > after[0]:
+                after = (run.set_id, 0, "", 0, 0)
+            ids = (run.first, run.last)
+            rows = await copy_repo.rewrite_rows(
+                t.org,
+                t.shadow,
+                model=env.model,
+                ids=ids,
+                after=after,
+                rows=rows_wanted,
+                within_set=True,
+            )
+            if rows:
+                return vector_ivf_build.Batch(rows, cents[run.set_id], ids)
+        return vector_ivf_build.Batch([])
+
+    ended = await vector_ivf_build.rewrite_in_batches(
+        t.org,
+        t.shadow,
+        read,
+        model=env.model,
+        detail=d,
+        after=_cursor(d.get(CURSOR), runs),
+        spent=env.spent,
+        go_on=t.still_asked,
+    )
+    if ended.unapplied:
+        return await _waits(t, ended.unapplied, vi.CLUSTERING)
+    if ended.stopped:
+        return "waiting"
+    if not ended.done:
+        await t.write(vi.CLUSTERING)
+        return vi.CLUSTERING
+    await _to_members(t, runs)
+    d.pop(CURSOR, None)
+    d["phase"] = vi.PHASE_VERIFY
+    await t.write(vi.VERIFYING)
+    return None
 
 
 def _cursor(held: object, runs: Sequence[domain.SetRun]) -> copy_repo.RewriteKey:
@@ -767,15 +764,6 @@ class Recall:
     verdict: str = SPENT
 
 
-def _nearest(
-    found: Mapping[copy_repo.Key, float], own: copy_repo.Key
-) -> dict[copy_repo.Key, float]:
-    """The RECALL_NEIGHBOURS rows of a read, nearest first, the sampled row `own` left
-    out."""
-    kept = [(key, distance) for key, distance in found.items() if key != own]
-    return dict(sorted(kept, key=lambda kv: kv[1])[: vi.RECALL_NEIGHBOURS])
-
-
 def _reader_of(shadow: str, set_id: int) -> list[tuple[str, int]]:
     """The key ranges the label predicate gives a reader of `set_id` alone: set 0 and
     the set."""
@@ -832,7 +820,7 @@ async def check_recall(
                 pairs=whole,
                 clusters=probed,
             )
-            got, of = vi.neighbours_found(_nearest(found, own), exact)
+            got, of = vi.neighbours_found(vector_ivf_build.neighbours_of(found, own), exact)
             hits, wanted = hits + got, wanted + of
         recall = vi.recall(hits, wanted)
         if recall >= vi.RECALL_FLOOR_METHOD:
@@ -891,7 +879,7 @@ async def recall_reference(
             pairs=_reader_of(shadow, set_id),
             exact=True,
         )
-        exact.append(_nearest(found, own))
+        exact.append(vector_ivf_build.neighbours_of(found, own))
     detail[RECALL_REFERENCE] = {
         **vector_ivf_build.reference_detail([key for _s, key, _v in sample], exact),
         _SAMPLED_SETS: [set_id for set_id, _k, _v in sample],
@@ -910,8 +898,7 @@ async def _verify(t: _Turn) -> str:
         return await _waits(t, unapplied, vi.VERIFYING)
     d.pop(WAITING, None)
     g, runs = int(d["generation"]), t.runs
-    sizes = await copy_repo.set_sizes(t.org, t.shadow, model=env.model)
-    rows = {s: sum(by.values()) for s, by in sizes.items()}
+    sizes, rows = await t.set_sizes()
     fresh = {r.set_id: (sizes.get(r.set_id) or {}).get(0, 0) for r in runs}
     clusters = domain.ShadowClusters(g, await _generation(t, g, runs, fresh=fresh))
     checked = await check_recall(
@@ -1030,8 +1017,7 @@ async def _audit(t: _Turn) -> str:
     reaches the threshold, a clustered set's fresh tier holds more rows than its
     clusters, or the store lost its serving generation; else the row is written again,
     so the next look is an hour on."""
-    sizes = await copy_repo.set_sizes(t.org, t.shadow, model=t.env.model)
-    rows = {s: sum(by.values()) for s, by in sizes.items()}
+    sizes, rows = await t.set_sizes()
     clustered = {r.set_id for r in t.runs}
     planned = domain.plan(
         rows,
@@ -1111,58 +1097,45 @@ async def _retire(t: _Turn) -> str:
 async def _unfiled(t: _Turn) -> bool:
     """Move the shadow's copy rows a cluster id holds, of every model, back into the
     fresh tier, a batch at a time in key order, as the rewrite moves rows
-    (`vector_ivf_maintenance.rewrite_batch` with no centroids), their former rows
+    (`vector_ivf_build.rewrite_in_batches` with no centroids), their former rows
     deleted by literal key on the build's journal path; under the clusters lease. True
     once ClickHouse applied every delete and no such row is left: each turn begins only
     with every delete of the one before applied, so a read from the first key reads no
     row it moved."""
-    env = t.env
     if await copy_repo.rewrites_unapplied(t.org, t.shadow):
         return False
     models = await copy_repo.clustered_models(t.org, t.shadow)
     for model in models:
-        after: copy_repo.RewriteKey = (0, 0, "", 0, 0)
-        moved: list[copy_repo.RewriteKey] = []
-        while True:
-            unapplied = await copy_repo.rewrites_unapplied(t.org, t.shadow)
-            if env.spent() or unapplied >= copy_repo.REWRITE_DELETES_AHEAD:
-                await vector_ivf_build.delete_moved(
-                    t.org, t.shadow, moved, model=model, detail=t.detail
-                )
-                return False
-            began = time.monotonic()
-            rows = await copy_repo.rewrite_rows(
-                t.org,
-                t.shadow,
-                model=model,
-                ids=(0, 0),
-                after=after,
-                rows=vector_ivf_build.batch_rows(env.dim),
-            )
-            if not rows:
-                break
-            keys = await vector_ivf_maintenance.rewrite_batch(
-                t.org,
-                t.shadow,
-                model=model,
-                cents=None,
-                ids=(0, 0),
-                rows=rows,
-                deadline=began + vector_ivf_build.INSERT_BY_SECONDS,
-            )
-            if not keys:
-                break  # too late to commit inside the fill limit: read again next turn
-            moved += keys
-            after = keys[-1]
-            *full, moved = copy_repo.rewrite_groups(moved)
-            for group in full:
-                await vector_ivf_build.delete_moved(
-                    t.org, t.shadow, group, model=model, detail=t.detail
-                )
-        await vector_ivf_build.delete_moved(t.org, t.shadow, moved, model=model, detail=t.detail)
+        ended = await vector_ivf_build.rewrite_in_batches(
+            t.org,
+            t.shadow,
+            functools.partial(_clustered_rows, t, model),
+            model=model,
+            detail=t.detail,
+            after=(0, 0, "", 0, 0),
+            spent=t.env.spent,
+        )
+        if not ended.done:
+            return False
     if models:
         t.log("moved its clustered rows back into the fresh tier", models=len(models))
     return not models
+
+
+async def _clustered_rows(
+    t: _Turn, model: str, after: copy_repo.RewriteKey
+) -> vector_ivf_build.Batch:
+    """The next batch of the shadow's copy rows of `model` a cluster id holds, from the
+    key `after`, to move into the fresh tier."""
+    rows = await copy_repo.rewrite_rows(
+        t.org,
+        t.shadow,
+        model=model,
+        ids=vector_ivf_build.FRESH_TIER,
+        after=after,
+        rows=vector_ivf_build.batch_rows(t.env.dim),
+    )
+    return vector_ivf_build.Batch(rows)
 
 
 # --- the read ---

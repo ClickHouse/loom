@@ -28,7 +28,7 @@ import pytest
 from server.core import naming
 from server.core.errors import OverloadedError, ValidationError
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
+from server.core.vectors.index import methods, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     DERIVED_SCOPE,
@@ -201,15 +201,20 @@ async def test_a_shadow_takes_no_fallback(world: World, asked: dict[str, str]) -
 
 
 async def test_clusters_are_set_on_a_documents_shadow_after_their_dry_run(world: World) -> None:
-    """The dry run states the shadow's own rows and writes nothing; the set queues the
-    build of the target's scope `derived`, then writes its method row, both under the
-    target's name, and the scope serves `ivf` as one cluster until a generation serves."""
+    """The dry run states the shadow's own rows, that each label set is read whole until
+    it holds the scan threshold, and writes nothing; the set queues the build of the
+    target's scope `derived`, then writes its method row, both under the target's name,
+    and the scope serves `ivf` as one cluster until a generation serves."""
     world.shadowed = frozenset({"documents"})
     world.shadow_chunks = 42
 
     dry = await _set(vi.IVF, dry_run=True)
 
     assert dry.dry_run.method == vi.IVF and not dry.changed
+    [one] = [w for w in dry.dry_run.warnings if w.code == "one_cluster"]
+    assert one.text == rules.SHADOW_ONE_CLUSTER.format(
+        rows=f"{thresholds.scan_rows('documents'):,} rows"
+    )
     assert world.written == []
     answer = await _set(vi.IVF)
 
@@ -315,12 +320,17 @@ async def test_a_documents_shadow_waiting_on_its_deletes_says_how_many(world: Wo
 
 
 async def test_a_documents_shadow_too_small_to_cluster_says_so(world: World) -> None:
+    """A shadow with no label set to cluster says that each set clusters on its own once
+    it holds the scan threshold, not the shadow as a whole."""
     _shadow_built(world, vi.READY, {"reason": vector_ivf_build.ONE_CLUSTER, "rows": 40})
 
     derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
 
     assert derived.reason == vector_ivf_build.ONE_CLUSTER
     assert (derived.generation, derived.clusters, derived.fresh_rows) == (0, None, 0)
+    assert derived.detail == rules.SHADOW_ONE_CLUSTER.format(
+        rows=f"{thresholds.scan_rows('documents'):,} rows ({thresholds.setting('documents')})"
+    )
 
 
 @pytest.mark.parametrize("cls", sorted(set(VECTOR_CLASSES) - SHADOWED_CLASSES))

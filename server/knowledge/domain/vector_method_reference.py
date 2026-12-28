@@ -33,9 +33,10 @@ from typing import Final, NamedTuple
 
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.classes import DERIVED_SCOPE, Method, VectorClass
 from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
+    SHADOW_ONE_CLUSTER,
     WarningCode,
     duration_text,
     percent,
@@ -406,7 +407,8 @@ def _cautions(
     if dry.p95_ms is None:
         warnings.append(Caution("no_reference", None, NO_REFERENCE))
     if method == vi.IVF and dry.clusters is None:
-        text = ONE_CLUSTER.format(rows=f"{scan_rows:,} rows")
+        one = SHADOW_ONE_CLUSTER if scope.scope == DERIVED_SCOPE else ONE_CLUSTER
+        text = one.format(rows=f"{scan_rows:,} rows")
         warnings.append(Caution("one_cluster", scan_setting, text))
     if method == vi.HNSW and scope.expiry_days:
         text = INDEX_ROWS_EXPIRE.format(

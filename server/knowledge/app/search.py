@@ -397,13 +397,15 @@ async def hybrid_search(
     (`vector_index_read.plan`): through its graph, its clusters or its complete copy, or
     by its scan (`_scan`), exact or codes first, which ranks a complete copy's rows, one
     read per path, all at once; their lists merge by distance, which every path computes
-    exactly from the same stored values. No index or cluster holds a shadow's chunks, and
-    no statement of the namespaces' own reads names one, so the readable shadows of the
-    namespaces are read beside them (`_shadow_scan`), each chunk once, by the shadow's
-    own method: through the copy, by the reader's label sets as key ranges, once the
-    shadow's copy is filled, by a scan of its chunks before. A graph, clustered or copy
-    read that fails or cannot fill its page is answered by the scan of its namespaces,
-    their shadows included. What ranked the leg is recorded for the request
+    exactly from the same stored values. No statement of the namespaces' own reads names
+    a shadow, so the readable shadows of the namespaces are read beside them
+    (`_shadow_scan`), each chunk once, by the shadow's own method: through the copy, by
+    the reader's label sets as key ranges, once the shadow's copy is filled, by a scan
+    of its chunks before. Through the copy, each clustered label set the reader holds is
+    read within its clusters (`shadow_clusters.routed`), and set 0, a set too small to
+    cluster, and every set under brute force or a filter are read whole. A graph,
+    clustered or copy read that fails or cannot fill its page is answered by the scan of
+    its namespaces, their shadows included. What ranked the leg is recorded for the request
     (`vector_index_read.record`), unless `record` is False, and what its statements read
     (`record_leg`), which names the leg's tier.
 
@@ -791,9 +793,10 @@ async def _shadow_scan(
     scan: Callable[..., Awaitable[list[ChunkHit]]],
 ) -> list[ChunkHit]:
     """`scan` of the readable shadows of `q.namespaces` and of those its audience cut
-    alone, none of whose chunks an index or cluster holds, each by its own method and
-    from its copy once filled (`_shadow_parts`), all at once, none outliving another's
-    failure; no statement when the request reads none."""
+    alone, each by its own method and from its copy once filled (`_shadow_parts`), all
+    at once, none outliving another's failure: within its clusters for each clustered
+    label set the reader holds, every other set whole (`_copy_where`); no statement when
+    the request reads none."""
     parts = await _shadow_parts(q)
     pages = await gather_or_cancel(
         *(

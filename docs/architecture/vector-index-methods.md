@@ -754,7 +754,8 @@ check the pass's budget cuts goes on from them in the next pass. Below the floor
 fails there, or once it has waited an hour for ClickHouse to apply the deletes of its
 rewrite, counted for `LoomVectorBuildFailed` under the copy, and begins again a day
 later. The admin status of the scope shows its clusters, probes, recall and the reason
-a build failed. Rows move only
+a build failed, or, with no set to cluster, that each label set is read whole until it
+holds the scan threshold (`one_cluster`). Rows move only
 while the `generation` row names no generation and has named none for the search hold
 (`build.unread_after_ms`), so a read that routes by the clusters served before misses no
 moved row; a ready shadow begins again once a set not clustered reaches the threshold or

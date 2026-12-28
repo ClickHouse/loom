@@ -237,6 +237,11 @@ REASON_WARMING: Final = "warming"
 # An `ivf` scope read as one cluster, with `{rows}` the rows it waits for: the status
 # names the setting beside them, a dry run's warning carries it apart.
 ONE_CLUSTER: Final = "Read as one cluster until it holds {rows}; it clusters then on its own."
+# A derived shadow's `ivf` scope with no label set to cluster: a set clusters on its own
+# rows alone, so the threshold is each set's, not the shadow's.
+SHADOW_ONE_CLUSTER: Final = (
+    "Each label set is read whole until it holds {rows}; a set clusters then on its own."
+)
 # The start of a failed `ivf` build's sentence for its unapplied deletes.
 _DELETES_LEFT: Final = (
     "ClickHouse left the deletes of the rows the build moved into their clusters "
@@ -504,6 +509,8 @@ HELD_FOR_SLOT: Final = (
     "The build's graphs fit the vector index memory budget, and it waits for a free slot "
     "under {limit} to build them or check their recall; {serving} serves until it is ready."
 )
+# `one_cluster` of a derived shadow's scope (`SHADOW_ONE_CLUSTER`).
+SHADOW_ONE_CLUSTER_DETAIL: Final = SHADOW_ONE_CLUSTER.format(rows="{rows} rows ({setting})")
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
 _METHOD_KEYS: Final = ("serving", "configured", "default")
 # A build held before it is placed: every index table it could take is at the part
@@ -546,12 +553,15 @@ def ivf_read(generation: int, *, label_sets: bool = False) -> str:
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read, and a build held for the
-    part budget (`half_limit` true) names the tables' limit when the setting is not what
-    holds it."""
+    sentence (`read` given) also says what its searches read, a build held for the part
+    budget (`half_limit` true) names the tables' limit when the setting is not what holds
+    it, and `one_cluster` of the scope `derived` (`scope` given) names the rows each
+    label set waits for."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
+    elif reason == REASON_ONE_CLUSTER and facts.get("scope") == DERIVED_SCOPE:
+        template = SHADOW_ONE_CLUSTER_DETAIL
     elif reason == vi.QUEUED and not limit:
         template = QUEUED_FOR_PASS
     elif reason == vi.HELD and not limit:
