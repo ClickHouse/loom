@@ -258,6 +258,8 @@ class Runner:
         start = time.monotonic()
         for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
             report = self.d.out / f"reconcile-{mode}.json"
+            for old in (report, report.with_name(f"{report.name}.txt")):
+                old.unlink(missing_ok=True)  # an earlier run's, which the command refuses
             args = ("--restored", "postgres", "--point", self.point, "--report", str(report))
             await self.blocking(
                 functools.partial(
@@ -797,6 +799,4 @@ def stop_times(marks: list[tuple[str, str, float]], writes: list[oracle.Write]) 
 
 
 def write_artifact(path: Path, runner: Runner) -> None:
-    import json
-
     path.write_text(json.dumps(runner.report, indent=2, default=str))

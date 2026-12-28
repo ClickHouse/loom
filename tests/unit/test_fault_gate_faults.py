@@ -76,9 +76,17 @@ async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
     assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
 
 
-@pytest.mark.parametrize("reasons", [[], [PG_JOURNAL_RESTORED], [NO_STORE]])
+@pytest.mark.parametrize(
+    ("dry_run", "apply"),
+    [
+        ([], []),
+        ([PG_JOURNAL_RESTORED], [PG_JOURNAL_RESTORED]),
+        ([NO_STORE], []),
+        ([PG_JOURNAL_RESTORED], [NO_STORE]),
+    ],
+)
 async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgres(
-    reasons: list[str], tmp_path: Path
+    dry_run: list[str], apply: list[str], tmp_path: Path
 ) -> None:
     """`loom reconcile` exits 3 for a journal the failover may have cut, and also for a
     deployment with no journal, which fails the run."""
@@ -87,15 +95,18 @@ async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgre
     def loom(*args: str, timeout: float, passes: tuple[int, ...]) -> str:
         assert passes == (0, 3)
         ran.append(args)
-        Path(args[args.index("--report") + 1]).write_text(
-            json.dumps({"recovery_target_reasons": reasons})
-        )
+        report = Path(args[args.index("--report") + 1])
+        assert not report.exists()  # the command refuses to write over one
+        reasons = apply if "--apply" in args else dry_run
+        report.write_text(json.dumps({"recovery_target_reasons": reasons}))
         return ""
+
+    (tmp_path / "reconcile-dry-run.json").write_text("an earlier run's")
 
     runner = Runner(cast(Any, SimpleNamespace(out=tmp_path, loom=loom)), cast(Workload, None), 0)
     runner.phase, runner.point = "F1b", "2026-01-01T00:00:00Z"
-    if NO_STORE in reasons:
-        with pytest.raises(GateError, match="dry-run missed the recovery target"):
+    if missed := [m for m, r in (("dry-run", dry_run), ("apply", apply)) if NO_STORE in r]:
+        with pytest.raises(GateError, match=f"{missed[0]} missed the recovery target"):
             await runner.reconcile()
         return
     await runner.reconcile()
