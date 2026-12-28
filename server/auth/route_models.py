@@ -60,6 +60,16 @@ class NamespaceRole(_Answer):
     role: str
 
 
+class DelegationRegistration(_Answer):
+    registered: bool
+    # The deployment's `auth_delegation_enabled`.
+    deployment_enabled: bool
+    # Set only when `registered`.
+    redirect_uris: list[str]
+    # The bot's row could not be read; `registered` is then false.
+    unread: bool
+
+
 class WhoamiAnswer(_Answer):
     """`GET /v1/whoami`: what a bearer token verifies as (`server.auth.routes.whoami`).
     Only `authenticated` is always present; a default below is never sent, since a key the
@@ -108,6 +118,7 @@ class WhoamiAnswer(_Answer):
     saves_to: str = ""
     read_scope: Literal["own_user", "own_session"] = "own_user"
     read_user_pinned: bool = False
+    delegation: DelegationRegistration | None = None
 
 
 class TokenExchangeAnswer(_Answer):
@@ -139,6 +150,7 @@ class OAuthErrorBody(_Answer):
 __all__ = [
     "BotFlagsAnswer",
     "CeilingAccess",
+    "DelegationRegistration",
     "NamespaceRole",
     "OAuthErrorBody",
     "PrivateNotes",

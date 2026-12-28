@@ -4080,6 +4080,13 @@ direct grant to its own subject, so the answer leaves one out unless the caller 
 grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
 since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
 
+`/v1/whoami?delegation=true` tells a bot on its own token whether it can ask a person for
+consent to read as them ([bots that read as a person](delegation.md#the-consent)):
+whether it is registered for consented delegation, whether the deployment turns delegation
+on, and its registered redirect URIs. An app offers that step only when the bot is
+registered, and answers as itself otherwise. A token acting for someone, a person's token
+and a delegation token get no `delegation`.
+
 Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
 `assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
 marked, is filed under an unmapped person: it answered people it could not match to a Loom
@@ -4524,6 +4531,13 @@ its answers to the group, and the person accountable for it.
   coverage, so a count says nothing of an item a member may not read, and a stale copy
   is withheld uncounted as well. A copy past its source's recheck age is withheld: no live
   re-read answers for an audience.
+- **An assistant answer reads the same.** An answer the bot asks under the group
+  (`assistant.ask`, the chat route) is marked mirrored as any answer over a namespace with
+  an active mirrored source is, and each of its tool calls reads at its op's gate under
+  the answer's token, which carries the bot, the audience and whether the request
+  declared session protection: the answer reads what the admission admits, and no
+  per-item copy without that declaration. An answer a trusted bot asks for a person
+  through `X-Loom-On-Behalf-Of` carries no bot on its token, so it reads no per-item copy.
 - **Each admitted read is recorded.** The read receipt of an admitted copy records the
   item, the audience and, as its `op_digest`, a digest of the group's member set
   (`audience_admission.members_digest`), never a member; it goes to the private receipts,

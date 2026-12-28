@@ -156,8 +156,10 @@ but it refuses a bearer it cannot check yet, and an answer token or one delegate
 one: served with no token, a tool call would read any namespace it names.
 
 The active mirrored-source registrations of every namespace of the answer's set mark the
-answer before budget, context or model work; an answer under a narrowed audience reads
-no mirror and is never marked. Marked responses send the marker first and use private
+answer before budget, context or model work, under an audience as for the asker alone.
+Under a narrowed audience each tool call's read plan admits only the copies an
+[audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits for the bot that asks. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
 becoming active later cannot widen an unmarked answer. Unknown admission refuses.

@@ -549,7 +549,7 @@ async def _afford(org: str, namespace: str) -> None:
 
 def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
-    answer then reads for that audience, under a token bound to it, and reads no mirror."""
+    answer then reads for that audience, under a token bound to it."""
     return answer_reach is not None and answer_reach.narrowed
 
 
@@ -727,8 +727,9 @@ async def _admitted(
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
-    # A narrowed audience reads no mirror (`reach`), so there is no mirrored answer to fix.
-    mirrored = False if _narrowed(answer_reach) else await _mirror_admission(org, readable)
+    # Under every reach: which mirrored copies an audience reads is the read plan's call
+    # (`source_access.prepare`), made for each tool call under the answer's token.
+    mirrored = await _mirror_admission(org, readable)
     # Whether the answer's token reads the mirrors: minted from this, the token never
     # reads more than the ticket says.
     reads_mirrors = mirrored and protected_for(auth)
