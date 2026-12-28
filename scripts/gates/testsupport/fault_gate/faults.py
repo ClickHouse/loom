@@ -154,18 +154,21 @@ class Runner:
         """Each erasure this phase sent has its saga row, so a kill now cuts a saga, not a
         request that no server registered; the oracle reports one refused. Their
         states at the kill go in the report."""
+        self.fact("sagas_at_kill", await self._registered_sagas())
+
+    async def _registered_sagas(self) -> dict[str, str]:
+        """The status of each saga this phase asked for, by scope type, once all have one."""
         end = time.monotonic() + 180
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
             sent = [e for e in erasures if e.state != "refused"]
-            states = [str((await self.wl.listed(e) or {}).get("status") or "") for e in sent]
+            states = [await self.wl.registered(e) or "" for e in sent]
             if erasures and all(states):
-                break
+                return {e.scope_type: s for e, s in zip(sent, states, strict=True)}
             if time.monotonic() > end:
                 missing = f"{states.count('')} of {len(sent)}"
                 raise GateError(f"{self.phase}: {missing} sagas not registered in 180 s")
             await asyncio.sleep(0.2)
-        self.fact("sagas_at_kill", {e.scope_type: s for e, s in zip(sent, states, strict=True)})
 
     async def until_org_d_left_wait(self) -> None:
         org = schedule.ORGS[3]
@@ -391,10 +394,11 @@ class Runner:
 
     async def stop_contended(self) -> None:
         """The writers of each contended scope stop now. The report gives its saga's status
-        then, empty when no server had registered one, and counts the writes that saga met."""
+        then (empty when it had none, `unknown` when the list did not answer) and counts the
+        writes that saga met."""
         contended = [e for e in self.wl.ledger.erasures if e.contended]
-        # A running saga's request has not answered yet, so the list says who registered.
-        states = {e.scope_type: await self.wl.registered(e) for e in contended}
+        listed = [(e.scope_type, await self.wl.registered(e)) for e in contended]
+        states = {scope: "unknown" if state is None else state for scope, state in listed}
         for e in contended:
             # One that ended before the kill stopped its writers then.
             e.t_stop = e.t_stop or time.time()
@@ -621,27 +625,39 @@ class Runner:
     async def erase_f4(self) -> None:
         """The erasures, sent to the workers-lease holder, which the kill ends. Under the
         Postgres authority a server runs its sagas one at a time, so there the second
-        contended erasure goes to another server: at the holder its saga would start only
-        after the kill, once its scope's writers had stopped."""
+        contended erasure goes to another server."""
         holder = await self.blocking(self.d.holder)
-        servers = [holder]
+        second = holder
         if isinstance(self.d, PostgresDeployment):
-            servers.append(next(name for name in self.wl.urls if name != holder))
-        contended_to = itertools.cycle(servers)
+            second = next(name for name in self.wl.urls if name != holder)
         for scope_type, org, value, contended in schedule.F4_SCOPES:
-            server = next(contended_to) if contended else holder
-            self._erase(scope_type, org, value, contended=contended, server=server)
             if contended:
                 contend = self._contend(scope_type, org, value)
                 self.background.append(asyncio.create_task(contend))
+        await self._send_f4(holder, second)
         self.killed_target = holder
 
+    async def _send_f4(self, first: str, second: str) -> None:
+        """The contended erasures, one to each server, then the quiet ones to `first` once
+        both contended sagas are registered: the kill stops those scopes' writers, so a saga
+        that starts after it would run on a quiet scope."""
+        servers = itertools.cycle((first, second))
+        for scope_type, org, value, contended in schedule.F4_SCOPES:
+            if contended:
+                server = next(servers)
+                self._erase(scope_type, self.wl.org(org), value, contended=True, server=server)
+        await self._registered_sagas()
+        for scope_type, org, value, contended in schedule.F4_SCOPES:
+            if not contended:
+                self._erase(scope_type, self.wl.org(org), value, server=first)
+
     async def _contend(self, scope_type: str, org: str, value: str) -> None:
-        """Bulk writes in a contended scope beside its erasure: the writers' own rate leaves
-        about none there before the kill stops them. One after another, and the user's in
-        the namespace scope last, since calls to one namespace wait for each other under the
-        Postgres authority."""
-        for n in range(4):
+        """Bulk writes in a contended scope until its writers stop, four at most once its saga
+        is registered: the writers' own rate leaves about none there before the kill. One
+        after another, and the two scopes' in different namespaces at first, since calls to
+        one namespace wait for each other under the Postgres authority."""
+        met = 0
+        for n in itertools.count():
             user, namespace = (
                 (value, schedule.NAMESPACES[(n + 1) % 4])
                 if scope_type == "user_id"
@@ -651,6 +667,13 @@ class Runner:
                 break  # its writers stopped at the kill
             keys = [f"contend-{scope_type}-{n}-{i}" for i in range(10)]
             await self.wl.bulk_set(org, namespace, keys, user, server="A")
+            erasures = [
+                e for e in self.wl.ledger.erasures if e.contended and e.scope_type == scope_type
+            ]
+            met += any(e.accepted is not None for e in erasures)
+            if met == 4 or any(e.state != "in_progress" for e in erasures):
+                break
+            await asyncio.sleep(0.5)  # a refusal answers at once
 
     async def cut_erasure_statement(self) -> None:
         proxy = self.d.servers[self.killed_target].ch

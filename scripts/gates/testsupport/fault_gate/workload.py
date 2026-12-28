@@ -790,12 +790,13 @@ class Workload:
             return None
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
 
-    async def registered(self, e: Erasure) -> str:
-        """The status of `e`'s saga in erasure.list, noting when a server registered it;
-        empty when the list does not name it."""
+    async def registered(self, e: Erasure) -> str | None:
+        """The status of `e`'s saga in erasure.list, noting when a server registered it, which
+        the request's own answer says only once the saga ended; empty when the list does not
+        name it, None when it was refused."""
         row = await self.listed(e)
         if not row:
-            return ""
+            return None if row is None else ""
         self._registered(e, row)
         return str(row.get("status") or "")
 

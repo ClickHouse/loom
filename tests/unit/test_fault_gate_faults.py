@@ -141,15 +141,15 @@ def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -
 
 async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
-    answers: list[dict[str, Any] | None] = [None, {}, {"status": "in_progress"}]
+    answers = [None, "", "in_progress"]
 
-    async def listed(e: Erasure) -> dict[str, Any] | None:
+    async def registered(e: Erasure) -> str | None:
         return answers.pop(0)
 
     # One no server took has no row to wait for.
     refused = Erasure(2, "namespace", "fg-a", "n", 1.0, state="refused")
     ledger = SimpleNamespace(erasures=[erasure, refused])
-    workload = SimpleNamespace(ledger=ledger, listed=listed)
+    workload = SimpleNamespace(ledger=ledger, registered=registered)
     runner = Runner(_Replicas({}), cast(Workload, workload), 0)
     runner.phase = "F5"
     await runner.until_sagas_registered()
