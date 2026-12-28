@@ -851,9 +851,9 @@ async def mentor_profile(
     hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
-    # The caller's context, for its host (`_profile_key`), quota key, statement timeout and
-    # label scope; as no request's work, since the read outlives the caller and every
-    # caller of the key takes the answer.
+    # The caller's context keeps its host (`_profile_key`), quota key, statement timeout and
+    # label scope. The read runs as no request's work, since it outlives the caller and
+    # every caller of the key takes the answer.
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),

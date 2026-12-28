@@ -81,13 +81,12 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 
 
 def outside_request() -> contextvars.Context:
-    """The context a deferred task starts in (module docstring). It keeps the request's cut
-    and its scan slot account, which a load other requests join leaves: it starts in
-    `shared_load_context`."""
+    """The context a deferred task starts in (module docstring): it keeps the request's cut
+    and its scan slot account. `shared_load_context` is the same context without either."""
     # Imported here: scan_slots imports this module.
     from server.core import scan_slots
 
-    ctx = _past_request()
+    ctx = _left_request()
     # The task's reads are its request's work: they count on the request's scan slots.
     ctx.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
     return ctx
@@ -101,10 +100,10 @@ def shared_load_context() -> contextvars.Context:
     # Imported here: cut_deadline imports this module.
     from server.core import cut_deadline
 
-    return cut_deadline.leave_cuts(_past_request())
+    return cut_deadline.leave_cuts(_left_request())
 
 
-def _past_request() -> contextvars.Context:
+def _left_request() -> contextvars.Context:
     """The current context without the request's ClickHouse block or scan slot account
     (`server.core.ch.shared_context`), its Postgres wait or its refusal fence block."""
     # Imported here: ch loads the driver, pg imports this module, and lease_writes imports
