@@ -255,7 +255,7 @@ def _a_spec_that_does_not_parse(mp: pytest.MonkeyPatch) -> None:
     tl.bind(mp, tl.loom_row(raw_spec='{"read_namespaces": []}'))
 
 
-# The requests admission refuses: a field class hidden in a read namespace, and a spec that
+# The requests the binding refuses: a field class hidden in a read namespace, and a spec that
 # does not parse.
 REFUSED = [
     pytest.param(_a_field_class_is_hidden, id="a_field_class_is_hidden"),
@@ -344,8 +344,7 @@ async def test_a_review_brief_reads_no_stored_brief_over_a_binding_on_loom_s_sto
 async def test_a_store_check_that_fails_builds_the_brief(
     monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]]
 ) -> None:
-    """A binding whose store was not read is not taken for an external one: the stored
-    brief stays unread and the build answers."""
+    """A store check that raises is a miss: the stored brief stays unread and the build answers."""
 
     async def unread(org: str, ns: str) -> bool:
         raise RuntimeError("the binding was not read")
@@ -354,6 +353,19 @@ async def test_a_store_check_that_fails_builds_the_brief(
     repo = _Briefs()
     served = await _read(repo, tl.ORG, CODE)
     assert repo.reads == [] and served.source == "missing" and len(builds) == 1
+
+
+async def test_a_brief_reads_no_stored_brief_over_loom_s_store_with_tracker_reads_off(
+    on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, builds: list[dict[str, Any]]
+) -> None:
+    """With tracker reads switched off the store check answers Loom's store: the stored
+    brief stays unread and one build is asked for."""
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    assert await packs.tracker_on_loom_store(tl.ORG, CODE)
+    repo = _Briefs()
+    served = await _read(repo, tl.ORG, CODE)
+    assert repo.reads == [] and served.source == "missing" and len(builds) == 1
+    assert on_loom.statements == [] and on_loom.edge_calls == []
 
 
 @pytest.mark.parametrize("code_ns", [NS, "code-other"], ids=["external_binding", "no_binding"])
@@ -373,7 +385,7 @@ async def test_a_stored_brief_is_served_over_an_external_binding_and_with_no_bin
 async def test_a_request_the_binding_refuses_gets_no_tracker_row_in_a_symbol_history_or_a_brief(
     on_loom: tl.LoomGate, monkeypatch: pytest.MonkeyPatch, request_of: Any
 ) -> None:
-    """Admission refuses the request before any row is read: a symbol history answers
+    """The binding refuses the request before any row is read: a symbol history answers
     `tracker_unavailable` with no fact, link or open issue, and a brief's tracker section
     is `failed` with no row."""
     request_of(monkeypatch)

@@ -1318,6 +1318,25 @@ async def test_a_bisect_reads_no_link_candidate_over_a_binding_on_loom_s_store(
     assert repo.issue_reads == []
 
 
+async def test_fix_candidate_reads_no_candidate_over_loom_s_store_with_tracker_reads_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With tracker reads switched off, `fix_candidate` over a binding on Loom's store
+    answers `None` with no note, and the candidate list, which holds a closing row above
+    the floor, is not read."""
+    tl.bind(monkeypatch)
+    tl.reach(monkeypatch, {"team": True})
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    repo = _kept_candidates()
+    source = tsrc.tracker_source(tl.ORG, tl.NAMESPACE)
+    with degradations.unit():
+        got = await lk.fix_candidate(source, tl.ORG, tl.NAMESPACE, 7, repo=repo)
+        notes = degradations.current()
+    assert repo.issue_reads == [] and got is None and notes == []
+    assert gate.statements == []
+
+
 @pytest.mark.asyncio
 async def test_a_backport_gap_reads_no_link_candidate_over_a_binding_on_loom_s_store(
     code_wired, monkeypatch
