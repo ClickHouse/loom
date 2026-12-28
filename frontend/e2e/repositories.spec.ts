@@ -863,3 +863,31 @@ test.describe("Add repository, a token on screen", () => {
     expect(errors).toEqual([]);
   });
 });
+
+test("a maintainer changes only the branch's dependencies in Settings", async ({ page }) => {
+  const namespace = "code-clickhouse";
+  const repos = codeReposFixture().map((r) =>
+    r.namespace === namespace ? { ...r, my_status: "member" as const, my_role: "admin" as const } : r,
+  );
+  await installApi(page, {
+    codeRepos: repos,
+    claims: [NAMESPACE, namespace],
+    mine: [{ namespace, role: "admin", status: "active", kind: "code", visibility: "private" }],
+  });
+  const updates: unknown[] = [];
+  await page.route("**/v1/code.repo.update", async (route) => {
+    updates.push(route.request().postDataJSON());
+    await route.fulfill({ json: { effective_within_s: 30, refresh_pending: false, changed: ["depends_on"] } });
+  });
+  await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change Depends on" });
+  await dialog.getByRole("textbox").fill("code-library");
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /Replace the entire list/ }).click();
+  expect(await violations(page)).toEqual([]);
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(updates).toEqual([{ consumer: "loom-ui", org: "dev", namespace, depends_on: ["code-library"] }]);
+});

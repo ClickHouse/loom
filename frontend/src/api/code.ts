@@ -575,6 +575,20 @@ export interface CodeCompilerTier {
   note: string;
 }
 
+export type CodeRepoChange =
+  | { access_token: string }
+  | { depends_on: string[] }
+  | { forge: "" | "git" | "forgejo" }
+  | { org_readable: boolean };
+
+export function updateCodeRepo({ org, namespace }: CodeId, change: CodeRepoChange) {
+  return post<{ refresh_pending: boolean; effective_within_s: number }>("/v1/code.repo.update", {
+    org,
+    namespace,
+    ...change,
+  });
+}
+
 export type CodeSettingApplies = "at_once" | "next_pass" | "remove_add" | "configuration" | "never";
 
 /** What a repository entry says about itself, as `code.index_status` answers it. */

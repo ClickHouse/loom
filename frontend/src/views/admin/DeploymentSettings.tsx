@@ -168,9 +168,13 @@ export function DeploymentSettings() {
           }
         />
         <p className="text-sm text-text-muted max-w-2xl">
-          The value every setting has on this replica and where it came from. A live setting takes an override here that
-          every replica applies within seconds and that outlives a restart; the others change with the environment or
-          the settings file and a restart.
+          These settings apply across the deployment. Every replica picks up a live override within seconds and keeps it
+          across restarts. Other changes need an environment or settings file edit and a restart. To change one branch,
+          open its Settings tab in{" "}
+          <a className="underline" href="/repositories">
+            Repositories
+          </a>
+          .
         </p>
       </div>
 
@@ -482,7 +486,7 @@ function SettingsTable({
               <div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-mono text-sm">{r.name}</span>
-                  {r.live && <Badge text="Live" state="info" size="sm" />}
+                  <Badge text={r.live ? "Live" : "Restart required"} state={r.live ? "info" : "neutral"} size="sm" />
                 </div>
                 {r.description && <div className="text-xs text-text-muted mt-0.5 max-w-xl">{r.description}</div>}
                 {(warnings[r.name]?.found ?? []).map((w) => (

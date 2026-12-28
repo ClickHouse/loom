@@ -2421,7 +2421,7 @@ function RepoDetail({
           <CatchUpTab key={repo.namespace} id={id} onOpenPr={openPr} />
         </Tabs.Content>
         <Tabs.Content value="settings">
-          <SettingsTab key={repo.namespace} id={id} />
+          <RepositorySettings key={repo.namespace} id={id} repo={repo} selfService={selfService} onChanged={onJoined} />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab
@@ -2601,16 +2601,13 @@ function UnparsedLanguages({ langs }: { langs: CodeTextLanguage[] }) {
   );
 }
 
-/**
- * Why the caller cannot call code.refresh (WRITER) on the repository, or null: `callReason`
- * named by the repository's label, as the Access tab names it. A repository has readers and
- * maintainers only, so the grant that reaches WRITER is maintainer. The role is the
- * repository's own, as the Access tab reads it (`useRepositoryRoleRead`): an org or platform
- * admin's own reach covers no repository, and code.refresh is no op that administers
- * access. A restricted one's gate asks more, of an admin claim's token too
- * (`restrictedMisses`), from the same grant rows.
- */
-function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
+// Both actions need the repository's own role. An org or platform admin's reach alone
+// grants neither. A restricted branch also needs the direct grant and a token naming it.
+function useRepoActionReason(
+  id: CodeId,
+  repo: CodeRepoSummary,
+  op: "code.refresh" | "code.repo.update",
+): string | null {
   const read = useRepositoryRoleRead(id.org, id.namespace);
   const whoami = useStore((s) => s.whoami);
   const name = `${repo.repo} @ ${repo.branch}`;
@@ -2618,12 +2615,28 @@ function useRefreshReason(id: CodeId, repo: CodeRepoSummary): string | null {
     const gate = restrictedReason(read, whoami, id, {
       name,
       adminWord: "maintainer",
-      what: "its index",
-      role: "writer",
+      what: op === "code.refresh" ? "its index" : "its settings",
+      role: op === "code.refresh" ? "writer" : "admin",
     });
     if (gate) return gate;
   }
-  return callReason("code.refresh", read, whoami, id.namespace, name);
+  return callReason(op, read, whoami, id.namespace, name);
+}
+
+function RepositorySettings({
+  id,
+  repo,
+  selfService,
+  onChanged,
+}: {
+  id: CodeId;
+  repo: CodeRepoSummary;
+  selfService: boolean;
+  onChanged: () => void;
+}) {
+  const reason = useRepoActionReason(id, repo, "code.repo.update");
+  const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
+  return <SettingsTab id={id} canEdit={selfService && reason === null} operator={operator} onChanged={onChanged} />;
 }
 
 export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
@@ -2705,7 +2718,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
   useAbortableEffect((signal, live) => load(signal, live), [load]);
   useVisiblePoll(load, 60_000);
 
-  const refreshReason = useRefreshReason(id, repo);
+  const refreshReason = useRepoActionReason(id, repo, "code.refresh");
   const onRefresh = async () => {
     if (refreshReason) return;
     setRefreshing(true);
