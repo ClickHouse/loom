@@ -2129,6 +2129,114 @@ async def _two_mirrored_copies(base: str, org: str, ns: str, text: str) -> Any:
     return copy
 
 
+async def _access_set_world(
+    mint: Any, label: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, str]]:
+    """A mirrored source of a new org whose search reads its readers' access-set ranges,
+    and the tokens of ana, bo and cy, each a person with a verified email and a viewer of
+    the namespace. The caller writes the copies and moves them into their sets."""
+    from server.settings import settings
+    from tests.integration import _access_set_mirror as sets_world
+
+    org, ns = unique_org(label), f"team-{uuid.uuid4().hex[:6]}"
+    # Every reader's ranges are read, however much of this small mirror they cover.
+    monkeypatch.setattr(settings, "vector_access_set_fallback_share", 1.0)
+    await sets_world.people(org, ns, ("ana", "bo", "cy"))
+    m = await sets_world.registered(org, ns)
+    tokens = {p: sets_world.person(mint, org, ns, p) for p in ("ana", "bo", "cy")}
+    return m, tokens
+
+
+async def _mirror_search(
+    client: httpx.AsyncClient, m: Any, token: str, query: str
+) -> tuple[list[str], str]:
+    """A semantic search of the mirror's namespace: the documents served and the answer."""
+    body = {
+        "org": m.org,
+        "namespace": m.namespace,
+        "query": query,
+        "namespace_scope": "this",
+        "search_mode": "semantic",
+        "collapse_sections": False,
+        "top_k": 10,
+    }
+    answer = await _ok_in_process(client, token, "knowledge.search", body)
+    return [r["source_uri"] for r in answer["results"]], json.dumps(answer)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_reader_whose_keys_meet_no_access_set_reads_no_copy_of_the_mirror(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search read over the reader's access-set key ranges serves, or names, a
+    copy whose list leaves the reader out: cy, whom no list names and whose keys meet no
+    set, reads nothing of a mirror whose two copies are ana's and bo's, and neither of
+    those two reads the other's. The control: each reads their own copy."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-sets", monkeypatch)
+        sets = {}
+        for who in ("ana", "bo"):
+            access = sets_world.access([who])
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=access,
+                tags=(m.tag,),
+            )
+            sets[m.uri(f"gdrive:{who}-minutes")] = mirror_access_sets.set_of(access)
+        await sets_world.stamp(m, sets)
+        for who in ("ana", "bo"):
+            served, _answer = await _mirror_search(client, m, tokens[who], text)
+            assert served == [f"gdrive:{who}-minutes"], (who, served)
+        served, answer = await _mirror_search(client, m, tokens["cy"], text)
+        assert served == [] and nonce not in answer, answer
+        assert "-minutes" not in answer and m.mirror not in answer, answer
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_two_lists_in_one_access_set_admit_each_copy_to_its_own_list_alone(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an access set, not the copy's own list, decides who reads a copy: ana's
+    copy and bo's copy carry one set, whose row holds ana's keys, as two lists whose set
+    ids meet would. Ana's read finds both rows and she is served her own copy alone; bo
+    is never served or shown ana's, whether or not his own copy is found, which his
+    ranges miss and a whole read finds."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-set-shared", monkeypatch)
+        shared = mirror_access_sets.set_of(sets_world.access(["ana"]))
+        for who in ("ana", "bo"):
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=sets_world.access([who]),
+                tags=(m.tag,),
+            )
+        await sets_world.stamp(m, {m.uri(f"gdrive:{w}-minutes"): shared for w in ("ana", "bo")})
+        served, answer = await _mirror_search(client, m, tokens["ana"], text)
+        assert served == ["gdrive:ana-minutes"] and "bo-minutes" not in answer, answer
+        served, answer = await _mirror_search(client, m, tokens["bo"], text)
+        assert "gdrive:ana-minutes" not in served and "ana-minutes" not in answer, answer
+
+
 def _seed_tracker_teams(
     s: _Seed, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[str, str, str, str]:

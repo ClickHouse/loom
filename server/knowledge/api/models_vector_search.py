@@ -73,7 +73,8 @@ class VectorSearchSetInput(BaseModel):
     # The class whose method is set.
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
-    # agent's conversations.
+    # agent's conversations; mirror for the namespace's mirrored sources, which take no
+    # method.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default. Null leaves the
@@ -246,7 +247,8 @@ class ScopeStatus(BaseModel):
 
     # '' for the whole namespace; private, shared or chunks for memory, where chunks
     # follows the other two and no set writes it; agent:<agent>, read by a viewer as
-    # agent#<n>.
+    # agent#<n>; mirror for the documents of the namespace's mirrored sources, whose
+    # method no set changes.
     scope: str
     # A display name where the scope id does not say it: `<repository>@<branch>` for the
     # code class's whole-namespace scope of a namespace that indexes a branch; ''
@@ -263,7 +265,8 @@ class ScopeStatus(BaseModel):
     # override an upgrade wrote.
     source: Literal["default", "override", "upgrade"]
     # Why `serving` differs from `configured`, why the index waits, or why its newest
-    # build failed while what served before still serves, as a word; '' for none.
+    # build failed while what served before still serves, as a word, or mirror_remedy
+    # for the mirror scope, whose method is fixed; '' for none.
     reason: str = ""
     # One sentence on `reason`; the CLI and the dashboard print it as it is.
     detail: str = ""

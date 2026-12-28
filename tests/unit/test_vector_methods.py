@@ -478,13 +478,11 @@ def test_a_graph_of_the_class_default_serves_once_it_is_asked_for() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "ns", ["acl-" + "0" * 24, "crs-" + "0" * 24, "docs~derived"], ids=["mirror", "store", "shadow"]
-)
+@pytest.mark.parametrize("ns", ["crs-" + "0" * 24, "docs~derived"], ids=["store", "shadow"])
 async def test_a_reserved_namespace_reads_no_graph_minimum(
     monkeypatch: pytest.MonkeyPatch, ns: str
 ) -> None:
-    """A mirror, a code store or a derived shadow that follows the documents default,
+    """A code store or a derived shadow that follows the documents default,
     `hnsw`, gets no graph from the discovery whatever its size: it reads
     `default_not_built`, which promises no build and which no search names, the
     discovery's row listing it or not, and a clear of the default queues nothing."""

@@ -121,6 +121,9 @@ class World:
         self.totals: dict[tuple[str, str], int] = {}
         # The namespace's searches of the last day, and those its fallback answered.
         self.searches: tuple[int, int] | Exception = (0, 0)
+        # The namespace's live access mirror ('' for none), and its live chunk rows.
+        self.mirror: str | Exception = ""
+        self.mirror_chunks = 0
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -321,7 +324,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def live_chunks(org: str, namespace: str, *, days: int = 0, **_: Any) -> int:
         assert days in (0, w.ttl_days)
+        if namespace == w.mirror:
+            return w.mirror_chunks
         return w.chunks - w.expired if days else w.chunks
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return await _value(w.mirror)
 
     async def read_ttl_grace_s(table: str) -> int:
         assert table == DOCUMENT_INDEX.index_table and w.ttl_days
@@ -388,6 +396,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
+    monkeypatch.setattr(option.mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(option, "read_ttl_grace_s", read_ttl_grace_s)
     monkeypatch.setattr(option, "_platform", lambda: w.platform)
     monkeypatch.setattr(option.retention_stamp, "index_ttl_days", index_ttl_days)

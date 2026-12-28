@@ -66,6 +66,7 @@ from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_access_sets as access_set_steps
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -3104,6 +3105,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_ivf.recentre", _step_delete_chunk_ivf_by_ns),
     # The centroids of the namespace's clustered copies: means of the vectors above.
     ("vector_centroids.delete", memory_steps.delete_vector_centroids_by_namespace),
+    # The access sets of the namespace's mirrors, after the copy rows above.
+    ("vector_access_sets.delete", access_set_steps.delete_access_sets_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
