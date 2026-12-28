@@ -91,7 +91,8 @@ def batch_of(version: int) -> int:
 
 def version_past(over: int, now_ns: int | None = None) -> int:
     """A new version's `content_version`: the writer's clock in nanoseconds, past `over`,
-    the version its entry read, as main's commit makes a document version."""
+    the newest version of its document with a head row, as main's commit makes a document
+    version."""
     return max(time.time_ns() if now_ns is None else now_ns, over + 1)
 
 

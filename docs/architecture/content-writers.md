@@ -196,11 +196,15 @@ erasure evidence.
    `vectors` row and for each stored vector of a version the batch narrows, widens or
    restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
    carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
-   `content_version` is the writer's clock in nanoseconds, past the version its entry read.
-   A change that keeps the content (a metadata change, a narrowing, `hidden_visible`) writes
-   one head row and, of these, only the rows of the groups it names and the code rows of a
-   version it narrows, widens or restores; a restore that carries its version's segments
-   indexes them again.
+   `content_version` is the writer's clock in nanoseconds, past every version of its
+   document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
+   Every earlier batch of the bucket is closed before step 1, so a write retried after its
+   heads did not land takes a version of its own: a version's rows are sealed only under the
+   document key its newest head wraps. A retried insert resends the same bytes, and a replay
+   inserts the logged sealed rows and never seals them again. A change that keeps the
+   content (a metadata change, a narrowing, `hidden_visible`) writes one head row and, of
+   these, only the rows of the groups it names and the code rows of a version it narrows,
+   widens or restores; a restore that carries its version's segments indexes them again.
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
