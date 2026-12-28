@@ -95,6 +95,7 @@ from server.knowledge.domain.kinds import ListedItem, NativeDocument
 from server.knowledge.domain.sources import KnowledgeSource, is_observed, stored_uri
 from server.knowledge.store import presenters as store
 from server.observability import metrics, metrics_gauges
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -116,10 +117,23 @@ KIND_STATE: Final = "observed_listing"
 STANDINGS_FROM: Final = "standings_from"
 
 
-# A source's in-process listing record is published while a pass in this process recorded
-# it within this many sync intervals; one whose turns stopped here (paused, held, or now run
-# by the deployment lease's holder) drops out after it, a removed one at once.
-_RECORD_INTERVALS: Final = 3  # not a setting: counted in sync intervals, which an operator sets
+# A source's in-process listing record stays published for this many passes after the
+# one that recorded it in this process, each counted at its longest (`_record_window_s`);
+# one whose turns stopped here (paused, held, or now run by the deployment lease's holder)
+# drops out after them, a removed one at once.
+_RECORD_PASSES: Final = 3  # not a setting: counted in sync passes, whose length an operator sets
+
+
+def _record_window_s() -> int:
+    """Seconds a source's listing record stays published: `_RECORD_PASSES` times the age a
+    record reaches by the next pass's publication, which runs before that pass's turns
+    record: the rest of its own pass, at most knowledge_source_sync_max_pass_seconds, and
+    the sync interval the worker waits after it."""
+    gap = (
+        settings.knowledge_source_sync_interval_seconds
+        + settings.knowledge_source_sync_max_pass_seconds
+    )
+    return _RECORD_PASSES * gap
 
 
 def _due(row: store.PresenterRow, cadence_s: int, now: datetime) -> bool:
@@ -899,20 +913,22 @@ def publish(active: Sequence[KnowledgeSource]) -> None:
     """Publish the observed sources' gauges from what their turns in this process
     recorded, for those still among `active`: presenters by state and the largest share
     of stale presenters, by kind; and add the listing requests recorded since the last
-    publication. A source no turn recorded within a few intervals drops out."""
+    publication, those of a source that drops out included. A source whose record is
+    older than `_record_window_s` drops out."""
     live = {s.source_id for s in active if is_observed(s)}
-    oldest = time.time() - _RECORD_INTERVALS * observed_cadence.cadence_floor_s()
-    for source_id in [k for k, r in _recorded.items() if k not in live or r.at < oldest]:
-        _recorded.pop(source_id, None)
+    oldest = time.time() - _record_window_s()
     states: dict[tuple[str, str], int] = Counter()
     stale: dict[str, float] = {}
     for source_id, r in list(_recorded.items()):
-        for state, n in r.states.items():
-            states[(r.kind, state)] += n
-        stale[r.kind] = max(stale.get(r.kind, 0.0), r.stale_ratio)
         if r.requests:
             metrics.record_observed_listing_requests(r.kind, r.requests)
             _recorded[source_id] = dataclasses.replace(r, requests=0)
+        if source_id not in live or r.at < oldest:
+            del _recorded[source_id]
+            continue
+        for state, n in r.states.items():
+            states[(r.kind, state)] += n
+        stale[r.kind] = max(stale.get(r.kind, 0.0), r.stale_ratio)
     metrics_gauges.set_observed_presenters(dict(states), stale)
 
 

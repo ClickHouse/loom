@@ -419,6 +419,11 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailbox_credential_ack",
     # A bool: whether decisions are mined from the copies, stored in the source's controls.
     "mine_decisions",
+    # The acknowledgement of who reads a per-item upstream's copies: at most 64 hex
+    # characters compared with the hash the server computes, and a closed choice of two
+    # words, both stored on the card.
+    "collection_wide_ack",
+    "upstream_rights",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}
@@ -1486,6 +1491,39 @@ def _preview(**changes: Any) -> Any:
             return await assigned.handle_knowledge_source_worker_assign_preview(body)
 
     return asyncio.run(call())
+
+
+def test_a_preview_answers_the_acknowledgement_the_assignment_keeps(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment's preview words its access rule from the row it encodes
+    again from the call: an edit of a held source that declared per-item rights and holds
+    an acknowledgement would answer `declaration_due` with no count, and so would a new
+    source the preview declares, while the same answer's `ack_hash` reads the
+    declaration."""
+    from server.identity.app.collection_readers import Readers
+    from server.knowledge.app import collection_wide_ack
+    from server.knowledge.domain import exposure
+
+    async def readers(org: str, namespace: str, **_: Any) -> Readers:
+        return Readers(frozenset({"ann", "bo"}))
+
+    monkeypatch.setattr(collection_wide_ack.collection_readers, "readers", readers)
+    made = _preview(upstream_rights="per_item")
+    assert (made.access_rule.acknowledgement, made.access_rule.reader_count) == ("ack_due", None)
+    assert made.ack_hash
+    _assign()
+    shown = exposure.stored_exposure(exposure.item_roots([{"id": "page-1"}]), counted=0)
+    registry.rows["notes"] = exposure.with_ack(
+        registry.rows["notes"],
+        ack=exposure.ack_record("2026-12-01T09:30:00+00:00", 2, "c" * 64, shown),
+        rights={"value": exposure.PER_ITEM_RIGHTS},
+        due="",
+    )
+    edited = _preview(items=[{"id": "page-1"}])
+    rule = edited.access_rule
+    assert edited.changed and (rule.acknowledgement, rule.reader_count) == ("ok", 2)
+    assert rule.acknowledged_at is not None
 
 
 def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(

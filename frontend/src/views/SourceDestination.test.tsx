@@ -428,6 +428,7 @@ async function fillAssignment() {
   set("Generation", "3");
   set("Profile digest", "ab".repeat(32));
   set("Items", "page-1");
+  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
 }
 async function reviewAssignment() {
   await waitFor(() => expect(reviewButton()).toBeEnabled());

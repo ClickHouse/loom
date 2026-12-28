@@ -349,8 +349,12 @@ def _register_assign(ssub: Any) -> None:
         "printed. Without it the switch is refused, and its preview is printed with the "
         "command that confirms it",
     )
+    _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
-        "--dry-run", action="store_true", help="Preview the assignment and write nothing"
+        "--dry-run",
+        action="store_true",
+        help="Preview the assignment and write nothing; prints the Who reads offers "
+        "--access takes and the hash --collection-wide-ack takes",
     )
     p_assign.set_defaults(func=_cmd_assign)
 
@@ -556,7 +560,13 @@ def _register_add(ssub: Any) -> None:
         help="recording: delete Loom's copies of transcripts Zoom deletes, from the first "
         "sync pass; default off",
     )
-    p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    _acknowledging(p_add, "add", rights=False)
+    p_add.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Probe and store nothing; prints the Who reads offers --access takes and the "
+        "hash --collection-wide-ack takes",
+    )
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
     _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
     _mining_options(p_add)
@@ -900,6 +910,7 @@ def _register_update(ssub: Any) -> None:
         "access list is older than this, a read asks the source before serving it and "
         "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
+    _acknowledging(p_update, "update", rights=True)
     _profiling(p_update)
     p_update.add_argument(
         "--derivation",
@@ -988,6 +999,50 @@ _PROFILE_FILE_ADD = (
 PROFILE_APPLY_HINT = "dry run: nothing was written; a namespace admin re-runs with --apply to write"
 
 
+def _acknowledging(p: argparse.ArgumentParser, call: str, *, rights: bool) -> None:
+    """The acknowledgement flags of an add, an assignment or an update."""
+    p.add_argument(
+        "--collection-wide-ack",
+        default=None,
+        metavar="HASH",
+        help=f"The ack_hash the {call}'s --dry-run printed: acknowledges what the source "
+        "exposes to every reader of its collection and the readers it counted",
+    )
+    if rights:
+        p.add_argument(
+            "--upstream-rights",
+            choices=("per_item", "none"),
+            default=None,
+            help="Of a worker, push or table source read by every reader of the namespace: "
+            "whether its upstream restricts items per reader (per_item, which then needs "
+            "--collection-wide-ack) or not (none)",
+        )
+
+
+def _who_reads_lines(out: Mapping[str, Any]) -> list[str]:
+    """A dry run's Who reads offers, each with whether it needs the acknowledgement, and the
+    hash `--collection-wide-ack` takes with what it acknowledges; none from an answer
+    without them."""
+    lines = []
+    offers = [p for p in out.get("paths") or () if isinstance(p, dict)]
+    if offers:
+        words = [
+            f"{p.get('access')}" + (" (needs --collection-wide-ack)" if p.get("needs_ack") else "")
+            for p in offers
+        ]
+        lines.append("Who reads, as --access takes it: " + ", ".join(words))
+    if digest := out.get("ack_hash"):
+        found = out.get("exposure") or {}
+        roots = len(found.get("roots") or []) + int(found.get("more_roots") or 0)
+        lines.append(
+            f"Every reader of the collection reads it: {roots} root(s), "
+            f"{int(found.get('counted') or 0)} item(s) counted, "
+            f"{int(out.get('reader_count') or 0)} reader(s). Acknowledge with "
+            f"--collection-wide-ack {digest}"
+        )
+    return lines
+
+
 def _profiling(p: argparse.ArgumentParser) -> None:
     """`update`'s link profile flags: the file, previewed unless `--apply`, sent alone."""
     p.add_argument(
@@ -1001,7 +1056,9 @@ def _profiling(p: argparse.ArgumentParser) -> None:
     applying.add_argument(
         "--dry-run",
         action="store_true",
-        help="With --profile-file: preview the change and write nothing (the default)",
+        help="With --profile-file: preview the change and write nothing (the default); "
+        "alone, or with --upstream-rights: print the acknowledgement the source takes now and "
+        "the hash --collection-wide-ack takes",
     )
     applying.add_argument(
         "--apply",
@@ -3375,6 +3432,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         return None
     if mining:
         body["mining"] = mining
+    if args.collection_wide_ack:
+        body["collection_wide_ack"] = args.collection_wide_ack
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
@@ -3858,7 +3917,8 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
+        shown = [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]
+        for line in [*shown, *_who_reads_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -4132,6 +4192,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _who_reads_lines(out):
+        print(line)
     for line in _mailbox_lines(out):
         print(line)
     if confirm := str(out.get("preview_sha256") or ""):
@@ -4187,6 +4249,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["mine_decisions"] = args.mining
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
+    for field in ("collection_wide_ack", "upstream_rights"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
     # an assignment it stored is read by every reader of the namespace until a retry after
     # the upgrade switches it.
@@ -4682,6 +4747,33 @@ def _alone_update(args: argparse.Namespace, field: str) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _ack_update(args: argparse.Namespace) -> int:
+    """`update --dry-run` alone, and `--collection-wide-ack` and `--upstream-rights`, given
+    with no other change, as the server takes them: the source card's Renew. Refused
+    before any call (exit 2) beside a flag that changes something else, or beside
+    `--profile-file`, `--apply` or `--json`, which a profile change takes."""
+    other = _other_changes(args)
+    other += [d for d in ("profile_file", "apply", "json") if getattr(args, d) not in (None, False)]
+    if other:
+        print(
+            "--collection-wide-ack, --upstream-rights and a lone --dry-run go with no other "
+            "change: run it without " + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    if args.dry_run and args.collection_wide_ack is not None:
+        print("--dry-run prints the hash: run it without --collection-wide-ack", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name}
+    if args.dry_run:
+        body["dry_run"] = True
+    for field in ("collection_wide_ack", "upstream_rights"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _tier_update(args: argparse.Namespace) -> int:
     """`update --tier` and `--tier-override-reason`: given alone, as the server takes
     them. An answer whose tier check is a mismatch prints the `TIER` line too: the
@@ -4706,6 +4798,9 @@ def _tier_update(args: argparse.Namespace) -> int:
 def _cmd_update(args: argparse.Namespace) -> int:
     if args.derivation is not None:
         return _derivation_update(args)
+    acking = args.collection_wide_ack is not None or args.upstream_rights is not None
+    if acking or (args.dry_run and args.profile_file is None and not args.json):
+        return _ack_update(args)
     if args.profile_file is not None or args.dry_run or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
@@ -4968,7 +5063,8 @@ def _derivation_update(args: argparse.Namespace) -> int:
     other = _other_changes(args)
     if args.profile_file is not None:
         other.append("profile_file")
-    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    alone = ("dry_run", "apply", "json", "collection_wide_ack", "upstream_rights")
+    other += [d for d in alone if getattr(args, d) not in (None, False)]
     if other:
         print(
             "--derivation is given alone: run it without "

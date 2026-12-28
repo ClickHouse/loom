@@ -28,6 +28,7 @@ from server.identity.app import namespace_classification
 from server.identity.domain import join_policy
 from server.identity.domain.grants import GrantStatus
 from server.identity.domain.invites import Invite
+from server.knowledge.domain import exposure
 from server.knowledge.domain.legal_holds import HOLD_STATES
 from server.knowledge.domain.source_rules import RULE_KINDS
 from server.knowledge.domain.sources import EVIDENCE_MODES, MIRRORED_ACCESS, NAMESPACE_ACCESS
@@ -819,6 +820,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
         ("loom.knowledge_sources", "tier"): ("", *TIERS),
+        ("loom.knowledge_sources", "upstream_rights"): exposure.RIGHTS,
         ("loom.code_repos", "classification"): repo_admin._CLASSIFICATIONS,
         ("loom.code_repos", "join_policy"): repo_admin._JOIN_POLICIES,
         ("loom.code_repos", "inherits_trunk_access"): (

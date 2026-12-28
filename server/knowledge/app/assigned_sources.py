@@ -99,6 +99,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    collection_wide_ack,
     conformance,
     contract_admin,
     contract_view,
@@ -112,7 +113,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.catalog_admin import CardContext
 from server.knowledge.app.worker_spec import spec_summaries
-from server.knowledge.domain import contract_choice, mining, mining_defaults
+from server.knowledge.domain import contract_choice, exposure, mining, mining_defaults
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
@@ -400,6 +401,8 @@ class _Plan:
     # The digest of the revision of the source's spec the assignment approves; '' for
     # none. `detail` is then the sync detail the approval leaves.
     approves: str = ""
+    # The source as held before the assignment; None for one it makes.
+    held: KnowledgeSource | None = None
 
 
 def _request(input: WorkerAssignFields) -> _Request:
@@ -533,7 +536,12 @@ async def _planned(request: _Request, *, over_mcp: bool = False) -> _Plan:
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
     plan = _Plan(
-        request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
+        request.name,
+        changed or assigned,
+        created=False,
+        changed=changed is not None,
+        switch=switch,
+        held=assigned,
     )
     # `_change` refused a held row this build does not decode.
     if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
@@ -732,6 +740,10 @@ async def handle_knowledge_source_worker_assign(
         # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
         mined = await _mining_of(input, plan)
+        held_mail = await _held_mail(plan, stored)
+        plan, ack = await _acknowledged(
+            plan, input, mail=_carries_mail(held_mail, mail.changes), held_mail=held_mail
+        )
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -768,6 +780,9 @@ async def handle_knowledge_source_worker_assign(
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
             copy_freshness.forget(plan.row.org, plan.row.namespace)
+    if ack.acknowledged:
+        # After the lease: a grant that landed since the readers were counted stamps it.
+        await collection_wide_ack.recheck(plan.row)
     contract = (
         contract_view.view(
             plan.row,
@@ -799,7 +814,7 @@ async def handle_knowledge_source_worker_assign(
         mailboxes=mail.mailboxes,
         switch=plan.switch.way if plan.switch is not None else "",
         contract=contract,
-        applied=mined.applied,
+        applied=[*mined.applied, *ack.applied],
         mining_origin=mined.origin,
     )
 
@@ -883,6 +898,106 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
     return mined.switch is not None and await source_ops.write_mining(row, None, mined.switch)
 
 
+async def _held_mail(plan: _Plan, stored: CardRow | None) -> bool:
+    """Whether the card the source holds names mail: `stored`, the card the call read, or
+    else the stored one, read only for a source read collection-wide once assigned, where
+    its mail decides whether the source needs the acknowledgement. False for a source the
+    assignment makes."""
+    if stored is not None:
+        return exposure.names_mail(stored["mail"])
+    return not plan.created and await collection_wide_ack.stored_mail(plan.row)
+
+
+def _carries_mail(held: bool, changes: Mapping[str, Any]) -> bool:
+    """Whether the source's card names mail once the assignment's mail fields `changes` are
+    written over a card that names it when `held`."""
+    return exposure.names_mail(changes["mail"]) if "mail" in changes else held
+
+
+def _carried(plan: _Plan) -> KnowledgeSource:
+    """The plan's row with the held source's acknowledgement, declaration and due stamp,
+    which an assignment encoded again from what it sends does not carry."""
+    held = plan.held
+    if held is None or not plan.changed:
+        return plan.row
+    return exposure.with_ack(
+        plan.row, ack=held.collection_wide_ack, rights=held.upstream_rights, due=held.ack_due_at
+    )
+
+
+async def _acknowledged(
+    plan: _Plan, input: WorkerAssignFields, *, mail: bool, held_mail: bool
+) -> tuple[_Plan, collection_wide_ack.Registered]:
+    """`plan` with the acknowledgement rule applied (`collection_wide_ack.register`) where
+    the assignment makes the source, widens who reads it, makes it need the
+    acknowledgement the held source did not (the mail it adds), adds a root to what an
+    acknowledged source exposes (`collection_wide_ack.outgrown`), changes its declaration
+    or sends an acknowledgement: the row carries the held source's acknowledgement
+    fields, the declaration sent, and the acknowledgement or the due stamp the rule
+    decides. `mail` and `held_mail` are whether the source's card names mail after the
+    assignment and before it. A declaration the source holds already asks nothing, so a
+    re-send keeps its state, and a source that needs neither an acknowledgement nor a
+    declaration (its declaration, its mail or its access changed) drops the
+    acknowledgement and the due stamp it holds. A changed field makes the plan write the
+    row."""
+    carried = _carried(plan)
+    row = collection_wide_ack.declared(carried, input.upstream_rights)
+    needs = exposure.needs_ack(row, {}, mail=mail)
+    asked = row is not carried or input.collection_wide_ack is not None
+    row = _unneeded_cleared(row, mail=mail)
+    widened = plan.switch is not None and plan.switch.way == "widen"
+    held = plan.held
+    needed = held is not None and exposure.needs_ack(held, {}, mail=held_mail)
+    grown = held is not None and collection_wide_ack.outgrown(held, row)
+    registered = (
+        await collection_wide_ack.register(
+            row,
+            sent=input.collection_wide_ack,
+            needs=needs,
+            declaration_missing=exposure.needs_declaration(row),
+        )
+        if plan.created or widened or asked or grown or (needs and not needed)
+        else collection_wide_ack.Registered(row, [])
+    )
+    moved = held is None or (
+        collection_wide_ack.ack_fields(registered.src) != collection_wide_ack.ack_fields(held)
+    )
+    return (
+        dataclasses.replace(plan, row=registered.src, changed=plan.changed or moved),
+        registered,
+    )
+
+
+def _unneeded_cleared(row: KnowledgeSource, *, mail: bool) -> KnowledgeSource:
+    """`row` less the acknowledgement and due stamp it holds when it needs neither an
+    acknowledgement nor a declaration, its card naming `mail` or not."""
+    if exposure.needs_ack(row, {}, mail=mail) or exposure.needs_declaration(row):
+        return row
+    return exposure.with_ack(row, ack={}, due="")
+
+
+def _as_stored(plan: _Plan, row: KnowledgeSource, *, mail: bool) -> KnowledgeSource:
+    """`row`, the plan's row with the declaration sent made, as the assignment stores it
+    for a call that sends no hash, which a preview's `access_rule` states: cleared of what
+    it no longer needs (`_unneeded_cleared`), and due once it adds a root to what an
+    acknowledged source exposes (`collection_wide_ack.regrown`), as a new source is until
+    a person sends the hash."""
+    row = _unneeded_cleared(row, mail=mail)
+    return row if plan.held is None else collection_wide_ack.regrown(plan.held, row)
+
+
+async def _who_reads(row: KnowledgeSource, *, mail: bool) -> dict[str, Any]:
+    """A preview's Who reads answer for `row`, the declaration sent made: the offers
+    (`paths`) and, when an offer needs the acknowledgement, what the source exposes, its
+    readers and the hash that acknowledges both."""
+    mirrors_on = source_ops.mirror_refusal("access: mirrored") is None
+    offers = await collection_wide_ack.assign_paths(row, mail=mail, mirrors_on=mirrors_on)
+    answer: dict[str, Any] = {"paths": collection_wide_ack.wire_paths(offers)}
+    if any(o.needs_ack for o in offers):
+        answer |= (await collection_wide_ack.preview(row, adding=True)).answer()
+    return answer
+
+
 async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
     """The source an assignment over MCP changes, read under the lease; refused when it
     is no longer bound to the digest the call sends. MCP's person check
@@ -941,9 +1056,19 @@ async def handle_knowledge_source_worker_assign_preview(
     switched = (
         later is not None and await source_ops.merged_mining(plan.row, None, later) is not None
     )
+    # The held source's acknowledgement fields with the declaration sent made, and whether
+    # its card names mail after the assignment: what the stored row then holds.
+    carried = _carried(plan)
+    declared = collection_wide_ack.declared(carried, input.upstream_rights)
+    carries_mail = _carries_mail(await _held_mail(plan, stored), mail.changes)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
-    rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
+    rule = source_ops._access_rule(
+        _as_stored(plan, declared, mail=carries_mail),
+        items_shown=True,
+        assignment=config,
+        mail=carries_mail,
+    )
     limits: dict[str, Any] = (
         {
             "permission_lag_bound_min_s": bound_floor_s(),
@@ -956,12 +1081,14 @@ async def handle_knowledge_source_worker_assign_preview(
     specs = await spec_summaries(
         input.org, input.namespace, [config.profile_digest], judged_on=plan.row
     )
+    who_reads = await _who_reads(declared, mail=carries_mail)
     return KnowledgeSourceWorkerAssignPreviewOutput(
         name=plan.name,
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        changed=plan.changed or card or switched,
+        # A declaration the source does not hold is a change the assignment writes.
+        changed=plan.changed or card or switched or declared is not carried,
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",
@@ -970,6 +1097,7 @@ async def handle_knowledge_source_worker_assign_preview(
         **limits,
         **(await _switch_preview(plan)),
         spec=specs.get(config.profile_digest),
+        **who_reads,
     )
 
 

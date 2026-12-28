@@ -59213,6 +59213,7 @@
                 "retention_scope",
                 "rule_json",
                 "follow_store",
+                "collection_wide_ack",
                 "dry_run",
                 "profile_file",
                 "mining",
@@ -59663,6 +59664,21 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the add's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -59673,7 +59689,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Probe and store nothing",
+               "help": "Probe and store nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -60076,6 +60092,8 @@
                 "class_rps",
                 "no_rate_budget",
                 "recheck_after_s",
+                "collection_wide_ack",
+                "upstream_rights",
                 "profile_file",
                 "dry_run",
                 "apply",
@@ -60957,6 +60975,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the update's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--profile-file"
                ],
                "dest": "profile_file",
@@ -60982,7 +61033,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "With --profile-file: preview the change and write nothing (the default)",
+               "help": "With --profile-file: preview the change and write nothing (the default); alone, or with --upstream-rights: print the acknowledgement the source takes now and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -61719,6 +61770,8 @@
                 "mining",
                 "mining",
                 "preview_sha256",
+                "collection_wide_ack",
+                "upstream_rights",
                 "dry_run"
                ]
               }
@@ -62219,6 +62272,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the assignment's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -62229,7 +62315,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Preview the assignment and write nothing",
+               "help": "Preview the assignment and write nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               }
              ]
