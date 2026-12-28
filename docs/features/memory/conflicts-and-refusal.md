@@ -413,8 +413,11 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 `memory.set` with `pinned: true`, or `memory.pin`, writes a fact and marks it pinned. The
 two are the same write but for one thing: a `memory.pin` of the value its key already
-serves keeps the row's source trace, class and resource id where the request names none,
-and a `memory.set` stores what its request says
+serves keeps each of the row's source trace, class and resource id its request does not
+change, and a `memory.set` stores what its request says. A trace or a resource id sent
+back as the row holds it is kept, not named. The class stays the stored one unless the
+request names a class or another trace, which decide it as on any write. The pin keeps
+the row's grade and evidence only when it stores the row's trace and resource id
 ([actor and source class](history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 A pin is a write-time rule, not a ranking hint:
 
