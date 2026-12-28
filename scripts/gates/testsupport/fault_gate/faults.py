@@ -53,7 +53,7 @@ class Runner:
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
         self.violations: list[oracle.Violation] = []
-        # The spans in which a content shard's member may read a scanned part cold (I4).
+        # I4's spans in which a content shard's search service may read a scanned part cold.
         self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
         self.phase = ""

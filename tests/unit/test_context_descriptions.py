@@ -270,13 +270,14 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
 
 
 @pytest.mark.parametrize(("toolset", "kind"), [("context", "read op"), ("core+context", "op")])
-def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -> None:
+def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str, monkeypatch) -> None:
     """Within its first 280 characters the text routes counts of documents matching text
     to `insights.query` document sets, which that op takes, and facet breakdowns to
     `knowledge.query`, says issues and releases are read with the typed tools and names
     the help call, naming no tracker op. Every op it names is a read the listing routes.
     It names no memory example and no namespace, its example is a call its op takes, and
     the tool stays within 350 tokens."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     tools = listed_tools(toolset)
     text = tools["loom_op"]["description"]
     writes = mcp_op.routes_writes(toolset)

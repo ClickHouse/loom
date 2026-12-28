@@ -498,7 +498,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.tracker.domain.store_loom:_edges_projection",
             "server.tracker.domain.store_loom:_family_documents",
             "server.tracker.domain.store_loom:_item_projection",
+            "server.tracker.domain.store_loom:_linked_items",
             "server.tracker.domain.store_loom:_projection",
+            "server.tracker.domain.store_loom:_strong_links",
+            "server.tracker.domain.store_loom:_table_links",
             "server.tracker.domain.store_loom:edge_counts_sql",
             "server.tracker.domain.store_loom:facet_counts_sql",
             "server.tracker.domain.store_loom:items_sql",
@@ -977,6 +980,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
         "label scope admits"
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_memory:set_head_counts",
+            "server.memory.store.reads:set_row_counts",
+        ),
+        (
+            "counts some shadows' rows under some of their label sets, less those the "
+            "request's removal entries leave out (`shadow_removals_and`): its caller passes "
+            "only the sets its request's label scope admits"
+        ),
     ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong

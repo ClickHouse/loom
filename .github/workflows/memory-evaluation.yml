@@ -100,6 +100,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      # The harness checks the first context.pack result in the request ledger.
+      LOOM_CH_ANALYSIS_ENABLED: "true"
       LOOM_CH_HOST: localhost
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom

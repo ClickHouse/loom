@@ -32,14 +32,19 @@ CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a source, and `update
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
-call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
+call. `sync-now` records a sync request and prints when its sync pass starts; with
+`--qualify` it waits for the source's qualification report and with `--retry` it
+re-queues the items given up by failure class. Those flags, and the contract and sync
+health lines `list` prints, are in `server.cli.knowledge_source_sync`. `list` names
 on stderr each source archived, or to be archived, with its date and the replacements the
 caller reaches, each source whose sync pass held a retirement, which `sync-now
 --accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
 edits, until when Slack limited it, each channel it stopped reading with the command that
 reads it again or removes it, and a token refused as revoked with when its copies are
 deleted and the rotation that stops it, and to a namespace admin each assigned source's
-copies withheld for a stale access list and documents not stored without one. `assign`
+copies withheld for a stale access list and documents not stored without one; `list
+--unresolved` prints instead, to a namespace admin, each source's links whose target does
+not resolve, in words, or the answer as JSON with `--json`. `assign`
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
@@ -75,7 +80,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Literal, get_args, get_origin
+from typing import Any, Final, Literal, get_args, get_origin
 from urllib.parse import urljoin
 
 from server.cli._client import (
@@ -93,6 +98,7 @@ from server.cli._client import (
     post_op,
     print_notes,
     printed_command,
+    refuse_unapplied,
     refused_for_agent,
     sdk_words,
     server_shown,
@@ -123,25 +129,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_add(ssub)
     _register_update(ssub)
     _register_rotate(ssub)
-    p_sync = ssub.add_parser(
-        "sync-now",
-        help="Record a request to sync a source and print when its sync pass starts; nothing "
-        "is fetched on the request (knowledge.source.sync_now).",
-    )
-    _common(p_sync)
-    p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_sync.add_argument(
-        "--full",
-        action="store_true",
-        help="List every document, not only those changed since the last sync",
-    )
-    p_sync.add_argument(
-        "--accept-absent",
-        action="store_true",
-        help="Run a full sync pass that may retire every document the source no longer lists. "
-        "Use after `loom knowledge source list` shows a held retirement you have checked.",
-    )
-    p_sync.set_defaults(func=_cmd_sync_now)
+    _register_sync_now(ssub)
     _register_assign(ssub)
     p_remove = ssub.add_parser(
         "remove",
@@ -172,6 +160,72 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_worker_links(ssub)
     _register_live(ssub)
     _register_search(ssub)
+
+
+def _register_sync_now(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli import knowledge_source_sync as sync
+
+    text = (
+        "Record a request to sync a source and print when its sync pass starts; nothing is "
+        "fetched on the request (knowledge.source.sync_now). --qualify then waits for the "
+        "qualification report (knowledge.source.inspect)."
+    )
+    p_sync = ssub.add_parser("sync-now", help=text, description=text)
+    _common(p_sync)
+    p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_sync.add_argument(
+        "--full",
+        action="store_true",
+        help="List every document, not only those changed since the last sync",
+    )
+    mode = p_sync.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--accept-absent",
+        action="store_true",
+        help="Run a full sync pass that may retire every document the source no longer lists. "
+        "Use after `loom knowledge source list` shows a held retirement you have checked.",
+    )
+    mode.add_argument(
+        "--qualify",
+        action="store_true",
+        help="Ask the worker of a source assigned to a worker subject to qualify its spec at "
+        "its next claim, wait for the report and print each declared word proven with its "
+        "date or failed with its reason; a native kind's words are printed and nothing is "
+        "asked",
+    )
+    mode.add_argument(
+        "--retry",
+        type=sync.retry_classes,
+        metavar="CLASSES",
+        help="Give the items given up with these failure classes one more try: item, "
+        "dependency, or both separated by a comma; prints how many were re-queued",
+    )
+    p_sync.add_argument(
+        "--wait",
+        type=sync.wait_seconds,
+        default=None,
+        metavar="SECONDS",
+        help=f"With --qualify: how long to wait for the report, 0 to "
+        f"{sync.QUALIFY_WAIT_MAX_S} (default {sync.QUALIFY_WAIT_DEFAULT_S}); 0 returns once "
+        "the request is recorded",
+    )
+    p_sync.add_argument(
+        "--profile-digest",
+        type=sync.digest_hex,
+        default=None,
+        metavar="DIGEST",
+        help="With --qualify: the SHA-256 of a revision of the spec mounted beside the "
+        "assigned one; waits for the revision's report and prints whether it can be "
+        "approved, which `loom knowledge source assign --profile-digest` does",
+    )
+    p_sync.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the op's answer as JSON; with --qualify, the last answer of each op "
+        "under its name",
+    )
+    p_sync.set_defaults(func=_cmd_sync_now)
 
 
 def _register_assign(ssub: Any) -> None:
@@ -205,7 +259,11 @@ def _register_assign(ssub: Any) -> None:
         "--generation", required=True, type=int, help="The connection's generation, from 1"
     )
     p_assign.add_argument(
-        "--profile-digest", required=True, help="The approved reader profile's SHA-256"
+        "--profile-digest",
+        required=True,
+        help="The approved reader profile's SHA-256. On an assigned source another digest "
+        "approves that revision of its spec, refused until the revision qualifies "
+        "(sync-now --qualify --profile-digest)",
     )
     p_assign.add_argument(
         "--selection",
@@ -298,14 +356,23 @@ def _register_assign(ssub: Any) -> None:
 
 def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect`, `check` and `locate`."""
-    text = "List the namespace's sources, items and sync state (knowledge.source.list)."
-    p_list = ssub.add_parser("list", help=text, description=text)
+    text = (
+        "List the namespace's sources, items and sync state, with each source's contract "
+        "words and sync health (knowledge.source.list)."
+    )
+    unresolved = (
+        " With --unresolved, each source's links whose target does not resolve, by "
+        "relation, scheme and container, with sample addresses; links to schemes the source "
+        "declares unresolvable are counted apart. Namespace admins only."
+    )
+    p_list = ssub.add_parser("list", help=text, description=text + unresolved)
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
     shown.add_argument(
         "--json",
         action="store_true",
-        help="Print the answer as JSON, as the command does without --progress or --unread",
+        help="Print the answer as JSON, as the command does without --progress, --unread or "
+        "--unresolved; with --unresolved, in place of its report",
     )
     shown.add_argument(
         "--progress",
@@ -318,6 +385,11 @@ def _register_reads(ssub: Any) -> None:
         action="store_true",
         help="Print a table of what each source's last complete full listing did not read, "
         "by reason, instead; an admin of the namespace is shown the counts",
+    )
+    p_list.add_argument(
+        "--unresolved",
+        action="store_true",
+        help="Print each source's unresolved references in words (namespace admins)",
     )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
@@ -2021,6 +2093,98 @@ def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
     return token, org
 
 
+# Printed after the refusal line of a server that does not serve the op: it answers 404
+# `UNKNOWN_OP`, or, as an older build does, its transport's own 404 or 405.
+UNSERVED_LINE: Final = "this server does not serve {op}; try again after the upgrade"
+
+
+def no_route(status: int, detail: object) -> bool:
+    """Whether a refusal says the server does not serve the op: a 404 `UNKNOWN_OP`, or the
+    transport's own 404 or 405 for a path it has no route for, whose detail is not a Loom
+    refusal's object with a code."""
+    if status not in (404, 405):
+        return False
+    return not isinstance(detail, dict) or detail.get("code") == "UNKNOWN_OP"
+
+
+def _ask(
+    args: argparse.Namespace,
+    op: str,
+    body: dict[str, Any],
+    *,
+    timeout: float | None = None,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
+) -> dict[str, Any] | int:
+    """The answer of `op` called with `body`, or the exit code once `_refuse` printed
+    why there is none."""
+    sent = _send(args, op, body, timeout=timeout)
+    if isinstance(sent, int):
+        return sent
+    status, out, token = sent
+    if status == 200:
+        return out
+    return _refuse(args, op, status, out, token, refused=refused, unserved=unserved)
+
+
+def _send(
+    args: argparse.Namespace, op: str, body: dict[str, Any], *, timeout: float | None = None
+) -> tuple[int, dict[str, Any], str] | int:
+    """`op` called with `body`: the HTTP status, 0 when no Loom answer came, the answer
+    and the token it was sent with; 2 for a run with no principal, once it is told so."""
+    principal = _principal(args)
+    if principal is None:
+        return 2
+    token, org = principal
+    request = {"org": org, "namespace": args.namespace, **body}
+    # Only a command with its own wait passes one; the rest keep `post_op`'s.
+    if timeout is None:
+        status, out = post_op(args.server_url, op, request, token)
+    else:
+        status, out = post_op(args.server_url, op, request, token, timeout)
+    return status, out, token
+
+
+def _refuse(
+    args: argparse.Namespace,
+    op: str,
+    status: int,
+    out: dict[str, Any],
+    token: str,
+    *,
+    refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
+    unserved: str = "",
+) -> int:
+    """Print why `op`, sent with `token`, answered `status` and not 200, and return the
+    exit code. A refusal prints one line, or what `refused` makes of that line and the
+    refusal's detail, and a 401 to a call sent without a token is followed by
+    `not_signed_in`. A refusal with `SESSION_PROTECTION_REQUIRED` of a call that declared
+    no session protection is followed by `UNDECLARED_HINT`. A server that does not serve
+    `op` prints `unserved` and exits 2 when one is given, and otherwise adds
+    `UNSERVED_LINE` after the refusal. A `refused` that makes no line prints none: its
+    command says what the refusal means."""
+    if status == 0:
+        print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        return 1
+    detail = out.get("detail")
+    routeless = no_route(status, detail)
+    if unserved and routeless:
+        print(unserved, file=sys.stderr)
+        return 2
+    line = detail_line(status, _phrase(status), answered_detail(out))
+    refusal = detail if isinstance(detail, dict) else {}
+    lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
+    if hint := undeclared_hint(str(refusal.get("code") or "")):
+        lines.append(hint)
+    if status == 401 and not token:
+        lines.append(not_signed_in(args))
+    if routeless:
+        lines.append(UNSERVED_LINE.format(op=op))
+    if lines:
+        print("\n".join(lines), file=sys.stderr)
+    return 1
+
+
 def _call(
     args: argparse.Namespace,
     op: str,
@@ -2033,6 +2197,7 @@ def _call(
     unserved: str = "",
     whole: bool = False,
     reported: Sequence[str] = (),
+    sent: Sequence[str] = (),
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
     makes of it, or through `show` for a command that words it. After `show`, on stderr:
@@ -2040,45 +2205,14 @@ def _call(
     reports itself (`refuse_unapplied`), and what the answer is missing (`print_notes`),
     unless `whole` says that `show` printed the answer itself as JSON, which holds both;
     then one line when the answer shown carries the server's mark of private source text
-    (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
-    of that line and the refusal's detail, and a 401 to a call sent without a token is
-    followed by `not_signed_in`. A `denied` or `unavailable` status of a call that
-    declared no session protection is followed by `UNDECLARED_HINT`, and so is its
-    refusal with `SESSION_PROTECTION_REQUIRED`. With `unserved`, a server that does not
-    serve `op` prints that sentence and exits 2. A `refused` that makes no line prints
-    none: its command says what the refusal means."""
-    principal = _principal(args)
-    if principal is None:
-        return 2
-    token, org = principal
-    request = {"org": org, "namespace": args.namespace, **body}
-    # Only a command with its own wait passes one; the rest keep `post_op`'s.
-    if timeout is None:
-        status, out = post_op(args.server_url, op, request, token)
-    else:
-        status, out = post_op(args.server_url, op, request, token, timeout)
-    if status == 0:
-        print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
-        return 1
-    if status != 200:
-        phrase = _phrase(status)
-        detail = out.get("detail")
-        if unserved and status in (404, 405) and not isinstance(detail, dict):
-            # The transport's own answer for a path it does not serve: a Loom refusal's
-            # detail is an object with a code.
-            print(unserved, file=sys.stderr)
-            return 2
-        line = detail_line(status, phrase, answered_detail(out))
-        refusal = detail if isinstance(detail, dict) else {}
-        code = str(refusal.get("code") or "")
-        lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
-        if hint := undeclared_hint(code):
-            lines.append(hint)
-        if status == 401 and not token:
-            lines.append(not_signed_in(args))
-        if lines:
-            print("\n".join(lines), file=sys.stderr)
-        return 1
+    (the JSON holds the mark itself). A field of `sent` the server did not apply ends the
+    command with `NOT_APPLIED_LINE` and 1, and no note names it again. A `denied` or
+    `unavailable` status of a call that declared no session protection is followed by
+    `UNDECLARED_HINT`. Refusals are `_ask`'s; with `unserved`, a server that does not
+    serve `op` prints that sentence and exits 2."""
+    out = _ask(args, op, body, timeout=timeout, refused=refused, unserved=unserved)
+    if isinstance(out, int):
+        return out
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
         for line in notes(out) if notes is not None else []:
@@ -2086,9 +2220,11 @@ def _call(
     else:
         show(out)
         if not whole:
-            print_notes(out, reported=reported)
+            print_notes(out, reported=[*reported, *sent])
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
+    if (code := refuse_unapplied(out, sent)) is not None:
+        return code
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
     if has_status and out.get("status") != "ok":
         print(f"{op} → {out.get('status')}", file=sys.stderr)
@@ -2522,11 +2658,25 @@ def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _age_words(seconds: int) -> str:
-    """An age in whole days, or in hours under a day."""
-    if seconds >= 86400:
-        return f"{seconds // 86400} d"
-    return f"{seconds // 3600} h" if seconds >= 3600 else "<1 h"
+_AGE_UNITS: Final = ((86_400, "day"), (3_600, "h"), (60, "min"), (1, "s"))
+
+
+def age_words(seconds: int) -> str:
+    """A duration as a person reads it, in its two largest units: `45 s`, `12 min`,
+    `3 h 5 min`, `2 days 4 h`; a second unit of 0 is left out (`3 h`)."""
+    left = max(0, seconds)
+    at = next((i for i, (size, _) in enumerate(_AGE_UNITS) if left >= size), len(_AGE_UNITS) - 1)
+    size, unit = _AGE_UNITS[at]
+    words = [_unit_count(left // size, unit)]
+    if at + 1 < len(_AGE_UNITS):
+        next_size, next_unit = _AGE_UNITS[at + 1]
+        if then := left % size // next_size:
+            words.append(_unit_count(then, next_unit))
+    return " ".join(words)
+
+
+def _unit_count(n: int, unit: str) -> str:
+    return f"{n} {unit}{'s' if unit == 'day' and n != 1 else ''}"
 
 
 def _rolling_lines(out: dict[str, Any]) -> list[str]:
@@ -2545,7 +2695,7 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         name = _one_line(str(source.get("name") or ""))
         window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
-        tail = f"; oldest copy {_age_words(age)}" if isinstance(age, int) and age > 0 else ""
+        tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
         if options.get("rolling_rederive") is False:
             return [f"{window}: copies not re-derived{tail}"]
@@ -2574,14 +2724,19 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
 
 def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
     """An ISO time of an answer to the minute in `zone`, the local zone for None, as
-    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
-    read."""
+    `2026-12-13 15:05 UTC`."""
+    return _answer_time(raw, "%Y-%m-%d %H:%M %Z", zone)
+
+
+def _answer_time(raw: Any, form: str, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer in `zone`, the local zone for None, formatted by `form`:
+    UTC when it names no offset, and as sent when it does not read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
     at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
-    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
+    return at.astimezone(zone).strftime(form)
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2682,6 +2837,10 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.unresolved:
+        return _cmd_list_unresolved(args)
+    from server.cli.knowledge_source_sync import contract_lines, health_lines
+
     if args.progress:
         return _call(args, "knowledge.source.list", {}, show=_print_progress)
     if args.unread:
@@ -2701,6 +2860,8 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _rolling_lines(out)
             + _tags_pending_lines(out)
             + _governance_lines(args, out)
+            + contract_lines(out)
+            + health_lines(out)
             + _access_lines(out.get("sources") or [])
             + _link_lines(out)
             + _extractor_lines(out)
@@ -2708,6 +2869,107 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+_UNRESOLVED_ADMIN_ONLY = (
+    "only a namespace admin reads unresolved references: the server answered none for this caller"
+)
+_UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
+_UNRESOLVED_ALONE = "--unresolved goes without --progress or --unread"
+# The parts of a group's line, each with what it prints in place of an empty value: the
+# server serves scheme '' for a target address without one, and container '' for one
+# whose only `/` is its first character.
+_UNRESOLVED_GROUP_PARTS = (
+    ("relation", ""),
+    ("scheme", "(no scheme)"),
+    ("container", "(no container)"),
+)
+
+
+def _cmd_list_unresolved(args: argparse.Namespace) -> int:
+    """`list --unresolved`: each source's unresolved references in words on standard
+    output, or the answer as JSON with `--json`."""
+    if args.progress or args.unread:
+        print(_UNRESOLVED_ALONE, file=sys.stderr)
+        return 2
+    failed: list[int] = []
+
+    def show(out: dict[str, Any]) -> None:
+        failed.append(_show_unresolved(args, out))
+
+    # whole: `show` prints the notes itself, after the words and never beside the JSON.
+    code = _call(args, "knowledge.source.list", {"unresolved": True}, show=show, whole=True)
+    return max([code, *failed])
+
+
+def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
+    """Print the report of `out` and return the exit code. An older server's answer, which
+    did not apply `unresolved` (`NOT_APPLIED_LINE`), and one that names it in `applied`,
+    the answer to a caller who is no namespace admin, print nothing on standard output and
+    exit 1: either would read as a namespace with nothing unresolved."""
+    if (code := refuse_unapplied(out, ("unresolved",))) is not None:
+        return code
+    applied = out.get("applied")
+    if isinstance(applied, list) and any(
+        isinstance(a, Mapping) and a.get("field") == "unresolved" for a in applied
+    ):
+        print(_UNRESOLVED_ADMIN_ONLY, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+    sources = [s for s in out.get("sources") or [] if isinstance(s, Mapping)]
+    lines = [line for source in sources for line in _unresolved_lines(source)]
+    print("\n".join(lines) if lines else f"no sources in {_one_line(args.namespace)}")
+    print_notes(out)
+    return 0
+
+
+def _count(value: Any) -> int:
+    """A count of the report as served, or 0 for one that is not a non-negative int, so a
+    server string never reaches the terminal in a count's place."""
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
+    """One source's report: a head line, then a line per group in the answer's order with
+    its sample addresses beneath, as served. A source answered without a report, one whose
+    links are not checked, is `not reported`. While the first walk of the namespace's
+    links runs (`complete` false) the head says so, since links not checked yet are in no
+    count. An empty scheme or container prints in words. Every server string passes
+    `_one_line`, and every count `_count`."""
+    name = _one_line(str(source.get("name") or ""))
+    report = source.get("unresolved")
+    if not isinstance(report, Mapping):
+        return [f"{name}: not reported"]
+    checking = report.get("complete") is not True
+    links = _count(report.get("links"))
+    if links == 0:
+        return [f"{name}: no links checked yet" if checking else f"{name}: no checked links"]
+    noun = "link" if links == 1 else "links"
+    head = f"{name}: {_count(report.get('unresolved'))} unresolved of {links} {noun}"
+    if apart := _count(report.get("unresolvable")):
+        head += f"; {apart} to schemes declared unresolvable, counted apart"
+    if checking:
+        head += "; still checking, links not checked yet are in no count"
+    elif report.get("checked_at"):
+        head += f" (checked {_minute(report['checked_at'])})"
+    lines = [head]
+    for group in report.get("groups") or []:
+        if not isinstance(group, Mapping):
+            continue
+        where = " · ".join(
+            _one_line(str(group.get(key) or "")) or empty for key, empty in _UNRESOLVED_GROUP_PARTS
+        )
+        line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
+        if apart := _count(group.get("unresolvable")):
+            line += f", {apart} declared unresolvable"
+        lines.append(line)
+        if isinstance(samples := group.get("samples"), list):
+            lines += [f"    {_one_line(s)}" for s in samples if isinstance(s, str)]
+    if report.get("truncated") is True:
+        lines.append(f"  {_UNRESOLVED_TRUNCATED}")
+    return lines
 
 
 # What `list --progress` prints for an answer whose sources carry no `progress`.
@@ -3664,17 +3926,33 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
-    body = {"name": args.name, "full": args.full}
+    from server.cli import knowledge_source_sync as sync
+
+    if why := sync.flag_conflict(args):
+        print(why, file=sys.stderr)
+        return 2
+    if args.qualify:
+        return sync.qualify(args)
+    body: dict[str, Any] = {"name": args.name, "full": args.full}
     if args.accept_absent:
         # Sent as a full request too: a server that does not read the field lists
         # every document all the same.
         body |= {"full": True, "accept_absent": True}
+    if args.retry:
+        body["retry"] = args.retry
+
+    def show(out: dict[str, Any]) -> None:
+        _show_sync_request(out, accepts=args.accept_absent)
+        if args.retry:
+            sync.show_retry(out, args.retry)
+
     return _call(
         args,
         "knowledge.source.sync_now",
         body,
-        show=lambda out: _show_sync_request(out, accepts=args.accept_absent),
+        show=None if args.json else show,
         refused=_control_refusal,
+        sent=["retry"] if args.retry else [],
     )
 
 

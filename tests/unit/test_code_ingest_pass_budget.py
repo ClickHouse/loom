@@ -244,6 +244,9 @@ class _StateRepo:
     ) -> None:
         return None
 
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}
+
 
 def _wire_commits(monkeypatch: pytest.MonkeyPatch, clock: _Clock, cost: float) -> list[str]:
     import server.code.app.index.denylist as dl

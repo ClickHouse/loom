@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -216,7 +216,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
     `BACKEND_UNAVAILABLE`. A pass after a refused one (`BatchRetry.protected`) reads each
     key under its other name too: one whose place there a memory a person stands behind
-    holds (`protection.held_apart`) is skipped as one held here is."""
+    holds (`protection.held_apart`) is skipped as one held here is. An append reads each
+    key under both names, the target's and its derived shadow's, since a head under either
+    refuses it (`_require_whole_append`)."""
     import server.memory.store as memory_repo
 
     writer = identity_of(input)
@@ -225,7 +227,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
         (input.org, input.namespace, input.agent, input.user_id, input.session_id, e.memory_key)
         for e in input.entries
     ]
-    beside = [other_name(k) for k in keys] if state.retry.protected else []
+    beside = [other_name(k) for k in keys] if state.retry.protected or state.strict_append else []
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. A deleted head
@@ -246,7 +248,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
         )
         held, state.pinned_holders = reads
-        for k in keys if beside else ():
+        for k in keys if state.retry.protected and not state.strict_append else ():
             if protection.held_apart(held.get(k), held.pop(other_name(k), None)):
                 state.retry.protected.add(k[5])
         state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
@@ -1042,7 +1044,9 @@ async def _commit_batch(
 
     `retire`: keys whose replaced vectors the locked head cannot show (a winner left
     without its type's vector, a key the batch embedded earlier, a failed lookup); they
-    owe OLD_VECTORS. The commit adds any row over an embedded head itself."""
+    owe OLD_VECTORS. The commit adds any row over an embedded head itself. An append holds
+    each key to having no head under either name, the target's and its derived shadow's
+    (`_fresh_append_head`)."""
 
     if state.strict_append:
         _require_append_authority()
@@ -1073,6 +1077,11 @@ async def _commit_batch(
                 entries, peer_ids=state.peer_ids, user_id=writer
             ),
         )
+    if state.strict_append:
+        # Each key under its other name too: a head there refuses the append, and a commit
+        # there between the judgement and the write makes the commit judge again.
+        others = tuple(other_name(identity_key(r)) for r in state.memory_rows)
+        admission.head_keys = admission.absent_keys = others
     deadline = state.retry.start()
     while True:
         try:
@@ -1791,18 +1800,6 @@ async def _bulk_follow_row_supersessions(
     clock.mark("triples_follow_rows")
 
 
-# The refusal of an append that per-item reads attribute (`per_item_append`): it would
-# store their content for every reader of the namespace, and its one commit stores every
-# entry in the target, none apart.
-APPEND_ATTRIBUTED: Final = "per_item_append"
-APPEND_ATTRIBUTED_TEXT: Final = (
-    "This batch draws on restricted items read for it, and memory.append_batch stores every "
-    "entry for every reader of the namespace, so nothing was appended. Send the entries "
-    "with memory.bulk_set, which keeps them in your own scope or labels them for the "
-    "readers the items admit."
-)
-
-
 def _require_append_authority() -> None:
     if not pg.enabled():
         raise ValidationError("memory.append_batch requires the Postgres memory authority")
@@ -1833,29 +1830,70 @@ def _fresh_append_head(_key: Any, head: dict[str, Any] | None) -> None:
 
 
 async def handle_memory_append_batch(input: MemoryAppendBatchInput) -> MemoryBulkSetOutput:
-    """Append the entries whole, or refuse the batch: one an entry's check refuses, and one
-    per-item reads attribute, which an append stores for every reader of the namespace and
-    so may not store at all (422 `per_item_append`). The request's per-item reads are
-    read first, for every authenticated call, and refuse it as they would each entry's
-    write (`labels.item_reads_for_write`): 422 `label_too_wide` (cause `reads`) for more
-    than one read holds, 503 `derivation_pending` while they are not all recorded or
-    cannot be read, and 503 `rollout_incomplete` for a mirror read its run labels before
-    every live replica records item entries."""
+    """Append the entries whole, or refuse the batch when an entry's check refuses one.
+    Its keys are new and the request's per-item reads are read once, so every entry takes
+    the one outcome they settle (`_append_attribution`), answered on each written row and
+    once in `applied`: a batch they attribute is stored whole in the target's derived
+    shadow, labelled with their items or kept for its person or its writer
+    (`_append_apart`), and its keys are fresh under both names."""
     _require_append_authority()
     keys = [entry.memory_key for entry in input.entries]
     if len(set(keys)) != len(keys):
         raise ValidationError("memory.append_batch requires distinct keys")
-    ctx = labels.WriteContext.current(
-        input.org, input.namespace, "memory.append_batch", user_id=input.user_id
-    )
-    if (await labels.item_reads_for_write(ctx)).entries:
-        raise ValidationError(APPEND_ATTRIBUTED_TEXT, reason=APPEND_ATTRIBUTED)
+    attribution = await _append_attribution(input)
+    label = attribution.label
+    entries = [_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries]
+    for entry in entries:
+        entry._label = label  # every row's, which the batch's audit row records
     batch = MemoryBulkSetInput(
-        **input.model_dump(exclude={"entries"}),
-        entries=[_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries],
+        **input.model_dump(exclude={"entries", "user_id"}),
+        user_id=attribution.user_id,
+        entries=entries,
         detect_updates=False,
     )
-    return await handle_memory_bulk_set(batch, reinforce=False, strict_append=True)
+    out = await handle_memory_bulk_set(batch, reinforce=False, strict_append=True)
+    # Every written row is stored: an append that would store fewer is refused whole.
+    answered = labels.row_fields(label, stored=True)
+    out.written = [result.model_copy(update=answered) for result in out.written]
+    out.applied = labels.per_item_applied([label])
+    return out
+
+
+async def _append_attribution(input: MemoryAppendBatchInput) -> labels.Attribution:
+    """The label every row of an append stores and the user the rows are stored under,
+    settled once by the request's per-item reads (`labels.attribution_of`), which refuse
+    the whole batch there, before any check."""
+    with labels.one_call():
+        ctx = labels.WriteContext.current(
+            input.org,
+            input.namespace,
+            "memory.append_batch",
+            user_id=input.user_id,
+            requested=input.per_item_outcome,
+        )
+        return await labels.attribution_of(ctx)
+
+
+async def _append_apart(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """An append its per-item reads attribute, its rows moved apart from the target's
+    readers right before the commit: into the target's derived shadow with the label they
+    settled (`labels.store_namespace`, `labels.label_columns`), each noted for the
+    request's audit rows, after that label's item set and label set are stored
+    (`labels.record_write`), so a batch refused before then stores neither; a pass its
+    commit sends back stores them, and counts the outcome, again. Nothing for an append
+    they do not attribute."""
+    label = input.entries[0]._label  # the batch's, on every entry (`handle_memory_append_batch`)
+    assert label is not None
+    if not labels.carries_label(label):
+        return
+    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    stored = {
+        "namespace": labels.store_namespace(input.namespace, label),
+        **labels.label_columns(label),
+    }
+    for row in state.memory_rows:
+        row.update(stored)
+        audit_label.note(row)
 
 
 def _require_whole_append(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -2131,8 +2169,9 @@ async def _bulk_phases(
     _bulk_log_skips(state)
 
     _intra_pairs: list[tuple[str, str]] = []
-    # A batch of proposals marks and supersedes no row, its own included.
-    if not strict_append and not state.review:
+    if strict_append:
+        await _append_apart(input, state)
+    elif not state.review:  # a batch of proposals marks and supersedes no row, its own included
         await _bulk_mark_same_key(ch, input, state)
         _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
 
@@ -2146,8 +2185,12 @@ async def _bulk_phases(
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
     try:
-        await _follow_ups_beside_chunks(
-            ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
+        await _beside_chunks(
+            state,
+            ch,
+            _bulk_follow_ups(
+                ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
+            ),
         )
     except Exception as e:
         _raise_unpublished(state, e)
@@ -2200,28 +2243,26 @@ def _answer_chunks(
             result._set_chunks = chunks
 
 
-async def _follow_ups_beside_chunks(
-    ch: Any,
-    input: MemoryBulkSetInput,
-    state: _BulkWriteState,
-    plan: BulkVerdictPlan,
-    embedder: Any,
-    entity_embeddings: dict[str, list[float]],
-    intra_pairs: list[tuple[str, str]],
-    clock: StageClock,
-) -> None:
-    """`_bulk_follow_ups`, with a long value's chunks written beside them, as memory.set
-    writes its own; a failed follow-up is raised once the chunks are in. The follow-ups run
-    in the request's task, not a task of their own: the caller reads a context variable
-    they set (`last_value_updates_linked`)."""
+async def _beside_chunks(state: _BulkWriteState, ch: Any, follow_ups: Awaitable[None]) -> None:
+    """`follow_ups`, with a long value's chunks written beside them, as memory.set writes
+    its own: a failed follow-up is raised once the chunks are in, and a cancelled one
+    cancels them. The follow-ups run in the request's task, not a task of their own: the
+    caller reads a context variable they set (`last_value_updates_linked`)."""
     long = _long_values(state)
-    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch)) if long else None
+    if not long:
+        await follow_ups
+        return
+    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch))
     try:
-        await _bulk_follow_ups(
-            ch, input, state, plan, embedder, entity_embeddings, intra_pairs, clock
-        )
+        await follow_ups
+    except asyncio.CancelledError:
+        # The request is gone (its client left, a shutdown): its chunk writes are cancelled
+        # with it, and waited for only until they stop.
+        chunk_writes.cancel()
+        await asyncio.gather(chunk_writes, return_exceptions=True)
+        raise
     finally:
-        if chunk_writes is not None:
+        if not chunk_writes.cancelled():
             _answer_chunks(state, long, await chunk_writes)
 
 

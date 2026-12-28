@@ -1,6 +1,6 @@
 """Live profiles: what one file must hold to load, its digest, which leaves the service
-records out and covers a credential block, and the digest of each operation, which Loom
-computes the same way."""
+records out, holds the service headers' names alone and covers a credential block, and
+the digest of each operation, which Loom computes the same way."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from live_fakes import ACCOUNT_AUDIENCE, ORG, http_op
@@ -202,6 +202,119 @@ def test_a_profile_naming_a_credential_block_and_service_records_is_refused(
     the code."""
     with pytest.raises(ValueError, match="credential block names no service records"):
         _parse(_with_credential(**keys))
+
+
+def _with_headers(**keys: Any) -> dict[str, Any]:
+    """A profile whose service operations send two headers, each holding the token of
+    its own `bearer` record for the organization, in place of a bearer token."""
+    document = _document(
+        bearer_audience=f"{ORIGIN}/api",
+        service_headers={name: {ORG: str(uuid4())} for name in ("X-Api-Key", "X-App-Key")},
+    )
+    del document["service_records"]
+    return document | keys
+
+
+def test_service_headers_load_and_the_digest_holds_their_names_alone() -> None:
+    """Fails when a profile's service headers are not loaded, or its digest covers their
+    records, so a record for one more organization would change the digest the others
+    approved, or leaves their names out, so a header could be renamed under it."""
+    document = _with_headers()
+    profile = _parse(document)
+    written = document["service_headers"]
+    assert profile.service_headers == {
+        name: {ORG: UUID(records[ORG])} for name, records in written.items()
+    }
+    assert profile.service_records == {} and profile.credential is None
+    more = {name: records | {"globex": str(uuid4())} for name, records in written.items()}
+    assert _parse(document | {"service_headers": more}).digest == profile.digest
+    reordered = dict(reversed(written.items()))
+    assert _parse(document | {"service_headers": reordered}).digest == profile.digest
+    renamed = {
+        "X-Key" if name == "X-App-Key" else name: records for name, records in written.items()
+    }
+    assert _parse(document | {"service_headers": renamed}).digest != profile.digest
+
+
+_TAKEN = "names no header a request sets"
+
+
+@pytest.mark.parametrize(
+    ("headers", "refusal"),
+    [
+        ({"Authorization": {}}, _TAKEN),
+        ({"proxy-authorization": {}}, _TAKEN),
+        ({"Cookie": {}}, _TAKEN),
+        ({"HOST": {}}, _TAKEN),
+        ({"Accept": {}}, _TAKEN),
+        ({"Content-Type": {}}, _TAKEN),
+        ({"Mcp-Session-Id": {}}, _TAKEN),
+        ({"X-Api-Key": {}, "x-api-key": {}}, "named once"),
+        ({"X Api Key": {}}, "should match pattern"),
+        ({}, "at least 1"),
+        ({f"X-Key-{n}": {} for n in range(5)}, "at most 4"),
+        ({"X-Api-Key": {"initech": str(uuid4())}}, "service record serves"),
+    ],
+    ids=[
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "host",
+        "accept",
+        "content-type",
+        "session-id",
+        "twice",
+        "space",
+        "none",
+        "five",
+        "other-org",
+    ],
+)
+def test_service_headers_these_do_not_admit_are_refused(
+    headers: dict[str, Any], refusal: str
+) -> None:
+    """Fails when a service header can take a credential header's name or one a request
+    sets itself, which its token would replace or be replaced by, or is named twice."""
+    with pytest.raises(ValueError, match=refusal):
+        _parse(_with_headers(service_headers=headers))
+
+
+def test_a_service_header_an_operations_call_names_is_refused() -> None:
+    """Fails when a profile loads whose service header an operation's call also sends as
+    fixed text, in any spelling, leaving which one the upstream reads to the order of
+    the code."""
+    call = {**http_op()["call"], "headers": {"X-Tenant": "docs"}}
+    document = _with_headers(live_ops=[http_op(call=call)])
+    assert _parse(document).ops["get_item"].op.call.headers == {"X-Tenant": "docs"}
+    with pytest.raises(ValueError, match=_TAKEN):
+        _parse(document | {"service_headers": {"x-tenant": {ORG: str(uuid4())}}})
+
+
+def _without(document: dict[str, Any], key: str) -> dict[str, Any]:
+    return {name: value for name, value in document.items() if name != key}
+
+
+@pytest.mark.parametrize(
+    ("document", "refusal"),
+    [
+        (_with_headers(service_records={ORG: str(uuid4())}), "no service records"),
+        (_with_headers(service_records={}), "no service records"),
+        (_without(_with_headers(), "bearer_audience"), "names their bearer audience"),
+        (
+            _without(_with_headers(credential=_CREDENTIAL), "bearer_audience"),
+            "credential block names no service records, headers",
+        ),
+    ],
+    ids=["records", "no-records", "no-audience", "credential-block"],
+)
+def test_service_headers_beside_another_service_credential_are_refused(
+    document: dict[str, Any], refusal: str
+) -> None:
+    """Fails when a profile names service headers and service records or a credential
+    block, which would leave whose credential a call sends to the order of the code, or
+    no bearer audience for their records."""
+    with pytest.raises(ValueError, match=refusal):
+        _parse(document)
 
 
 def test_a_credential_block_with_a_secret_in_it_is_refused_naming_no_value() -> None:

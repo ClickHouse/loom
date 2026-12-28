@@ -39,10 +39,10 @@ answer says which (`row_fields`, `per_item_applied`). A revision keeps the items
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
 live build reads and erases such rows (`per_item_ready`). A task or run line (`line_label`)
 and a conversation turn (`turn_label`) take that outcome alone, with no namespace entry.
-An op marked `per_item_only` (`memory.set_from_messages`) takes that outcome alone too,
-with no label from its writer's reads; `attribution_of` tells whether any per-item read
-stores its request's rows apart, and under which user, and refuses, before anything is
-written, where each of its rows' writes would refuse.
+An op marked `per_item_only` (`memory.set_from_messages`, `memory.append_batch`) takes
+that outcome alone too, with no label from its writer's reads; `attribution_of` settles
+the label its request's rows store and the user it stores them under, and refuses, before
+anything is written, where each of its rows' writes would refuse.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
@@ -1373,30 +1373,35 @@ async def _items_label(ctx: WriteContext, p: Principal) -> LabelSet:
 @dataclass(frozen=True, slots=True)
 class Attribution:
     """What the per-item reads that attribute a `per_item_only` write make of each of its
-    rows (`attribution_of`): whether they store it apart from the target, and the user it is
-    stored under, its person's for a row kept for them, else the request's."""
+    rows (`attribution_of`): the label it stores, and the user it is stored under, its
+    person's for a row kept for them, else the request's."""
 
-    apart: bool
+    label: LabelSet
     user_id: str
+
+    @property
+    def apart(self) -> bool:
+        """Whether each row is stored apart from the target, in its derived shadow."""
+        return self.label.stored_apart
 
 
 async def attribution_of(ctx: WriteContext) -> Attribution:
-    """Whether per-item reads attribute the bound request's write of a `per_item_only` op,
-    so that the label each of its rows takes (`_items_label`) stores it apart, and the user
-    it stores the rows under (`person_user`). Computed before anything is written, so the
-    call refuses there as each row's write would: 503 `derivation_pending` while those
-    reads are not all recorded or cannot be read, 503 `rollout_incomplete` before
-    `per_item_ready`, 422 `label_too_wide` (cause `reads`) for more reads than one read
-    holds, 422 `per_item_label_over_limit` past `kept_label_max_items` and 422
-    `person_entry_user` for rows kept for a person the request's `user_id` does not name.
-    Inside `one_call`, each row's label reuses its reads and outcome. Nothing apart with
-    auth off."""
-    p = ctx.principal
-    if p is None:
-        return Attribution(False, ctx.user_id)
-    label = await _items_label(ctx, p)
+    """The label each row of the bound request's write of a `per_item_only` op stores, as
+    the per-item reads that attribute the write settle it (`label_for_write`), and the user
+    it stores the rows under: for rows kept for a person, that person's login handle
+    (`person_user`), which the label's `kept_in` then names (`stored_under`), else the
+    request's. Computed before anything is written, so the call refuses there as each
+    row's write would: 503 `derivation_pending` while those reads are not all recorded or
+    cannot be read, 503 `rollout_incomplete` before `per_item_ready`, 422 `label_too_wide`
+    (cause `reads`) for more reads than one read holds, 422 `per_item_label_over_limit`
+    past `kept_label_max_items` and 422 `person_entry_user` for rows kept for a person the
+    request's `user_id` does not name. Inside `one_call`, each row's label reuses its reads
+    and outcome. Nothing apart with auth off."""
+    label = await label_for_write(ctx, Declared())
     person = await person_user(ctx, label, ctx.user_id)
-    return Attribution(label.stored_apart, person or ctx.user_id)
+    if not person:
+        return Attribution(label, ctx.user_id)
+    return Attribution(stored_under(label, person), person)
 
 
 async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
@@ -2874,9 +2879,11 @@ async def record_opaque_item_set(org: str, items: Collection[label_scope.ItemRef
 async def record_items(org: str, label: LabelSet) -> None:
     """Store the item set of `label`, which this write's per-item reads settled
     (`LabelSet.attributed`), under the id it names, before its label set and any row that
-    carries it, and count the write's outcome by writer kind: once, when the write that
-    stores it is past its checks (a precondition, a quota, a conflict), right before its
-    row. Raises `DerivationPendingError` when the insert fails: nothing of the write is
+    carries it, and count the write's outcome by writer kind: when the write that stores
+    it is past its checks (a precondition, a quota, a conflict), right before its row. So
+    a write counts each attempt at its row: one whose commit sends it back to its checks
+    (a moved verdict, a moved admission) counts again, and one its commit refuses has
+    counted. Raises `DerivationPendingError` when the insert fails: nothing of the write is
     stored, and the caller retries; ValidationError as `record_item_set` does."""
     await _insert_items(org, label.item_set_id, label.items)
     if label.resolved is not None:

@@ -148,7 +148,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> Declared:
         return dict(seam.answer)
 
     monkeypatch.setattr(facet_reads, "declared", read)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     return seam
 
 
@@ -248,10 +248,10 @@ def test_the_corpus_roster_counts_by_facet_only_when_its_sources_declare_facets(
 
 
 @pytest.mark.parametrize("sql", [True, False])
-def test_the_sql_tool_is_offered_only_with_a_user_per_statement(
+def test_the_sql_tool_is_offered_only_when_enabled(
     monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     offered = _offered(corpus.roster(facets=True))
     assert "loom_knowledge_query" in offered
     assert ("loom_insights_query" in offered) is sql

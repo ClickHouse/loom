@@ -29,7 +29,7 @@ import time
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from server.auth import namespace_labels, org_host, reach, sharing, working
 from server.auth.directory import ClassificationUnavailable, directory
@@ -42,6 +42,7 @@ from server.auth.fail_closed import (
     unreadable,
 )
 from server.core import naming, request_work
+from server.core.background import bounded_gather
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
@@ -2519,18 +2520,46 @@ async def row_reach(org: str, namespace: str, required_role: Role = Role.VIEWER)
     return True
 
 
+# The namespaces whose reach one `reach_among` or `readable_among` asks about at once.
+# not a setting: one request's fan-out; the client pools bound the total
+REACH_CHECKS_AT_ONCE: Final = 16
+
+
+async def _reach_verdicts(
+    org: str, namespaces: Iterable[str], required_role: Role
+) -> dict[str, bool | None]:
+    """`row_reach` of each of `namespaces`, by name in sorted order, at most
+    `REACH_CHECKS_AT_ONCE` asked at once."""
+    names = sorted(set(namespaces))
+    verdicts = await bounded_gather(
+        REACH_CHECKS_AT_ONCE, (row_reach(org, n, required_role) for n in names)
+    )
+    return dict(zip(names, verdicts, strict=True))
+
+
+async def reach_among(
+    org: str, namespaces: Iterable[str], required_role: Role = Role.VIEWER
+) -> set[str] | None:
+    """The namespaces among `namespaces` on which the bound caller holds `required_role`
+    (`row_reach`), at most `REACH_CHECKS_AT_ONCE` asked at once; None when a refusal of
+    any of them could not be verified."""
+    verdicts = await _reach_verdicts(org, namespaces, required_role)
+    if None in verdicts.values():
+        return None
+    return {n for n, ok in verdicts.items() if ok}
+
+
 async def readable_among(org: str, namespaces: Iterable[str], *, unverified: str) -> list[str]:
     """The namespaces among `namespaces` the bound caller may read (`row_reach`, viewer),
-    by name: a gate over namespaces Loom adds on its own, so a refused one is left out.
-    One whose grant could not be verified is left out too and noted as
-    `identity: <unverified>`, naming no namespace."""
+    by name, at most `REACH_CHECKS_AT_ONCE` asked at once: a gate over namespaces Loom adds
+    on its own, so a refused one is left out. One whose grant could not be verified is left
+    out too and noted as `identity: <unverified>`, naming no namespace."""
     from server.observability import degradations
 
-    names = sorted(set(namespaces))
-    allowed = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in names))
-    if None in allowed:
+    verdicts = await _reach_verdicts(org, namespaces, Role.VIEWER)
+    if None in verdicts.values():
         degradations.partial("identity", unverified)
-    return [ns for ns, ok in zip(names, allowed, strict=True) if ok]
+    return [n for n, ok in verdicts.items() if ok]
 
 
 # The caller's own check, branch inheritance included, with a refusal after a failed

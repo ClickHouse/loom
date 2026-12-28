@@ -197,9 +197,11 @@ def _constructions(catalog: FileCatalog) -> Iterator[_Construction]:
             yield _Construction(owners[0], link)
 
 
-def _candidates(catalog: FileCatalog) -> list[tuple[_Construction, list[_Declaration]]]:
+def _candidates(
+    catalog: FileCatalog, keep: Callable[[Link], bool] | None = None
+) -> list[tuple[_Construction, list[_Declaration]]]:
     """Use the same limits before asking for source and before parsing it."""
-    constructions = list(_constructions(catalog))
+    constructions = [s for s in _constructions(catalog) if keep is None or keep(s.link)]
     if not constructions or len(constructions) > 64:
         return []
     paths = {d.path for owner, link in constructions for d in (owner, link.target)}
@@ -556,25 +558,36 @@ def _direct_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> 
     return False
 
 
-def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
-) -> tuple[Site, ...]:
-    if not sources or not catalog._links:
-        return ()
-    candidates = _candidates(catalog)
+class Constructor(NamedTuple):
+    source: _Construction
+    cls: ast.ClassDef
+    fn: ast.FunctionDef
+    bound: Mapping[str, int]
+    hidden: set[str]
+    guards: frozenset[str]
+    module: frozenset[str]
+    destination: _Scope
+    members: tuple[tuple[ast.ClassDef, ast.FunctionDef], ...]
+
+
+def constructors(
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    candidates: list[tuple[_Construction, list[_Declaration]]],
+) -> Iterator[Constructor]:
+    """Check a call's owners, import and declaration spans while the trees are available."""
     paths = {d.path for (owner, link), _ in candidates for d in (owner, link.target)}
     for path in paths:
         if path not in trees:
             try:
                 trees[path] = ast.parse(sources[path])
             except (SyntaxError, ValueError, OverflowError, RecursionError):
-                return ()
+                return
     # Methods on one class share a namespace. Discard all syntax and
     # binding counts when this checkout has been indexed.
     bindings = cache(_bindings)
     scope = cache(_scope)
-    found = []
-    methods: dict[_Declaration, tuple[_Method, ...]] = {}
+    members: dict[_Declaration, tuple[tuple[ast.ClassDef, ast.FunctionDef], ...]] = {}
     for site, rows in candidates:
         owner, link = site
         target = link.target
@@ -598,24 +611,53 @@ def sites(
         hidden = bindings(fn).keys() | origin.redirected | _type_parameters(cls, fn)
         if target.name in hidden:
             continue
-        kept = tuple(_kept(fn, target.name, bindings(fn), hidden | here.keys()))
-        caller = _method(fn, terms, origin.guards, target.name, kept)
-        if not caller:
-            continue
-        if target not in methods:
-            module = (frozenset(there) | destination.redirected) & (_COLLECTIONS | {"isinstance"})
-            methods[target] = tuple(
-                method
+        if target not in members:
+            members[target] = tuple(
+                body
                 for row in rows
                 if row.name not in destination.redirected
                 and (body := _member(trees[target.path], target, row, bindings=bindings))
-                and (
+            )
+        yield Constructor(
+            site,
+            cls,
+            fn,
+            bindings(fn),
+            hidden | here.keys(),
+            origin.guards,
+            frozenset(there) | destination.redirected,
+            destination,
+            members[target],
+        )
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
+) -> tuple[Site, ...]:
+    if not sources or not catalog._links:
+        return ()
+    found = []
+    methods: dict[_Declaration, tuple[_Method, ...]] = {}
+    for check in constructors(sources, trees, _candidates(catalog)):
+        target = check.source.link.target
+        kept = tuple(_kept(check.fn, target.name, check.bound, check.hidden))
+        caller = _method(check.fn, terms, check.guards, target.name, kept)
+        if not caller:
+            continue
+        if target not in methods:
+            module = check.module & (_COLLECTIONS | {"isinstance"})
+            methods[target] = tuple(
+                method
+                for body in check.members
+                if (
                     method := _method(
-                        body[1], terms, destination.guards, facts=_wrapped(body, module)
+                        body[1], terms, check.destination.guards, facts=_wrapped(body, module)
                     )
                 )
             )
-        found.append(Site(site, caller, methods[target], _base(cls, catalog) if kept else b""))
+        found.append(
+            Site(check.source, caller, methods[target], _base(check.cls, catalog) if kept else b"")
+        )
     return tuple(found)
 
 

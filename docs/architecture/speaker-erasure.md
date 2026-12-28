@@ -139,19 +139,24 @@ without its dashes, finds the person, and `matched_ids` answers it as stored. An
 is not one, such as `github:id:octo` or a Linear id that is no UUID, is refused 422,
 since it would match no one.
 
-Before any block, the preview resolves the person's ids (`speaker_match.resolve`), each
-with its `step`:
+Before any block, the preview resolves the person's ids, each with its `step`: the chat
+member ids by `speaker_match.resolve`, the user ids by `speaker_match.resolve_item_ids`.
 
 1. `email`: a chat member id a chat map stores beside one of the person's emails on one
    participant (S8, over the namespaces searched), or a chat member id or user id a
    participant holds whose stored person identity holds one of the emails' person keys
    (S10, below).
-2. `slack_id`: every member id the chat workspaces' lookup by email found, in each
+2. `directory`: every user id the user directory of a `github`, `linear` or `notion`
+   source holds under one of the emails ([below](#the-sources-user-directories)); an id
+   S10 also found keeps `email`. Every email is asked, one S10 resolved too: an account
+   made again is the person's too.
+3. `slack_id`: every member id the chat workspaces' lookup by email found, in each
    workspace; an id also stored keeps `email`. An email's stored id never hides another
    the lookup found, such as an account made again or one of another workspace.
-3. `supplied`: each id given, which keeps `supplied` where an email also resolved it. A
-   code-host login is always given: no map stores one beside an email, and S10 reads
-   none.
+4. `supplied`: each id given, which keeps `supplied` where an email or a directory also
+   resolved it. A code-host login is always given: no map stores one beside an email, S10
+   reads none, and a directory answers it only as the `current_name` of the user id it
+   found.
 
 `identifiers.left_out_slack_user_ids` names member ids the first two steps found that are
 not the person's, such as another member's account under a reused email: they are none
@@ -214,9 +219,9 @@ them as `slack_user_ids`, and the erasure keys every namespace it names by each 
 block keyed by fewer would list less than the erasure removes. S1m, which picks the
 namespaces a block reads in full, takes them all too. A block answers them in
 `matched_ids` where its namespace holds a chat source or a chat document (S3m), or a map
-storing one beside an email or holding one on an identified participant: every block
-whose documents they may key. Each such block also lists every chat member id found from
-an email in `resolved`, by email: with the workspace whose lookup found it, or with no
+storing one beside an email or holding one on an identified participant: every block whose
+documents they may key. Each such block also lists every chat member id found from an
+email in `resolved`, by email: with the workspace whose lookup found it, or with no
 workspace for an id only S8 or S10 found. A request builder of an earlier release reads
 only `resolved`, so it still keys the request by every id a listed document was matched
 by. A code-host login given is the person's in every repository namespace searched,
@@ -224,16 +229,17 @@ answered as the change histories searched write it: a login is compared
 case-insensitively, so `octo` given is answered as `Octo` where the rows write `Octo` (in
 each spelling they hold), and as given where none holds it, since a keep-out entry and a
 text name the login as stored. A user id, given or found by S10, keys every block, S1m
-included, as an upstream id (`uid:<kind>:<id>`), and a block answers it in
-`matched_ids` where its namespace holds a source of its kind or is read in full: every
-block whose documents it may key. Each entry of `matched_ids` holds the id in clear beside
-`id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
-`display_names` (the labels of its turns this preview lists), its `current_name` and
-`no_display_name` when it has neither. The current names come from one names pass a chat
-workspace (`knowledge/app/person_directory.py`), on the workspaces the lookup by email
-already answered (no second `auth.test`), with the workspace's token on its drawer's
-budget (`users.info`): each workspace that a searched namespace reads is asked every chat
-member id, since every block may answer each one. A workspace read only by namespaces left
+included, as an upstream id (`uid:<kind>:<id>`), and a block answers it in `matched_ids`
+where its namespace holds a source of its kind or is read in full: every block whose
+documents it may key. Each entry of `matched_ids` holds the id in clear beside `id_sha256`
+(`person_hash(org, 'uid', '<kind>:<id>')`), for a chat member id its `display_names` (the
+labels of its turns this preview lists), its `current_name` and `no_display_name` when it
+has neither, and for a user id a source's directory found the login or name it holds there
+as its `current_name`. The current names come from one names pass a chat workspace
+(`knowledge/app/person_directory.py`), on the workspaces the lookup by email already
+answered (no second `auth.test`), with the workspace's token on its drawer's budget
+(`users.info`): each workspace that a searched namespace reads is asked every chat member
+id, since every block may answer each one. A workspace read only by namespaces left
 unsearched is not asked, so it spends no budget and names no id. A pass that fails or runs
 out of time, or a chat source whose token opens no workspace that answered (`auth.test`
 failed, its budget refused the call, or its credential no longer opens), never reads as
@@ -249,30 +255,73 @@ names and current name, and the names given, each once. The ids and the forms ar
 answered to the requester only, who may read every item the preview lists; the preview
 record, the audit row and every later record hold hashes alone.
 
+### The sources' user directories
+
+No email finds the items of a source whose items key their authors by a user id, so the
+preview asks each served `github`, `linear` and `notion` source of the namespaces it
+searches which accounts its user directory holds under the emails
+(`knowledge/app/person_directory.py`), beside the chat workspaces' lookup by email and by
+the same deadline. Each directory is read with the source's own credential, once for every
+source of one kind that holds that credential, on the budget of the one with the lowest
+id its admin did not pause first; a paused source is still read, since an erasure must not
+lose the person's accounts to a pause.
+
+- A `github` source asks the SAML single sign-on of each owner of its repositories for the
+  identities whose NameID or emails name an email, compared case-insensitively, one
+  GraphQL query an owner (`github_issues.sso_members`), which needs the App's read access
+  to members. An owner that is a person, or an organization without SAML single sign-on,
+  ties no account to an email. Each identity answers its account's GitHub user id, taken
+  as `github:id:<n>`, and its login.
+- A `linear` source asks for the accounts whose email is one of the emails, disabled ones
+  too (a departed person's account is the one an erasure looks for), in one request
+  (`linear.users_by_email`), each with its display name.
+- A `notion` source reads the workspace's user list a page at a time until every email is
+  found or the list ends, at most 50 pages of 100 (`notion.users`), each person with its
+  name.
+
+Each id is taken as its kind's maps store it (`speaker_match.item_id`). An id a directory
+found keys every block as one given does, counts toward the 20 upstream ids one erasure
+takes in the namespace of the source that found it, and is answered in `matched_ids`,
+which a request built from the answer carries as an upstream id; as a chat member id the
+lookup found, it is not recorded as an id S10 found, so a request built by hand names it
+or leaves it. Its `current_name` is the login or name the directory holds: a GitHub
+login given as `github:<login>` also searches the change history. A directory that cannot
+be read in full never reads as "no account": a source whose credential does not open (a
+connected source's directory is never read with its owner's account), whose read was
+refused (an App without read access to members, a wiki integration that may not read
+users' emails), failed or ran out of time, or whose user list runs past the pages read,
+answers `directory_unreadable` in its block in place of `no_author_ids`, whatever ids of
+its kind were found, since an account of the person's there may be missed. A source
+whose items name their authors by display name alone keeps `no_author_ids`: no account
+finds them.
+
 ## What could not be checked
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                                                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                                                                                                                 |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                                                                                                            |
-| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                                                                                                              |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                                                                                                    |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                                                                                                                |
-| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count.                                                                                        |
-| `no_author_ids`             | A source whose items key their authors by a user id the request gives none of its kind (`KindSpec.author_id_form`, which the hint names), one whose items name them by display name alone, or a repository whose change history is read from elsewhere: no email or id given finds them; no count. |
-| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                                                                                                          |
+| Reason                      | Means                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                                                                                                                                                                              |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                                                                                                                                                                         |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                                                                                                                                                                           |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                                                                                                                                                                                 |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                                                                                                                                                                             |
+| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; or a source whose items key their authors by a user id and whose user directory could not be read under the emails (the hint names the id to give); no count. |
+| `no_author_ids`             | A source whose items key their authors by a user id of which the request gives, and S10 and its user directory found, none of its kind (`KindSpec.author_id_form`, which the hint names), one whose items name them by display name alone, or a repository whose change history is read from elsewhere: no email or id given finds them; no count.              |
+| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                                                                                                                                                                       |
 
 When nothing matched and something could not be checked (an unchecked line, a namespace
-left unsearched, or a mirror line whose count the caller may not see), `leads_with_unchecked`
-is true and every surface shows the lines before the empty result. Name suggestions come
-from the same reads: labels of the person's strong matches that the names given lack, and
-labels of the unchecked sources, the uploads among them (S4t reads an upload's missing
-`source:` tag as ''), that resemble a name given or an email's local part, each with its
-item count per source and a sample turn. A label whose sampled participant its map marks
-as a bot or an app (`non_human`, which a chat sync sets from the workspace's member
-directory) is never suggested. A suggestion matches nothing until it is added as a name.
+left unsearched, or a mirror line whose count the caller may not see),
+`leads_with_unchecked` is true and every surface shows the lines before the empty result.
+Name suggestions come from the same reads: labels of the person's strong matches that the
+names given lack, and labels of the unchecked sources, the uploads among them (S4t reads
+an upload's missing `source:` tag as ''), that resemble a name given or an email's local
+part, each with its item count per source, a sample turn and the user id its sampled
+participant holds (`upstream_id`, as `identifiers.upstream_ids` takes it, '' for a
+participant that holds none of a code-host, tracker or wiki kind), which finds that
+account's items once given. A label whose sampled participant its map marks as a bot or an
+app (`non_human`, which a chat sync sets from the workspace's member directory) is never
+suggested. A suggestion matches nothing until it is added as a name.
 
 ## Change history and mirrors
 
@@ -399,31 +448,31 @@ more than 1,000 owed heads is not read in part: it is answered in
 
 One call holds at most 4 namespace blocks at once, each reading pages of 20 documents, so
 memory stays bounded whatever the namespaces hold. One 20-second deadline covers the call:
-the chat lookups by email and the names passes end within its first 10 seconds (each Slack
-call bounded by the time left), no block starts after it, and a namespace left is answered
-in `unchecked_namespaces`, never dropped. The mirror lines count the copies worker
-sources at namespace access left in at most 200 mirrors, in namespace order
-(`MAX_MIRRORS_COUNTED`), 4 at once, each in one ClickHouse statement for every 500 such
-sources it holds and, under the Postgres memory authority, one Postgres statement before
-them; a namespace whose mirror is past them is answered in `unchecked_namespaces`, and one
-previewed alone is always counted. S8 answers at most 100 (id, email) rows and S10 100
-ids a namespace: past S10's, one of the person's emails is a shared address, whose
-accounts are other people's, and the namespace is answered in `unchecked_namespaces`
-([upstream ids](#upstream-ids-and-how-they-were-found)). A namespace lists at most 1,000
-live and 1,000 deleted documents, and counts the rest in `documents_more`: every head past
-the list whose map names one of the person's keys (S1c), not only the one S1 read past it.
-At most 200 titles and 500 decisions of each kind, and 1,000 change-history rows (the rest
-counted in `code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
-(`every_namespace_scope`: no restricted namespace it may not read, no collection it may
-not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
-by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
-the preview 422 `preview_org_too_large`, naming and counting none of them, since the count
-of a view's namespaces is itself something the caller may not be meant to learn; the
-message names the setting and `namespace.list`, and previews of named namespaces, 500 a
-call, reach every one. The dashboard answers the refusal with its own line and opens the
-Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from FILE`
-previews the next 500 namespaces a saved preview did not check, its saved file listing the
-rest.
+the chat lookups by email, the sources' user directories and the names passes end within
+its first 10 seconds (each upstream call bounded by the time left), no block starts after
+it, and a namespace left is answered in `unchecked_namespaces`, never dropped. The mirror
+lines count the copies worker sources at namespace access left in at most 200 mirrors, in
+namespace order (`MAX_MIRRORS_COUNTED`), 4 at once, each in one ClickHouse statement for
+every 500 such sources it holds and, under the Postgres memory authority, one Postgres
+statement before them; a namespace whose mirror is past them is answered in
+`unchecked_namespaces`, and one previewed alone is always counted. S8 answers at most 100
+(id, email) rows and S10 100 ids a namespace: past S10's, one of the person's emails is a
+shared address, whose accounts are other people's, and the namespace is answered in
+`unchecked_namespaces` ([upstream ids](#upstream-ids-and-how-they-were-found)). A
+namespace lists at most 1,000 live and 1,000 deleted documents, and counts the rest in
+`documents_more`: every head past the list whose map names one of the person's keys (S1c),
+not only the one S1 read past it. At most 200 titles and 500 decisions of each kind, and
+1,000 change-history rows (the rest counted in `code_rows_more`). `["*"]` runs S0 over the
+caller's org-wide view (`every_namespace_scope`: no restricted namespace it may not read,
+no collection it may not read, no mirror) with a limit one past
+`erasure_preview_org_max_namespaces` (100,000 by default, 10,000 to 1,000,000), a live
+setting of the platform admin. More rows refuse the preview 422 `preview_org_too_large`,
+naming and counting none of them, since the count of a view's namespaces is itself
+something the caller may not be meant to learn; the message names the setting and
+`namespace.list`, and previews of named namespaces, 500 a call, reach every one. The
+dashboard answers the refusal with its own line and opens the Chosen namespaces picker,
+and `loom erasure speaker preview --unchecked-from FILE` previews the next 500 namespaces
+a saved preview did not check, its saved file listing the rest.
 
 ## Legal holds
 
@@ -1708,8 +1757,8 @@ every upstream id its request names, once every live replica runs migration 296;
 other columns are read and not written. An entry without upstream ids or forms matches on
 the speaker request's emails, chat member ids and names alone.
 
-- **Upstream ids.** A turn map's builder sets `Participant.store_kind` for a store id
-  that is an upstream author id (the Slack render sets `slack`), and the map keys the
+- **Upstream ids.** A turn map's builder sets `Participant.store_kind` for a store id that
+  is an upstream author id (the Slack render sets `slack`), and the map keys the
   participant as `uid:<kind>:<id>` when the kind is one of `discussion.UID_KINDS`, the
   kinds whose builders set it (`Participant.upstream_id`). An entry matches the key's
   hash, and the participant's turns are removed as for an email match (basis `uid`,
@@ -1718,24 +1767,26 @@ the speaker request's emails, chat member ids and names alone.
   numeric user id as `id:<n>` for the issue's author and each commenter
   (`uid:github:id:<n>`). The change history below keys the same kind by login
   (`github:<login>`), and no login holds a `:`, so a login made of digits never matches
-  another person's numeric id. A `linear` source of teams sets `linear` with the
-  tracker's user id for an issue's author and each commenter (`uid:linear:<id>`). A
-  `notion` source's page maps set `notion` with the store's user id for the page's
-  creator and each block's creator and last editor (`uid:notion:<id>`): each turn is a
-  run of one creator's blocks, so an entry on a creator's key drops their blocks whole
-  and keeps everyone else's, and a last editor of another's block is marked
-  `edits_unattributed`. The preview matches these keys by the user id given as an
-  upstream id (`KindSpec.author_id_form`: `github:id:<number>`, `linear:<user id>`,
-  `notion:<user id>`); no email finds them, so a source of these kinds answers
-  `no_author_ids` while the request gives no id of its kind, and a `linear` source whose
-  items read projects or data sets other than issues, which name their authors by display
-  name alone (`KindSpec.authors_keyed`), answers it whatever ids are given. The person's
-  login given as a name finds their GitHub issues and comments by their turns' labels when
-  it holds at least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may
-  hold); a shorter login finds none. A Notion block's turn names no speaker, so no name
-  finds it, and a `notion` source answers `no_author_ids` under names alone too
-  (`KindSpec.names_authors`). Every write of a `github`, `linear` or `notion` document goes
-  through `native_write.write_native`, which runs the speaker suppression first, so a
+  another person's numeric id. A `linear` source of teams sets `linear` with the tracker's
+  user id for an issue's author and each commenter (`uid:linear:<id>`). A `notion`
+  source's page maps set `notion` with the store's user id for the page's creator and each
+  block's creator and last editor (`uid:notion:<id>`): each turn is a run of one creator's
+  blocks, so an entry on a creator's key drops their blocks whole and keeps everyone
+  else's, and a last editor of another's block is marked `edits_unattributed`. The preview
+  matches these keys by the user id given as an upstream id (`KindSpec.author_id_form`:
+  `github:id:<number>`, `linear:<user id>`, `notion:<user id>`), or by the one the
+  source's user directory holds under an email ([above](#the-sources-user-directories));
+  no email finds them by itself, so a source of these kinds answers `no_author_ids` while
+  neither the request nor its directory gives an id of its kind (`directory_unreadable`
+  when its directory could not be read), and a `linear` source whose items read projects
+  or data sets other than issues, which name their authors by display name alone
+  (`KindSpec.authors_keyed`), answers it whatever ids are given. The person's login given
+  as a name finds their GitHub issues and comments by their turns' labels when it holds at
+  least three letters (`person_hash.MIN_NAME_CHARS`, the least a name may hold); a shorter
+  login finds none. A Notion block's turn names no speaker, so no name finds it, and a
+  `notion` source answers `no_author_ids` under names alone too
+  (`KindSpec.names_authors`). Every write of a `github`, `linear` or `notion` document
+  goes through `native_write.write_native`, which runs the speaker suppression first, so a
   commenter or a block's creator an entry matches is left out of every later write and an
   author it matches leaves no `source_author` or `author:` tag. A page whose copy has no
   map at its revision (stored before its kind's maps, or its map's write failed) is read

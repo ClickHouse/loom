@@ -19,6 +19,7 @@ import {
   runReport,
   spawnDetached,
 } from "../lib/flush-job.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import { rowPost } from "../lib/repo-row.mjs";
 import { derivationRefusedIn } from "../lib/run-citation.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
@@ -55,7 +56,7 @@ test("jobs one process hands off in the same millisecond get files of their own"
   );
 });
 
-test("dispatchFlush writes the job and spawns the flusher detached with the request bound", () => {
+test("dispatchFlush writes the job and spawns the flusher detached with the request bound and client", () => {
   const dir = tmp();
   const calls = [];
   const spawnImpl = (cmd, args, opts) => {
@@ -70,6 +71,8 @@ test("dispatchFlush writes the job and spawns the flusher detached with the requ
   assert.equal(calls[0].opts.detached, true);
   assert.equal(calls[0].opts.windowsHide, true);
   assert.equal(calls[0].opts.env.LOOM_HOOK_TIMEOUT_MS, "1234");
+  // The flusher's arguments name no client: the session rule it applies is the hook's.
+  assert.equal(calls[0].opts.env.LOOM_CLIENT, hookClient());
   const job = JSON.parse(fs.readFileSync(calls[0].args[1], "utf8"));
   assert.deepEqual(job, { posts: [{ op: "x", body: {} }] });
 });

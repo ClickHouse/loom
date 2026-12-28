@@ -1334,6 +1334,59 @@ def test_a_shadow_is_reported_under_its_target_with_scope_derived(world: World) 
     assert not any("~" in w.namespace for w in world.written)
 
 
+def test_a_documents_shadow_is_judged_on_its_own_scan_and_told_no_other(
+    world: World, fresh_watch: None
+) -> None:
+    """A documents shadow serves the scan of `loom.chunks`, `exact` where that column
+    carries no codec though the copy's does: past the report share of the exact threshold
+    it is judged on `exact` and told no method, where the class's `codes_first`, which a
+    set on the scope reads as `exact` again, would change nothing it reads."""
+    codes_state.set_coded({"loom.chunk_ivf.embedding"})
+    assert (methods.class_scan("documents"), methods.shadow_scan("documents")) == (
+        "codes_first",
+        "exact",
+    )
+    rows = int(0.9 * thresholds.exact_rows("documents"))
+    world.sizes = [store.Sized("documents", "acme", "support~derived", "", rows, graphed=False)]
+    run(world)
+    row = written(world)["support", "threshold/documents/derived"]
+    assert (row.detail["configured"], row.detail["serving"]) == ("exact", "exact")
+    assert (row.value, row.detail["share"], row.detail["binding"]) == (
+        "report",
+        0.9,
+        "vector_rows",
+    )
+    assert row.detail["recommended"] == []
+    (entry,) = _report(world, org="acme").entries
+    assert (entry.scope, entry.serving, entry.recommended) == ("derived", "exact", [])
+
+
+def test_memorys_derived_scope_is_told_no_method(
+    world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under an `exact` memory default, a memory shadow past its exact threshold is told no
+    method (`READ_ONLY`), and its status and report say why with the sentence of a scope
+    no phase or refusal holds back."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "exact")
+    rows = int(0.9 * thresholds.exact_rows("memory"))
+    world.sizes = [store.Sized("memory", "acme", "support~derived", "shared", rows, graphed=True)]
+    run(world)
+    slots = {r.slot.partition("/")[0]: r for r in world.slot_rows() if r.slot.endswith("/derived")}
+    held = report_app.scope_threshold(slots)
+    assert held is not None
+    assert (held.threshold_state, held.evaluated_method, held.recommended) == (
+        "report",
+        "exact",
+        [],
+    )
+    (entry,) = _report(world, org="acme").entries
+    assert entry.recommended == []
+    assert (
+        no_recommendation(entry.scope, entry.pending_build, entry.graph_refused)
+        == (NO_RECOMMENDATION["other"])
+    )
+
+
 def test_the_conflict_check_reads_on_the_private_scope(world: World) -> None:
     world.sizes = [
         store.Sized("memory", "acme", "support", "private", 100_000, graphed=True),

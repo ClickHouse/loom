@@ -790,7 +790,7 @@ async def test_an_exact_fallback_reads_a_graph_that_cannot_serve_at_full_precisi
         "h": ("hnsw", None),
         "c": (SCAN, "building"),
     }
-    assert plan.routed() == {"exact": ("h",)}
+    assert plan.indexed() == ("h",)
     assert _paths(plan.failed({"h": vi.SKIP_FAILED}))["h"] == ("exact", vi.SKIP_FAILED)
     # A brute-force request reads every namespace at full precision, as it names.
     plan = await _plan(_q("b", "c", brute_force=True))

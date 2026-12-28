@@ -13,6 +13,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.memory.app import capture_review
 from server.memory.app.labels import Attribution
+from server.memory.domain.labels import LabelSet
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
 from tests.unit.proposal_caller import own_namespace
@@ -186,7 +187,7 @@ def no_item_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app.extract import handler
 
     async def none(ctx: Any) -> Attribution:
-        return Attribution(False, ctx.user_id)
+        return Attribution(LabelSet((), (), "person", "person"), ctx.user_id)
 
     monkeypatch.setattr(handler.labels, "attribution_of", none)
 
