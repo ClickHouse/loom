@@ -161,7 +161,8 @@ secrets:
   extractorToken: ""
   # The key between the Loom pods and the content embedder's
   # (LOOM_CONTENT_EMBEDDING_API_KEY), 16 characters or more; needed with
-  # contentEmbedder.enabled. With existingSecret, put that key in that Secret instead.
+  # contentEmbedder.enabled or contentEmbedder.previous.model. With existingSecret, put that
+  # key in that Secret instead.
   contentEmbedderKey: ""
   # Extra keys, e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY, LOOM_CH_READER_PASSWORD.
   extra: {}
@@ -730,13 +731,16 @@ contentEmbedder:
   revision: ""
   replicaCount: 1
   # The model and revision content namespaces served before a change of model or revision,
-  # or before enabled was turned off: one more replica, <release>-content-embedder-previous,
+  # or before enabled was turned off: one more server, <release>-content-embedder-previous,
   # embeds only their queries, so they keep their vector leg until each has switched. Set it
   # in the upgrade that changes the model, and clear it once no namespace serves it
-  # (docs/operations/kubernetes.md#content-embedder). Model "": none.
+  # (docs/operations/kubernetes.md#content-embedder). Only one previous model is kept, so
+  # change the model again only once no namespace serves this one. Model "": none.
   previous:
     model: ""
     revision: ""
+    # Its replicas, at least 1: it takes the queries of every namespace not yet switched.
+    replicaCount: 1
   # Tokens one batch holds across calls (the server's --max-batch-tokens).
   maxBatchTokens: 16384
   # The model's context in tokens, required, at most maxBatchTokens: the Loom pods get it

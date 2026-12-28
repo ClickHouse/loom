@@ -6,10 +6,10 @@ release's web and workers pods and no other pod of the release, and allows no eg
 only the download peers on their port and DNS; its pods hold the release Secret's key alone
 and run locked down; the web and workers pods get the content endpoint's settings and reach
 it through Loom's policy; the previous model's server renders beside it, or alone with the
-embedder off, as one replica under its own name, and the pods get its settings; off,
-nothing of it renders; and each value the chart refuses is refused with its message, a
-release without postgres.host, a revision that is not a commit id, a missing model context
-and a previous model that is the served one among them.
+embedder off, under its own name with its own replica count, and the pods get its settings;
+off, nothing of it renders; and each value the chart refuses is refused with its message, a
+release without postgres.host, a revision that is not a commit id, a missing model context,
+a previous model that is the served one and no replica of it among them.
 
     python -m scripts.gates.helm_content_embedder
 
@@ -237,8 +237,9 @@ def check_on(overlay: str) -> None:
 
 
 def check_previous(overlay: str) -> None:
-    """The previous model's server: one replica of its own name serving the old model, as
-    locked down as the embedder, beside it and alone with the embedder off."""
+    """The previous model's server, beside the embedder and alone with it off: its own name,
+    the old model, one replica unless previous.replicaCount names more, and as locked down
+    as the embedder."""
     on = (*sets(*ON, *PREVIOUS, "networkPolicy.enabled=true"), *DOWNLOAD)
     for args, servers, settings in (
         (on, (NAME, PREVIOUS_NAME), SETTINGS | PREVIOUS_SETTINGS),
@@ -262,6 +263,9 @@ def check_previous(overlay: str) -> None:
         assert (NAME in rendered) == (NAME in servers), rendered
         if overlay == "values-kind.yaml":  # the EKS overlay's Secret is the operator's
             assert KEY in named(docs, "Secret", "loom")["data"]
+    docs = render(*on, *sets("contentEmbedder.previous.replicaCount=3"), overlay=overlay)
+    assert named(docs, "Deployment", PREVIOUS_NAME)["spec"]["replicas"] == 3
+    assert named(docs, "Deployment", NAME)["spec"]["replicas"] == 1
 
 
 def check_off() -> None:
@@ -308,6 +312,8 @@ def check_refusals() -> None:
     refused("previous.model is a hub id", *sets(*ON, *PREVIOUS,
             "contentEmbedder.model=/models/m"), "--set-json",
             f"contentEmbedder.models.volume={json.dumps(VOLUME)}")  # fmt: skip
+    refused("previous.replicaCount must be at least 1", *previous,
+            *sets("contentEmbedder.previous.replicaCount=0"))  # fmt: skip
     refused("needs postgres.host", *sets(*PREVIOUS, "secrets.contentEmbedderKey=" + "k" * 24))
     refused("needs secrets.contentEmbedderKey", *sets(*PG, *PREVIOUS), *DOWNLOAD)
     for name in PREVIOUS_SETTINGS:

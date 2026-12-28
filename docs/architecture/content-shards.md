@@ -623,17 +623,18 @@ through the client of any compatible endpoint (`server/embedding/compatible.py`)
 `content_embedding_model` then names the endpoint's model, which answers at its native 1,024
 dimensions. Content embedding reads both only under the Postgres authority, with the content
 model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
-prefix label, a missing URL, and a URL set while the provider is empty. The outbound host
-check reads the URL whenever it is set; the gateway check, the model endpoint posture and
-the residency places count it as a model endpoint only with the provider `compatible` under
-the Postgres authority, where content embeds there. `content_embedding_max_input_tokens`
-states the model's context, as `embedding_max_input_tokens` does for the embedding endpoint.
-Loom counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a
-longer chunk is refused by that count. A text the model's own tokenizer splits into more
-than 1.25 times as many tokens still passes, and an endpoint that truncates, as the chart's
-does, embeds its head. Empty, content embeds with the embedding provider's prefix, the
-default until the answer-quality and cost gates pass. The chart's regional embedder serves
-such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
+prefix label, a missing URL or one that is not an HTTP(S) API root without credentials,
+query or fragment, and a URL set while the provider is empty. The outbound host check reads
+the URL whenever it is set; the gateway check, the model endpoint posture and the residency
+places count it as a model endpoint only with the provider `compatible` under the Postgres
+authority, where content embeds there. `content_embedding_max_input_tokens` states the
+model's context, as `embedding_max_input_tokens` does for the embedding endpoint. Loom
+counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a longer
+chunk is refused by that count. A text the model's own tokenizer splits into more than 1.25
+times as many tokens still passes, and an endpoint that truncates, as the chart's does,
+embeds its head. Empty, content embeds with the embedding provider's prefix, the default
+until the answer-quality and cost gates pass. The chart's regional embedder serves such a
+model ([content embedder](../operations/kubernetes.md#content-embedder)).
 
 - The service batches the calls of every process and org at once, keeps no state and logs no
   input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
@@ -666,9 +667,12 @@ of the endpoint's model or revision or a move from the endpoint back to the pref
 the endpoint model the namespaces served, embedded by the endpoint at
 `content_embedding_previous_base_url` with the same key, and only a query of a namespace
 still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
-model wait until its flip deletes them, so the old endpoint takes no backfill. The setting
-is refused without its URL, as a prefix label, or naming the content model. Once no
-namespace serves the old model, the setting can go:
+model wait until its flip deletes them, so the old endpoint takes no backfill. Every boot
+under the Postgres authority, with or without content namespaces, refuses the setting
+without its URL, with a URL the content endpoint's would be refused for, as a prefix label,
+or naming the content model, since every content query reads it. Once no namespace serves
+the old model, the setting can go, and only then can the model change again, since only one
+previous model is kept:
 
 ```sql
 SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';

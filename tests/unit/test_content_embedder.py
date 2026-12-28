@@ -176,6 +176,8 @@ def test_empty_content_settings_embed_with_the_embedding_provider_at_the_prefix(
         ("compatible", ROOT, "", "names the model the endpoint serves"),
         ("compatible", ROOT, "prefix:1024:text-embedding-3-large", "names the model"),
         ("compatible", "", MODEL, "needs LOOM_CONTENT_EMBEDDING_BASE_URL"),
+        ("compatible", "content-embedder:8080/v1", MODEL, "HTTP\\(S\\) API root"),
+        ("compatible", "https://u:p@embedder.example/v1", MODEL, "without credentials"),
         ("", ROOT, "", "LOOM_CONTENT_EMBEDDING_PROVIDER is empty"),
         ("", "", MODEL, "under LOOM_CONTENT_EMBEDDING_PROVIDER=compatible"),
     ],
@@ -222,6 +224,9 @@ PREVIOUS_ROOT = "https://content-embedder-previous.example/v1"
     [
         (PREVIOUS, "", "set together"),
         ("", PREVIOUS_ROOT, "set together"),
+        (PREVIOUS, "content-embedder-previous:8080/v1", "HTTP\\(S\\) API root"),
+        (PREVIOUS, "https://u:p@previous.example/v1", "without credentials"),
+        (PREVIOUS, f"{PREVIOUS_ROOT}?key=x", "HTTP\\(S\\) API root"),
         ("prefix:1024:text-embedding-3-large", PREVIOUS_ROOT, "an endpoint model other than"),
         (MODEL, PREVIOUS_ROOT, "an endpoint model other than"),
     ],
@@ -233,6 +238,17 @@ def test_a_previous_model_that_names_no_other_endpoint_model_is_refused(
     self_hosted.setattr(settings, "content_embedding_previous_base_url", url)
     with pytest.raises(ValueError, match=refusal):
         settings.content_previous_model()
+
+
+def test_a_previous_model_resolves_no_content_model(self_hosted: pytest.MonkeyPatch) -> None:
+    """The boot checks the previous model in a cell with no content namespace, where a
+    content model the settings refuse does not stop it."""
+    self_hosted.setattr(settings, "content_embedding_base_url", "")
+    self_hosted.setattr(settings, "content_embedding_previous_model", PREVIOUS)
+    self_hosted.setattr(settings, "content_embedding_previous_base_url", PREVIOUS_ROOT)
+    assert settings.content_previous_model() == PREVIOUS
+    with pytest.raises(ValueError, match="needs LOOM_CONTENT_EMBEDDING_BASE_URL"):
+        settings.content_model()
 
 
 def test_no_previous_model_is_none(self_hosted: pytest.MonkeyPatch) -> None:

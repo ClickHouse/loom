@@ -712,6 +712,7 @@ async def test_clickhouse_only_reads_nothing_and_never_resolves_the_content_mode
 ) -> None:
     configured.setattr(pg, "enabled", lambda: False)
     configured.setattr(settings, "content_embedding_model", "not-a-prefix")
+    configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
     assert await model_switch.start_at_boot() == []
     assert directory.placed_reads == 0
 
@@ -766,12 +767,23 @@ async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(
     assert team.models == (old, NEW) and not caplog.records
 
 
-async def test_a_previous_model_without_its_endpoint_stops_the_boot(
-    directory: _Directory, configured: pytest.MonkeyPatch
+@pytest.mark.parametrize("placed", [True, False])
+@pytest.mark.parametrize(
+    ("url", "refusal"),
+    [("", "set together"), ("content-embedder-previous:8080/v1", "HTTP\\(S\\) API root")],
+)
+async def test_a_previous_model_without_a_valid_endpoint_stops_the_boot(
+    directory: _Directory, configured: pytest.MonkeyPatch, placed: bool, url: str, refusal: str
 ) -> None:
-    directory.place("team", 1, OLD)
+    """Every content query reads the previous model, so the boot refuses it before reading
+    whether the cell has content namespaces: a cell whose first namespace is placed later
+    would fail each of its searches otherwise."""
+    if placed:
+        directory.place("team", 1, OLD)
     configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
-    configured.setattr(settings, "content_embedding_previous_base_url", "")
-    with pytest.raises(ValueError, match="set together"):
+    configured.setattr(settings, "content_embedding_previous_base_url", url)
+    with pytest.raises(ValueError, match=refusal):
         await model_switch.start_at_boot()
-    assert directory.models("team") == (OLD,)
+    assert directory.placed_reads == 0
+    if placed:
+        assert directory.models("team") == (OLD,)

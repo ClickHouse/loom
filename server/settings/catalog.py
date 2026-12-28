@@ -7427,6 +7427,24 @@ def is_http_url(url: str) -> bool:
         return False
 
 
+def is_api_root(url: str) -> bool:
+    """Whether `url` is an operator's model API root a client can append a path to: http(s)
+    with a host and a valid port, and no credentials, query or fragment."""
+    try:
+        parts = urlsplit(url.strip())
+        parts.port  # noqa: B018 — a port that is no number, or over 65535, raises
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 # A DNS name LOOM_INFERENCE_GATEWAY_HOSTS may name: no scheme, port, path or wildcard.
 # `_` too: a Compose service name has one, and httpx and urlsplit read it alike.
 _GATEWAY_HOST_RE = re.compile(r"[a-z0-9_][a-z0-9_.-]*")
@@ -8220,7 +8238,7 @@ class ProviderSettings(ModelSettings):
         narrower, and ValueError refuses a label `content_model_refusal` refuses and a
         `content_embedding_base_url` nothing would send to. With it `compatible`, the label
         is the endpoint's model, which answers at its native 1,024 dims; ValueError refuses
-        an empty one, a prefix label and an empty base URL."""
+        an empty one, a prefix label and a base URL `is_api_root` refuses."""
         label = self.content_embedding_model.strip()
         if self.content_embedding_provider == "compatible":
             if not label or parse_prefix_label(label) is not None:
@@ -8229,10 +8247,11 @@ class ProviderSettings(ModelSettings):
                     "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible it names the model the "
                     "endpoint serves"
                 )
-            if not self.content_embedding_base_url.strip():
+            if not is_api_root(self.content_embedding_base_url):
                 raise ValueError(
                     "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible needs "
-                    "LOOM_CONTENT_EMBEDDING_BASE_URL, the endpoint's API root"
+                    "LOOM_CONTENT_EMBEDDING_BASE_URL, the endpoint's HTTP(S) API root without "
+                    "credentials, query or fragment"
                 )
             return label
         if self.content_embedding_base_url.strip():
@@ -8251,15 +8270,25 @@ class ProviderSettings(ModelSettings):
         """`content_embedding_previous_model`, the endpoint model that only the queries of
         namespaces still serving it embed with, at `content_embedding_previous_base_url`;
         "" for none. Read only under the Postgres authority. ValueError refuses either
-        setting without the other, a prefix label and the content model itself."""
+        setting without the other, a base URL `is_api_root` refuses, a prefix label and
+        `content_embedding_model` itself. It resolves no content model, so a boot checks it
+        in a cell with no content namespace too."""
         label = self.content_embedding_previous_model.strip()
-        if bool(label) != bool(self.content_embedding_previous_base_url.strip()):
+        url = self.content_embedding_previous_base_url
+        if bool(label) != bool(url.strip()):
             raise ValueError(
                 "LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL and "
                 "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL are set together: the model and "
                 "the API root of the endpoint that serves it"
             )
-        if label and (parse_prefix_label(label) is not None or label == self.content_model()):
+        if label and not is_api_root(url):
+            raise ValueError(
+                "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL must be an HTTP(S) API root without "
+                "credentials, query or fragment"
+            )
+        if label and (
+            parse_prefix_label(label) is not None or label == self.content_embedding_model.strip()
+        ):
             raise ValueError(
                 f"LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL={label!r}: it names an endpoint model "
                 "other than the content model"

@@ -1036,14 +1036,16 @@ secrets:
   ([a change of model](../architecture/content-shards.md#a-change-of-model)).
 - A new model or revision, or turning the embedder off, is a new embedding space that each
   namespace switches to in turn, a few at a time, each re-embedding its chunks. In the same
-  upgrade, set `previous` to the old `model` and `revision`: one replica of it,
+  upgrade, set `previous` to the old `model` and `revision`: a server of it,
   `<release>-content-embedder-previous`, with its own Service and NetworkPolicy, embeds the
   queries of the namespaces still serving it, and the Loom pods get
-  `LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL` and `_PREVIOUS_BASE_URL`. It runs with `enabled`
-  off as well, so a rollback to the prefix keeps it. Without it, a namespace still serving
-  the old model searches without its vector leg, from its lexical leg alone, until its
-  switch ends. Clear `previous` once no namespace serves the old model ([a change of
-  model](../architecture/content-shards.md#a-change-of-model) has the query).
+  `LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL` and `_PREVIOUS_BASE_URL`. `previous.replicaCount`
+  sets its replicas, 1 by default and at least 1. It runs with `enabled` off as well, so a
+  rollback to the prefix keeps it. Without it, a namespace still serving the old model
+  searches without its vector leg, from its lexical leg alone, until its switch ends. Clear
+  `previous` once no namespace serves the old model ([a change of
+  model](../architecture/content-shards.md#a-change-of-model) has the query), and change the
+  model again only then, since only one previous model is kept.
 - The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
   `secrets.contentEmbedderKey` (16 characters or more), or that key in
   `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so

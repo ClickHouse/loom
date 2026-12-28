@@ -7,9 +7,9 @@ input reaches its log; it exports no trace. Its pods hold the release Secret's k
 service-account token, and run non-root on a read-only root filesystem. Their
 NetworkPolicy admits the release's web and workers pods; it allows no egress, or with
 download.to only those peers on download.port, plus DNS unless allowDns is false.
-contentEmbedder.previous runs a second server, one replica of the model content namespaces
-served before, under its own name, which embeds only their queries until each has switched;
-it renders with or without contentEmbedder.enabled, so a rollback keeps it too. */}}
+contentEmbedder.previous runs a second server under its own name, of the model content
+namespaces served before, which embeds only their queries until each has switched; it
+renders with or without contentEmbedder.enabled, so a rollback keeps it too. */}}
 {{- if include "loom.contentEmbedderRuns" . }}
 {{- if not (dig "host" "" ($.Values.postgres | default dict)) }}
 {{- fail "contentEmbedder needs postgres.host: content namespaces embed only under the Postgres authority, so without it nothing calls the embedder" }}
@@ -55,7 +55,7 @@ trace export. */}}
 {{- end }}
 {{- end }}
 {{- $models := dig "volume" dict (.models | default dict) }}
-{{- /* The servers: the configured model's, and the previous model's, one replica. */}}
+{{- /* The servers: the configured model's, and the previous model's. */}}
 {{- $servers := list }}
 {{- if include "loom.contentEmbedderEnabled" $ }}
 {{- if lt (int .replicaCount) 1 }}
@@ -64,7 +64,10 @@ trace export. */}}
 {{- $servers = append $servers (dict "suffix" "content-embedder" "server" . "at" "contentEmbedder" "replicas" (int .replicaCount)) }}
 {{- end }}
 {{- if include "loom.contentEmbedderPrevious" $ }}
-{{- $servers = append $servers (dict "suffix" "content-embedder-previous" "server" .previous "at" "contentEmbedder.previous" "replicas" 1) }}
+{{- if lt (int .previous.replicaCount) 1 }}
+{{- fail "contentEmbedder.previous.replicaCount must be at least 1" }}
+{{- end }}
+{{- $servers = append $servers (dict "suffix" "content-embedder-previous" "server" .previous "at" "contentEmbedder.previous" "replicas" (int .previous.replicaCount)) }}
 {{- end }}
 {{- if eq (len $servers) 2 }}
 {{- if eq (include "loom.contentEmbedderModel" (dict "root" $ "server" . "at" "contentEmbedder")) (include "loom.contentEmbedderModel" (dict "root" $ "server" .previous "at" "contentEmbedder.previous")) }}

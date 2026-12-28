@@ -38,6 +38,7 @@ from server.embedding._provider import (
 )
 from server.llm import customer, gateway
 from server.observability.cost_accumulator import report_embed
+from server.settings.catalog import is_api_root
 
 
 def endpoint_url(base_url: str) -> str:
@@ -49,20 +50,11 @@ def endpoint_url(base_url: str) -> str:
     model client). Redirects are refused by the client so credentials stay at this
     endpoint.
     """
-    parsed = urlsplit(base_url.strip())
-    if (
-        parsed.scheme not in ("https", "http")
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
+    if not is_api_root(base_url):
         raise ValueError(
             "Embedding API root must be HTTP(S), without credentials, query or fragment"
         )
-    # Accessing port validates malformed / out-of-range ports before any request.
-    _ = parsed.port
+    parsed = urlsplit(base_url.strip())
     return urlunsplit(
         (parsed.scheme, parsed.netloc, parsed.path.rstrip("/") + "/embeddings", "", "")
     )
