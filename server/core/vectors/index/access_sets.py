@@ -20,12 +20,17 @@ much as the whole copy, so the search reads the whole mirror with the per-row ch
 (`SetRanges.fallback`). So does a mirror its sync turn has not counted yet, which has no
 row of set 0: until then its set rows may not name every set its copy rows carry. The
 whole mirror is always a correct read.
+
+A derived shadow's copy rows carry their chunk's label set in the same column
+(`vi.copy_set_id`), so a search reads the label sets a reader may read there, which the
+request's label scope already holds, as key ranges too (`shadow_ranges`), set 0 among
+them, and the whole shadow past `MAX_SET_RANGES` sets.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from math import ceil
 from typing import Final
@@ -154,3 +159,23 @@ def range_pairs(ranges: Mapping[str, SetRanges]) -> list[tuple[str, int]]:
     """The (mirror, set id) key ranges of `ranges`, for a statement's typed tuple
     parameter."""
     return [(ns, s) for ns, r in sorted(ranges.items()) for s in r.set_ids]
+
+
+def shadow_ranges(
+    sets: Mapping[str, Sequence[int]], shadows: Iterable[str], *, capped: Collection[str] = ()
+) -> tuple[list[tuple[str, int]], list[str]]:
+    """The (shadow, set id) key ranges of the coded copy a read of `shadows` reads, by the
+    label sets the reader may read in each (`LabelScope.shadows`): set 0, the rows no
+    writer stamped, and each set; and the shadows read whole, those past `MAX_SET_RANGES`
+    sets and those whose sets the loader could not read whole (`capped`), whose rows the
+    read's label condition alone decides. A shadow with no readable set is never read,
+    so it is in neither. The ranges only prune: the label condition decides."""
+    pairs: list[tuple[str, int]] = []
+    whole: list[str] = []
+    for shadow in sorted(set(shadows)):
+        ids = sets.get(shadow, ())
+        if shadow in capped or len(ids) > MAX_SET_RANGES:
+            whole.append(shadow)
+        elif ids:
+            pairs += [(shadow, s) for s in (0, *sorted({int(i) for i in ids}))]
+    return pairs, whole

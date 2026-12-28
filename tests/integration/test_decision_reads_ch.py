@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.memory.api.models_records import (
@@ -203,12 +204,14 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
     row included, finds a deleted one, does not use the tags index, or repeats or skips a
     key across pages."""
     from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app import after_write
     from server.memory.app.handlers import handle_memory_delete
     from server.memory.store import lifecycle
 
     keys = sorted(
         [await _decide(org, f"Who owns step {n} {uuid.uuid4().hex[:6]}") for n in range(3)]
     )
+    await after_write.drain()  # the versions a record writes after its answer
     # The second key's row has expired: an erasure of the person must still reach it.
     expired = {keys[1]: {"expires_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)}}
     for key in keys:
@@ -235,17 +238,15 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
 
     params = {
         "org": org,
-        "nss": [NS],
         "tags": [f"{OWNER_TAG}k-ana"],
         "after_ns": "",
         "after_key": "",
         "lim": 5,
     }
+    sql = await label_scope.filled(decision_people._NAMING, params, org=org, targets=[NS])
     plan = [
         str(r[0])
-        for r in ch_client.query(
-            f"EXPLAIN indexes = 1 {decision_people._NAMING}", parameters=params
-        ).result_rows
+        for r in ch_client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params).result_rows
     ]
     assert any("tags_skip" in line for line in plan), plan
 

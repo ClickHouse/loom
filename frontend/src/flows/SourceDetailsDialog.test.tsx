@@ -788,7 +788,7 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
     expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-      "Only attendees",
+      "Per item",
     );
   });
 
@@ -868,6 +868,81 @@ describe("SourceDetailsDialog", () => {
     collection();
     await screen.findByText("Runbook");
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
+  });
+
+  // Fails when the `off` the server answers for a disclosure setting it could not read
+  // shows as the choice the source stores.
+  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+    const unreadLine = /Loom couldn't read this source's disclosure setting/;
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.getByText(unreadLine)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Holders of the declassify role/ })).not.toBeChecked();
+    cleanup();
+    // A setting the server read shows the stored choice, whatever else it could not read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source.inspect: overlaps_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(unreadLine)).toBeNull();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+  });
+
+  // Fails when the disclosure setting shows to a caller who does not administer the place,
+  // or for a source that is not mirrored, whose `off` is no stored choice.
+  it("shows the disclosure setting to the place's administrator alone, and for a mirrored source alone", async () => {
+    const setting = () =>
+      screen.queryByRole("heading", { name: "Disclosure" }) ?? screen.queryByRole("radio", { name: /Nobody/ });
+    // The subject that assigned a source sees its Access section without administering
+    // the place.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:docs-sync",
+      managed_by: READER.subject,
+      reader: "wiki",
+      created_by: "",
+      config: {},
+      documents: [],
+      exclusions: [],
+      access: "mirrored",
+      disclosure: "declassify_role",
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name="design-docs"
+        noun="collection"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
+    cleanup();
+    // A source that is not mirrored answers `off` when its governance could not be read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      disclosure: "off",
+      degraded: ["knowledge.source: governance_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
   });
 
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
@@ -2670,6 +2745,97 @@ describe("the Jobs section's history import", () => {
   });
 });
 
+describe("the disclosure setting across reads of the details", () => {
+  afterEach(() => vi.useRealTimers());
+  // A mirrored source whose running history import has the dialog read the details again
+  // every POLL_MS.
+  const MIRRORED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: ARCHIVE_FIXTURE.source,
+    kind: "slack",
+    channels: [],
+    access: "mirrored",
+    disclosure: "declassify_role",
+    archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+  };
+  const HOLDERS = /Holders of the declassify role/;
+  /** Opens the details as the place's administrator, on timers the case advances. */
+  async function open() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name={MIRRORED.name}
+        noun="collection"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Disclosure" });
+  }
+  const nextRead = () => act(async () => void vi.advanceTimersByTime(POLL_MS));
+
+  // Fails when the dialog does not tell the setting that a later read answered: a choice
+  // saved there would show over the one the read answered.
+  it("shows the choice a later read answered over one saved before it", async () => {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockImplementationOnce(async () => {
+      // The read the save starts answers the stored choice.
+      inspect.mockResolvedValueOnce({ ...MIRRORED, disclosure: "off" });
+      return { name: MIRRORED.name, disclosure: "off" } as never;
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // Another administrator set the choice back before the dialog read the details again.
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
+  });
+
+  // Fails when a read of the details that started before a save and answers after it shows
+  // the choice stored before the save: picking the shown choice would then send nothing.
+  it("drops a read that started before a save and answers after it", async () => {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    // The second read is in flight when the choice is saved.
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await nextRead();
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // A read that starts after the save answers the stored choice.
+    inspect.mockResolvedValue({ ...MIRRORED, disclosure: "off" });
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await act(async () => answer(MIRRORED));
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked();
+    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  // Fails when a read that could not read the setting, after one that read it, leaves the
+  // earlier read's choice selected or does not say why none is.
+  it("shows no choice once a later read could not read the setting", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(MIRRORED);
+    await open();
+    expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked();
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+      ...MIRRORED,
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked());
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByText(/Loom couldn't read this source's disclosure setting/)).toBeInTheDocument();
+  });
+});
+
 describe("the row's Edit items and Sync now in the details", () => {
   const LISTED = { ...DETAIL, items: [{ type: "folder", id: "abc" }] };
   const actions = (over: Partial<SourceRowActions> = {}): SourceRowActions => ({
@@ -2797,13 +2963,19 @@ describe("a source's containers", () => {
     failing_items: 0,
     failing_item_ids: [],
   });
-  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+  const open = (
+    containers: KnowledgeSourceContainer[],
+    total: number,
+    kind = "linear",
+    more: Partial<KnowledgeSourceDetail> = {},
+  ) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       name: "tracker",
       kind,
       config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
       sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+      ...more,
     });
     return render(
       <SourceDetailsDialog
@@ -2843,14 +3015,45 @@ describe("a source's containers", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when a GitHub source's repositories are headed and captioned as channels, or
-  // when a repository's owner/name gains a prefix.
+  // Fails when a GitHub source's repositories are headed and captioned as channels, when
+  // a source without a board is headed as having boards, or when a repository's
+  // owner/name gains a prefix.
   it("heads a GitHub source's table as its repositories", async () => {
     open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
     const table = await screen.findByRole("table", { name: "Repositories of tracker" });
     expect(within(table).getByText("acme/api")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a GitHub source whose items select a board heads its table as
+  // repositories alone, or when a board's name gains a prefix.
+  it("heads a GitHub source's table as its repositories and boards once it has a board", async () => {
+    const board = { ...entry(1), id: "board:acme/7", name: "acme/projects/7" };
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }, board], 2, "github");
+    const table = await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(within(table).getByText("acme/projects/7")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
+  });
+
+  // Fails when a GitHub source whose boards all fall past the 50 containers shown heads
+  // its table as repositories alone, though the count it shows holds the boards.
+  it("heads a GitHub source's table as its repositories and boards when no board is shown", async () => {
+    const repositories = Array.from({ length: 50 }, (_, i) => ({ ...entry(i), id: `acme/r${i}`, name: `acme/r${i}` }));
+    const board = {
+      board: "acme/7",
+      title: "Roadmap",
+      status: "ok" as const,
+      error: "",
+      listed_at: "2026-03-01T12:00:00+00:00",
+      fields: {},
+      counts: {},
+      withheld_by_repository: {},
+    };
+    open(repositories, 51, "github", { boards: [board] });
+    await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
   });
 
   // Fails when a table that lists every container still says some are left out, or when
@@ -2863,5 +3066,48 @@ describe("a source's containers", () => {
     open([], 0);
     await screen.findByText("Last sync");
     expect(screen.queryByRole("table", { name: /of tracker/ })).toBeNull();
+  });
+});
+
+describe("a source's revalidation", () => {
+  const open = () =>
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="design-docs"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+  // Fails when the details of a source whose kind reads its copies again say nothing of
+  // the last pass, put the row before the last sync, or give a row to a source with none.
+  it("the row says what the last pass did, after the last sync, and is absent without one", async () => {
+    const revalidated = {
+      rotation_started_at: "",
+      previous_rotation_ended_at: "",
+      last_pass: "complete",
+      last_checked: 40,
+      last_retired: 2,
+      last_moved: 1,
+      last_held: 0,
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      sync: { ...DETAIL.sync, status: "ok", error: "", revalidated },
+    });
+    const { baseElement } = open();
+    const label = await screen.findByText("Revalidation", { selector: "dt" });
+    expect(label.nextElementSibling).toHaveTextContent("Rechecked 40 copies: 2 retired, 1 moved");
+    const lastSync = screen.getByText("Last sync");
+    expect(lastSync.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(baseElement)).toEqual([]);
+    cleanup();
+    open();
+    await screen.findByText("Last sync");
+    expect(screen.queryByText("Revalidation")).toBeNull();
   });
 });

@@ -2571,6 +2571,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
     }
+    /// Call `knowledge.source.presenter_set`.
+    pub fn knowledge_source_presenter_set(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+    ) -> Result<crate::KnowledgeSourcePresenterSetOutput, crate::Error> {
+        self.knowledge_source_presenter_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.presenter_set` with per-request options and metadata.
+    pub fn knowledge_source_presenter_set_with_options(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourcePresenterSetOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.presenter_set", &request, options)
+    }
     /// Call `knowledge.source.list_org`.
     pub fn knowledge_source_list_org(
         &self,

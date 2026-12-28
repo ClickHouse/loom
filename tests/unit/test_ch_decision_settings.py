@@ -17,7 +17,8 @@ The legal hold store's reads that a deleting path asks have one funnel, which ca
 functions this file imported before the unit suite's stand-ins replace them, and the check
 under a tombstone write has its own. The statements a purge or a hold release picks its
 rows by, which read the legal holds in their own text, have one funnel each, and so has
-the head read of a document purge's hold check.
+the head read of a document purge's hold check. The statements a hold update or release
+counts what it lets run by have one funnel each.
 """
 
 from __future__ import annotations
@@ -95,6 +96,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
+from server.core.naming import shadow_of
 from server.core.store import governance_outbox
 from server.core.vectors.index import access_sets as mirror_ranges
 from server.core.vectors.index import domain as vi
@@ -120,6 +122,7 @@ from server.erasure.store import (
     derived_rows,
     hold_waits,
     ledger,
+    org_scope,
     outside_rows,
     removal_markers,
     speaker_code_rows,
@@ -232,18 +235,20 @@ from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import screen_terms as screen_terms_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
-# of a namespace's active holds and of the erasures waiting at an address
-# (`_no_legal_holds`).
+# of a namespace's active holds, of the erasures waiting at an address and of the erasures
+# a hold change lets finish (`_no_legal_holds`).
 from server.knowledge.store.legal_holds import active_count as _active_count
 from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
+from server.knowledge.store.legal_holds import would_run_erasures as _would_run_erasures
 
 # Imported before the unit suite's stand-ins replace the module's functions for every
 # source removal and profile apply (`audit_retirements`).
@@ -668,9 +673,9 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
 async def _entry_list(client: _SettingsRecorder) -> None:
     """The spellings a user erasure matches an entry of another caller's ledger row by,
     read from the saga: the ties of the user's account in any state, the accounts that
-    hold each spelling, the verified aliases of that account and at its addresses, and
-    the accounts that decide an alias's admission. The recorder answers one account for
-    the user id and one verified alias of it, so all four are sent."""
+    hold each spelling, the verified aliases of that account, and the accounts that
+    decide an alias's admission. The recorder answers one account for the user id and one
+    verified alias of it, so all four are sent."""
     record = client.query_all
     account = {"owner_email": "ada", "contact_email": "ada@example.com"}
     alias = {"org": "acme", "person": "ada", "address": "ada@old.example.com"}
@@ -693,32 +698,34 @@ async def _entry_list(client: _SettingsRecorder) -> None:
 
 async def _users_spellings(client: _SettingsRecorder) -> None:
     """The spellings a user erasure selects by, read from the saga: the ties of the user
-    id, the accounts that hold each tied spelling, and the verified aliases at a kept
-    address no account holds. The recorder answers one account that stores an email no
-    provider vouched for, so all three are sent."""
+    id, then the accounts that hold each tied spelling. The recorder answers one account
+    with an email, so both are sent: the list holds the email the account holds verified,
+    and not the one it stores unverified."""
     record = client.query_all
-    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+    account = {"owner_email": "ada", "contact_email": "ada@example.com", "active": True}
+    stored = {"verified": True}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
     ) -> list[dict[str, Any]]:
         await record(sql, params, settings, **kw)
-        if "FROM loom.person_aliases" in sql:
-            return []
-        return [account | {"active": True, "verified": False}]
+        return [account | stored]
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         spellings = await saga_steps.folded_spellings("acme", "ada")
-    assert spellings == ["ada", "ada@example.com"]
-    assert len(client.sent) == 3
+        assert spellings == ["ada", "ada@example.com"]
+        assert len(client.sent) == 2
+        stored["verified"] = False
+        assert await saga_steps.folded_spellings("acme", "ada") == ["ada"]
+    assert len(client.sent) == 4
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded, of one it kept with
-    an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
-    the code rows of a person matched by an upstream id: the logins a step read before are
-    read again."""
+    an earlier version scrubbed, a proposal deleted and the person's keys cleared, of the
+    turns stored beside an erased shadow row, and of the code rows of a person matched by
+    an upstream id: the logins a step read before are read again."""
     kept = ("docs", "notes", "-", "-", "decision-2")
     change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
@@ -728,6 +735,9 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         if kind == speaker_items.DECISION_KEPT:
             value = speaker_items.dumps({**change, "clear": True})
             yield [(kind, "docs", speaker_items.key_text(kept), value)]
+        if kind == speaker_derived.ITEM:
+            # An erased shadow row, whose capture's turns are counted again.
+            yield [(kind, _SHADOW_ROW[0], *_shadow_erase(through=2))]
 
     async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
         return {}
@@ -748,11 +758,15 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     run.person_keys = lambda: speaker_saga.SpeakerRun.person_keys(run)  # type: ignore[arg-type]
-    await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, _SHADOW_TURNS, []))
+        await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
-    # The kept decision's reads are among those checked.
+    # The kept decision's reads and the shadow row's turns' counts are among those checked.
     for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
         assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
+    for table in ("loom.memory_chunks", "loom.memory_evidence"):
+        assert any(f"count() AS n FROM {table} " in sql for sql, _ in client.sent), table
 
 
 Rows = list[dict[str, Any]]
@@ -1177,6 +1191,63 @@ async def _speaker_derived_step(client: _SettingsRecorder) -> None:
     assert any("HAVING max(redacted_at IS NOT NULL) = 0" in r for r in read), read
 
 
+# A shadow row a capture drawn from per-item reads stored, and the turn it stored beside it
+# under the row's user, which its links name and one chunk copies (`apart_turns`).
+_SHADOW_ROW = (shadow_of(sw.NS), "bot", "p1", "s1", "notes/ship")
+_SHADOW_TURN = "00000000-0000-0000-0000-0000000000e1"
+_SHADOW_TURNS: dict[str, Rows] = {
+    "FROM loom.memory_belief_sources": [
+        {"namespace": _SHADOW_ROW[0], "user_id": "p1", "eid": _SHADOW_TURN}
+    ],
+    "FROM loom.memory_chunk_sources": [
+        {
+            "session_id": "s1",
+            "chunk_index": 0,
+            "sha": "a" * 64,
+            "eid": _SHADOW_TURN,
+            "user_id": "p1",
+        }
+    ],
+}
+
+
+def _shadow_erase(**value: Any) -> tuple[str, str]:
+    """The saga's item key and value of an erase of `_SHADOW_ROW` judged at its head 1."""
+    key = derived_rows.memory_key_text("memory", _SHADOW_ROW)
+    return key, dumps({"kind": "memory", "action": "erase", "head": 1, **value})
+
+
+async def _speaker_derived_shadow_step(client: _SettingsRecorder) -> None:
+    """`speaker.derived` over one recorded erase of a shadow row whose head is ended at the
+    judged version: its versions, then the turns its capture stored beside it, the links
+    that name them and the chunks that copy them, each table's count and its delete. The
+    step deletes by what the counts answer."""
+    key, value = _shadow_erase()
+
+    def items(p: dict[str, Any]) -> Rows:
+        if p["kind"] != speaker_derived.ITEM or "keys" in p:
+            return []
+        return [{"namespace": _SHADOW_ROW[0], "key": key, "value": value}]
+
+    one = client.query_one
+
+    async def counted(sql: str, *args: Any, **kw: Any) -> dict[str, Any]:
+        row = await one(sql, *args, **kw)
+        # Each table holds a row of the turns, so each is deleted.
+        held = ("count() AS n FROM loom.memory_chunks ", "count() AS n FROM loom.memory_evidence ")
+        return {"n": 1} if any(table in sql for table in held) else row
+
+    answers = {"FROM loom.speaker_erasure_items": items, **_SHADOW_TURNS}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, []))
+        patch.setattr(client, "query_one", counted)
+        # The head read is the step funnel's above: here it is already ended at version 1.
+        patch.setattr(derived_erasure, "tombstone", AsyncMock(return_value=1))
+        assert await speaker_derived.step(_speaker_run()) == 1
+    for table in ("loom.memory_chunks", "loom.memory_evidence"):
+        assert any(sql.startswith(f"DELETE FROM {table} ") for sql, _ in client.sent), table
+
+
 async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
     """`speaker.decisions`' judgement of the copies left outside a reach: a decision of the
     preview record, on its listed source's runs; one an earlier erasure left that the reach
@@ -1500,6 +1571,47 @@ async def _purge_hold_check(client: _SettingsRecorder) -> None:
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
+def _sent_with(client: _SettingsRecorder) -> list[tuple[str, Any, Any]]:
+    """What `client` recorded, in the order sent: the first 40 characters of each
+    statement, the consistency and the condition cache setting it was sent with."""
+    return [
+        (
+            sql[:40],
+            sent.get("select_sequential_consistency"),
+            sent.get("use_query_condition_cache"),
+        )
+        for sql, sent in client.sent
+    ]
+
+
+async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
+    """The deferred records a hold update or release lets run, by group: one statement at
+    sequential consistency, and no group where no record waits."""
+    gone = ["a" * 64]
+    assert await legal_holds.would_run_counts("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT source_name, cause, kind, count()", 1, 0)]
+
+
+async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
+    """The erasures a hold update or release lets finish: one statement at sequential
+    consistency, and no erasure where no row waits."""
+    gone = ["a" * 64]
+    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
+
+
+async def _hold_change_source_rows(client: _SettingsRecorder) -> None:
+    """The row of the source a group of deferred records names, read from ClickHouse as
+    under the ClickHouse authority: one statement for two groups of one source, sent with
+    no consistency setting, `latest_source` and `_runnable` adding none. With no row the
+    group stays, its cause having an evaluator for every kind."""
+    group = ("plans", "retention", "restorable", 1, 0)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store.pg, "enabled", lambda: False)
+        assert await legal_holds_app._runnable("org-a", "a", [group, group]) == [group, group]
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", None, 0)]
+
+
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
     keeps (`server.knowledge.store.legal_holds`), whoever calls them: the ten statements
@@ -1672,6 +1784,14 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
         patch.setattr(org_delete.store, "save", saved)
         await org_delete._count(org_delete._Pass([record], 60, record.stop_from))
     assert record.step == org_delete.CLOSE
+
+
+async def _org_batch_logs_count(client: _SettingsRecorder) -> None:
+    """The same count under the Postgres authority of an org with content writers, whose
+    batch logs it counts by the org's id in the content directory, outside the job's own
+    decision reads as in them."""
+    await org_scope.count_batch_logs({7: "acme"}, ch=client)  # type: ignore[arg-type]
+    assert any("content_batch_logs" in sql for sql, _ in client.sent)
 
 
 async def _catalog_walk(client: _SettingsRecorder) -> None:
@@ -2160,6 +2280,7 @@ _REVOCATION = revocation_queue.Revocation(
     "credential_revoked",
     datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
     datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    "credential_revoked",
 )
 # A worker source, whose sync state says whether it read its upstream again.
 _ASSIGNED = KnowledgeSource(
@@ -2731,6 +2852,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether the ledger holds a row of an erasure a reconcile holds back, which then
+    # gets no waiting row from its entry.
+    "erasure held back with a ledger row": lambda c: ledger.live_rows(
+        [("acme", "00000000-0000-4000-8000-00000000000a")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which erasures left waiting for a reconcile a completing erasure of their scope
     # ends, whether the row of each still waits when it is written as completed, and
     # which of them read completed after that write.
@@ -2753,6 +2880,53 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         contact_keys=[],
         spellings=["ada"],
+    ),
+    # Whether a person already presents to an observed source, and how many others do: a
+    # present is admitted, or refused at the cap, on these.
+    "presenter rows": lambda c: presenter_store.own_rows("acme", ["src-1"], ["ada"], ch=c),  # type: ignore[arg-type]
+    "presenter count": lambda c: presenter_store.joined_count(
+        "acme",
+        "src-1",
+        besides="ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # What an observed source's listing pass decides on: who presents and through which
+    # listing, the addresses the listings it just completed hold, those a new listing
+    # dropped, the presenter sets already interned, and the listings no row names any
+    # more, which it deletes; and the tally a present, an update and inspect count.
+    "presenter source rows": lambda c: presenter_store.source_rows("acme", "src-1", ch=c),  # type: ignore[arg-type]
+    "presenter tally": lambda c: presenter_store.tally(
+        "acme",
+        "src-1",
+        fresh_from=datetime(2026, 1, 1, tzinfo=UTC),
+        now=datetime(2026, 1, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter superseded listings": lambda c: presenter_store.delete_superseded(
+        "acme",
+        "src-1",
+        before=datetime(2026, 1, 1, tzinfo=UTC),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter current addresses": lambda c: presenter_store.current_addresses(
+        "acme",
+        "src-1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter dropped addresses": lambda c: presenter_store.dropped_addresses(
+        "acme",
+        "src-1",
+        "ada",
+        before="p1",
+        now="p2",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "presenter known sets": lambda c: presenter_store.known_sets(
+        "acme",
+        "acl-mirror",
+        ["f" * 32],
+        ch=c,  # type: ignore[arg-type]
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
@@ -2829,6 +3003,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "speaker derived step": _speaker_derived_step,
+    "speaker derived shadow step": _speaker_derived_shadow_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker per-item gate": _speaker_per_item_gate,
@@ -2946,6 +3121,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure release free waits": _sequential(
         lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
     ),
+    # The statements a hold update or release counts what it lets run by, the two store
+    # statements each a decision statement in the function that sends it, and the source
+    # row of a group.
+    "hold change deferred records": _hold_change_deferred_records,
+    "hold change waiting erasures": _hold_change_waiting_erasures,
+    "hold change source rows": _hold_change_source_rows,
     # The count after a release's rebuild: an address with no vector left finishes its row.
     "erasure release vectors left": _sequential(
         lambda c: hold_waits.released_vectors_left(
@@ -3103,6 +3284,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
     "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
+    "org deletion batch log count": _org_batch_logs_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,

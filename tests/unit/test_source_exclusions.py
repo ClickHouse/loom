@@ -552,10 +552,16 @@ def test_the_op_is_audited() -> None:
     assert uri not in json.dumps(subject) and "source-doc" not in json.dumps(subject)
 
 
-def _mirrored(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A mirrored source of HOME with one copy in its mirror, every live process at the
-    build that enforces its list, and each bulk delete's namespace recorded."""
-    src = world.write(dataclasses.replace(_shared(world, "private"), access=domain.MIRRORED_ACCESS))
+def _mirrored(
+    world: ops._World,
+    library: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str = domain.MIRRORED_ACCESS,
+) -> Any:
+    """A source of HOME whose copies live in the mirror (`access`, mirrored by default)
+    with one copy there, every live process at the build that enforces its list, and each
+    bulk delete's namespace recorded."""
+    src = world.write(dataclasses.replace(_shared(world, "private"), access=access))
     address = "https://docs.example.com/d/offer-1"
     uri = domain.mirror_uri(address, src.source_id)
     _shared_copy(library, src, uri, "Offer letter")
@@ -600,17 +606,20 @@ def test_a_mirrored_source_s_copy_is_excluded_and_retired_in_the_mirror(
     assert library.audits[audits:] == []
 
 
+@pytest.mark.parametrize("access", sorted(domain.MIRROR_ACCESS))
 def test_a_mirrored_copy_s_title_and_upstream_id_reach_no_reader_of_the_namespace(
     world: ops._World,
     library: ops._Library,
     copies: None,
     exclusion_rows: ExclusionRows,
     monkeypatch: pytest.MonkeyPatch,
+    access: str,
 ) -> None:
-    """Fails when the list of a mirrored source stores the copy's title or upstream id,
-    or when list or inspect shows a viewer, whom the copy's access need not admit, any
-    entry of it: the mirror shows a copy only to the readers its access list admits."""
-    m = _mirrored(world, library, monkeypatch)
+    """Fails when the list of a mirrored or observed source stores the copy's title or
+    upstream id, or when list or inspect shows a viewer who is not an admin, whom the
+    copy's access need not admit, any entry of it or their count: the mirror shows a copy
+    only to the readers its access admits."""
+    m = _mirrored(world, library, monkeypatch, access)
     library.docs[m.uri]["metadata"] = json.dumps({"source_document_id": "drive-file-77"})
     as_admin = principal("admin", subject="ada", namespaces=(HOME,))
     answer = _exclude(as_admin, name="private", add=[m.address])

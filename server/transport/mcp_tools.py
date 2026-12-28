@@ -1523,7 +1523,7 @@ def _memory_section_lines(
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
-    meeting or chat decision, or scoped) carries its label before its served text and no
+    discussion decision, or scoped) carries its label before its served text and no
     `[use: …]`; a hit that names what a replaced decision was about says so after its label
     (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). A
     replaced hit says so before them (`superseded_label`), as in the block. An
@@ -1781,8 +1781,11 @@ def _counted(
     count, since a zero would read as "searched, nothing found": the coverage summary
     the text starts with names it. Nor does a section read partly of which a `page`
     serves no hit and the reply budget cut none (`left_out`): the page may only restate
-    the leg of the answer it continues, having searched nothing there, and the summary
-    names the leg."""
+    the leg of the answer it continues, having searched nothing there, and a page whose
+    own search of the section found nothing answers the leg in the same state, so it
+    gets no zero either. The summary names the leg, unless the section was read partly
+    for the request's audience, which no summary names (`summary_sentence`): such a
+    page prints neither a count nor the leg."""
     legs = (payload.get("coverage") or {}).get("legs") or ()
     served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
     restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}

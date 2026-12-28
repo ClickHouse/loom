@@ -517,7 +517,8 @@ def partitions(ch: Any) -> list[dict[str, Any]]:
     return [{"partition": r[0], "chunks": int(r[1]), "parts": int(r[2])} for r in rows]
 
 
-def _most_parts(ch: Any) -> int:
+def most_parts(ch: Any) -> int:
+    """The most active parts a loom.chunks partition holds."""
     return max((p["parts"] for p in partitions(ch)), default=0)
 
 
@@ -850,12 +851,14 @@ def run_case(
 
 
 def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, Any]:
-    """The build and embedder of the server under test. Without `corpus` its embedder
-    must be the fake one the random vectors are loaded for, so the run calls no provider.
-    With `corpus` it must be the corpus's model at the corpus's width: the server embeds
-    the held-out query texts, and a fake embedder would rank nothing the corpus holds."""
+    """The build, version and embedder of the server under test. Without `corpus` its
+    embedder must be the fake one the random vectors are loaded for, so the run calls no
+    provider. With `corpus` it must be the corpus's model at the corpus's width: the
+    server embeds the held-out query texts, and a fake embedder would rank nothing the
+    corpus holds."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
     model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
+    served = {"build": health.get("build_commit"), "version": health.get("version")}
     if corpus is None:
         # The fake embedder takes its width from LOOM_EMBEDDING_DIM, not from its name.
         if (model, dims) != (EMBED_MODEL, EMBED_DIM):
@@ -863,14 +866,14 @@ def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, An
                 f"the server embeds with {model!r} at {dims} dimensions: start it with "
                 f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
             )
-        return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
+        return {**served, "embedding_model": EMBED_MODEL}
     if health.get("fake_embedding") or (model, dims) != (corpus.model, corpus.dims):
         raise SystemExit(
             f"the server embeds with {model!r} at {dims} dimensions"
             f"{' (a fake embedder)' if health.get('fake_embedding') else ''}; corpus "
             f"{corpus.name} holds {corpus.model!r} at {corpus.dims}"
         )
-    return {"build": health.get("build_commit"), "embedding_model": model, "embedding_dim": dims}
+    return {**served, "embedding_model": model, "embedding_dim": dims}
 
 
 def auth_on(base_url: str) -> bool:
@@ -1163,10 +1166,14 @@ def upload(run: Run, _keep: Keep) -> dict[str, Any]:
 
 
 def backfill_batch(
-    rng: random.Random, i: int, size: int, addresses: int | None = None
+    rng: random.Random,
+    i: int,
+    size: int,
+    addresses: int | None = None,
+    namespace: str = NS_BACKFILL,
 ) -> dict[str, Any]:
     """Call `i` of a back-fill: `knowledge.bulk_add` with `replace` of `size` documents of
-    `CHUNKS_PER_DOC` chunks of drawn words into `backfill`, at the addresses from
+    `CHUNKS_PER_DOC` chunks of drawn words into `namespace`, at the addresses from
     `i * size` on, wrapped at `addresses` when set."""
 
     def text() -> str:
@@ -1176,7 +1183,7 @@ def backfill_batch(
     numbers = (first + j for j in range(size))
     return {
         "org": ORG,
-        "namespace": NS_BACKFILL,
+        "namespace": namespace,
         "replace": True,
         "entries": [
             {"source_uri": f"{LARGEST}doc{n % addresses if addresses else n}", "content": text()}
@@ -1196,11 +1203,12 @@ async def backfill_writer(
     answered: Callable[[str, float], None] | None = None,
     stop: asyncio.Event | None = None,
     max_in_flight: int = MAX_IN_FLIGHT,
+    namespace: str = NS_BACKFILL,
 ) -> LoopResult:
-    """A back-fill at `docs_per_s` documents a second for `seconds`, open loop: calls of
-    `backfill_batch` of `batch` documents each on `http`, which carries the server and the
-    writer's token, at most `max_in_flight` at once. `addresses` wraps the addresses, so
-    most calls replace documents an earlier one wrote; None writes new ones.
+    """A back-fill into `namespace` at `docs_per_s` documents a second for `seconds`, open
+    loop: calls of `backfill_batch` of `batch` documents each on `http`, which carries the
+    server and the writer's token, at most `max_in_flight` at once. `addresses` wraps the
+    addresses, so most calls replace documents an earlier one wrote; None writes new ones.
     `answered(outcome, ms)` gets each call's outcome (`scale_load.call_outcome`, or the
     transport error's name) and its time. Call `i`'s body is drawn in a thread, so drawing
     it delays no other send of the event loop, from a generator of its own seeded by `i`
@@ -1211,7 +1219,7 @@ async def backfill_writer(
 
     async def write(i: int) -> None:
         drawn = random.Random(f"{seed}:{i}")
-        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses)
+        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses, namespace)
         t = time.perf_counter()
         try:
             r = await http.post(f"/v1/{BULK_ADD}", json=body)
@@ -1239,7 +1247,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     def sample() -> None:
         sampler = ch_client(run.env)  # its own client: the search's reads use run.ch
         while not stop.wait(1.0):
-            peak.append(_most_parts(sampler))
+            peak.append(most_parts(sampler))
 
     probe = httpx.post(
         f"{run.base_url}/v1/{BULK_ADD}",
@@ -1249,7 +1257,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     )
     if "replace" in (probe.json().get("ignored_args") or []):
         return {"not_built": "the build ignores replace"}
-    peak = [_most_parts(run.ch)]
+    peak = [most_parts(run.ch)]
 
     def write_failed(outcome: str, _ms: float) -> None:
         if outcome != "ok":
@@ -1274,12 +1282,12 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     writer.join()
     stop.set()
     watcher.join()
-    after = _most_parts(run.ch)
+    after = most_parts(run.ch)
     waited = 0
     while after > 30 and waited < 1800:
         time.sleep(30)
         waited += 30
-        after = _most_parts(run.ch)
+        after = most_parts(run.ch)
     bar = 2 * run.shape.time_bar(_SEMANTIC.p95_ms or 0)
     misses = _at_most("the active parts in one partition", max(peak), 300)
     misses += _at_most(f"the active parts {waited} s after the end", after, 30)

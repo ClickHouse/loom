@@ -46,7 +46,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyInput,
     MemoryVerifyOutput,
 )
-from server.memory.api.models_labels import disclosure_sent
+from server.memory.api.models_labels import disclosure_sent, no_disclosure
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
@@ -114,6 +114,10 @@ memory_set = Operation(
     discarded_args=frozenset({"await_verdict"}),
     # A disclosure is a person's decision, made in the dashboard.
     person_fields=disclosure_sent,
+    # A call that names `disclosure` keeps no stored answer: only a person's own dashboard
+    # session discloses, which the handler alone checks, so a keyed call sent again is
+    # decided again, the preview and the confirm alike. Any other call keeps its answer.
+    keeps_answer=no_disclosure,
 )
 
 memory_pin = Operation(
@@ -273,6 +277,11 @@ memory_update_by_id = Operation(
     row_scoped=True,  # The handler authorizes the row's namespace
     # A disclosure is a person's decision, made in the dashboard.
     person_fields=disclosure_sent,
+    # A call that names `disclosure` keeps no stored answer: only a person's own dashboard
+    # session discloses, which the handler alone checks, as it alone reads the row for the
+    # caller, so a keyed call sent again is decided again, the preview and the confirm
+    # alike. Any other call keeps its answer.
+    keeps_answer=no_disclosure,
 )
 
 memory_apply_everywhere = Operation(

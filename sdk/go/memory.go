@@ -103,6 +103,15 @@ type SearchHit struct {
 	// list on another decision, nil on any other row. A pointer, so SearchHit stays
 	// comparable.
 	CheckFlags *[]CheckFlagOut `json:"check_flags,omitempty"`
+	// DecisionMaker is who decided, Owner who carries the decision out and Due the date
+	// the owner committed to (YYYY-MM-DD). Each Basis says how it is known: stated, field,
+	// asserted, reviewed or, for the decision maker only, self. Empty when unknown and on any other row.
+	DecisionMaker      string `json:"decision_maker,omitempty"`
+	DecisionMakerBasis string `json:"decision_maker_basis,omitempty"`
+	Owner              string `json:"owner,omitempty"`
+	OwnerBasis         string `json:"owner_basis,omitempty"`
+	Due                string `json:"due,omitempty"`
+	DueBasis           string `json:"due_basis,omitempty"`
 }
 
 // SearchResult is what memory.search answers.

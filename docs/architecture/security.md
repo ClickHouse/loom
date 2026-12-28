@@ -1381,6 +1381,13 @@ stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
 answers from the documents its caller may read then and keeps none (`replays=False`).
+`skill.review` and `memory.change_request_decide` admit only a person's own call, which
+their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
+which its handler alone judges, keeps none either (`dry_run_replays=False`), while a
+decision that landed keeps its answer. A `memory.set` or `memory.update_by_id` that names
+`disclosure` keeps none, a preview or a confirm (`Operation.keeps_answer`): its handler
+alone checks the person's dashboard session and their rights over each item and the
+target, so it decides every repeat, while the two ops' other calls keep theirs.
 Whatever an op declares, a call that kept the proof of a mirrored copy for the check
 before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
@@ -1606,7 +1613,8 @@ credential (`person_behind`), else the token's own actor (`process:sa:...`). A d
 extraction stores the owner when it is queued and stamps it on replay. A row with no writer
 (`''`, written before writers were recorded or by the previous build) is nobody's.
 
-`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.search`, `conversation.search_saved_messages` (both legs),
+`conversation.list_saved_messages`, `conversation.saved_status`, `conversation.get`,
 `conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
 session reach (`server/knowledge/app/session_reach.py`):
 
@@ -1614,6 +1622,17 @@ session reach (`server/knowledge/app/session_reach.py`):
   caller reads every session.
 - Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
   with no writer.
+- A read for an [audience](sharing.md#reading-for-an-audience) that narrows it has no writer
+  list and no own namespace: inside the session reach it reads turns only in a namespace whose
+  Record conversations switch is on, where every reader of the namespace reads every session,
+  and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
+  sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
+  `conversation.search_saved_messages`, `conversation.list_saved_messages` and the reads
+  `memory.ask` makes inside the session reach (its dated turns, the turns that state a counted
+  value, a waiting batch's turns) serve such a read no turn, the caller's own included. That is
+  the rule and no failed read: the read is not refused, and no answer's `degraded` names the
+  turns left out. `conversation.saved_status` answers message ids and no content, so no
+  audience narrows it: it reads inside the caller's own session reach.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
@@ -1635,18 +1654,19 @@ session reach (`server/knowledge/app/session_reach.py`):
   fails links nothing instead of refusing the read.
 - `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
   turns of an ordering question's window and of the not-recorded second reading are
-  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
-  batch still waiting for extraction, are read inside the caller's session reach and the
-  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
-  first are also those of the user the ask names, when it names one, and a waiting batch's
-  writer is the owner stored when it was queued, else its enqueuer, as the replay stamps its
-  turns, under either storage authority; a batch queued before the retention window's start is
-  not read. The deep pass opens the source turns of the memories in the ask's pool, the evidence
-  of memories the caller reads. A namespace directory that cannot be read gives the ask none of
-  the turns its reach decides, and the answer's `degraded` names the drop, instead of refusing
-  the ask. An ask that read a raw turn on any of these paths stores no answer for reuse: a
-  stored answer is keyed by the question and the request's shape, not by whose turns its caller
-  reads, so it would be served to a caller who reads fewer.
+  `memory.recall`'s, so they lie in the caller's session reach and the request's read scope. The
+  turns that state a value a count question names, and the turns of a batch still waiting for
+  extraction, are read inside the same reach and scope (`memory.app.ask_literal_evidence`,
+  `memory.app.pending_evidence`). The first are also those of the user the ask names, when it
+  names one, and a waiting batch's writer is the owner stored when it was queued, else its
+  enqueuer, as the replay stamps its turns, under either storage authority; a batch queued
+  before the retention window's start is not read. The deep pass opens the source turns of the
+  memories in the ask's pool, the evidence of memories the caller reads. A namespace directory
+  that cannot be read gives the ask none of the turns its reach decides, and the answer's
+  `degraded` names the drop, instead of refusing the ask. An ask that read a raw turn on any of
+  these paths stores no answer for reuse: a stored answer is keyed by the question and the
+  request's shape, not by whose turns its caller reads, so it would be served to a caller who
+  reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -2079,8 +2099,10 @@ A person's own sign-in reaches each restricted namespace of its org they hold a 
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
 `cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
 the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
-`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
-and as writable there; its own role and the live direct grant then decide as for any token.
+`ns_write`, impersonation, creator or parents. The page where a person authorizes a bot
+reads as the same sign-in, though it mints no token ([delegation](delegation.md)). The gate
+counts a sign-in as naming the namespace, and as writable there; its own role and the live
+direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
@@ -2686,8 +2708,11 @@ there and before any item there is read; no draft is filed there when a rule den
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
 caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
-that holds the caller's kept row once it has found the row, before it stores a request. A call to such an op whose handler admits the caller on no
-single namespace is judged by no namespace's rules
+that holds the caller's kept row once it has found the row, before it stores a request. The
+handler of `knowledge.source.presenter_set` asks for the collection of the observed source a
+present names, once the caller's session and their own grants read it, before it records the
+present; a stop admits the caller on no namespace and asks for none. A call to such an op
+whose handler admits the caller on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
@@ -4383,6 +4408,10 @@ request's org, and its `internal` reads `members` with an audience or without on
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
 
+Under an audience that narrows, a read inside the [session reach](#session-reach) takes
+session turns only from a namespace where every reader of the namespace reads every
+session, so it serves no turn that only the session's writers may read.
+
 ## What per-item protection covers
 
 A row drawn from a mirrored copy carries the copy as a per-item item and is served only
@@ -4442,13 +4471,19 @@ writes nothing into the namespace, such as a `viewer` token, has no such row to 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
 
 - **Fencing.** Recalled memory in a synthesis or extraction prompt, in the prompts of
-  `memory.ask`'s consistency and premise judges and in `memory.consolidate`'s merge prompt
-  is always wrapped in `<<memory LABEL NONCE>>` and
-  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is an
-  HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
+  `memory.ask`'s consistency and premise judges and of its deep pass's selector, and in
+  `memory.consolidate`'s merge prompt is always wrapped in `<<memory LABEL NONCE>>` and
+  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is
+  an HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
   a memory author cannot predict the closing marker; a forged one is neutralised. The
-  consolidation prompts, which nothing caches, draw a random nonce.
+  consolidation prompts, which nothing caches, draw a random nonce. The synthesis prompt
+  of `memory.ask` wraps the same way each knowledge passage, each raw conversation turn
+  and each working-memory block it quotes, and wraps in `<<data LABEL NONCE>>` blocks the
+  text its instructions quote: the names of amount candidates and a premise check's
+  premise and correction. Its blocks draw several codes, so its instructions add that a
+  block ends only at the closing marker that repeats the code of its opening marker
+  ([provenance](../features/provenance.md)).
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.
@@ -5178,21 +5213,24 @@ and the free-text fold's `consolidated_profile` name the memories they read in t
 memory is scrubbed with its key's derived rows, the live one included. The trace names the
 memory and not its version, so a profile built from another version of it is scrubbed too.
 The named version and every profile version reached are scrubbed in one statement per
-version table, so the redaction issues two mutations however many profile versions name the
-memory, and a third when a shared copy promoted from the key holds the text. The cached
-answers and ask precedents whose window held a scrubbed profile key or a shared copy's key
-are deleted with those of the memory's own key. A window records bare keys, and every user's
-profile has the same key, so this reach is org-wide: one redaction clears every cached
-answer and precedent in the org that rendered any user's profile, in every namespace, and
-each profile key reached adds one deletion per table. A profile version whose trace names no
-memory ids (`profile.fold:<label>` alone, as a build that does not record its sources writes
-it, including an older build during a rolling upgrade) is not reached and keeps the text
-until the user is erased. A lock on a profile key reached refuses the redaction before
-anything is scrubbed, as a lock on the memory's own key does. A scrubbed live profile is
-left out of `profile.render`, `profile.structured` and profile search, and so of every pack
-and primer, until the worker rebuilds it from the user's current facts; the fold rebuilds
-`consolidated_profile` only on its own schedule, and never for a user below its minimum
-memory count or in a namespace that has turned the fold off.
+version table, so the redaction issues two mutations however many profile versions name
+the memory, and a third when a shared copy promoted from the key holds the text. The
+cached answers and ask precedents whose window held a scrubbed profile key or a shared
+copy's key are deleted with those of the memory's own key. A window records bare keys, and
+every user's profile has the same key, so this reach is org-wide: one redaction clears
+every cached answer and precedent in the org that rendered any user's profile, in every
+namespace, and each profile key reached adds one deletion per table. A profile version
+whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
+record its sources writes it, including an older build during a rolling upgrade) is not
+reached and keeps the text until the user is erased. Nor is a copy of a profile published
+to another target than the profile's own, or stored in the target's shadow because its
+label also names a namespace: each such copy is redacted by itself
+([disclosure](labels.md#disclosure)). A lock on a profile key reached refuses the
+redaction before anything is scrubbed, as a lock on the memory's own key does. A scrubbed
+live profile is left out of `profile.render`, `profile.structured` and profile search, and
+so of every pack and primer, until the worker rebuilds it from the user's current facts;
+the fold rebuilds `consolidated_profile` only on its own schedule, and never for a user
+below its minimum memory count or in a namespace that has turned the fold off.
 
 A structured profile is served only from a row written as `worker:structured-profile`, an
 actor kind no token maps to, so a caller cannot forge one

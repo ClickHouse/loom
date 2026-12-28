@@ -27,13 +27,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import (
-    class_timeout_s,
-    decision_reads,
-    own_write_reads,
-    sequential_reads,
-    statement_timeout,
-)
+from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import (
     chunks,
@@ -45,19 +39,20 @@ from server.core.ch_params import (
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
-from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index import methods
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
-from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
+    ERASURE_ACTOR,
     MEMORY_ACTS,
     MEMORY_PRINCIPALS,
     RESOLVER,
     WRITER,
-    session_columns,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
@@ -78,6 +73,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CENTROIDS_NS_EQ,
     CHANGE_REQUEST_DECIDED,
     CHANGE_REQUEST_PERSON,
     CHUNK_KEYS_IN,
@@ -108,7 +104,7 @@ from server.erasure.store.predicates import (
     memory_act,
     names_user,
     resolver_pattern,
-    session_pred,
+    table_session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -127,6 +123,7 @@ from server.knowledge.domain.owed_originals import (
     OWED_SHAS,
 )
 from server.knowledge.domain.vector_copy import CopyRows
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
 from server.memory.domain.code_link_keys import (
@@ -143,6 +140,7 @@ from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,
     IDENTIFIER_KEYS,
@@ -1167,9 +1165,14 @@ async def delete_vector_centroids_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Every centroid of the scope's clustered vector copies, of every class, scope and
-    generation."""
+    generation, and the clusters of each derived shadow it names, which the shadow's
+    target holds (`CENTROIDS_NS_EQ`)."""
     return await delete_scoped(
-        "loom.vector_centroids", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        "loom.vector_centroids",
+        org=org,
+        scope_where=CENTROIDS_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
     )
 
 
@@ -1213,56 +1216,14 @@ async def delete_memory_copies(
     )
 
 
-class FillWait(NamedTuple):
-    """A state slot whose rows record when each fill began, the limit a fill that began
-    is waited out for, and the statements of what is left of it in some namespaces of an
-    org and in every one."""
-
-    slot: str
-    limit_s: int
-    of_namespaces: str
-    of_org: str
-
-
-def _fill_wait(slot: str, limit_s: int) -> FillWait:
-    sql = fill_wait_sql("loom.chunk_vector_state", slots=(slot,), limit_s=limit_s)
-    return FillWait(
-        slot,
-        limit_s,
-        sql.replace("<of>", " AND namespace IN {ns:Array(String)}"),
-        sql.replace("<of>", ""),
-    )
-
-
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
-# the `copy/documents` row before it reads chunk rows.
-TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
-COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
-
-
-async def fill_wait_seconds(
-    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
-) -> float:
-    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
-    of the org for None, can still write: what is left of its limit since the newest
-    fill start their rows hold, by the clock of the store that holds them (Postgres's
-    under its authority). 0.0 with no such row or none that began inside the limit."""
-    if namespaces is not None and not namespaces:
-        return 0.0
-    if pg.enabled():
-        return await pg_state.fill_wait_seconds(
-            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
-        )
-    client = ch or _default_client()
-    with own_write_reads():
-        if namespaces is None:
-            row = await client.query_one(wait.of_org, params={"org": org})
-        else:
-            row = await client.query_one(
-                wait.of_namespaces, params={"org": org, "ns": list(namespaces)}
-            )
-    return int((row or {}).get("wait_ms") or 0) / 1000
+# the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
+# copy that of each statement on its target's row of it (`shadow_copy`), which stops
+# inside the fill limit. An erasure waits each out (`index_state.slot_fill_wait_seconds`).
+TERMS_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, TERMS, FENCE_SECONDS)
+COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+SHADOW_COPY_FILL = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_COPY_SLOT)
 
 
 async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) -> int:
@@ -1538,6 +1499,13 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.session_term_freq",
     spelling_rollup_sql.TABLE,
 )
+# The term statistics of content namespaces on the cell: term hashes and counts of the
+# text on their content shards. Only the Postgres authority writes them. The step deletes
+# what the refresh has copied. The refresh can copy the counts again while the shards
+# still hold them, so the content drop step must delete them too once it drops the old
+# `ns_id`; no step runs it yet (`census.CONTENT_DROP`,
+# docs/architecture/content-shards.md#term-statistics).
+CONTENT_TERM_STATS_TABLE = "loom.content_term_stats"
 
 
 class SpellingClaimBusy(StepClaimBusy):
@@ -1592,6 +1560,16 @@ async def delete_term_aggregates_by_namespace(
     for table in TERM_AGGREGATE_TABLES:
         total += await count_then_mutate(
             table,
+            count_where="org = {org:String} AND namespace = {ns:String}",
+            mutation="DELETE",
+            mutation_where="org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": namespace},
+            final=False,
+            ch=ch,
+        )
+    if pg.enabled():
+        total += await count_then_mutate(
+            CONTENT_TERM_STATS_TABLE,
             count_where="org = {org:String} AND namespace = {ns:String}",
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",
@@ -1740,10 +1718,11 @@ async def delete_raw_evidence_by_session(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete one session's raw transcript (evidence rows, queued extraction requests
-    and the user corrections read from them). Returns rows deleted."""
-    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    and the user corrections read from them), the evidence rows stored in the namespace's
+    derived shadow too. Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
+        where = f"org = {{org:String}} AND {table_session_pred(table)}"
         total += await count_then_mutate(
             table,
             count_where=where,
@@ -1828,13 +1807,12 @@ async def delete_link_suggestions_by_session(
 ) -> int:
     """Hard-delete one session's suggestion jobs and rejections, and every version of each
     suggestion one of whose versions names the session. Returns rows deleted."""
-    match = session_pred("session_id")
     return await _delete_link_suggestions(
         org,
         {"ns": namespace, "sid": session_id},
-        jobs=match,
-        suggestions=match,
-        rejections=match,
+        jobs=table_session_pred(JOBS_TABLE),
+        suggestions=table_session_pred(SUGGESTIONS_TABLE),
+        rejections=table_session_pred(REJECTIONS_TABLE),
         ch=ch,
     )
 
@@ -1933,7 +1911,7 @@ async def delete_change_requests_by_session(
     return await delete_scoped(
         CHANGE_REQUESTS_TABLE,
         org=org,
-        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        scope_where=table_session_pred(CHANGE_REQUESTS_TABLE),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )
@@ -1976,6 +1954,28 @@ async def delete_memory_chunks_by_user(
             ch=ch,
         )
     return total
+
+
+async def delete_memory_chunks_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the raw-turn chunks a capture stored in the namespace's derived shadow beside
+    its evidence rows (`table_session_pred`), which a person erasure binds them to: before
+    those rows, so none outlives them. Then the shadow's memory chunk index, which holds
+    copies of their vectors, is asked to be built again without them. Returns rows
+    deleted."""
+    deleted = await delete_scoped(
+        "loom.memory_chunks",
+        org=org,
+        scope_where=table_session_pred("loom.memory_chunks"),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
+    if deleted:
+        await index_state.request_purge(
+            MEMORY_CHUNK_INDEX, org, shadow_of(namespace), actor=ERASURE_ACTOR, ch=ch
+        )
+    return deleted
 
 
 async def delete_memory_chunks_by_namespace(

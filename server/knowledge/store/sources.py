@@ -103,6 +103,8 @@ from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUS
 from server.knowledge.domain.source_fields import BYTES_KEY, ITEM_TYPE_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
+    COLLECTION_WIDE_ACK,
     DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
     DUPLICATE_REASON,
@@ -123,6 +125,7 @@ from server.knowledge.domain.sources import (
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
     TENANT_KEY,
+    UPSTREAM_RIGHTS,
     KnowledgeSource,
     MappedSource,
     WorkerSourceHistory,
@@ -133,6 +136,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     items_from_config,
     json_object,
+    object_option,
     options_in,
     org_identity_option,
     paused_option,
@@ -197,9 +201,15 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# What the extractors' serving index lists a source by (`index_sources_of`): its address,
-# kind and access, whether it is a worker's, and when it was registered. No secret,
-# config, item or option is read.
+# What a grant's check reads of an acknowledged source (`acknowledged_in`): its address,
+# kind, mode, worker and options, which hold the acknowledgement; no secret, config or item.
+_ACKNOWLEDGED_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
+    "worker_subject, options_json, active"
+)
+# What a list of sources names each by (`index_sources_of`, `active_with_access`): its
+# address, kind and access, whether it is a worker's, and when it was registered. No
+# secret, config, item or option is read.
 _INDEX_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
 )
@@ -496,6 +506,10 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         recheck_after_s=recheck_after(native),
         tenant_key=text_option(native, TENANT_KEY),
         duplicate_reason=text_option(native, DUPLICATE_REASON),
+        # Every mode keeps them in the same column, a worker row in its history bytes.
+        collection_wide_ack=object_option(stored, COLLECTION_WIDE_ACK),
+        upstream_rights=object_option(stored, UPSTREAM_RIGHTS),
+        ack_due_at=text_option(stored, ACK_DUE_AT),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
         # Only a source assigned to a worker runs identity turns, so only its row sets them.
@@ -644,20 +658,22 @@ async def source_kinds(
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str]]:
     """`(namespace, name, source_id, kind)` of each registration, active or not, that one
-    of `names` (`(namespace, name)`) or of `ids` names, as its latest row records it; one
-    statement."""
+    of `names` (`(namespace, name)`) or of `ids` names, as its latest row records it
+    (`MERGED_KIND`: `kind` alone is '' for most sources); one statement."""
     if not names and not ids:
         return []
     if pg.enabled():
         return await pg_sources.kinds_of(org, names, ids)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, toString(source_id) AS source_id, kind FROM {TABLE} FINAL "
+        f"SELECT namespace, name, toString(source_id) AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} "
         "OR toString(source_id) IN {ids:Array(String)})",
         params={"org": org, "names": [tuple(n) for n in names], "ids": list(ids)},
     )
     return [
-        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in rows
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["merged_kind"]))
+        for r in rows
     ]
 
 
@@ -693,6 +709,44 @@ async def active_sources_in(
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def acknowledged_in(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with only
+    `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. A grant's
+    check reads them to count readers; a write reads the source again under its lease."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.acknowledged_in(org, namespaces)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_ACKNOWLEDGED_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+        f"AND access = '{NAMESPACE_ACCESS}' AND JSONHas(options_json, '{COLLECTION_WIDE_ACK}') "
+        "ORDER BY namespace, name",
+        params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def active_with_access(
+    org: str, access: str, *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources stored with `access`, by namespace and name, with only
+    `_INDEX_COLUMNS`: their secrets, config, items and options are left empty. One
+    statement over the table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.with_access(org, access)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND access = {access:String} "
+        "ORDER BY namespace, name",
+        params={"org": org, "access": access},
     )
     return [_source(r) for r in rows]
 
@@ -1311,6 +1365,9 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
             **({TENANT_KEY: src.tenant_key} if src.tenant_key else {}),
             **({DUPLICATE_REASON: src.duplicate_reason} if src.duplicate_reason else {}),
+            **({COLLECTION_WIDE_ACK: src.collection_wide_ack} if src.collection_wide_ack else {}),
+            **({UPSTREAM_RIGHTS: src.upstream_rights} if src.upstream_rights else {}),
+            **({ACK_DUE_AT: src.ack_due_at} if src.ack_due_at else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -3180,16 +3237,25 @@ async def copy_titles(
     org: str, namespace: str, tag: str, item_ids: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The title of the live copy the sync wrote under `tag` of each of `item_ids` (its
-    metadata `ingested_from`), by item id; an item with no copy is left out. One statement
-    over the documents' key prefix; the caller bounds the ids. Shown to a person, so not a
-    decision statement."""
+    metadata `ingested_from`), by item id; an item with no copy, or whose copy the caller's
+    label scope leaves out, is left out. One statement over the documents' key prefix; the
+    caller bounds the ids. Shown to a person, so not a decision statement."""
     if not item_ids:
         return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        "ids": sorted(item_ids),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(metadata, 'ingested_from') AS item_id, any(title) AS title "
-        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
-        "AND item_id IN {ids:Array(String)} GROUP BY item_id",
-        params={**_revision_params(org, namespace, tag, False), "ids": sorted(item_ids)},
+        f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names} "
+        "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
+        "AND JSONExtractString(metadata, 'ingested_from') IN {ids:Array(String)} "
+        "GROUP BY item_id",
+        params=params,
     )
     return {str(r["item_id"]): str(r["title"] or "") for r in rows}
 

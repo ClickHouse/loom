@@ -10,11 +10,20 @@ A write since the judgement is not the erasure's: the caller judges it again. A 
 keeps its head; only the earlier versions the erasure names are redacted. The
 extractor's decisions never come here: `decision_purge` purges them.
 
+An erased shadow row, a fact a capture drawn from per-item reads stored apart, takes the
+turns that capture stored beside it (`purge_turns`): the evidence rows its links name and
+the raw-turn chunks that copy them, whether or not each quotes the person, since the fact
+was judged on what it took from them. A turn another fact of the capture links goes with
+it: that fact keeps its links, with no turn text.
+
 An erased key costs one history lookup per version and one redaction per distinct text:
 a redaction also scrubs the later versions that copy its text, whose lookup then finds
 them redacted and skips them. Each redaction is a head read, two mutations on
 `loom.memory` and `loom.memory_versions` that wait for every replica, and the key's
-derivative scrubs.
+derivative scrubs. The turns of a page of erased shadow rows are purged together
+(`purge_turns`): a read of their links and one of each shadow's chunks that copy them, then
+a count and a lightweight delete of each table and a chunk index purge request, each for as
+many rows as a parameter carries.
 """
 
 from __future__ import annotations
@@ -25,11 +34,12 @@ from dataclasses import dataclass
 
 import server.memory.store as memory_repo
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory, version_over
+from server.memory.store import apart_turns, pg_memory, version_over
 from server.memory.store.rows import Identity, MemoryRow, stored_value_text
 
 log = logging.getLogger(__name__)
@@ -168,11 +178,34 @@ async def redact(
     return done
 
 
+async def purge_turns(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> int:
+    """The turns the captures stored beside the erased shadow rows of `ends` (each key and
+    the version that ended its judged head) deleted (`apart_turns`), those each row's
+    versions up to that version link, all of them at once; answers the rows deleted."""
+    return sum((await _turns(org, ends, apply=True)).values())
+
+
+async def turns_left(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> dict[str, int]:
+    """table -> the rows `purge_turns` still finds of the erased shadow rows of `ends` (each
+    key and the version that ended its judged head), all of them read at once."""
+    return {table: n for table, n in (await _turns(org, ends, apply=False)).items() if n}
+
+
+async def _turns(org: str, ends: Sequence[tuple[MemoryKey, int]], *, apply: bool) -> dict[str, int]:
+    """table -> the rows of the turns the rows of `ends` link (`apart_turns`), deleted with
+    `apply`."""
+    found = await apart_turns.linked(org, ends)
+    with sequential_reads():  # a count that misses a row would leave it
+        return await memory_repo.run_scrubs(apart_turns.scrubs(org, found), apply=apply)
+
+
 __all__ = [
     "HeadNow",
     "authority_heads",
     "authority_left",
+    "purge_turns",
     "redact",
     "tombstone",
     "tombstone_id",
+    "turns_left",
 ]

@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
-from server.core import usage_counters
+from server.core import label_scope, usage_counters
+from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_lifecycle import MemoryStackInput
@@ -27,7 +29,8 @@ from server.memory.domain.context_layout import (
 from server.memory.domain.read_receipts import receipts
 from server.memory.domain.request_repo import set_request_repo, set_request_repos
 from tests.unit import test_dispute_mark as mark_tests
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, bytes_read, ddl, run
 from tests.unit.event_ref_fakes import MERGED_AT, WIDGETS_TAG, pr_12_merged
 from tests.unit.test_definition_disputes import NINETY, THIRTY
 
@@ -71,14 +74,17 @@ class _Mirror:
     async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
         if sql == usage_counters.TOTALS_BY_ID:
             return []
-        selected = sql.split("SELECT", 1)[1].split("FROM", 1)[0]
+        outer = sql.split(") AS picked", 1)[-1]  # past the recent layer's pick
+        selected = outer.split("SELECT", 1)[1].split("FROM", 1)[0]
         columns = [c.strip() for c in selected.split(",")]
         rows = self.pinned if "pinned = 1" in sql else self.recent
         return [{c: r[c] for c in columns if c in r} for r in rows]
 
 
-async def _fill(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror | KeptCH) -> stack._StackFill:
-    """The stack as its pinned and recent readers fill it from `mirror`."""
+async def _fill(
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror | KeptCH, asked: MemoryStackInput = _INPUT
+) -> stack._StackFill:
+    """The stack as its pinned and recent readers fill it from `mirror` for `asked`."""
 
     async def unknown(_org: str, rows: list[dict[str, Any]]) -> list[str]:
         return ["unknown"] * len(rows)
@@ -87,8 +93,8 @@ async def _fill(monkeypatch: pytest.MonkeyPatch, mirror: _Mirror | KeptCH) -> st
     monkeypatch.setattr(stack, "guidance_code_states", unknown)
     monkeypatch.setattr(stack, "guidance_source_states", unknown)
     fill = stack._StackFill(budget=1000)
-    await stack._stack_pinned(mirror, _INPUT, fill)
-    await stack._stack_recent(mirror, _INPUT, fill)
+    await stack._stack_pinned(mirror, asked, fill)
+    await stack._stack_recent(mirror, asked, fill)
     return fill
 
 
@@ -244,6 +250,76 @@ async def test_the_stack_leaves_out_another_repositorys_rows(
     assert await served() == everything
     set_request_repos(here)
     assert await served() == everything - {"there_0", "there_1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_recent_layer_reads_its_best_rows_in_order_from_its_own_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The recent layer picks its rows among those it may serve, best first, and reads them
+    whole from its own session: neither a better row it may not serve nor a key's older
+    version takes a place, and the same key in another session, or a worse version of it in
+    the namespace's shadow, is not read."""
+    shadow = shadow_of("n")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=("n",), shadows={shadow: (22,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    # No merge, so a key's two versions stay in two parts until a read merges them.
+    unmerged = "ALTER TABLE loom.memory MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+    kept = KeptCH(tmp_path, *(ddl(t) for t in _STACK_TABLES), unmerged)
+    rows = [
+        ("n", "pear", "-", "", 5, 0),
+        ("n", "apple", "-", "", 4, 0),
+        ("n", "fig", "-", "", 3, 0),
+        ("n", "kiwi", "-", "", 2, 0),
+        ("n", "transcript", "-", "observe.record", 9, 0),
+        ("n", "pear", "elsewhere", "", 1, 0),
+        (shadow, "pear", "-", "", 1, 22),
+    ]
+    values = ", ".join(
+        f"('o', '{ns}', 'a', '-', '{sid}', '{key}', '{key} in {ns}/{sid}', '{trace}', {count}, "
+        f"{label}, 1)"
+        for ns, key, sid, trace, count, label in rows
+    )
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "value, source_trace, reinforcement_count, label_set_id, version) VALUES "
+    )
+    await kept.execute(insert + values)
+    # An older version of kiwi, ranked above every row, in a part of its own.
+    await kept.execute(insert + "('o', 'n', 'a', '-', '-', 'kiwi', 'old kiwi', '', 9, 0, 0)")
+    fill = await _fill(monkeypatch, kept, _INPUT.model_copy(update={"recent_limit": 3}))
+    assert [(e.memory_key, e.value) for e in fill.entries] == [
+        ("pear", "pear in n/-"),
+        ("apple", "apple in n/-"),
+        ("fig", "fig in n/-"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_without_lazy_reads_the_recent_layer_reads_the_values_it_serves_alone() -> None:
+    """With ClickHouse reading no column lazily, the recent layer reads the values of the
+    rows it serves, not those of every row of its session: here, under a quarter of the
+    session's 4 MB of values."""
+    ch = RecordingCH(strict=False)
+    await stack._stack_recent(ch, _INPUT, stack._StackFill(budget=1000))
+    (read,) = ch.statements("AS picked")
+    # 2,000 rows of 2,000-character values; the newest 20, the ones served, share a granule.
+    setup = [
+        *(ddl(t) for t in _STACK_TABLES),
+        "SET query_plan_optimize_lazy_materialization = 0",
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "value, version, updated_at) SELECT 'o', 'n', 'a', '-', '-', "
+        "concat('k', leftPad(toString(number), 4, '0')), repeat('x', 2000), 1, "
+        "now64(3) - toIntervalSecond(2000 - number) FROM numbers(2000)",
+    ]
+    served = [r["memory_key"] for r in run(setup, read.sql, read.params)]
+    assert served == [f"k{n}" for n in range(1999, 1979, -1)]
+    assert bytes_read(setup, read.sql, read.params) * 4 < 2000 * 2000
 
 
 def _served_head(state: dict[str, Any], key: str, **over: Any) -> dict[str, Any]:

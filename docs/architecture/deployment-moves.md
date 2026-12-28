@@ -607,7 +607,8 @@ instead of replacing:
   takes the copy while they match, and refuses, naming the tables, once the source wrote
   or holds other orgs (`consolidate_ch.Diverged`), or when it holds rows of a table the
   build that made the copy did not carry: that build finishes the absorb, and those rows
-  stay on the source. Rows of the orgs here with no such row
+  stay on the source. A changed table is named before one that build did not carry, since
+  that build refuses it too. Rows of the orgs here with no such row
   refuse the copy: no absorb copy wrote them. A ClickHouse unit recorded before the commit
   whose source parts changed stands while the orgs' rows read as its record keeps them,
   read with FINAL where the engine's merges collapse rows: a merge, and the org `''` marks

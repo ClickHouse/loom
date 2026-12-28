@@ -80,8 +80,8 @@ _KEPT_KEYS = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
-    "whatever a reader may see"
+    "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
+    "it judges: it covers every row of its scope, whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -233,7 +233,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_copy:_chunk_vectors_sql",
             "server.knowledge.store.vector_copy:_copy_vectors_sql",
-            "server.knowledge.store.vector_copy:_revision_copy",
+            "server.knowledge.store.vector_copy:_revision_pick",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:_copy_revisions",
             "server.memory.app.edge_links:_restore_kept_links",
@@ -413,6 +413,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.facet_query:document_count",
+            "server.knowledge.store.lexical:copy_sql",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:nearest",
@@ -577,9 +578,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
             "server.knowledge.store.retired_purge:purgeable_documents",
+            "server.knowledge.store.vector_copy:_delete_gone",
             "server.knowledge.store.vector_copy:_means",
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:clustered_models",
             "server.knowledge.store.vector_copy:copy_namespaces",
             "server.knowledge.store.vector_copy:copy_side_b",
             "server.knowledge.store.vector_copy:delete_copies",
@@ -587,14 +590,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:delete_rewritten",
             "server.knowledge.store.vector_copy:erased_namespaces",
             "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_shadow",
             "server.knowledge.store.vector_copy:held_keys",
             "server.knowledge.store.vector_copy:moved_keys",
             "server.knowledge.store.vector_copy:recall_sample",
             "server.knowledge.store.vector_copy:recall_vectors",
+            "server.knowledge.store.vector_copy:restamp_shadow",
             "server.knowledge.store.vector_copy:rewrite_rows",
             "server.knowledge.store.vector_copy:rewritten_keys",
             "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_set",
             "server.knowledge.store.vector_copy:sample_vectors",
+            "server.knowledge.store.vector_copy:set_recall_sample",
+            "server.knowledge.store.vector_copy:set_recall_vectors",
+            "server.knowledge.store.vector_copy:set_sizes",
+            "server.knowledge.store.vector_copy:shadow_nearest",
             "server.knowledge.store.vector_copy:split_sample",
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
@@ -754,13 +764,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "serves no row, `knowledge.source.inspect` names the other registration only where "
         "the caller reads its namespace, and a count against copies read per item goes only "
         "to a caller shown mirror figures"
-    ),
-    "server.knowledge.store.sources:copy_titles": (
-        "the titles of the copies a page store source's sync wrote of its page roots, for "
-        "the summary of what the source exposes (`notion_paths.exposure`): it reads the "
-        "source's own copies by the sync's tag and actor, whatever a reader may see, and "
-        "its caller holds the source's credential, under which it reads the other roots' "
-        "titles from the store"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
@@ -1176,6 +1179,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.apart_turns:linked",
+            "server.memory.store.apart_turns:scrubs",
             "server.memory.store.decision_purge:holding_of",
             "server.memory.store.decision_purge:keys_holding",
             "server.memory.store.decision_purge:people_left",

@@ -58,7 +58,11 @@ from server.memory.store.pg_memory import SourceDeletedError  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
-from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    past_rate_limit,
+    require_independent_review,
+    unique_org,
+)
 
 ORG = unique_org("blacklist")
 
@@ -406,7 +410,9 @@ async def test_a_row_that_keeps_moving_leaves_the_rest_of_a_sweep_deleted(
     async with _server(control_plane_url, mint_test_token) as (ns, call):
         for key in ("k", "k1", "k2", "k3"):
             note = {**_NOTE, "memory_key": key}
-            await call("memory.set", **note, value=f"{key}: the {word} opens it", labels=[])
+            text = f"{key}: the {word} opens it"
+            # No verdict lands on a row while the sweep and the touches move them.
+            await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
         insert, touched = lifecycle.insert_versions_over_heads, 0
 
         async def after_a_touch(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
@@ -545,12 +551,25 @@ async def test_a_write_swept_between_its_row_and_its_vector_leaves_no_vector(
         assert live == []
 
 
+async def _delete_k(call: Any, deletion: str, word: str) -> int:
+    """How many rows the deletion of key `k` took: a blacklist sweep of its word, or a
+    delete, which also refuses the value."""
+    if deletion == "sweep":
+        return (await call("blacklist.add", pattern=word, sweep=True))["swept"]
+    return int((await call("memory.delete", agent="t", memory_key="k"))["found"])
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deletion", ["sweep", "memory.delete"])
 @pytest.mark.parametrize("copy", ["memory.touch", "memory.unpin", "conflict_mark"])
-async def test_a_copy_in_flight_across_a_sweep_does_not_bring_the_row_back(
-    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, copy: str
+async def test_a_copy_in_flight_across_a_deletion_does_not_bring_the_row_back(
+    control_plane_url: str,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    copy: str,
+    deletion: str,
 ) -> None:
-    """The copy has read the row, and another process sweeps it before the copy lands. Fails
+    """The copy has read the row, and another process deletes it before the copy lands. Fails
     when the refused text is live again above the tombstone, or when the conflict mark of a
     stored write is refused for the deleted row in place of leaving it out."""
     word = f"tok-{uuid.uuid4().hex[:10]}"
@@ -559,15 +578,15 @@ async def test_a_copy_in_flight_across_a_sweep_does_not_bring_the_row_back(
         note = await call(write_op, **_NOTE, value=f"the {word} opens it", labels=[])
         beside = {**_NOTE, "memory_key": "k1"}
         other = await call("memory.set", **beside, value="nothing opens it", labels=[])
-        insert, swept = lifecycle.insert_versions_over_heads, []
+        insert, deleted = lifecycle.insert_versions_over_heads, []
 
-        async def after_a_sweep(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
-            if not swept and any(row["memory_key"] == "k" for row in rows):
-                swept.append((await call("blacklist.add", pattern=word, sweep=True))["swept"])
+        async def after_a_deletion(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
+            if not deleted and any(row["memory_key"] == "k" for row in rows):
+                deleted.append(await _delete_k(call, deletion, word))
             return await insert(rows, *args, **kw)
 
-        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_sweep)
-        monkeypatch.setattr(memory_repo, "insert_versions_over_heads", after_a_sweep)
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_deletion)
+        monkeypatch.setattr(memory_repo, "insert_versions_over_heads", after_a_deletion)
         scope = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "k"}
         if copy == "conflict_mark":
             verdict = await conflicts.mark_peers_conflicted(
@@ -583,5 +602,49 @@ async def test_a_copy_in_flight_across_a_sweep_does_not_bring_the_row_back(
                     await handlers.handle_memory_touch(MemoryTouchInput(**scope, ttl_seconds=3600))
                 else:
                     await handlers.handle_memory_unpin(MemoryUnpinInput(**scope))
-        assert swept == [1]
+        assert deleted == [1]
         assert await _live_text(call) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", ["off", "independent"])
+@pytest.mark.parametrize("deletion", ["sweep", "memory.delete"])
+async def test_a_touch_of_many_keys_leaves_out_the_one_deleted_meanwhile_and_touches_the_rest(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    deletion: str,
+    review: str,
+) -> None:
+    """Fails when the deletion of one key refuses the whole batch, or when the touch brings
+    the deleted key back."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        for key, text in (("k", f"the {word} opens it"), ("k1", "nothing opens it")):
+            note = {**_NOTE, "memory_key": key}
+            # No verdict moves a row between the touch's read and its commit.
+            await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
+        if review != "off":
+            # The rule judges a write by the head it is over, which the deletion takes away.
+            require_independent_review(ch_client, ORG, ns)
+        insert, deleted = lifecycle.insert_versions_over_heads, []
+
+        async def after_a_deletion(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
+            if not deleted and len(rows) == 2:
+                deleted.append(await _delete_k(call, deletion, word))
+            return await insert(rows, *args, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_deletion)
+        monkeypatch.setattr(memory_repo, "insert_versions_over_heads", after_a_deletion)
+        out = await handlers.handle_memory_touch(
+            MemoryTouchInput(
+                org=ORG, namespace=ns, agent="t", memory_keys=["k", "k1"], ttl_seconds=3600
+            )
+        )
+        assert deleted == [1]
+        assert [(r.memory_key, r.touched) for r in out.results] == [("k", False), ("k1", True)]
+        rows = (await call("memory.list", agent="t"))["entries"]
+        assert [(row["memory_key"], row["expires_at"] is not None) for row in rows] == [
+            ("k1", True)
+        ]

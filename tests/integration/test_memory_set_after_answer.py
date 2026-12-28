@@ -91,9 +91,9 @@ async def test_no_search_serves_the_value_a_keys_next_value_replaced(
             hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
             return [h.content_excerpt for h in hits if h.memory_key == "style"]
 
-        await a.memory.set("style", FIRST, memory_type="semantic")
+        await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        written = await a.memory.set("style", NEXT, memory_type="semantic")
+        written = await a.memory.set("style", NEXT, memory_type="semantic", labels=[])
         at_once = await served()
 
         async def new_value_found() -> bool:
@@ -117,9 +117,9 @@ async def test_under_postgres_a_keys_next_value_answers_its_verdict(
     """A revision under the Postgres authority waits for its verdict, and a search serves
     the new value, and not the one it replaced, when it answers."""
     async with _agent(control_plane_url, mint_test_token) as a:
-        await a.memory.set("style", FIRST, memory_type="semantic")
+        await a.memory.set("style", FIRST, memory_type="semantic", labels=[])
         await _searchable(a, "style")
-        written = await a.memory.set("style", NEXT, memory_type="semantic")
+        written = await a.memory.set("style", NEXT, memory_type="semantic", labels=[])
         hits = await a.memory.search("space indentation", memory_type="semantic", top_k=5)
         stored = await a.memory.get("style")
     served = [h.content_excerpt for h in hits if h.memory_key == "style"]

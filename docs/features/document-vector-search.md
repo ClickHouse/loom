@@ -708,24 +708,32 @@ Each document chunk of the serving model that carries a vector has a row in
 `loom.chunk_ivf`, a narrow copy of its vector under the Quantized codec, beside its key,
 identity, labels and hidden flag. Once every server process of every deployment runs a
 release with migration 441, that row is where the vector is stored: a write keeps in
-`loom.chunks` the vector of an access mirror's and a derived shadow's chunks alone, and
-a derived shadow, which no search of its own reads, has no copy row. A write stores the
+`loom.chunks` the vector of an access mirror's and a derived shadow's chunks alone. A
+shadow's chunks take copy rows too, in their label sets, once every live process runs
+migration 508 ([the shadow's
+copy](../architecture/vector-index-methods.md#the-shadows-copy)). A write stores the
 copy row first, and a write whose copy row cannot be stored stores nothing and answers a
-retryable 503 (`BACKEND_UNAVAILABLE`). Deletes, purges, erasure and the chunks' retention
-remove the copy rows with their chunks
+retryable 503 (`BACKEND_UNAVAILABLE`), as does a write to a shadow while the servers'
+versions cannot be read. Deletes, purges, erasure and the chunks' retention remove the
+copy rows with their chunks
 ([the coded copy](../architecture/clickhouse.md#the-coded-copy-of-document-vectors)).
 
 ## Searches read the copy
 
 A search scores the vectors of every namespace but a readable derived shadow in their
 copy rows, codes first where the copy's column is coded, and reads only the hits' rows
-from `loom.chunks`; a readable shadow's chunks are scored beside, at the precision of
-the shadow's own method, and the two lists merge by distance, while an access mirror's
-per-item read ranks its chunks' own vectors
+from `loom.chunks`; a readable shadow is scored beside, at the precision of the shadow's
+own method, from its copy rows within the label sets the caller holds there once its
+copy is filled, else from its chunks, and the lists merge by distance, while an access
+mirror's per-item read ranks its chunks' own vectors
 ([reads of a chunk's vector](../architecture/clickhouse.md#reads-of-a-chunks-vector)).
-A shadow's method is the scope `derived` of its target, a scan: by default full
-precision, or codes first on an install whose chunks are still coded, whatever its
-target's method ([derived shadows](../architecture/vector-index-methods.md#derived-shadows)).
+A shadow's method is the scope `derived` of its target, whatever its target's method: by
+default the coded copy's scan, `codes_first` where the copy is coded, and full precision
+where the shadow's method is `exact` or the request asks for brute force
+([derived shadows](../architecture/vector-index-methods.md#derived-shadows)). Set to
+`ivf`, a documents shadow is read through clusters trained within each of its label
+sets, once their recall is checked, in the same key ranges
+([the shadow's clusters](../architecture/vector-index-methods.md#the-shadows-clusters)).
 A namespace whose method is `ivf` is read through the copy's clusters
 ([below](#namespaces-read-through-clusters)). One that a search ranks by a scan (its
 method or the documents default is `exact` or `codes_first`, the default is `hnsw` or
@@ -742,11 +750,11 @@ at full precision as the scan reads, under the request's filters: a namespace no
 counted, and every namespace of a search with a filter other than the one that keeps the
 shared documents, a read at a past time, one that asks for hidden chunks or for brute
 force, or one that asks for a page past the candidate bound, and a namespace with a
-withheld source. The read of the copy applies the caller's label scope
-before it ranks, so a namespace whose rows the caller may not read is still scored in
-its copy. A search whose whole read of a copy fails or comes back short is answered by
-the scan, and so is each search of that namespace in the next 30 seconds; each names it
-in `vector_index_skipped` with `failed`.
+withheld source. The read of the copy applies the caller's label scope before it ranks,
+so a namespace whose rows the caller may not read is still scored in its copy. A search
+whose whole read of a copy fails or comes back short is answered by the scan, and so is
+each search of that namespace in the next 30 seconds; each names it in
+`vector_index_skipped` with `failed`.
 
 The documents class's `vector_copy` block holds the copy's `state`, `ready`, the
 namespace's live chunk rows of the serving model as `copied` and `total` (a chunk past
@@ -906,8 +914,10 @@ one `brute_force` reads as: the class's, `codes_first`, or `exact` on a table wh
 column carries no codec, and for a derived shadow its own, that of the table holding its
 rows. So a documents `derived` entry with no `method` row is measured on `exact` against
 the exact-scan threshold on an install whose `loom.chunks` column carries no codec, and
-is not told the copy's `codes_first`, which a shadow does not read, nor a graph or
-clusters, which the scope refuses. Memory's `derived` scope takes no set, so its entry
+is not told the copy's `codes_first`, which a shadow does not read, nor a graph, which
+the scope refuses. It is told `ivf` once one of the shadow's label sets holds the scan
+threshold, since each set clusters on its own rows alone, priced on those sets' clusters
+beside the sets read whole. Memory's `derived` scope takes no set, so its entry
 recommends nothing. A graph that is not helping and whose threshold is clear is told that
 scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
 class default serves the scan until that graph or those clusters are built, so it is

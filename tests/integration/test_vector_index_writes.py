@@ -50,14 +50,14 @@ _LIVE_CHUNKS = (
 _INDEX_ROWS = (
     f"SELECT {_KEY} FROM loom.chunk_vectors WHERE {_SCOPE} AND NOT {_RETIRED} ORDER BY {_KEY}"
 )
-# Index rows whose vector is not the vector of the chunk with the same key.
-_OTHER_VECTORS = (
-    "SELECT count() FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
+# The index rows whose chunk has a vector in `loom.chunk_ivf`, where a chunk's vector
+# is kept, and those among them that hold another vector.
+_COMPARED_VECTORS = (
+    "SELECT count(), countIf(L2Distance(v.embedding, c.embedding) > 0.001) FROM loom.chunk_vectors AS v INNER JOIN loom.chunk_ivf AS c "
     "ON c.org = v.org AND c.namespace = v.namespace AND c.embedding_model = v.embedding_model "
     "AND c.source_uri = v.source_uri AND c.chunk_idx = v.chunk_idx "
     "AND c.doc_version = v.doc_version "
-    "WHERE v.org = {org:String} AND v.namespace = {ns:String} "
-    "AND L2Distance(v.embedding, c.embedding) > 0.001"
+    "WHERE v.org = {org:String} AND v.namespace = {ns:String}"
 )
 _NEW_PARTS = (
     "SELECT name, secondary_indices_compressed_bytes FROM system.parts "
@@ -72,21 +72,26 @@ _INGESTION = (
     "SELECT doc_version, JSONExtractUInt(any(chunk_metadata), 'revision'), count() "
     f"FROM loom.chunks WHERE {_OF_SOURCE} GROUP BY doc_version"
 )
-# A second live ingestion of the source's revision, `step` versions from the first, each
-# vector the first's reversed.
-_SECOND_INGESTION = (
+# A second live ingestion of the source's revision, `step` versions from the first: its
+# chunks, and their vectors in `loom.chunk_ivf`, each the first's reversed.
+_SECOND_CHUNKS = (
     "INSERT INTO loom.chunks SELECT * REPLACE ("
+    "toUInt64(doc_version + {step:Int64}) AS doc_version) "
+    f"FROM (SELECT * FROM loom.chunks WHERE {_OF_SOURCE})"
+)
+_SECOND_VECTORS = (
+    "INSERT INTO loom.chunk_ivf SELECT * REPLACE ("
     "toUInt64(doc_version + {step:Int64}) AS doc_version, "
     "arrayReverse(embedding) AS embedding) "
-    f"FROM (SELECT * FROM loom.chunks WHERE {_OF_SOURCE})"
+    f"FROM (SELECT * FROM loom.chunk_ivf WHERE {_OF_SOURCE})"
 )
 # The index rows of a moved source beside the chunks of one ingestion of the namespace
 # `src` it came from: the index rows, the chunks they match by `chunk_idx`, and the
-# matched pairs whose vectors differ.
+# matched pairs whose vectors differ from the ingestion's in `loom.chunk_ivf`.
 _INDEXED_FROM = (
     "SELECT count(), uniqExact(v.chunk_idx), "
     "countIf(L2Distance(v.embedding, c.embedding) > 0.001) "
-    "FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
+    "FROM loom.chunk_vectors AS v INNER JOIN loom.chunk_ivf AS c "
     "ON c.org = v.org AND c.embedding_model = v.embedding_model "
     "AND c.source_uri = v.source_uri AND c.chunk_idx = v.chunk_idx "
     "WHERE v.org = {org:String} AND v.namespace = {ns:String} AND v.source_uri = {uri:String} "
@@ -131,7 +136,7 @@ def _same_keys_in_both_tables(ch_client: Any, ns: str) -> list[tuple[Any, ...]]:
     assert chunks, "the op wrote no live chunk"
     assert _rows(ch_client, _INDEX_ROWS, ns) == chunks
     assert len(set(chunks)) == len(chunks)  # a key is in the index once
-    assert _rows(ch_client, _OTHER_VECTORS, ns) == [(0,)]
+    assert _rows(ch_client, _COMPARED_VECTORS, ns) == [(len(chunks), 0)]
     return chunks
 
 
@@ -251,7 +256,8 @@ async def test_a_move_indexes_the_newest_ingestion_of_a_chunk(
     assert chunks > 1 and revision > 0
     # The other ingestion of the revision: every chunk again, one version off, with
     # another vector.
-    ch_client.command(_SECOND_INGESTION, parameters={**served, "step": step})
+    for second in (_SECOND_VECTORS, _SECOND_CHUNKS):
+        ch_client.command(second, parameters={**served, "step": step})
     newest = max(written, written + step)
 
     async with _in_process.stores():

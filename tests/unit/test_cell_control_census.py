@@ -179,6 +179,20 @@ EXEMPT_WRITERS = {
         ("carry", "UPDATE", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.cells"): 1,
     },
+    # The record of an org's move, held under the org's name lock and both cells' row locks:
+    # the target's `placed` counts the org while the move is open, and an abort gives it
+    # back. The placement itself changes only under its trigger.
+    "server/router/moves.py": {
+        ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        ("open_move", "INSERT INTO", "loom_router.moves"): 1,
+        ("open_move", "INSERT INTO", "loom_router.move_cells"): 1,
+        ("open_move", "UPDATE", "loom_router.cells"): 1,
+        ("take_over", "UPDATE", "loom_router.moves"): 1,
+        ("waited", "UPDATE", "loom_router.moves"): 1,
+        ("abort", "UPDATE", "loom_router.moves"): 1,
+        ("abort", "UPDATE", "loom_router.cells"): 1,
+        ("release", "DELETE FROM", "loom_router.move_cells"): 1,
+    },
     # The email-to-org index and the verified mail domains: rows a cell posts for the orgs
     # it holds, never a control.
     "server/router/identity.py": {
@@ -206,7 +220,24 @@ GENERIC_SQL_EXCLUSIONS = {
         ("purge_sql", "INSERT INTO", "{table}"): 1,
         ("purge_sql", "DELETE FROM", "{table}"): 1,
     },
-    "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
+    "server/core/ch.py": {
+        ("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1,
+        # A cell move's copy of a block into the table its caller names.
+        ("CHClient.insert_native", "INSERT INTO", "{table}"): 1,
+    },
+    # A cell move's copy at its target: a unit's delete, a vanished unit's delete and the
+    # first pass's clear of the org in a table the move's inventory names, and the staging
+    # table of a view's source or target. Each writes the org's rows, never a cell's
+    # control.
+    "server/cli/cell_move_copy.py": {
+        ("copy_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
+        ("drop_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
+        ("clear_pg", "DELETE FROM", "loom.{_pg_ident(name)}"): 1,
+        ("_write", "ALTER TABLE", "{staging}"): 2,
+        ("drop_staging", "DROP TABLE IF EXISTS", "{physical}"): 1,
+        ("clear_ch", "ALTER TABLE", "{table.physical}"): 1,
+        ("clear_ch", "DELETE FROM", "{table.physical}"): 1,
+    },
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
         ("AsyncChdbClient._with_tables", "INSERT INTO", "{table}"): 1,
@@ -295,11 +326,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_copy_over", "INSERT INTO", "{move_pg._qualified(table.name)}"): 1,
         ("drop_worker_state", "DELETE FROM", "{move_pg._qualified(table)}"): 1,
     },
-    # A restore's, a deployment move's and an absorb's staging table, built from the target
-    # table's own DDL.
+    # A restore's, a deployment move's, an absorb's and a cell move's staging table, built
+    # from the target table's own DDL.
     "server/core/schema/staging_tables.py": {
-        ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
-        ("staging_ddl", "CREATE TABLE", "{staging}"): 1,
+        ("staging_engine_ddl", "CREATE TABLE IF NOT EXISTS", "{staging}"): 1,
+        ("staging_statement", "CREATE TABLE IF NOT EXISTS", "{staging}"): 1,
     },
     # The vector index's ALTER over a fixed list of index tables, and the state rows of
     # an index spec's state table.
@@ -314,15 +345,19 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of a graph table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
-    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
-    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
-    # staging partition and the swap of its parts into a graph table.
+    # through `_from_copy`, the insert a revision's copy shares, and a revision's copy
+    # out of a derived shadow through `_from_shadow`; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables,
+    # each through its own `_fill`; a vector class's through `fill_sql`), the graph
+    # mutation of a staging partition and the swap of its parts into a graph table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
         ("replace_sql", "ALTER TABLE", "{spec.checked_table(table)}"): 1,
     },
-    "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
+    "server/knowledge/store/vector_index.py": {
+        ("_from_copy", "INSERT INTO", "{table}"): 1,
+        ("_from_shadow", "INSERT INTO", "{table}"): 1,
+    },
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
@@ -508,6 +543,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The term statistics refresh's delete of a slice whose namespace left `active` while
+    # the refresh wrote it (`TABLE`, loom.content_term_stats): housekeeping of the counts.
+    "server/knowledge/store/content_term_stats.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
     # removed documents deleted by namespace and address, a source's rows written again
     # whole, queued for a spent or paused budget or pending again once its options change,
@@ -735,11 +773,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
     # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
-    # its rewrite moved, the rows of the former cluster a split copied, and the copies of a
-    # split that stopped. Of whole centroid generations (`TABLE`, loom.vector_centroids):
-    # those below the serving one, and for a re-centre every other one or the one it
-    # replaced.
-    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
+    # its rewrite moved, the rows of the former cluster a split copied, the copies of a
+    # split that stopped, a derived shadow's set-0 rows its re-stamp copied into their
+    # label set, and the rows a shadow's fill or re-stamp wrote of a chunk deleted while
+    # it ran. Of whole centroid generations (`TABLE`, loom.vector_centroids): those below
+    # the serving one, and for a re-centre every other one or the one it replaced.
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 5},
     "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
     # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
     # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a
@@ -752,6 +791,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
+    # An observed source's listings no presenter row names, and with the source its
+    # presenter rows and every listing of it.
+    "server/knowledge/store/presenters.py": {
+        ("delete_superseded", "DELETE FROM", "{LISTING_TABLE}"): 1,
+        ("delete_of_source", "DELETE FROM", "{table}"): 1,
+    },
     "server/knowledge/store/conversations.py": {
         ("mark_message_saved", "ALTER TABLE", "{table}"): 1,
         ("unsave_message", "DELETE FROM", "{table}"): 1,
@@ -909,6 +954,14 @@ MIGRATION_WRITERS = {
     },
     # A cell's `retired` state: the state check dropped and added again.
     "schemas/router_migrations/012_cell_retired.sql": {("ALTER TABLE", "loom_router.cells"): 2},
+    # A move's record, the cells it holds and the append-only record of each flip.
+    "schemas/router_migrations/013_org_moves.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.moves"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.move_cells"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.placement_moves"): 1,
+        ("DROP TRIGGER", "loom_router.placement_moves"): 2,
+        ("CREATE TRIGGER", "loom_router.placement_moves"): 2,
+    },
 }
 
 

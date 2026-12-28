@@ -59,6 +59,7 @@ class _Tasks(PgRepo):
     fetch_task_by_idempotency_key = staticmethod(repo.fetch_task_by_idempotency_key)
     list_tasks = staticmethod(repo.list_tasks)
     inbox_counts = staticmethod(repo.inbox_counts)
+    labelled_counts = staticmethod(repo.labelled_counts)
 
 
 @pytest.fixture

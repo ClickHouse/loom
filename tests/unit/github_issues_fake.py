@@ -245,11 +245,7 @@ class FakeGitHub:
                 "url": f"https://github.com/{full_name}/issues/{number}#issuecomment-{len(said)}",
                 "createdAt": at(minute),
                 "isMinimized": minimized,
-                "author": {
-                    "__typename": "Bot" if bot else "User",
-                    "login": login,
-                    "databaseId": user_id,
-                },
+                "author": _person(login, user_id, bot=bot),
             }
         )
         for entry in self.issues.get(full_name, []):
@@ -348,11 +344,7 @@ class FakeGitHub:
             "__typename": kind,
             "id": f"E_{full_name.replace('/', '_')}_{number}_{len(items)}",
             "createdAt": at(at_minute),
-            "actor": {
-                "__typename": "Bot" if bot else "User",
-                "login": login,
-                "databaseId": user_id,
-            },
+            "actor": _person(login, user_id, bot=bot),
             **values,
         }
         items.append(node)
@@ -678,11 +670,7 @@ class FakeGitHub:
             "state": state,
             "createdAt": entry["created_at"],
             "updatedAt": entry["updated_at"],
-            "author": {
-                "__typename": user["type"],
-                "login": user["login"],
-                "databaseId": user["id"],
-            },
+            "author": _person(user["login"], user["id"], bot=user["type"] == "Bot"),
             "labels": {"nodes": entry["labels"]},
             "reviews": {"totalCount": len(reviews), "nodes": reviews[-last:]},
             "comments": {
@@ -782,6 +770,16 @@ class FakeGitHub:
         first = parent == "issue" and not v.get("before")
         facts = self._issue_facts(name, v, errors) if first else {}
         return _answer({parent: {**facts, "comments": comments}}, errors)
+
+
+def _person(login: str, user_id: int, *, bot: bool) -> dict[str, Any]:
+    """A GraphQL author or actor: a bot's login without the `[bot]` its REST login ends
+    with, as GitHub answers it."""
+    return {
+        "__typename": "Bot" if bot else "User",
+        "login": login.removesuffix("[bot]") if bot else login,
+        "databaseId": user_id,
+    }
 
 
 def _item_type(node: dict[str, Any]) -> str:

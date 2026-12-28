@@ -648,7 +648,9 @@ The transport adds the request's entries to every op's response, over HTTP and M
 leaves the key out when no fallback was noted. A budget or token cut is not a fallback
 and is not listed (below): an answer without `degraded` may still be cut to its budget.
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
-error's kind only; the full text is in the server log.
+error's kind only; the full text is in the server log. The entry of a part left out
+because its [field classes](../architecture/sharing.md#field-classes) could not be read
+names the reason `field_classes_unavailable` alone.
 
 - `degraded` is the one field any op can carry. A fallback the op also reports in its own
   fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a
@@ -871,6 +873,11 @@ however often it is sent with its key:
 - A call of `knowledge.source.update` sent with `dry_run: true` stores no answer and
   takes no claim: it changes nothing and answers what its caller may read then, so a
   retry with the same key runs it again and a key sent again is never a conflict.
+- A dry run of `skill.decide`, and a `memory.set` or `memory.update_by_id` that names
+  `disclosure`, store no answer and take no claim either: the handler alone decides such
+  a call, so a retry with the same key is decided again and a key sent again is never a
+  conflict. A disclosure sent again is checked on the row as it is then, and a confirm
+  sent again after it landed writes what the same call sent with no key writes.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its

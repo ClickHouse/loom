@@ -3,7 +3,8 @@
 every turn that matches. BM25 orders a relevance page, from the evidence corpus's word
 statistics inside the namespace's retention window. Unlike session search it applies no
 candidate cap, since its count must cover every match, and it numbers nothing, so the
-turns of no named session (`-`) are read too.
+turns of no named session (`-`) are read too. The page and the count hold only the turns
+inside the request's read scope.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any, Literal
 
 from server.core import bm25
 from server.core.ch import get_client
+from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
 from server.knowledge.domain.session_reach import Reach
 from server.knowledge.store import session_lexical
@@ -24,6 +26,7 @@ async def recall_page(
     org: str,
     namespace: str,
     reach: Reach,
+    scope: ReadFilters,
     tokens: list[str],
     match: Literal["all", "any"],
     since: datetime | None,
@@ -40,8 +43,9 @@ async def recall_page(
 ) -> tuple[list[dict[str, Any]], int]:
     """(the page's rows, how many turns match in all). A turn holds every token
     (`match="all"`) or any; no token reads by the other filters alone. `matched` on a row
-    is how many of `tokens` it holds. A filter left None reads every value. A turn that
-    stores `exclude_class` is neither a row of the page nor counted."""
+    is how many of `tokens` it holds. A filter left None reads every value. A turn
+    outside `scope`, the request's read scope, or one that stores `exclude_class`, is
+    neither a row of the page nor counted."""
     filters = TurnFilter(
         org=org,
         namespaces=[namespace],
@@ -54,6 +58,7 @@ async def recall_page(
         thread_id=session_id,
         role=role,
         user_id=user_id,
+        scope=scope,
         exclude_class=exclude_class,
     )
     # Only a relevance page is ordered by score.

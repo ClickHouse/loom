@@ -724,11 +724,11 @@ results and the original entries before retrying.
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
-an experiment or a record with reserved tags also needs separate review.
-Examples include a decision with a named owner and a fact someone set aside. The server
-checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
-or `--weekly AGENT` and review the new group. If time ran out before a group,
-select just that group in the saved plan and retry with `--plan`.
+an experiment, a proven query or a record with reserved tags also needs separate
+review. Examples include a decision with a named owner and a fact someone set aside.
+The server checks the whole group on apply. If a source changed, repeat
+`--merges-only AGENT` or `--weekly AGENT` and review the new group. If time ran out
+before a group, select just that group in the saved plan and retry with `--plan`.
 
 A merge can save a summary under an original key before it retires all the other
 originals. If the preview finds that summary, compare it with the active originals.
@@ -1150,7 +1150,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 10 kinds (-v prints each)
+nothing waiting in the other 11 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

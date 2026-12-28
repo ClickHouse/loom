@@ -16,13 +16,13 @@ may get is its [source contract](source-contract.md).
 
 ## What changes
 
-| Today                                                                                                  | With this design                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A source holds 1 to 20 folders, projects, pages or databases, and no op changes its `config`.          | A source holds up to 300 items of mixed types, given as links or ids, and `knowledge.source.update` adds and removes them ([items](#items-and-links)).                                                          |
-| One shared credential per source, typed by an admin.                                                   | A shared credential, a person's own connected account, or a delegated service account that reads many people's drives ([credentials](#credentials)).                                                            |
-| Every reader of the namespace reads every synced document.                                             | A source's `access` is `namespace` or `mirrored`; a mirrored document is shown only to a reader the store says may read it ([access](#access-follows-the-source)).                                              |
-| A `linear` source reads project documents only.                                                        | A `linear` source reads its teams' issues with comments, projects, project updates and, on a restricted namespace, customer requests ([tracker teams](#tracker-teams-and-workspaces)).                          |
-| A `recording` source reads meeting-store transcripts (`meet`) or cloud-recording transcripts (`zoom`). | Meeting notes and transcripts that the meeting store saves to the shared-folder store come in through a `gdrive` source; `recording` keeps `zoom` only ([meetings](#meetings-through-the-shared-folder-store)). |
+| Today                                                                                                  | With this design                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A source holds 1 to 20 folders, projects, pages or databases, and no op changes its `config`.          | A source holds up to 300 items of mixed types, given as links or ids, and `knowledge.source.update` adds and removes them ([items](#items-and-links)).                                                                                            |
+| One shared credential per source, typed by an admin.                                                   | A shared credential, a person's own connected account, or a delegated service account that reads many people's drives ([credentials](#credentials)).                                                                                              |
+| Every reader of the namespace reads every synced document.                                             | A source's `access` is `namespace`, `mirrored` or `observed`; a mirrored document is shown only to a reader the store says may read it, and an observed one only to a presenter whose own listing held it ([access](#access-follows-the-source)). |
+| A `linear` source reads project documents only.                                                        | A `linear` source reads its teams' issues with comments, projects, project updates and, on a restricted namespace, customer requests ([tracker teams](#tracker-teams-and-workspaces)).                                                            |
+| A `recording` source reads meeting-store transcripts (`meet`) or cloud-recording transcripts (`zoom`). | Meeting notes and transcripts that the meeting store saves to the shared-folder store come in through a `gdrive` source; `recording` keeps `zoom` only ([meetings](#meetings-through-the-shared-folder-store)).                                   |
 
 ## Any namespace
 
@@ -669,17 +669,18 @@ reason is the one to act on.
 ### A source's containers
 
 A Slack source reads channels, a Linear source of project items reads projects, and a
-GitHub source reads repositories. Each of these containers keeps its own entry under the
-`containers` key of the source's sync-state `detail`, so one that fails holds only itself:
+GitHub source reads repositories and the boards its repository items select. Each of
+these containers keeps its own entry under the `containers` key of the source's
+sync-state `detail`, so one that fails holds only itself:
 
-| Field                               | What it holds                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`; GitHub writes `ok`, `no_access`, `rate_limited` and `stopped`. |
-| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                                                                                        |
-| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`, `private_unattested`), never the upstream's text.                                                                              |
-| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                                                                               |
-| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                                                                                        |
-| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.                                                                             |
+| Field                               | What it holds                                                                                                                                                                                                                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`; GitHub writes `ok`, `no_access`, `rate_limited` and `stopped` for a repository, and `ok`, `failing`, `no_access` and `rate_limited` for a board. |
+| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                                                                                                                                                                          |
+| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`, `private_unattested`), never the upstream's text.                                                                                                                                                                |
+| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                                                                                                                                                                 |
+| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                                                                                                                                                                          |
+| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.                                                                                                                                                               |
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
   `failing` with the client's error code (`http_503`, `channel_not_found`, `not_found`),
@@ -708,6 +709,34 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   reach by its last status), and then it keeps the first one's error and settles no
   request. `cut_reason` does not count a failing container: the turn was not cut, one of
   its readers failed.
+- **A GitHub board.** Each board the source's repository items select is a container
+  `board:<owner>/<number>`, named `<owner>/projects/<number>` (by its id until a turn
+  first records it), recorded by the turn's board step from how its listing ended, with
+  its status as the code: a listing that ended `ok` is `ok`, one that ended `failed` (the
+  listing failed, or the link writer refused its links) or `too_large` is `failing`, and
+  one of a board the installation cannot see (`no_access`) is `no_access`; one a rate
+  limit stopped is `rate_limited`, with that code. Without the projects permission no
+  board is listed: each is recorded `no_access` with code `no_permission`. A failed
+  listing holds only the board's entry: the turn stays complete, its `sync.error` says
+  nothing of it, and the stamp, the retirements and the listing of the source's documents
+  move on, as a board's listing writes links and never a document. Two endings reach the
+  turn: the missing permission adds `boards: organization projects read missing` to
+  `sync.error`, and a rate limit ends the turn `rate_limited`, as a repository's does. A
+  pass's turn lists every board as it reads the repositories, so a board whose listings
+  end `ok` lags no more than the repositories. A turn a hint or a sync request starts
+  between passes, at least `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after the
+  source's last turn, lists only the boards whose last listing (`tried_at`) started a sync
+  interval before or longer (`source_sync.Pass.prompt`). So a board is listed once at each
+  pass turn of its source, as the repositories are read, plus at most once a sync interval
+  by request turns. Pass turns come a sync interval apart where one process syncs; with
+  several workers pods ([where turns run](#any-namespace)), each pod's pass can turn the
+  source half an interval after its last turn, or at once after a request turn. A listing
+  past the installation's GraphQL budget is not sent: the turn ends `rate_limited`, and
+  the source's turns wait until the budget's pause ends
+  ([upstream budgets](upstream-budgets.md)). A board a turn did not list (`pending` behind
+  a closed link write gate, a pass out of time, a request turn before its listing is a
+  sync interval old, a turn a rate limit or a refused credential ended before its board
+  step) keeps its entry, and one no item selects any more is dropped at the next turn.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
   present, less the clock skew the leg allows. A leg cut short hands the days below its
   own to the walk; when the channel's `since` was older than those days (a channel that
@@ -715,7 +744,8 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   keeps its time until the walk has listed below that `since`. A Linear project's time
   is the start of the listing, and only when the turn handled every document the
   listing found. A GitHub repository's time is the start of its listing of changes, less
-  the stamp's margin, once that listing reached its end with no issue waiting. A
+  the stamp's margin, once that listing reached its end with no issue waiting, and a
+  GitHub board's the start of its last `ok` listing, less the same margin. A
   container in which a document waited this turn, short of the give-up count, keeps its
   time: that document is not in Loom yet. Once the document is given up, the container
   advances on its next complete read.
@@ -754,11 +784,13 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   `sync.containers_total`, and name the container past the freshness bound longest in
   `sync.lagging_container`; `knowledge.source.list_org` names it in each row's
   `lagging_container`, by the same rule and bound. A Linear project is named by its id,
-  because the turn reads no project name, and a GitHub repository by its `owner/name`.
-  The health line of `loom knowledge source list` ends with the container behind longest.
-  The dashboard shows a table of the containers in the source's details and a `Behind:`
-  line on its Library → Sources row and in the State cell of its Health → Sources row. A
-  mirrored source shows none of them, as it shows none of its counts.
+  because the turn reads no project name, a GitHub repository by its `owner/name`, and a
+  GitHub board by `<owner>/projects/<number>`, its address after the scheme, or by its id
+  until a turn first records it. The health line of `loom knowledge source list` ends with
+  the container behind longest. The dashboard shows a table of the containers in the
+  source's details and a `Behind:` line on its Library → Sources row and in the State cell
+  of its Health → Sources row. A mirrored source shows none of them, as it shows none of
+  its counts.
 - **Failing items.** Each turn records each document's container (the project that
   listed it, or the channel or repository its file id names), and the record counts the
   `file_waits` entries given up on under their container; the map keeps its one entry
@@ -816,8 +848,10 @@ A `github` source's count is the installation's token, one page of the repositor
 installation reaches and one page of issues updated since the last turn for each
 repository: two more than its repositories while that page of 100 names every one of
 them, and one more for each further page of the listing or each repository a listing
-that stops early leaves to be looked up. The token request has no documented rate. A
-source with an item that sets `pulls` also ends the turn with its
+that stops early leaves to be looked up. The token request has no documented rate. Each
+board its items select adds one GraphQL query for each 100 of the board's items to a
+pass's turn, and to a turn a hint or a sync request starts once the board's last listing
+is a sync interval old. A source with an item that sets `pulls` also ends the turn with its
 [revalidation](#revalidation) pass, which reads again each stored open pull request whose
 copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
@@ -832,9 +866,11 @@ Some kinds list or feed changes in a way that cannot report a deletion, a move, 
 to a child record that leaves the parent's revision alone. Such a kind has a
 revalidator (`server/knowledge/app/revalidation.py`), as `github` does for its
 [open pull requests](#a-github-source), and each turn of one of its sources
-ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
-turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
-[links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
+ends with a revalidation pass: the turn's last phase that reads the source's items upstream,
+inside the turn's sync gate and on the turn's [upstream budget](upstream-budgets.md).
+After it run the [links catch-up](links.md#writing-links), which fetches nothing, and,
+for a kind that reports a tenant, the
+[tenant question and overlap count](#covered-items-and-duplicate-registrations). The pass
 runs only after a turn that ended `ok`, while neither the turn's document bound nor the
 pass's time bound is reached, and only for a source whose items ask for a re-read
 (`Revalidator.reads`: for `github`, a repository item that sets `pulls`). A mirrored
@@ -878,22 +914,82 @@ source runs none.
   `skipped`, so one copy cannot hold the rotation in place. A rate limit, a budget
   refusal past the scope's wait or a budget store that cannot answer ends the call
   `rate_limited`, and the turn's bounds end it `deadline`.
-- **What the pass keeps.** A pass the revalidator ended early moves the cursor only over
-  the copies it got through, so the first copy it did not reach is handed first next
-  time. A pass the turn's bounds stop before a page read still hands over the copies it
-  picked, and the revalidator ends it as above; one that picked none moves the cursor
-  over every page it read. Each is recorded `partial`. A copy reported gone or moved is
-  counted and kept as stored: the pass retires nothing and writes no alias. A kind with
-  a complete listing retires an absent copy through that listing.
-- **Failures.** A failure that is not one copy's, such as a store failure, is logged with
-  the source's id and the error's type, counted as `error`, and leaves the rotation as
-  stored; the turn's status stands, and the next turn tries again.
+- **What a complete pass applies.** Once the revalidator has gone through every copy it
+  was handed, the pass applies its reports in address order. First, for each copy it
+  reported `moved`, already written at its new address, the new address takes a `moved`
+  alias of the old address and of each address the old one had moved from
+  (`item_links_write.record_move`), as a sync's own move check gives it
+  ([items and links](#items-and-links)). Retiring the old address retracts every alias
+  its copy owns, so a link that names an earlier address reaches the item only through
+  these. Before every replica runs the link writers, no alias is written. Then the pass
+  retires each copy it reported `gone` and the address each moved copy left. Each
+  retirement is decided by `lookup`, as a sync's own move check decides the
+  retirement of the address an item left: a copy that is no longer the source's is left
+  alone, and a copy a legal hold covers, or every copy while the holds cannot be read,
+  gets a deferred `store_retired` record instead, which the release leg retires once the
+  holds allow it. A copy whose retirement already waits on a hold gets no second record,
+  so a held copy read again in a later rotation writes none. Only a `store_retired`
+  deferral of the source that the release retires counts as waiting: a removed source's
+  `source_retired` one and one older than the address's head are cancelled by the release,
+  so that copy gets a new one. Only the records of the held addresses are read to tell.
+  The held copies are deferred and the others retired a page at a time, the turn's bounds
+  asked before each page and each retirement. The source is read again before the first
+  alias or retirement, so one removed during the re-reads retires nothing. A copy is
+  retired only by that per-item answer, never for being absent from a listing.
+- **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
+  no `moved`, not even for the copies before the stop: a stop often follows an auth or
+  rate failure the revalidator may have misread. Its cursor moves only over the copies it
+  got through that it reported neither, so the first copy it reported or did not reach is
+  handed first next time, and a later complete pass applies it. A pass the turn's bounds
+  stop before a page read still hands over the copies it picked, and the revalidator ends
+  it as above; one that picked none moves the cursor over every page it read. A complete
+  pass whose alias writes or retirements the turn's bounds stop keeps its cursor before
+  the first copy it did not apply. So does one whose alias write for a move fails: it
+  logs the source's id and the error's type, retires only the copies before that move,
+  and the next pass starts on it. Each is recorded `partial`.
+- **Fewer copies after a stop.** The pass hands at most the rotation's `take`, the
+  setting's count when it holds none, and sets the next one by what ended it
+  (`domain.revalidation.next_take`): a pass stopped the same way every turn would never
+  complete, and so never retire a copy. A pass done with none of its copies stopped on
+  the first, a copy it reported, and the next pass starts on that copy, so it must leave
+  room to apply the report. A retirement draws no budget but spends the turn's time: after
+  a budget stop the next pass hands what this one got through, after a time stop half.
+
+  | What ended the pass                                       | The next `take`                                             |
+  | --------------------------------------------------------- | ----------------------------------------------------------- |
+  | Nothing: it completed                                     | Twice `take`, 50 at the least                               |
+  | A move's alias write that failed                          | `take`                                                      |
+  | Any stop before the revalidator's first copy              | `take`, 50 at the most                                      |
+  | The rate or the budget, done with none of its copies      | The copies the revalidator got through                      |
+  | The turn's bounds, done with none of its copies           | Half the copies the revalidator got through, 1 at the least |
+  | The turn's bounds on the alias writes or retirements      | The copies before the first not applied, 50 at the least    |
+  | The turn's bounds, the rate or the budget on the re-reads | The copies the revalidator got through, 50 at the least     |
+
+  The first row that matches applies. A `take` that reaches the setting's count is
+  stored as none, so a raised setting applies at once.
+
+- **Failures.** A failure that is not one copy's, such as a store failure other than a
+  move's failed alias write, is logged with the source's id and the error's type,
+  counted as `error` with what the pass did before it, retirements on earlier pages
+  included, and leaves the rotation as stored; the turn's status stands, and the next
+  turn tries again.
 - **State.** The rotation is kept in the source's sync state under `revalidate`: `after`,
-  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, and
-  `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts. It
-  holds addresses and times, never text; a key it does not know is kept as stored. One
-  `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
-  counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, `take`,
+  and `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts:
+  the revalidator's; `retired` and `relocated`, the gone copies and the moved copies'
+  old addresses the pass retired; and `held`, the copies of either kind whose retirement
+  it deferred until the legal holds allow it, which stay live. It holds addresses and
+  times, never text; a key it does not know is kept as stored. `knowledge.source.list`
+  and `knowledge.source.inspect` show it as `sync.revalidated`: when the rotation in
+  progress started, when the previous one ended, the last pass's outcome, the copies the
+  upstream answered for, read again, missing or moved (`last_checked`, never a copy the
+  revalidator skipped), those it retired as gone (`last_retired`) or moved
+  (`last_moved`), and those whose retirement it deferred until the legal holds allow it
+  (`last_held`); null before the first pass and for a mirrored source. The dashboard's
+  source details show it as one Revalidation row, which names the deferred copies apart.
+  One `info` line per pass gives the counts and no address, and
+  `loom.knowledge.revalidation` counts the outcomes by kind
+  ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
   `log_comment` with ` knowledge.revalidation` appended as its third word, so
   `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
@@ -2949,8 +3045,10 @@ since mirror ownership goes by source id, and it counts toward no source quota w
 waits; its pending retirement shows to a platform admin only. `remove` with
 `delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
-(`SOURCE_DOCUMENTS_KEPT`). A mirrored source's documents always go: retired, or removed
-for good from the mirror with `delete_documents` ([below](#the-mirror)).
+(`SOURCE_DOCUMENTS_KEPT`), unless the source was rolling: its removal purges them, and
+`add` answers `SOURCE_DELETE_PENDING` until the purge is done. A mirrored source's documents
+always go: retired, or removed for good from the mirror with `delete_documents`
+([below](#the-mirror)).
 
 ## Credentials
 
@@ -3130,9 +3228,10 @@ request, until it learns it. A connected source keeps its tenant in its sync sta
 page store's is the workspace its owner's connection was granted in, read from the
 connection. A tracker's, whose connected source reads projects alone, is its
 organization, asked of the upstream with the token its project turn already holds once
-the org has a central source of its kind. Covering never refreshes a connection. A kind
-whose upstream reports no tenant (Drive, GitHub, recordings) covers nothing and warns of
-nothing.
+the org has a central source of its kind. Covering never refreshes a connection. A
+meeting store's tenant is the account its credential names, read from the credential with
+no request; no connected source reads meetings, so it covers nothing and only warns. A
+kind whose upstream reports no tenant (Drive, GitHub) covers nothing and warns of nothing.
 
 Before a connected page store or tracker turn fetches an item, it asks whether a central
 copy covers it:
@@ -3310,6 +3409,11 @@ A source's `access`:
   `access: "mirrored"` asks for the list of the newest file its probe lists and refuses
   the add (`reason: permissions_unread`) when the store refuses it: each copy would be
   read by nobody.
+- `observed`: a `shared` source of a store that hides per-item sharing keeps one copy of
+  each item in the mirror, read only by the people who presented their own account to
+  the source and whose own complete listing held it ([observed access](#observed-access)).
+  Only a kind whose conformance run proves it lists per person (`person_listing`)
+  accepts it.
 
 The choice is made once, at add. `knowledge.source.update` takes no `access` and names
 one sent in `ignored_args`, since a switch would leave copies read under the other rule;
@@ -3585,11 +3689,13 @@ the mirror by source id with the stamp of its last complete listing, which an `i
 scope lists from, and the namespace row holds only its request and its walk's progress.
 Each copy is stored at the meeting's address followed by `#<source id>` (`mirror_uri`),
 so two such sources of one namespace keep their own copy of a meeting, and its list names
-the host, the participants with an email and the source's groups, which admit nobody,
-since no group membership is read for the source. A list's emails stay the meeting's
-attendees once read, and its groups are the one part that can go stale: every turn that
-opens the meeting store on the source's credential first brings each stored copy's groups
-to the source's, a batch at a time as the folder turn rewrites a list, then records the
+the host, the participants with an email and the source's groups. The meeting store
+reports no group membership, so a group admits its members only through the org identity
+source, once the source declares `group_evidence: org`, and nobody otherwise. A list's
+emails stay the meeting's attendees once read, and its groups are the one part that can
+go stale: every turn that opens the meeting store on the source's credential first brings
+each stored copy's groups to the source's, a batch at a time as the folder turn rewrites a
+list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
 or a publication owed holds the row back, and the note that says why comes ahead of the
 turn's error and its other notes (after the marks and held-back counts a turn with no
@@ -4278,10 +4384,11 @@ They are the paths that read under a person's or a registrant's authority, and t
 and assignments that need a namespace's mirror: a connected or crawl source's reads and
 sync turns, a live read, a worker's protected reads and its setup, a connected or crawl
 add, a member-access add, a recording add for its attendees and a worker's mirrored
-assignment (`sources.mirror_refusal`), what `access.explain` answers of a connected or
-crawl source's copies, and the `mirrored_sources` answer of `ops.capabilities`. A
-shared-credential mirror's copies are read through their lists, and its sync turns run,
-whatever readiness says. Readiness is green while every prerequisite holds:
+assignment (`sources.mirror_refusal`), an observed add (`sources._require_observed_mirror`),
+what `access.explain` answers of a connected or crawl source's copies, and the
+`mirrored_sources` answer of `ops.capabilities`. A shared-credential mirror's copies are
+read through their lists, and its sync turns run, whatever readiness says. Readiness is
+green while every prerequisite holds:
 
 | Prerequisite        | Holds while                                                                                                                                                                                                                                      |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -4839,6 +4946,358 @@ member in turn, with the registrant's standing checked again around each member'
 so the selection they can admit is bounded by that timeout too, at a size not yet measured
 against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised to at most
 25 seconds; a selection over what it allows answers `BACKEND_UNAVAILABLE`.
+
+### Observed access
+
+Some page stores answer an account the items it can open and never an item's permission
+list. Reading such a store as `namespace` shows every item to every reader of the
+collection; reading it as `connected` keeps one copy per person who connects, and
+`mirrored` has no list to check. An observed source (`access: observed`) stores one copy
+of each item in the mirror and derives who reads it from evidence the store does give:
+an item's reader list is the set of presenters whose own last complete listing, within
+the source's bound, held it. A person who cannot open an item never lists it, so the
+list grows no wider than the store's own answer to each person, and a listing that
+fails or goes stale admits nothing until the next complete one.
+
+A presenter is a person who reads the source's collection, connected their own account
+of the source's kind and presented it to the source by their own act
+(`knowledge.source.presenter_set`), from their primary sign-in session after reading the
+notice. A present is admitted only where the session reaches the source's collection at
+viewer (`authz.row_in_scope`), as any op addressed by an org-wide id is, and where the
+person's own grants give them viewer there (`sharing.person_role`): the listing pass
+reads those grants again for each presenter, so a present it would stop is refused at
+once. Either refusal answers as for a source that does not exist. Once both admit it, the
+call is filed under the source's collection, whose history rules judge the present before
+anything is written (`policy_gate.gate_row`), as for any other call by a row's id. The
+notice says that Loom lists and fetches with their account on the source's schedule, so
+the upstream's logs show those reads under their name, and who reads what it stores. A
+present echoes the notice's version (`observed.NOTICE_VERSION`), and an old version is
+refused `preview_changed`, so a person consents to the text they were shown. The act
+stays a person's: MCP never offers the op, and a bot, a service token, a minted token or
+a call acting for someone else is refused. A stop reads no notice and no grant and asks
+no history rule, so it always lands while the source exists; a stopped presenter admits
+nothing at once, before any pass runs. A present and a stop write under the namespace's
+sources lease and read the source again there with sequential consistency, so neither
+writes a row after a removal deleted the source's rows.
+
+`loom.knowledge_source_presenters` holds one row per source and person
+(`ReplacingMergeTree(version)`, ordered by org, source and person): the person's login
+handle, the connection that presented, the notice version and opt-ins, the state
+(`presenting`, `waiting`, `stopped`) and the listing columns a pass writes. The row sits
+under the source's collection, which a namespace erasure deletes, and a user erasure
+deletes every row of the user (`knowledge_source_presenters.delete`). Removing the
+source, or deleting its namespace, deletes its rows (`presenters.delete_of_source`): a
+source added again gets a new id, so no row of the removed one would ever match it. A
+present, under the namespace's sources lease, counts the source's presenters against
+`knowledge_observed_presenters_max`, so a source's reader set has a known ceiling. A
+present from someone still presenting, through the same connection, keeps their listing
+columns; any other present starts with none, so the reader set never carries a listing
+from an account the person replaced or from before a stop.
+
+Registration refuses in this order: a kind with no passed `person_listing` (422
+`BAD_CONFIG`, `capability_missing`, naming the word and its probe); a live process
+that does not run the migration that adds the presenter table
+(`observed.OBSERVED_MIGRATION`; 503 `OVERLOADED`, `rollout_incomplete`, retry after
+30 s; a dry run does not wait); sign-in or mirrored sources off (409
+`mirrored_sources_off`); and [mirror readiness](#mirror-readiness) not green (409
+`mirror_readiness_red` naming each red prerequisite). Only its presenters' own accounts
+list it, never its credential, so `check`, `rotate`, `sync_now` and an update of its
+items, file kinds, config or other kind options answer 422 `SOURCE_NOT_SERVED`, naming
+the removal with its documents and the new add that change what it reads.
+
+#### The listing pass
+
+An observed source's sync turn is its listing pass (`observed_listing.turn`), run in its
+namespace's mirror with no request auth. A mirrored source is due every pass, so the
+pass runs each sync interval and decides itself which presenters are due. Its turn
+starts past the mirrored phase's document bound, which its listings and lists do not
+spend; only its fetches wait for a pass with room. Until every live process runs the
+migration that adds the listing tables (`observed.LISTING_MIGRATION`, read through
+`instances.fleet_at_cached`), the turn lists nothing and ends incomplete
+(`observed_listing.ROLLOUT_NOTE`): an older process's erasure knows neither table, so no
+row of them names a person while one could run.
+
+1. **Admit.** Waiting presenters are set `presenting`, in the order they presented, while
+   the source's rate can list them at its cadence beside those presenting
+   (`observed.admitted`). A present that the rate cannot list starts `waiting`
+   (`observed_cadence.join_state`), and so does any present while someone waits ahead.
+2. **Check each presenter.** A presenter is due at once until their first listing
+   completes or fails, then a cadence after their last listing, complete or failed. Before a due
+   presenter's listing the pass reads the person's own standing
+   (`presenters.still_presents`): provisioning must not refuse them
+   (`scim.refuses_subject`, asked of their name and their verified addresses), and their
+   own grants must give them viewer on the collection (`sharing.person_role`), read for
+   the person, never for a caller. A person who fails
+   the check is set `stopped` and their account sends no request. A read that fails skips
+   them for the pass and leaves their row, so their last listing ages past the bound.
+   Once the listings of step 3 end and their pointers are written, every other presenter
+   whose current listing counts toward an item's set is checked the same way,
+   `observed_listing.STANDINGS_AT_ONCE` at a time, until the turn's listing part (step 3)
+   is out of time. The checks go round those people in person order from where the last
+   pass's stopped, a
+   place the turn's state keeps as a count (`observed_listing.STANDINGS_FROM`), so a pass
+   short of time checks the next people and every one is reached in turn. A person
+   deactivated or removed from the collection while their listing was not due counts
+   toward no set from the first pass that checks them, and an item only they listed
+   admits nobody.
+3. **List.** The listing runs through the presenter's own connected account
+   (`connected_accounts.presenter_access`), in an upstream draw scope keyed by their
+   connection (`upstream_draw.credential_ref(connection_id=...)`), so every request
+   counts against their own credential's budget, and the requests the scope drew
+   (`DrawScope.drawn`), lookups included, are the listing's count: the presenter row's
+   `listing_requests` once it completes, and the
+   `loom.knowledge.observed_listing_requests` counter. Each request reads the presenter row
+   again and is refused unless the person still presents, or waits, through that
+   connection, so a stop or a re-present through another account during the pass sends
+   no further request. Up to `observed.LISTINGS_AT_ONCE` presenters are listed at once,
+   and none starts once the turn's listing part is out of time: the first
+   `observed.LISTING_PHASE_SHARE`, half, of what is left of the pass's mirrored phase
+   when the turn starts. The rest of the phase is steps 4 and 5's, so a pass whose due
+   listings would take the whole phase still fetches and retires, and the presenters it
+   had no time for are listed at a later pass. The listing writes its rows into
+   `loom.knowledge_presenter_listing` a page at a time, under a new pass id. Only once
+   it completes does the presenter row's `complete_pass` move to that pass id, with
+   `last_complete_listing_at` set to the listing's start; the pass writes the pointers as
+   soon as its listings end, before anything else it does. A listing that fails, or one
+   that lists nothing where the presenter's last complete listing still holds rows, sets
+   `listing_failed_at` and leaves the last complete listing standing until it ages past
+   the bound. A first listing that fails reads `failed`. Once the pointers moved, the
+   pass deletes every
+   listing that began before it and that no presenting or waiting person's row names
+   (`presenters.delete_superseded`): one a later listing replaced, one that failed, a
+   stopped person's.
+4. **Store.** The pass streams the source's current listings (each presenting person's
+   `complete_pass`) back grouped by address in one read
+   (`presenters.current_addresses`), each presenter set held once in memory however many
+   addresses share it. Each address comes with its presenters, its latest edit and the
+   presenter who listed it first. An item is held back unstored when the kind reports it
+   private to one person, or when only one presenter lists it and the kind cannot tell,
+   unless every presenter who lists it opted in to storing the items only they open
+   (`observed.held_back`) while the source offers that opt-in (the
+   `single_presenter_offer` kind option, default on). Every other item's presenter set
+   is interned in `loom.knowledge_presenter_sets` before any copy names it. Every stored
+   copy's access list is then brought to its item's set, with no embedding and only
+   where it changed, before any fetch: a copy whose item no current listing holds, or
+   holds only held back, is written unread, which admits nobody. A copy whose listed
+   revision differs from its stored one takes only what its stored list and its set both
+   admit (`access_list.common`): its set while that did not change, nobody while it did,
+   so a fetch that waits or is given up leaves no presenter who lost the item reading the
+   old text. Then each listed item is synced as the kind's sync syncs each item it lists
+   (`source_sync.sync_item`): a copy stored at the listed revision is skipped, unless its
+   chunks are not searchable (a write cut between its row and its chunks), it is marked
+   to be fetched again (a narrowed strip rule) or the kind reads it again
+   (`ListingAdapter.refetch`: the page store's copy read within
+   `source_sync_notion.SETTLE_S` of its revision, whose stamp is coarser than its
+   edits), and its links are derived again when they are behind its text. Any other item
+   is fetched once, through the presenter who listed it first (the next one whose
+   account opens when theirs does not), whose account is opened only then and only while
+   the pass's bound has room, and written as the kind's sync writes it. How a fetch's
+   error reads, given up or waiting, is the kind's (`ListingAdapter.failure_of`). An
+   item given up stays so at its revision: as for every mirrored source, a turn lists in
+   full once the full interval
+   (`knowledge_source_sync_full_interval_seconds`) has passed or on a full sync request,
+   and only such a turn gives each given-up item one more try. The fetches stop at the
+   pass's document bound (`knowledge_source_mirror_documents_per_pass`, shared by the
+   mirrored phase) or its time, and the rest wait for a later pass; no list waits on
+   them. Nothing a page shows of another page is fetched into its text
+   (`source_sync_notion.read_blocks` without `other_pages`): every synced block copy is
+   left out unread, since its original may live on another page, and a page or database
+   mention, in its blocks or its properties, reads `[a linked page]` instead of the title the
+   store answers the fetching account (`kinds.notion.leave_out_mentions`), each counted
+   with the page's left-out blocks, in the copy's `skipped_blocks` and the turn's
+   (`observed.Fetched.left_out`). That page may be one only the fetching presenter
+   opens, and the copy is read by every presenter of this one. Neither goes through
+   `parts.split_parts`, which places a part by its own access list: the pass knows no
+   list for another page's part, and a mention loses only its title, so it reads as a
+   link with no title rather than as a cut part's placeholder.
+5. **Retire.** In a pass whose fetches all ran, a stored copy whose item no current
+   listing holds, or holds only held back, is retired, so once nobody presents every copy
+   is retired; until then step 4 has written its list unread. Every pass drops the wait
+   of an item no current listing holds, given up or waiting, since the current listings
+   are read whole. A listing of nothing where
+   the presenter's last complete listing still holds rows fails (step 3) and moves no
+   current listing, so an upstream outage that empties a listing retires nothing.
+
+For a kind whose listing is a complete enumeration (its `person_listing` proof), an item
+missing from a complete listing leaves that presenter's set at the next pass. For any
+other kind, an item the presenter's last complete listing held and the new one lacks is
+looked up through their account and stays in their listing while the lookup opens it. A
+lookup that fails fails the listing.
+
+A copy's access list names only its presenter set:
+`{"presenters": "<set id>", "unread": false}`, the set id being the first 32 hex
+characters of the SHA-256 of the sorted, distinct members as a JSON array
+(`observed.presenter_set_id`). The access check admits
+nobody by a presenter set in this build, so a copy is stored and kept current but
+answers no read; a set's readers are to be its members whose own presenter row is
+`presenting` with a complete listing started within the bound
+(`knowledge_source_acl_stale_seconds`, `observed.fresh`), read as 604,800 s at most
+(`observed.LISTING_BOUND_MAX_S`), half the listing rows' TTL, so no listing a presenter
+is judged by expires. A list that names a set and
+anything else, and a set id that does not parse, read as unread. A pass writes the
+presenter rows under the namespace's sources lease, and each row only where its version
+is still the one the pass read, so a present or a stop made during the pass keeps its
+own row.
+
+The cadence is the source's `listing_cadence_s` kind option (default 1,800 s), used
+within a sync interval (`knowledge_source_sync_interval_seconds`) and half the bound, at
+most the option's day (`observed_cadence.cadence_ceiling_s`). An
+add or update with a cadence above half the bound is refused 422 `BAD_CONFIG`
+(`kind_options`), as is either option on a source of any other access. One
+below the smallest cadence the source's rate meets for every presenter and waiting
+person is refused 422 `cadence_unmeetable`, naming that smallest cadence
+(`observed_cadence.cadence_check`). An update of an observed source takes these two
+options sent alone, which only the listing pass reads; one that sends any other change
+with them answers 422 `SOURCE_NOT_SERVED` (`sources._observed_options_alone`). The estimate takes each listing to send as many
+requests as the most any presenting or waiting person's last complete listing sent, and
+at least what listing the stored items takes at the kind's page size, all a source no
+presenter has listed yet has to go on. Each presenter's listing may use half their
+credential's rate (`observed.LISTING_RATE_SHARE`), and every listing, up to
+`observed.LISTINGS_AT_ONCE` at a time, must fit in the share of one cadence that listings
+start in (`observed_cadence.listing_share`): the source's turn runs in a pass's mirrored
+phase, the first third of the three quarters of `knowledge_source_sync_max_pass_seconds`
+in which a pass starts work, and its listings start in the first half of it, so the share
+is half that phase over the sync interval (75 s of each 900 s with the defaults). The
+other half is left to storing what they list, whose fetches and retirements stop at the
+phase's end, so at every load the check admits a pass still fetches each new revision and
+retires each copy no listing holds. A listing begun in its half may run past it, and the
+estimate does not count that time. The estimate takes the phase to be the source's own,
+which it is not: the deployment's other mirrored sources start their turns in it too, a
+native one alone at a time, so where they take the phase the source's listings fall
+behind the cadence. Its presenters then go stale and admit nobody, the closed side, and
+`LoomObservedListingStale` fires; the admission it made stands. Inspect's counts and
+the worklist entry come from one aggregate read of the presenter rows
+(`presenters.tally`). When the smallest cadence that lists everyone is above the most an
+add or update takes, the worklist entry says that no cadence lists everyone, naming the
+declared rate, and the bound while raising it raises that most
+(`observed_cadence.bound_raises_ceiling`).
+
+`loom.knowledge_presenter_listing` (`MergeTree`, partitioned by day of `listed_at` and
+ordered by org, source, presenter, pass and address) holds one row per item per listing,
+with the presenter in `user_id`. Each pass deletes the listings no presenter row names,
+so the table holds about one listing per presenter, and the one a pass is writing. A row
+expires after 14 days, a whole day's part at a time, the backstop for a delete that did
+not run. Removing the source deletes its rows with its presenter rows, and
+a user erasure deletes every row that names the user
+(`knowledge_presenter_listing.delete`). `loom.knowledge_presenter_sets`
+(`ReplacingMergeTree`, ordered by org, mirror and set id) is content-addressed: a pass
+that needs a new set writes a new row and leaves the old one. The sets belong to the
+mirror and hold person subjects, no content, so removing a source leaves them. A user
+erasure deletes every set row that names the user (`knowledge_presenter_sets.delete`),
+and the next pass writes each item's set without them. A namespace erasure deletes the
+namespace's listing rows and its mirror's sets.
+
+### A collection-wide copy of per-item content
+
+A source whose upstream restricts items per person, read as `namespace`, gives every
+reader of its collection every item: a choice no permission check later narrows. Loom
+lets a person make it only knowingly, and keeps the count of readers they accepted.
+
+`server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
+a source stored collection-wide that holds its own credential and whose kind's
+`document_permissions` capability says the upstream can restrict items (a chat or
+tracker source with no private container excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
+or carries mail. A dry run answers what it exposes (read through the source's credential
+for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
+its items name and the copies it stores, `exposure.stored_exposure`), its readers
+(`server/identity/app/collection_readers.py`: the live grants of the collection and the
+collections above it as `sharing.reach_map` reads them, each group expanded through its
+members, a grant whose role ranks no read left out, a grant to `everyone` read as every
+person granted in the org, and a `public` grant flagged apart only on the collection it
+names, the one it opens) and `ack_hash`, a hash of the exposure's digest
+(`Exposure.hash_parts`) and the count (`exposure.ack_hash`), never of the access path.
+The add's own write verifies the hash sent with `widening.require_preview` (409
+`preview_changed`) and stores `collection_wide_ack`: the time, the count, the hash and
+an exposure summary of at most 20 roots and their titles (the dry run names up to 200),
+never the title of an item under a root. It names no person, nor does a declaration
+(`upstream_rights`: its value and time): the governance journal's record of the write
+names its actor, so no source option holds a person for an erasure to rewrite. The three
+keys live in the source's options (`options_json`, and for a worker row its history
+options), written through the governed source write, and the governance journal records
+them (`collection_wide_ack` as a limit on its count, `upstream_rights` by value,
+`ack_due_at` by presence).
+
+Only a person's act over HTTP acknowledges (`document_rules.person_over_http`, the
+predicate of `require_person`, whose act `collection_wide_ack` an update's
+acknowledgement takes). Any other caller's add or assignment is stored with
+`ack_due_at`, and so is a person's without a valid hash before the fleet runs
+`exposure.COLLECTION_WIDE_ACK_MIGRATION`, so an agent can register a source without
+standing in for the person who accepts its readers.
+
+Every grant write that adds a person checks the count. Each calls `renew_for_grant` or
+`stamp_widened` outside the grant's claim: `widened_by` reads the acknowledged sources
+at or under the namespace that still take an acknowledgement (`takes_ack`; one
+statement, `store.acknowledged_in`, sequentially, of their address and options only)
+and, only when it finds one, the readers before and after the grant, every namespace's
+in one read of the lineage grants (`collection_readers.widened_in`). An `everyone` grant
+on a lineage, or one being added, takes one more read (`grants_repo.org_people_among`):
+the number of people granted in the org and which of the people the grants name are
+among them, never the org's list. It lists a source only when the grant adds a reader
+and the readers with it exceed the stored count. It counts each subject as the handle
+its grant is written under (`aliases.canonical_subject`), so a grant to a verified
+address of a person who reads adds no one. A renewal or a stamp skips a source removed
+or replaced since. The readers of an `everyone` grant (every person granted anywhere in
+the org) and of a group (its members) change without a grant on the collection, so such
+a change is counted only at the next renewal, or at the next grant on the collection
+that adds a reader.
+
+`grants.create`, `grants.invite` and `grants.approve` run the grant's checks that hold
+no claim first (`grants.check_grant`: the role ceiling, the principal, the namespace
+name and the field classes), so a grant they refuse renews nothing, then refuse 409
+`acknowledgement_stale` until a person's call carries the hash of their dry run
+(`grant_hash`, over the op, the place, the subject, the role and each source's counts),
+then store each source's acknowledgement at its new count under the namespace's sources
+lease, reading it again there. A check under the grant's claim (a downgrade, the last
+admin) can still refuse after the renewal, which leaves the acknowledgement at a count
+above its readers: a later grant that adds readers up to that count, which the person
+accepted, takes no renewal. A join that would widen one becomes a request. The other
+writes that insert grant rows (adopting a namespace, a snapshot restore, the repository
+maintainers' sync, an instance import, an accepted invitation) stamp the widened sources
+due before their write and again after it, and so does every grant write after its own.
+A write over several namespaces (the maintainers' sync, an import) reads the
+acknowledged sources of all of them in one statement and the readers only of a namespace
+holding one, and the check after a write reads the sources and the readers once for
+every namespace written. The check before the write answers the people the grant adds to
+each place it read (`Widening`), and the check after it (`stamp_written`) counts only
+those as added: it runs only when the grant adds someone, and stamps a source whose
+readers now exceed its count and include one of them. So a grant to someone who reads
+already (an elevation, a re-grant, a no-op join) stamps nothing, however an `everyone`
+grant or a group grew since the count was stored, while of two grants that land after
+one renewal, or after each one's first check, the check that runs last counts both and
+stamps the source. A source acknowledged after the first check is stamped when its
+readers now exceed its count, as the acknowledgement's own check after its write does.
+An agent share grants an `agent:` subject, which adds no reader, so it stamps nothing.
+Before every live process keeps acknowledgements no grant write is checked or stamped: a
+check skipped then answers that the grant adds no one, so the check after a write the
+mark overtook stamps nothing either, and that check reads no fleet. `keeping` reads the
+fleet's state for the migration and refuses with a retryable 503 (`fleet_unread`) while
+it cannot be read, so a failed read never passes a write the acknowledgement may need.
+Each caller asks before its write (a snapshot restore before its target's claim and
+namespace row, once its checks pass, so a refusal leaves no namespace without its admin
+grant), and a grant that adds no person (an agent, a service account or `public`, which
+`countable` leaves out) asks nothing, a join and an approval included. The readers read
+again after an acknowledged write (`recheck`) fail nothing, since the write has landed:
+readers it cannot read stamp the source due, a stamp that fails is logged, and an add
+starts its index first.
+
+The acknowledged hash binds the roots, so a change that adds one outgrows the
+acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
+name). An assignment that does registers again, as a new one would, and its preview
+states the acknowledgement `ack_due`, as the row is stored until a person sends the
+hash. An update that does (a native source's item change, a chat source's channels)
+stamps the source due in the same row (`regrown`), since an update takes no
+acknowledgement beside another change. Removing roots keeps the acknowledgement.
+
+`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
+row, whether a collection-wide source takes an acknowledgement and whether it is due;
+list and inspect add `public_grant` from one read of the namespace's own grants
+(`collection_readers.opened_publicly`), since a `public` grant opens only the collection
+it names. A grant's renewal lists each source with its two counts and no exposure, since
+a root's title is the upstream's content and the person accepts the count.
+`tests/unit/test_grant_writes_ack.py` walks the server's code for every grant write,
+into ClickHouse or the Postgres authority's grant rows, and fails on one that is not
+listed with the class it takes.
 
 ### Threat model
 
@@ -5885,6 +6344,18 @@ clock stopped, whether a newer clock runs or none: a rotation, a passing token o
 refusal with another word came in between, and a newer clock's purge hands the document
 again once it is due. It keeps the record while the sync state cannot be read.
 
+A shared Drive source runs the same clock on its token exchange, with
+`source_revocation.TOKEN_REFUSED` as the word when the folder store's token endpoint
+refuses the credential (`source_sync.open_listing` sets `TurnResult.token_answer`; a
+listing's or a file's 401 or 403 is an item's access, never the source's). It reads
+`credential_revoked` after 10 minutes, or a quarter of `LOOM_ROLLING_REVOCATION_PURGE_S`
+when that is less (`source_revocation.rolling_after`), and then queues the revocation
+purge of its copies rather than handing them itself
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
+It shows `sync.revoked_since` and no `sync.revoked_purge_at`, which is the Slack purge's.
+A mirrored source's turn writes its clock to the namespace's sync state, and its
+answers show `sync.revoked_since` too, a time alone, as they show `sync.last_full_at`.
+
 ### Turns side by side
 
 A Slack source's turns share the pass's concurrency with every other kind's
@@ -6066,7 +6537,10 @@ deployment's operator creates and installs:
   case, so `--item repository:o/r` names one. Its ignore lists (`ignore_labels`,
   `ignore_issue_authors`, `ignore_comment_authors`; at most 50 entries of at most 256
   characters each) are stored lower-cased, since GitHub compares labels and logins
-  without case. An issue or pull request with an ignored label or author is not written,
+  without case. A bot's login matches with or without its `[bot]` suffix
+  (`kinds.github.listed_login`), since the issue listing gives it with the suffix and the
+  comment and pull request reads without, while `<name>[bot]` never names a person
+  `<name>`. An issue or pull request with an ignored label or author is not written,
   and an ignored commenter's comments are left out of its copy. `pulls` (false by
   default, held only when true) writes the repository's pull requests too. `boards`
   lists the numbers of the owner's boards the source reads, stored sorted and each once
@@ -6261,11 +6735,11 @@ deployment's operator creates and installs:
   is read again by itself, through the installation the turn opened, composed as the
   turn composes it, and written again only when
   its composed text has another `source_text_sha256`, at its stored revision, which the
-  listing's own stamp still matches. One GitHub answers missing for is counted `gone`
-  and kept; one of a repository whose item no longer sets `pulls`, or every one while
-  the installation does not read pull requests, is `skipped`, and so is one whose page
-  fails with a server error or no answer, asked once. A rate limit ends the pass
-  `rate_limited`.
+  listing's own stamp still matches. One GitHub answers missing for is counted `gone`,
+  and a complete pass retires it; one of a repository whose item no longer sets `pulls`,
+  or every one while the installation does not read pull requests, is `skipped`, and so
+  is one whose page fails with a server error, no answer or a body that is not JSON, asked
+  once. A rate limit ends the pass `rate_limited`.
 - **People.** Each author and commenter is a participant named by login and keyed by
   GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
@@ -6329,16 +6803,17 @@ deployment's operator creates and installs:
   `ok` one reads the copies' fields for the card's examples.
 - **A page that fails.** A page of issues, of an issue's or a pull request's comments
   (its detail query included) or of the installation's list that GitHub answers with a
-  500, 502, 503 or 504, or does not answer (no connection, a cut body, the request's
-  timeout), is asked again at half the size,
+  500, 502, 503 or 504, answers with a body that is not JSON (an error page a proxy or
+  the host's front end serves under load, with a 200), or does not answer (no
+  connection, a cut body, the request's timeout), is asked again at half the size,
   never below `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, after a pause of 1 s that doubles up to
   16 s, `LOOM_KNOWLEDGE_PAGE_RETRIES` times at most (`page_step.fetch_stepping`): with the
   defaults, at 100, 50, 25, 12, 6, 3, then 1. An upstream that times out on a page of
   large entries can still serve a smaller one. No try starts once the pass starts no more
   work (`StepPolicy.until`), so a try's request timeout ends before the pass's deadline
   and the turn records its state; a page cut short there is stuck with the tries it had.
-  No other failure is asked again: a rate limit, a refusal or an answer that cannot be
-  read is handled at once, as the other bullets say. The page asked smaller starts where
+  No other failure is asked again: a rate limit, a refusal or a JSON answer of another
+  shape is handled at once, as the other bullets say. The page asked smaller starts where
   the failing one did: a next link that pages by number is rewritten to the page of the
   new size that holds the first entry not yet read, the entries before it on that page
   passed over, and one that pages by cursor keeps its cursor and asks the new size. A
@@ -6350,11 +6825,11 @@ deployment's operator creates and installs:
   and does not take their step-down on every turn.
   - _A page of issues_ still failing after the last retry leaves the listing stuck there.
     The repository is `no_access` with the page's last answer as its reason
-    (`http_<status>` or `unreachable`), its state's `stuck` records the listing (the
-    cursor it starts from, `stamp` or `full_since`), the size, the tries, that reason and
-    when the first turn stuck there (`at`, kept while no page of that listing answers),
-    and its container is `no_access` with that reason. A turn that could read none of its
-    repositories fails
+    (`http_<status>`, `bad_answer` for a body that is not JSON, or `unreachable`), its
+    state's `stuck` records the listing (the cursor it starts from, `stamp` or
+    `full_since`), the size, the tries, that reason and when the first turn stuck there
+    (`at`, kept while no page of that listing answers), and its container is `no_access`
+    with that reason. A turn that could read none of its repositories fails
     `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)` when
     that one was the first it tried, the page counted from where this turn's listing
     started. The issues of the pages before
@@ -6563,7 +7038,8 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
   `-`: a word it holds (`Y`, or `P` in part) is one `source_contract.NATIVE_WORDS`
   declares for it (`PARTIAL_WORDS` for `P`), except for `recording`, for which the source
-  contract declares none, so its words state what its reader does and lift no mode;
+  contract declares only `document_permissions`, the word its participants audience needs,
+  left `-` in its spec, while its other words state what its reader does and lift no mode;
 - how stale its copies may get (`KindLag`): its freshness target
   (`source_contract.FRESHNESS_TARGET_S`, a reporting target, not the content clock's
   bound; none for `recording`), and the deletion and permission bounds it declares
@@ -7153,7 +7629,8 @@ A person's own source is read by its owner alone and is offered no path.
   and what sits under it; a page whose chain of holders leaves what was read, or loops,
   counts under no root (`other`). The exposure is complete while the latest generation
   has ended with nothing left out: once another starts, it is incomplete until that one
-  ends. A page root is titled as its stored copy (`sources.copy_titles`). A data source
+  ends. A page root is titled as its stored copy where the caller's label scope admits
+  that copy, and stays untitled otherwise (`sources.copy_titles`). A data source
   or database root is titled as the store answers it, one request each for the first 20
   (`EXPOSURE_TITLE_READS`); one the store answers not found or refused, which the state
   holds until the sync next opens it, stays untitled. A source that names its pages and
@@ -7627,6 +8104,14 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A Drive source's terms attestation and its copies' purge wait for N everywhere.**
+  `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, a removal queues
+  no rolling source's purge, and a refused token starts no clock, until every live process
+  runs `510_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 1034 of
+  [rolling upgrades](rolling-upgrades.md)): an older build's card keeps the 30-day limit
+  over an attested source, its purge leg reads a shared source's card and ends a refused
+  token's entry `not_rolling` and skips a removal's, whose cause it does not know, and it
+  shows a running clock as a chat source's deletion date.
 - **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
   answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
   (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an
@@ -7720,7 +8205,10 @@ statements and census keys against these, and its tests pin each one:
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
-  never overlaps a turn of the other build.
+  never overlaps a turn of the other build. A build whose pass applies nothing moves its
+  cursor past the copies reported gone or moved, which come back in the next rotation.
+  It hands the setting's count whatever `take` holds and keeps `take`, since it merges
+  its write over the stored entry (rule 1030 of [rolling upgrades](rolling-upgrades.md)).
 - **A paused source waits for N everywhere.** `knowledge.source.update` stores a native
   source's pause only once every live process runs `365_source_pause_gate.sql`
   (`SOURCE_PAUSE_MIGRATION`, rule 708 of [rolling upgrades](rolling-upgrades.md)): an
@@ -7791,7 +8279,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                                                    |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                                                     |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                                                      |
-| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer                                                                                                                                                |
+| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error, a body that is not JSON or no answer                                                                                                                       |
 | `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once                                                                                                                                            |
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies, judged per partition, one full turn may retire as `absent`, and of a recording source's copies its store deletions may remove while it follows the store; above it none of them is retired or removed |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                                                    |
@@ -8276,16 +8764,40 @@ Each implementing pull request lists its own; these pin the model:
   and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
   setting, oldest-checked first, and stops at the first copy checked within the age; a
   young copy waits and an unselected one is never handed; a refused, held or invalid
-  write is skipped and the cursor passes it; a gone or moved copy is kept; a pass the
-  revalidator or the budget stops resumes at the first copy it did not reach; a failure,
-  a budget store outage during the pass included, leaves the rotation as stored and the
-  turn `ok`; a key a later build adds stays; no pass runs after a failed turn, for a
-  mirror, for a kind with no revalidator or with the setting at 0; a page of retired
-  addresses ends nothing; a whole turn runs the pass on its budget.
+  write is skipped and the cursor passes it; a pass the revalidator or the budget stops
+  resumes at the first copy it did not reach; a failure, a budget store outage during the
+  pass included, leaves the rotation as stored and the turn `ok`; a key a later build adds
+  stays; no pass runs after a failed turn, for a mirror, for a kind with no revalidator or
+  with the setting at 0; a page of retired addresses ends nothing; a whole turn runs the
+  pass on its budget; `take` shrinks after a stop of either kind, to exactly what the pass
+  reached when the rate or the budget stopped it behind its first copy and to half of it
+  when the turn's bounds did, and doubles back after a complete pass.
+- Unit: `tests/unit/test_revalidation_pass.py`: a complete pass retires a gone copy and
+  a moved copy's old address once the move's aliases are written, and a move to the
+  copy's own address retires nothing; an alias write that fails, or the turn's bounds
+  before one, retire nothing from that move on and keep the cursor before it; a
+  partial pass, stopped on the rate or the budget, applies nothing and keeps its cursor
+  before the first copy it reported, and the next pass applies both; a budget that stops
+  each pass on a reported copy still has it retired within three passes, and so does a
+  turn's time that does; a pass whose retirements that time stops with none of its copies
+  done halves `take`; `take` shrinks after a deadline and grows back; the turn's bounds
+  stop the retirements before the next report; a copy no longer the source's is left and
+  not counted; a held copy is deferred once, kept, and counted as held rather than
+  retired; a source removed during the re-reads retires nothing; a retirement that fails
+  on a later page records and counts what the earlier pages retired and deferred; the
+  status block shows the rotation and the counts.
+  `tests/unit/test_revalidation_child_records.py`:
+  an open item's changed child record is written through its kind's write path, a closed
+  item is never handed, and an unchanged one is counted and not written.
+  `tests/unit/test_hold_deferral.py`: held addresses are deferred a page at a time, one
+  whose retirement waits on the hold gets no second record, and one written again since
+  its deferral gets a new one.
 - Integration: `tests/integration/test_revalidation_ch.py`: a page reads only the
   source's own live copies, in order, past a retired one, with the condition cache off and
   near its own range with 200,000 more of the source's copies after it; a whole sync turn
-  writes a changed record as a new version and retires nothing.
+  writes a changed record as a new version and retires nothing, and one whose complete
+  pass has a copy reported gone and one reported moved retires the gone copy and the moved
+  copy's old address, gives the new address its `moved` alias, and keeps the rest.
 
 ## Related
 

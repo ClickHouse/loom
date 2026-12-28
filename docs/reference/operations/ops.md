@@ -41,7 +41,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 
 ## `ops.health`
 
-Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, op mix, procedure plane, workers) and report each as ok, warn or fail.
+Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail.
 
 `POST /v1/ops.health` · not served over MCP · role `org_admin` · idempotent · stable
 

@@ -6,25 +6,29 @@ content version, a head change that keeps its content (a narrowing, `hidden_visi
 label), a deletion, a restore, a take-back or an erasure. Each entry names the head it was
 built on (`over`) and the versions it carries columns from (`built_from`), and the batch
 checks both against the heads it reads before it writes anything (`check`), as main's
-commit checks its writer's read. Its rows are inserted in a fixed order (`INSERT_ORDER`): the
-batch log first, every row a version needs, then the heads, its commit point, then the sync
-entries. A head row's `head_version` is the writer's epoch above its batch number within
-the epoch (`head_version`), so every holder's rows sort above the one before it.
+commit checks its writer's read. It also inserts the vectors the embedder returned for the
+bucket's documents (`Embedded`), each only while its version's head is `live` (`landing`).
+Its rows are inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a
+version needs, then the heads, its commit point, then the sync entries. A head row's
+`head_version` is the writer's epoch above its batch number within the epoch
+(`head_version`), so every holder's rows sort above the one before it.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import math
 import time
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
 from uuid import UUID
 
+from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.domain.access_groups import Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
@@ -38,12 +42,12 @@ LAST_BATCH: Final = (1 << EPOCH_SHIFT) - 1
 LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
-# concurrently, and every one is acknowledged before the head insert starts. `vector_codes`
-# and `access_principal_groups` rows are added to the batch by the vector search's writer
-# side; the batch log leaves `vector_codes` out, which a restore recomputes.
+# concurrently, and every one is acknowledged before the head insert starts. The batch log
+# leaves `vector_codes` out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
+    "vector_codes",
     "chunk_terms",
     "postings",
     "term_df",
@@ -51,6 +55,7 @@ BEFORE_HEADS: Final = (
     "embed_queue",
     "access_groups",
     "access_members",
+    "access_principal_groups",
     "held_keys",
     "hold_waits",
     "document_blobs",
@@ -64,6 +69,9 @@ TERM_DF_TOKEN: Final = "dedup_token"
 # The state of a head that closes a batch that did not land: it never names an
 # acknowledged state of its document.
 WITHDRAWN: Final = "withdrawn"
+# The state of a version its writer took back: its document then has no head until a
+# write heads it again.
+TAKEN_BACK: Final = "taken_back"
 
 
 def head_version(epoch: int, batch: int) -> int:
@@ -81,10 +89,11 @@ def batch_of(version: int) -> int:
     return version & LAST_BATCH
 
 
-def version_past(over: int, now_ns: int | None = None) -> int:
-    """A new version's `content_version`: the writer's clock in nanoseconds, past `over`,
-    the version its entry read, as main's commit makes a document version."""
-    return max(time.time_ns() if now_ns is None else now_ns, over + 1)
+def version_past(past: int, now_ns: int | None = None) -> int:
+    """A new version's `content_version`: the writer's clock in nanoseconds, above `past`,
+    the largest content version among its document's head rows, as main's commit makes a
+    document version."""
+    return max(time.time_ns() if now_ns is None else now_ns, past + 1)
 
 
 class Op(StrEnum):
@@ -94,7 +103,7 @@ class Op(StrEnum):
     METADATA = "metadata"  # a new head row for the same content version
     DELETE = "delete"  # `deleted`, which a restore takes back
     RESTORE = "restore"  # `live` again, with its postings and term counts
-    WITHDRAW = "withdraw"  # a writer's take-back of its own version
+    TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence
 
 
@@ -105,7 +114,7 @@ STATE_OF: Final = MappingProxyType(
         Op.METADATA: "",  # keeps the version's state
         Op.DELETE: "deleted",
         Op.RESTORE: "live",
-        Op.WITHDRAW: WITHDRAWN,
+        Op.TAKE_BACK: TAKEN_BACK,
         Op.ERASE: "erased",
     }
 )
@@ -327,6 +336,56 @@ class Refusal(StrEnum):
     ABSENT = "absent"  # it acts on a version the shard holds no head of
 
 
+@dataclass(frozen=True)
+class Embedded:
+    """A vector the embedder returned for one chunk of one version, with what its `vectors`
+    row holds: its int8 values and scale, the digest of its embedding input and its chunk's
+    `hidden` flag and passage. The bucket's writer inserts it in its next batch while the
+    version's head is `live`. ValueError for values that are not int8 or not as many as the
+    dimensions of the model's `prefix:<dims>:` label, or a scale that is negative or not
+    finite: a bad vector fails where it is made, never the batch that would insert it."""
+
+    doc_key: bytes
+    content_version: int
+    chunk: int
+    model: str
+    values: tuple[int, ...]
+    scale: float
+    input_hmac: bytes
+    hidden: bool
+    hidden_passage: int
+
+    def __post_init__(self) -> None:
+        parsed = parse_prefix_label(self.model)
+        if parsed is None or parsed[0] != len(self.values):
+            raise ValueError(f"{len(self.values)} values are not a vector of {self.model!r}")
+        if min(self.values) < -128 or max(self.values) > 127:
+            raise ValueError("a vector of record holds int8 values")
+        if not (math.isfinite(self.scale) and self.scale >= 0):
+            raise ValueError("a vector of record's scale is finite and not negative")
+
+    @property
+    def version(self) -> tuple[bytes, int]:
+        return (self.doc_key, self.content_version)
+
+
+def landing(
+    vectors: Sequence[Embedded],
+    heads: Iterable[StoredHead],
+    models: Sequence[str],
+    written: Iterable[Mapping[str, Any]] = (),
+) -> list[bool]:
+    """Which of `vectors` a batch inserts: those of one of the namespace's `models` whose
+    version's newest head, as step 1 read it, is `live`, unless a head row the batch writes
+    (`written`) ends that version. A vector of a version that ended after it was queued, or
+    of a model a switch retired, is dropped."""
+    live = {(h.doc_key, h.content_version) for h in heads if h.state == "live"}
+    ended = {
+        (bytes(h["doc_key"]), int(h["content_version"])) for h in written if h["state"] != "live"
+    }
+    return [v.model in models and v.version in live and v.version not in ended for v in vectors]
+
+
 def by_document(heads: Iterable[StoredHead]) -> dict[bytes, list[StoredHead]]:
     out: dict[bytes, list[StoredHead]] = {}
     for h in heads:
@@ -338,12 +397,15 @@ def current(heads: Sequence[StoredHead]) -> StoredHead | None:
     """A document's head: the row its newest batch wrote, of the newer version where a
     batch wrote two (a new version's `live` row beside the old one's `superseded`). A
     `withdrawn` row is skipped: it closes a batch that did not land, under a later head
-    version than the acknowledged head it leaves in place."""
-    return max(
+    version than the acknowledged head it leaves in place. None when there is no row, or
+    when the newest is `taken_back`: a take-back leaves its document with no head, and
+    the version it superseded stays superseded."""
+    head = max(
         (h for h in heads if h.state != WITHDRAWN),
         key=lambda h: (h.head_version, h.content_version),
         default=None,
     )
+    return None if head is None or head.state == TAKEN_BACK else head
 
 
 def live_revision(heads: Sequence[StoredHead]) -> int:
@@ -375,15 +437,22 @@ def _erased(entry: Entry, docs: Mapping[bytes, Sequence[StoredHead]]) -> bool:
 def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal | None]:
     """Step 1: each entry's refusal against the heads read under sequential consistency, or
     None to write it. An erasure step's entry is refused only for a version with no head.
-    Of two entries of one document in a batch, both built on its head, the second is
-    refused as moved: the first commits."""
+    Any other op treats a withdrawn or taken-back version as one with none, and a head
+    change acts only on the head it read: a row it wrote for another version would sort
+    above the head and replace it. Of two entries of one document in a batch, both built on
+    its head, the second is refused as moved: the first commits."""
     docs = by_document(heads)
     out: list[Refusal | None] = []
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
-        # A withdrawn version was never acknowledged: only an erasure step acts on it.
-        versions = {h.content_version for h in own if h.state != WITHDRAWN or e.op is Op.ERASE}
+        # A withdrawn version was never acknowledged, and a taken-back one has no head:
+        # only an erasure step acts on either.
+        versions = {
+            h.content_version
+            for h in own
+            if h.state not in (WITHDRAWN, TAKEN_BACK) or e.op is Op.ERASE
+        }
         if e.op is not Op.WRITE and e.content_version not in versions:
             out.append(Refusal.ABSENT)
             continue
@@ -395,7 +464,10 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
             continue
         head = current(own)
         read = None if head is None else Read(head.content_version, head.head_version)
-        if read != e.over or e.doc_key in taken:
+        elsewhere = e.op is not Op.WRITE and (
+            head is None or head.content_version != e.content_version
+        )
+        if read != e.over or elsewhere or e.doc_key in taken:
             out.append(Refusal.MOVED)
             continue
         if e.expected_revision is not None and e.expected_revision != live_revision(own):
@@ -413,7 +485,7 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     names others. `holds` None: they could not be read, or more were active than a build
     takes, so every document is held. An erasure step and a take-back are not a caller's
     deletion: they are never refused here."""
-    if entry.op in (Op.ERASE, Op.WITHDRAW, Op.RESTORE):
+    if entry.op in (Op.ERASE, Op.TAKE_BACK, Op.RESTORE):
         return None
     head = current(heads)
     if head is None:
@@ -585,6 +657,28 @@ def entry_to_wire(e: Entry) -> Any:
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
         }
+    )
+
+
+def vector_to_wire(v: Embedded) -> Any:
+    """`v` as JSON values, for vectors forwarded to their bucket's holder."""
+    return _plain(asdict(v))
+
+
+def vector_from_wire(value: Any) -> Embedded:
+    """A vector `vector_to_wire` wrote; ValueError, KeyError or TypeError for one that is
+    not."""
+    d = _value(value)
+    return Embedded(
+        doc_key=bytes(d["doc_key"]),
+        content_version=int(d["content_version"]),
+        chunk=int(d["chunk"]),
+        model=str(d["model"]),
+        values=tuple(int(x) for x in d["values"]),
+        scale=float(d["scale"]),
+        input_hmac=bytes(d["input_hmac"]),
+        hidden=bool(d["hidden"]),
+        hidden_passage=int(d["hidden_passage"]),
     )
 
 

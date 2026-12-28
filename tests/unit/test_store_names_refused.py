@@ -699,32 +699,8 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 
 
 # The modules that still ask for a mirror's name alone, each because what it does is a
-# mirror's own work: its registry, its retirement queue, its private events and spend, the
-# erasure steps that pair a name with the mirrors the registry holds, the legal holds that
-# keep a mirror's copies through its namespace's, the model-call check that holds a
-# mirror's copies as restricted, the document store that keeps access lists in mirrors
-# alone, the access explanation that looks for a copy where a mirrored source keeps it, the
-# content shards' access scope, where a mirror's rows pass only through a group that names
-# a principal, the release leg that judges a mirror's revoked deferral by its namespace's
-# registry row, the read receipts that name a mirror apart, the probe that counts a
-# mirror's rechecks, the security canary's check that a fresh mirror name is refused, the
-# masking that reads a mirrored copy under its namespace's field classes, the item
-# derivation's catch-up that leaves a mirror's copies to their sources' laps, the write
-# labels that refuse a write made from a mirror's items and a label on a source's upload
-# into a mirror, the audience label that serves a mirror's items as read through their own
-# access lists, the person erasure's per-item rows, which a mirror stores or a copy behind
-# a mirror line is a source of, and its export, which serves no row a mirror stores, the
-# vector copy that leaves a mirror's chunks the vectors its per-item read ranks, the vector
-# methods that serve a mirror its one method, the access sets a mirror's writes keep, the
-# vector legs of a request's ledger row, which name no mirror, the threshold watch and its
-# report, which name a mirror's scope by the namespace that owns it, the evidence check
-# that reads a mirrored copy's turns as private work, the read notes and run records that
-# keep a mirrored document as a served item and a mirror read with its run, the content
-# directory's check that a name was created, which looks a name up in the mirror registry
-# only when it has a mirror's form, the decision mining that refuses a mirror's document,
-# read through an access list no decision row carries, the derivation census, whose
-# docstring names that rule of the mining leg, and the helpers themselves. Any other module
-# that reads a name's form reads both forms.
+# mirror's own work, which the comment on its row names. Any other module that reads a
+# name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
@@ -734,7 +710,7 @@ _MIRROR_ONLY = {
     # there only when it has a mirror's form; every name is looked up in the namespace
     # registry, a code store's included
     "server/core/content_directory.py",
-    "server/core/naming.py",
+    "server/core/naming.py",  # the helpers themselves
     # a request's ledger row names no mirror, so a mirror's vector leg is left out of it; a
     # code store's leg is kept under the store's name, as a namespace's is under its own
     "server/core/request_work.py",
@@ -748,7 +724,9 @@ _MIRROR_ONLY = {
     # authorized or the gate's admin check admits, and neither admits a code store
     "server/erasure/app/person_export.py",
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
-    "server/erasure/app/saga.py",
+    "server/erasure/app/saga.py",  # the privacy mark of a scope that names a mirror
+    # a scope's steps erase the mirrors the registry holds for its namespaces; a mirror
+    # has none of its own
     "server/erasure/app/saga_steps.py",
     # a derived row's sources are the person's listed items or their copies behind a mirror
     # line, and a row stored in a mirror is per-item by its mirror alone, whatever its
@@ -767,14 +745,14 @@ _MIRROR_ONLY = {
     "server/insights/store/receipts.py",  # the evidence pack's summary names a private receipt `mirror` or `private`, as `reads.py` does
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
     # a mirror's rows pass a content shard's check only through a group that names a
-    # principal, where any other namespace's namespace-wide groups pass its readers: an
+    # principal, where any other namespace's namespace-wide groups admit its readers: an
     # access list is stored only in a mirror
     "server/knowledge/app/access_scope.py",
     "server/knowledge/app/field_masking.py",  # a mirrored copy is masked by its mirror's namespace's field classes
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
     "server/knowledge/app/item_derive.py",  # a mirror's copies are derived by their sources' laps, so the org's catch-up passes over one
-    "server/knowledge/app/legal_holds.py",
+    "server/knowledge/app/legal_holds.py",  # a mirror's refusal names no hold: nobody administers a mirror
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
     # a source media job in a mirror is charged to the mirror, and kept only while its
     # source mirrors into that live mirror
@@ -782,8 +760,8 @@ _MIRROR_ONLY = {
     # a copy row's access set is that of its document's access list, which is stored only
     # in a mirror; a code store holds no document
     "server/knowledge/app/mirror_access_sets.py",
-    "server/knowledge/app/mirrors.py",
-    "server/knowledge/app/private_sync.py",
+    "server/knowledge/app/mirrors.py",  # the mirror registry
+    "server/knowledge/app/private_sync.py",  # a mirror's spend is filed under the mirror, booked to its source
     "server/knowledge/app/source_access.py",  # the registry's own answers
     # a source's upload into a mirror takes no label: the mirror's copies are read through
     # their own access lists; a source's home is its namespace or its mirror, never a store
@@ -793,14 +771,14 @@ _MIRROR_ONLY = {
     # namespace that owns it, which the mirror registry names; the watch keeps no slot
     # for a code store
     "server/knowledge/app/vector_search_report.py",
-    "server/knowledge/domain/legal_holds.py",
+    "server/knowledge/domain/legal_holds.py",  # a mirror is read through its namespace's holds, their source targets alone
     # a mirror's document chunks keep their vectors, which its per-item read ranks; a code
     # store holds no document chunk
     "server/knowledge/domain/vector_copy.py",
     "server/knowledge/store/documents.py",  # an access list is stored only in a mirror
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
-    "server/knowledge/store/source_retirements.py",
+    "server/knowledge/store/source_retirements.py",  # a retirement's namespace is no mirror; its home may be one
     # the watch sizes a mirror's scope at its live owner's address, which the mirror
     # registry names, and gives a code store's scope no address
     "server/knowledge/workers/vector_method_watch.py",

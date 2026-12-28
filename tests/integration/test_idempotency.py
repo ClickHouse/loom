@@ -577,6 +577,8 @@ def _source_add(org: str, page: str) -> dict[str, Any]:
         "kind": "notion",
         "items": [{"type": "page", "id": page}],
         "credential": "read-only-source-credential",
+        # Its path: a service token's acknowledgement stores it due.
+        "collection_wide_ack": "0" * 64,
     }
 
 

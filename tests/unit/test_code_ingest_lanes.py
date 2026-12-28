@@ -63,6 +63,7 @@ def test_lanes_run_entries_side_by_side_and_never_one_entry_twice(
         assert mine == sorted(mine), f"code-{prefix} lands oldest first"
     assert (ra.state["git_head"], rb.state["git_head"], rc.state["git_head"]) == ("a3", "b2", "c1")
     assert result.commits_done == 6 and not result.partial
+    assert {ns for _, ns in result.unblocked} == {"code-a", "code-b", "code-c"}
 
 
 def test_one_lane_is_the_sequential_phase(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -127,11 +127,7 @@ def wire() -> None:
             # entry another Loom instance indexes runs no tier here and is left out
             code_repos=lambda: repos.local_repos(),
             repos_config_errors=lambda: repos.config_error_count(),
-            code_lag_state_keys=(
-                *tier_lags.WATERMARK_KEYS,
-                tier_lags.KEY,
-                tier_lags.CLONE_HEAD_KEY,
-            ),
+            code_lag_state_keys=tier_lags.LAG_STATE_KEYS,
             code_tier_lag_counts=lambda states: tier_lags.lag_counts(
                 states,
                 tiers=tier_lag_rows.lag_tiers(),

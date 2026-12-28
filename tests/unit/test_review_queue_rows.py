@@ -758,7 +758,8 @@ async def test_a_queue_whose_field_classes_cannot_be_read_serves_no_title_and_no
     """Declarations that cannot be read withhold the facts of a row's document and the
     turns around its quote, as reads of them that fail do: the row is served with its
     quote's own words, and `degraded` names `decision_trust: item_facts_unread` and
-    `decision_trust: turn_context_unread`."""
+    `decision_trust: turn_context_unread`, each with the reason
+    `field_classes_unavailable`."""
     from server.knowledge.app import field_masking
 
     async def unread(org: str) -> Any:
@@ -773,9 +774,9 @@ async def test_a_queue_whose_field_classes_cannot_be_read_serves_no_title_and_no
     assert (row.item.title, row.item.topic, row.item.link) == ("", "", "")
     assert row.quote is not None and row.quote.text == BEN_LINE
     assert (row.quote.turn_before, row.quote.turn_after) == ("", "")
-    assert sorted(note.split(" (")[0] for note in out.degraded) == [
-        "decision_trust: item_facts_unread",
-        "decision_trust: turn_context_unread",
+    assert sorted(out.degraded) == [
+        "decision_trust: item_facts_unread (field_classes_unavailable)",
+        "decision_trust: turn_context_unread (field_classes_unavailable)",
     ]
 
 

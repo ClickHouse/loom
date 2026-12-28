@@ -177,7 +177,8 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
   first waits for the pool's share up to its class deadline (no ceiling at 0).
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
-  wait for one of 4 slots of their own.
+  wait for one of 4 slots of their own. Each of the three keeps the [tenant
+  reserve](#tenant-reserve).
 - **Rate limits:** 429 `RATE_LIMITED` with `Retry-After`. Over MCP the transport waits once
   for a short hint (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`) and re-checks.
 - **Search embeddings:** `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt on every
@@ -1147,7 +1148,7 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
 Shares and caps bound each org, but orgs within their shares can still fill a process's
 pools together, and every pool hands a freed unit to whoever asks first. With
 `LOOM_TENANT_POOL_RESERVE` above 0 (0 by default; a quarter in the [cell
-values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) every per-process pool
+values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) each pool of this table
 keeps that share of itself for orgs that hold little of it (`server/core/tenant_pool.py`):
 
 | Pool                        | Size S                                                            | Reserve R   |
@@ -1157,12 +1158,17 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Body bytes                  | `LOOM_MAX_IN_FLIGHT_BODY_BYTES`                                   | S x reserve |
 | Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
 | ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
+| ClickHouse stream slots     | 4 (`STREAM_SLOTS`)                                                | S x reserve |
+| Document bucket transfers   | 8 (uploads, and downloads up to 4 MB)                             | S x reserve |
+| Document bucket streams     | 4 (downloads over 4 MB)                                           | S x reserve |
+| Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
-verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
-of its tenant slot, and `-` outside a request, where the read of one org's namespace
-classifications counts against that org.
+verified token's org, else the org of its tenant slot; for ClickHouse, Postgres and the
+document bucket the org of its tenant slot, and `-` for a request that holds none and
+outside a request, where the evidence pack and the read of one org's namespace
+classifications count against their org.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1170,9 +1176,9 @@ classifications counts against that org.
   therefore hold at most S - R together, and an org holding nothing is refused only when
   about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
   refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
-  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
-  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
-  answers 503 `OVERLOADED` past its wait.
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
+  document bucket) hands a freed unit to the waiting org that holds the fewest, the oldest
+  waiter among equals, and answers 503 `OVERLOADED` past its wait.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,
@@ -1188,6 +1194,20 @@ classifications counts against that org.
   [connection budget](../operations/postgres.md#connection-budget) counts. Adding to the
   ClickHouse pool would let every process send more statements to the shared service, so
   its reserve comes out of the pool: an org alone runs up to 48 of the default 64 at once.
+- **The stream slots are four.** A read whose body its client pulls (`raw_stream`) waits on
+  them, not on the pool. A reserve up to a quarter keeps one of them and a larger one two:
+  an org opens a stream while the slots, with it, hold at most three (two), and past that
+  only an org that holds none does, one such org at a reserve up to a quarter and two above
+  it. A search opens one stream a mirror leg, so an org alone reads three (two) legs at once
+  on a process; its next stream, or an earlier one while other orgs hold streams, waits up
+  to `LOOM_CH_POOL_WAIT_MS` for a slot and is then refused.
+- **The document bucket has three pools.** Eight transfers (uploads, and downloads up to
+  4 MB), four streams (larger downloads) and four listings and deletes. A quarter keeps two
+  transfers, one stream and one listing, so an org runs six, three and three at once, and
+  each slot past that goes to an org that holds none of that pool; a half keeps four, two
+  and two. A transfer or a stream waits up to `LOOM_CH_POOL_WAIT_MS` for a slot and is then
+  refused; a listing or a delete waits until one is free, after the waiting orgs that hold
+  fewer.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
@@ -1229,22 +1249,23 @@ add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a 
   missing (a text moved to another address), because past a few digests the bloom filter
   on `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
   with more inputs than that sends no lookup at all.
-- **Where the vectors are read.** In every namespace but a derived shadow
-  ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
-  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were
-  written with; in a shadow, which has no copy, from `loom.chunks`. The copy sorts by its cluster before the
-  address (`set_id`, then `cid`, then `source_uri`), so in a clustered namespace or a
-  mirror a write's addresses are no range of its key: there each address costs about a
-  granule of 256 rows in each cluster, less those the bloom filter on `source_uri` skips,
-  where on `loom.chunks` it costs one or two granules of 8,192 rows. Over 10,000,000
-  rows in 1,000 clusters (the default 10,000 rows a cluster), the address term read
-  6,145 rows for one address (8,193 on `loom.chunks`), 60,170 for ten that sort together
-  (8,202), 257,524 for 500 that sort together (8,692), and every row, in 460 ms, for 500
-  spread across the namespace (4,096,500 in 215 ms). So a bulk call over a clustered copy
-  reads up to the namespace's whole copy range, and about 2.6% of it for addresses that
-  sort together. Unlike the probe, the read by address has no row bound: a lookup that
-  stopped would have the write embed every window again. The probe's row counts below
-  are those of `loom.chunks`.
+- **Where the vectors are read.** In every namespace but a derived shadow ([the coded
+  copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the vectors from
+  `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were written with;
+  in a shadow, whose copy may lack rows until its fill, from `loom.chunks`. The copy
+  sorts by its cluster before the address (`set_id`, then `cid`, then `source_uri`), so
+  in a clustered namespace or a mirror a write's addresses are no range of its key:
+  there each address costs about a granule of 256 rows in each cluster, less those the
+  bloom filter on `source_uri` skips, where on `loom.chunks` it costs one or two
+  granules of 8,192 rows. Over 10,000,000 rows in 1,000 clusters (the default 10,000
+  rows a cluster), the address term read 6,145 rows for one address (8,193 on
+  `loom.chunks`), 60,170 for ten that sort together (8,202), 257,524 for 500 that sort
+  together (8,692), and every row, in 460 ms, for 500 spread across the namespace
+  (4,096,500 in 215 ms). So a bulk call over a clustered copy reads up to the
+  namespace's whole copy range, and about 2.6% of it for addresses that sort together.
+  Unlike the probe, the read by address has no row bound: a lookup that stopped would
+  have the write embed every window again. The probe's row counts below are those of
+  `loom.chunks`.
 - **Copies in a mirror.** A mirror keeps one copy of a file per mirrored source that
   reaches it, at `<address>#<source id>`. A write there also reads, in the same
   statement, the copies the namespace's other active mirrored sources keep of the files
@@ -1329,15 +1350,19 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   none, so one request's refusal is never every caller's answer. Two such loads count on the
   claim of the search that starts them: a single-flight load started with no context of its
   own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
-  closer read below, which puts the account back. A `loom_search`, a `memory.stack` and a
-  `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
-  enrichment counts on the asking org, and a search a worker runs outside a request counts
-  too. A request keeps one claim, which its first statement sends and its concurrent
-  statements await. While the search that opened the claim runs, the claim and each renewal
-  wait for Postgres as the search does, whichever of its tasks sends them. One sent after
-  the search answered waits as background work does, unless the statement that sends it
-  answers a request: the closer read, which other searches join, keeps a request's wait
-  after the search that started it has answered. Once its last statement ends the claim
+  closer read below, which puts the account back. A streamed read is not counted: a mirror
+  leg's candidates and the access-list groups of a search's facet counts stay open while the
+  rows they yield are checked, and those checks' reads take the request's permits, so a
+  stream takes no claim, permit, pin or mark. The process's stream slots bound it instead,
+  four a process, which keep the [tenant reserve](#tenant-reserve). A `loom_search`, a
+  `memory.stack` and a `context.pack` each count on one claim, a pack's stack on the pack's;
+  a `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
+  request counts too. A request keeps one claim, which its first statement sends and its
+  concurrent statements await. While the search that opened the claim runs, the claim and
+  each renewal wait for Postgres as the search does, whichever of its tasks sends them. One
+  sent after the search answered waits as background work does, unless the statement that
+  sends it answers a request: the closer read, which other searches join, keeps a request's
+  wait after the search that started it has answered. Once its last statement ends the claim
   lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
   sends no claim, and then the release is sent. A model or embed call longer than the linger
   holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest
@@ -1360,10 +1385,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   takes one of `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit),
   before its ClickHouse pool slot, and runs on at most `max_threads` =
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
-  pool) × permits × threads threads, whatever its namespaces' sizes. Each counted
-  statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the whole comment
-  under private work, so `system.query_log` and `system.processes` tell it from the
-  request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
+  pool) × permits × threads threads, whatever its namespaces' sizes, beside its streamed
+  reads: at most four a process, each on the `max_threads` its traffic class sets
+  (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`; none for `production` and `interactive` as shipped).
+  Each counted statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the
+  whole comment under private work, so `system.query_log` and `system.processes` tell it
+  from the request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
   [under load](../operations/cell-administration.md#check-a-cells-scan-slots-under-load)
   against the bound. A claim Postgres does not answer fails the request with 503
   `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds

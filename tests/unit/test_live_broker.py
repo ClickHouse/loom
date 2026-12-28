@@ -264,6 +264,26 @@ async def test_a_namespace_the_caller_cannot_read_reads_not_found(
     assert engine.calls["live:a"] == 0
 
 
+async def test_a_namespace_the_audience_alone_cut_reads_skipped_for_it(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a leg in a namespace the caller reads and the request's audience does
+    not reads `not_found`, as one in a namespace the caller cannot read does, or runs."""
+    legs = [
+        leg(registration("a", namespace="cut"), engine),
+        leg(registration("b", namespace="theirs"), engine),
+    ]
+    caller = reach(cut=False, theirs=False)
+
+    async def cut_for_audience(namespace: str) -> bool:
+        return namespace == "cut"
+
+    monkeypatch.setattr(caller, "cut_for_audience", cut_for_audience)
+    results = await broker.run(legs, time.monotonic() + 2, caller)
+    assert _states(results) == [("skipped", "audience"), ("not_found", None)]
+    assert engine.calls["live:a"] == engine.calls["live:b"] == 0
+
+
 async def test_a_registration_of_another_org_reads_not_found(engine: ScriptedEngine) -> None:
     other = leg(registration(org="globex"), engine)
     [result] = await broker.run([other], time.monotonic() + 2, reach())

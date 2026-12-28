@@ -32,6 +32,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
 )
 from server.knowledge.domain.sources import (
+    COLLECTION_WIDE_ACK,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -165,15 +166,61 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def acknowledged_in(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with the columns
+    `sources.acknowledged_in` reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_ACK} ORDER BY namespace, name",
+        org,
+        names,
+    )
+    return [_row(r) for r in found]
+
+
+# What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
+# its address, kind, mode, worker and options; no secret, config or item.
+_ACKNOWLEDGED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, worker_subject, options_json, active"
+)
+# The rows whose options can hold an acknowledgement; the caller reads each one's.
+_HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"
+
+
+# The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
+# or option.
+_LISTED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, created_at"
+)
+
+
+async def with_access(org: str, access: str) -> list[dict[str, Any]]:
+    """The org's active rows stored with `access`, by namespace and name, with the columns
+    `sources.active_with_access` reads."""
+    if not _held(org, access):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active AND access = $2 "
+        "ORDER BY namespace, name",
+        org,
+        access,
+    )
+    return [_row(r) for r in found]
+
+
 async def index_rows(org: str) -> list[dict[str, Any]]:
     """The org's active rows, by namespace and name, with the columns
     `sources.index_sources_of` reads."""
     if not _held(org):
         return []
     found = await pg.fetch(
-        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
-        f"credential_mode, created_at FROM {TABLE} WHERE org = $1 AND active "
-        "ORDER BY namespace, name",
+        f"SELECT {_LISTED} FROM {TABLE} WHERE org = $1 AND active ORDER BY namespace, name",
         org,
     )
     return [_row(r) for r in found]
@@ -431,7 +478,8 @@ async def kinds_of(
     if not (held or wanted) or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} "
         "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
         "OR source_id::text = ANY($4::text[]))",
         org,
@@ -440,7 +488,8 @@ async def kinds_of(
         wanted,
     )
     return [
-        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["merged_kind"]))
+        for r in found
     ]
 
 

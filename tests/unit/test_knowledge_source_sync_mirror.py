@@ -29,7 +29,7 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
-from server.knowledge.domain import access_list, failures
+from server.knowledge.domain import access_list, failures, mining
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.parts import PLACEHOLDER
 from server.knowledge.domain.sources import MIRRORED_ACCESS, home, mirror_uri
@@ -52,6 +52,7 @@ from tests.unit.test_knowledge_source_sync import (
     _comment,
     _detail,
     _file,
+    _Revoked,
     _Rolling,
     _source,
 )
@@ -215,10 +216,14 @@ def test_an_incomplete_listing_records_no_listing_row(world: Any, mirror: Any) -
 
 
 def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
+    """Fails when the mining worker mines a mirrored source whose switch is on, or when
+    the switch fails its turn."""
+    src = _mirrored(mine_decisions=True, kind_options=ATTESTED)  # attested: not rolling
+    assert mining.served_mines(_source(mine_decisions=True, kind_options=ATTESTED))
+    assert not mining.served_mines(src) and not mining.eligible(src)
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z", permissions=READERS)]
-    result = _turn(world, _mirrored())
-    # Left out before its stored copies are read, not failed while reading them.
-    assert world.mined == [] and result.errors == [] and result.failed == 0
+    result = _turn(world, src)
+    assert result.errors == [] and result.failed == 0
 
 
 def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
@@ -243,6 +248,35 @@ def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
     assert r.revisions == {uri: 2} and r.reuse == [False, False]
     assert r.purges == [{"uris": [uri], "below": {uri: 2}, "vectors": "window"}]
     assert _own(world)["rederived_total"] == 1
+
+
+def test_a_mirrored_rolling_source_s_refused_token_runs_one_clock_on_its_namespace_row(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored rolling source's refused turns each start a fresh clock, which
+    never reads revoked and never queues the purge its terms bound, a turn whose token
+    step got no answer among them; when the purge is queued outside the sources lease,
+    from a time other than the first refusal, or again on a later refused turn; or when a
+    token that opens again leaves the clock running. The token step refuses before the
+    turn knows its mirror, so the clock is the namespace row's, and the mirror row runs
+    none."""
+    r = _Revoked(world, monkeypatch, source=_mirrored(kind_options={}))
+    first = r.turn_at(0)
+    assert (first["status"], first["revoked_since"]) == ("credential_invalid", T0.isoformat())
+    # A turn the token endpoint does not answer keeps the clock as the row holds it.
+    r.unanswered = True
+    assert r.turn_at(5)["revoked_since"] == T0.isoformat()
+    r.unanswered = False
+    revoked = r.turn_at(10)
+    assert (revoked["status"], revoked["revoked_since"]) == ("credential_revoked", T0.isoformat())
+    assert r.queued == [("decks", "credential_revoked", T0, True)]
+    assert r.turn_at(20)["revoked_since"] == T0.isoformat()
+    assert len(r.queued) == 1
+    r.refusing = False
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    assert r.turn_at(30).get("revoked_since", "") == ""
+    assert _own(world).get("revoked_since", "") == ""
+    assert len(r.queued) == 1
 
 
 def test_a_hold_on_the_source_placed_during_a_mirrored_rolling_turn_keeps_the_versions_below(

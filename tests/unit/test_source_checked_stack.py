@@ -422,7 +422,7 @@ async def test_a_stack_served_after_a_lost_proof_masks_its_ordinary_entries(worl
 async def test_a_stack_whose_classes_cannot_be_read_serves_no_knowledge_entry(world, monkeypatch):
     """Declarations that cannot be read drop the knowledge section, as any failure of it
     does: the stack serves its other sections, no entry of a document, and `degraded` names
-    `knowledge_dropped`."""
+    `knowledge_dropped` with the reason `field_classes_unavailable`."""
 
     async def unread(org):
         raise field_masking.FieldClassesUnavailable()
@@ -435,9 +435,7 @@ async def test_a_stack_whose_classes_cannot_be_read_serves_no_knowledge_entry(wo
     output = await stack.handle_memory_stack(request())
 
     assert [entry.value for entry in output.entries] == ["prefix"]
-    assert [note.split(" (")[0] for note in degradations.current()] == [
-        "memory.stack: knowledge_dropped"
-    ]
+    assert degradations.current() == ["memory.stack: knowledge_dropped (field_classes_unavailable)"]
 
 
 async def test_a_stack_run_through_another_party_masks_its_knowledge_entries(world, monkeypatch):

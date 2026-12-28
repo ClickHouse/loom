@@ -61,7 +61,9 @@ class WorklistKind(BaseModel):
     truncated: bool
     # Why a row of this kind waits. On an assistant connection, an answer that lists rows
     # leaves this field, the three after it and each null field out of every kind it lists
-    # no row of.
+    # no row of; an answer that lists no rows leaves each null field out of every kind, and
+    # this field and the three after it out of each kind it carries as its counts to fit
+    # the tool result bound.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
@@ -166,8 +168,9 @@ class WorklistEntry(BaseModel):
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target, its ref the run).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target, its ref the run), or `source` (a document source; its key is the source's
+    # name).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

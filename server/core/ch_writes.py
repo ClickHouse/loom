@@ -8,10 +8,11 @@ acknowledge one at a time (`sequential_quorum_insert_settings`, or `quorum_inser
 when the table may have one replica) or a waited async one they acknowledge
 (`quorum_async_insert_settings`), the blocks an insert spanning many partitions is split
 into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer sends
-(`encodable_row`). Each returns a new dict the caller may change. A committed insert uses
-`committed_insert_settings` in a module that also batches, or where
-`tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere the
-literal dict is the same.
+(`encodable_row`). `read_acknowledged` prepares a read that sees every row a waited
+quorum insert acknowledged. Each settings function returns a new dict the caller may
+change. A committed insert uses `committed_insert_settings` in a module that also batches,
+or where `tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere
+the literal dict is the same.
 """
 
 from __future__ import annotations
@@ -19,11 +20,14 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable, Hashable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import ch_names
 from server.core.hashing import as_valid_unicode
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.core.repo_base import _CHClient
 
 # not a setting: a ceiling above the wait windows' reach, so the live windows decide the flush
 _ASYNC_INSERT_MAX_QUERY_NUMBER = 10_000
@@ -133,6 +137,22 @@ def quorum_async_insert_settings(wait_max_ms: int) -> dict[str, Any]:
         "insert_quorum_parallel": 1,
         "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
     }
+
+
+async def read_acknowledged(client: _CHClient, table: str) -> dict[str, Any]:
+    """Prepare a read of `table` that sees every row `quorum_async_insert_settings`
+    acknowledged, and answer the settings it takes: sequential consistency on
+    SharedMergeTree; on ReplicatedMergeTree, where quorum inserts made in parallel give no
+    sequentially consistent read, none, once the replica fetched every part."""
+    db, name = ch_names.split_table(table)
+    row = await client.query_one(
+        "SELECT engine FROM system.tables WHERE database = {db:String} AND name = {name:String}",
+        {"db": db, "name": name},
+    )
+    if str((row or {}).get("engine") or "").startswith("Replicated"):
+        await client.execute(f"SYSTEM SYNC REPLICA {table} LIGHTWEIGHT")
+        return {}
+    return {"select_sequential_consistency": 1}
 
 
 class QuorumUnseen(Exception):

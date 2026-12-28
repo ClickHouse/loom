@@ -175,6 +175,17 @@ def test_a_split_answers_no_class() -> None:
     assert (split.category, split.retryable) == ("", False)
 
 
+def test_an_error_class_that_inherits_its_code_does_not_set_the_codes_status() -> None:
+    """Fails when a loaded class that inherits its code and answers another status changes
+    the class an entry refused under that code answers."""
+
+    class _Inherits(LoomServerError):
+        status_code = 403
+
+    assert _Inherits.code == LoomServerError.code
+    assert ingest_lane._refused(LoomServerError.code, "why").category == "internal"
+
+
 @pytest.mark.parametrize(
     ("code", "category", "retryable"),
     [

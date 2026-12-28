@@ -25,7 +25,7 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import everyone, mine_only
+from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -278,16 +278,20 @@ async def test_a_row_that_names_no_class_is_named_imported(
 async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     monkeypatch: pytest.MonkeyPatch, found_by: str
 ) -> None:
-    """Fails when the links of a row stored in its target's derived shadow are read under
-    the target alone: an extraction links a fact it stores apart under the namespace the
-    fact is in, so its evidence would read as none. The target is read too, where a
-    consolidation links a summary's sources; by `memory_id` alone either way."""
+    """Fails when the links of a row stored in its target's derived shadow, or the turns
+    they name, are read under the target alone: an extraction links a fact it stores apart
+    under the namespace the fact is in, and stores the turns of a call per-item reads
+    attribute there too, so its evidence would read as none. The target is read too, where
+    a consolidation links a summary's sources and an earlier capture stored its turns; by
+    `memory_id` and the links' ids alone either way."""
 
     class _Apart(_Row):
         namespace = "ns~derived"
 
     head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
-    ch = _FakeCH(links=[], evidence=[], heads=[head])
+    link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
+    turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
+    ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
 
     async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         return _Apart() if found_by == "key" else None
@@ -301,6 +305,9 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
     assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    (turns,) = [c for c in ch.calls if "ids" in c]
+    assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
+    assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]
 
 
 @pytest.mark.asyncio
@@ -413,6 +420,17 @@ def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
     }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 0}
     return _FakeCH(links=[link], evidence=[row], conversations=conversations)
+
+
+def _every_session(read: list[str]) -> Callable[[str], Reach]:
+    """A reach that reads every session, and lists in `read` each namespace it was read
+    for: a read that takes no reach leaves `read` as it was."""
+
+    def reach(namespace: str) -> Reach:
+        read.append(namespace)
+        return everyone(namespace)
+
+    return reach
 
 
 async def _evidence_item(
@@ -563,18 +581,35 @@ async def test_failed_turn_read_no_link(monkeypatch: pytest.MonkeyPatch) -> None
 async def test_narrowed_scope_no_link(
     monkeypatch: pytest.MonkeyPatch, narrowed: ReadFilters
 ) -> None:
-    # A token bounded below the namespace gets no link, and its read reads no reach and
-    # sends no probe.
+    # A token bounded below the namespace gets no link to a recorded thread every reader
+    # of the namespace opens, and its read reads no reach and sends no probe.
     from server.memory.app import evidence_reads
 
-    def no_reach(_namespace: str) -> Reach:
-        raise AssertionError("a narrowed read reads no session reach")
-
+    read: list[str] = []
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
     ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
-    item = await _evidence_item(monkeypatch, ch, no_reach)
+    item = await _evidence_item(monkeypatch, ch, _every_session(read))
     assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
-    assert not any("tids" in call for call in ch.calls)
+    assert read == [] and not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_an_audience_gets_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A read for an audience that narrows it holds the rows of no one user, a scope
+    # bounded below the namespace: the excerpt of a recorded thread every reader of the
+    # namespace opens is served with no link, and the read reads no reach and sends no
+    # probe. Read for the caller alone, the same item links its thread and its turn.
+    read: list[str] = []
+    recorded = [{"thread_id": "s1", "msg_id": "u-1"}]
+    alone = await _evidence_item(monkeypatch, _turn_ch(recorded), _every_session(read))
+    assert (alone.thread_id, alone.msg_id, alone.recorded) == ("s1", "u-1", True)
+    assert read == ["ns"]
+    ch = _turn_ch(recorded)
+    with read_for_a_group("o"):
+        item = await _evidence_item(monkeypatch, ch, _every_session(read))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    assert read == ["ns"] and not any("tids" in call for call in ch.calls)
 
 
 @pytest.mark.asyncio

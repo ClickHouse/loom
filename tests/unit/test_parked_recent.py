@@ -31,8 +31,12 @@ from server.core.read_envelope import (
     REASON_WORDS,
     Applied,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     ReplyBudget,
+    SourceCoverage,
+    SourceNote,
+    WithheldReason,
     bind_budget,
     fanout_leg,
     present_coverage,
@@ -82,7 +86,8 @@ def _caller() -> Any:
 @pytest.fixture(autouse=True)
 def _reads_every_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller reads every namespace a parked leg names, in place of the check of
-    each as a read of its own (`readable_subset`)."""
+    each as a read of its own (`readable_subset`). A case of a caller that reads fewer
+    sets its own."""
 
     async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
         return [namespace, *(ns for ns in names if ns != namespace)]
@@ -113,6 +118,12 @@ def _call(**fields: Any) -> SearchInput:
     return SearchInput(org=ORG, namespace=NS, query="", kinds=["wiki"], **fields)
 
 
+def _whole() -> Coverage:
+    """The coverage of an answer that searched each of its legs whole: its list holds no
+    leg."""
+    return Coverage(complete=True, summary="")
+
+
 def _document(ref: str, uri: str) -> dict[str, Any]:
     return {
         "ref": ref,
@@ -132,7 +143,7 @@ async def test_a_listing_with_more_documents_names_the_page_of_the_next(
     version 4 list holding the cursor, the scope's digest, when page one was read and the
     first call's arguments, or a listing at its end stores a list."""
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(reply_chars=4000), knowledge, _note(), None)
+    await parked.continue_listing(_call(reply_chars=4000), knowledge, _note(), _whole())
     [row] = blobs
     blob = row["blob"]
     assert (blob["v"], blob["op"]) == (parked.PAGE_VERSION_RECENT, "search.query")
@@ -156,7 +167,7 @@ async def test_a_listing_with_more_documents_names_the_page_of_the_next(
     SearchInput.model_validate(cut["next"]["arguments"])
 
     ended: dict[str, Any] = {"results": []}
-    await parked.continue_listing(_call(), ended, _note(cursor=None), None)
+    await parked.continue_listing(_call(), ended, _note(cursor=None), _whole())
     assert "cut" not in ended and len(blobs) == 1
 
 
@@ -268,7 +279,7 @@ async def test_a_cut_of_a_listing_that_cannot_be_stored_keeps_the_listing_page(
     assert reply["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
     assert "insert refused" in caplog.text
     with pytest.raises(RuntimeError, match="insert refused"):
-        await parked.continue_listing(_call(), {"results": []}, _note(), None)
+        await parked.continue_listing(_call(), {"results": []}, _note(), _whole())
 
 
 def _scoped(namespaces: tuple[str, ...] = (NS,), **fields: Any) -> SearchRequest:
@@ -375,7 +386,8 @@ def _blob(refs: list[dict[str, Any]], cursor: str | None = CURSOR) -> dict[str, 
 
 class _Listing:
     """The fresh knowledge search a page runs from its cursor, and what it was asked; with
-    `counted`, the facet counts it answers and the leg of what they left out."""
+    `counted`, the facet counts it answers and the leg of what they left out. Its
+    coverage names the sources in `sources` and withholds what `withheld` counts."""
 
     def __init__(
         self,
@@ -388,6 +400,8 @@ class _Listing:
         # The named sets the plan was handed, checked already.
         self.named: list[plan.Named | None] = []
         self.searched = 0
+        self.sources: list[SourceCoverage] = []
+        self.withheld: dict[WithheldReason, int] = {}
         self.request = RepoSearchRequest(_scoped(), None, "", 0.0)
         # The knowledge section's source access, which counts read alone take.
         self.read = ReadPlan(ORG)
@@ -409,6 +423,8 @@ class _Listing:
             self.searched += 1
             cov = Coverage(complete=True, summary="")
             cov.legs.append(LegCoverage(leg="knowledge", state="searched", hits=1))
+            cov.sources.extend(self.sources)
+            cov.withheld.update(self.withheld)
             cov.trimmed["no_created_at"] = 2
             section = {"results": [_document("r9", "doc://z")], "next_cursor": "cursor-two"}
             if counted is not None and counted.counts is not None:
@@ -592,7 +608,7 @@ async def test_a_later_page_sheds_linked_items_under_the_first_calls_expand(
     monkeypatch.setattr(parked.links_expand, "decorate", decorate)
     note = _note()._replace(args={**_note().args, "expand": expand})
     first: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(reply_chars=4000, expand=expand), first, note, None)
+    await parked.continue_listing(_call(reply_chars=4000, expand=expand), first, note, _whole())
     arguments = first["cut"]["next"]["arguments"]
     assert arguments["expand"] == expand
     [row] = blobs
@@ -803,7 +819,7 @@ async def test_a_listing_no_budget_cut_parks_the_legs_it_did_not_search_whole(
     """A listing no budget cut names the page of its next documents itself. Fails when
     the list of that page holds none of the legs the answer did not search whole or
     holds one it searched, or when the search's handler stores the list with another
-    coverage than its sections'."""
+    coverage than the answer's, which it is handed."""
     cov = Coverage(
         complete=True,
         summary="",
@@ -864,6 +880,353 @@ async def test_a_page_after_one_that_fit_its_budget_restates_the_lists_legs(
         ("conversations", "partial", "fanout_limit", ["ops", "labs"], 0),
     ]
     assert third.coverage.complete is False
+
+
+class _FirstAnswer:
+    """A listing's first answer through `search.query`'s handler: its sections answer the
+    legs `legs` and one document with more to follow, and its expansion, when the call
+    asks for one, answers `expanded`; `marked` says the request read mirrored items.
+    `private` holds, for each list stored, whether it was stored as private work."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, legs: list[LegCoverage]) -> None:
+        self.expanded: LegCoverage | None = None
+        self.marked = False
+        self.private: list[bool] = []
+        request = RepoSearchRequest(_scoped(), None, "", 0.0)
+
+        async def build(call: SearchInput, **_k: Any) -> Any:
+            return dataclasses.replace(
+                plan_of(call),
+                order="recent",
+                view=call.coverage,
+                knowledge=(request, ReadPlan(ORG)),
+            )
+
+        async def sections(plan_: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+            cov = Coverage(complete=True, summary="", legs=[leg.model_copy() for leg in legs])
+            section = {"results": [_document("r1", "doc://a")], "next_cursor": CURSOR}
+            return {"knowledge": section}, cov
+
+        async def expanding_for(call: SearchInput, plan_: Any) -> Any:
+            return None if call.expand is None else SimpleNamespace(applied=())
+
+        async def decorate(
+            org: str, namespace: str, expanding: Any, hits: list[dict[str, Any]], **_k: Any
+        ) -> LegCoverage | None:
+            return None if expanding is None else self.expanded
+
+        async def store(ch: Any, **row: Any) -> str:
+            self.private.append(codes_only())
+            return await stored(ch, **row)
+
+        stored = search_pages.store_page
+        monkeypatch.setattr(search_pages, "store_page", store)
+        monkeypatch.setattr(handler, "build_plan", build)
+        monkeypatch.setattr(handler, "search_sections", sections)
+        monkeypatch.setattr(handler, "expanding_for", expanding_for)
+        monkeypatch.setattr(handler, "mirror_marked", lambda: self.marked)
+        monkeypatch.setattr(handler, "_record_gap_miss", lambda *_a: None)
+        monkeypatch.setattr(handler.links_expand, "decorate", decorate)
+        monkeypatch.setattr(parked_reads, "scope_digest", lambda request: "scope-1")
+
+
+def _page_of(row: dict[str, Any]) -> tuple[str, int, dict[str, Any]]:
+    """The first page of the list `row` stores, as the store reads it back."""
+    return (search_pages.page_blob_key(row["content"]), 0, row["blob"])
+
+
+async def test_a_three_page_listing_restates_its_first_answers_links_expand_leg(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A first answer ordered by date stores the list of its next documents once its
+    coverage is finished, its `links_expand` leg added. Fails when that list holds no
+    `links_expand` leg for an expansion that ran out of time, so the page after it
+    answers its own expansion searched and itself complete; when the third page, which
+    reads the list the second stored, restates no such leg; or when the list of a
+    request that read mirrored items is stored outside private work, or another's
+    inside it."""
+    documents = LegCoverage(leg="knowledge", state="searched", hits=1)
+    held = {"links_expand": {"state": "cut_off", "reason": "deadline"}}
+    expand = {"links": {"relations": ["fixes"]}}
+    cut_off = LegCoverage(leg="links_expand", state="cut_off", reason="deadline", hits=0)
+    first = _FirstAnswer(monkeypatch, [documents])
+    first.expanded = cut_off
+    answer = await handler.handle_search(_call(expand=expand))
+    assert answer.coverage is not None and answer.coverage.complete is False
+    assert [(leg.leg, leg.state) for leg in answer.coverage.legs] == [
+        ("knowledge", "searched"),
+        ("links_expand", "cut_off"),
+    ]
+    [row] = blobs
+    assert row["blob"].get("legs") == held and first.private == [False]
+    named = answer.model_dump(mode="json")["knowledge"]["cut"]["next"]["arguments"]["page"]
+    assert search_pages.parse_handle(named) == _page_of(row)[:2]
+
+    # Each page expands the documents it lists itself, whole.
+    _Listing(monkeypatch)
+    first.expanded = LegCoverage(leg="links_expand", state="searched", hits=1)
+    for stored in (2, 3):
+        page = await parked.search_query_recent_page(_call(), _page_of(blobs[-1]))
+        assert page is not None and page.coverage is not None
+        assert [(leg.leg, leg.state, leg.reason, leg.hits) for leg in page.coverage.legs] == [
+            ("knowledge", "searched", None, 1),
+            ("links_expand", "cut_off", "deadline", 1),
+        ]
+        assert page.coverage.complete is False
+        assert len(blobs) == stored and blobs[-1]["blob"].get("legs") == held
+
+    first.expanded, first.marked = cut_off, True
+    await handler.handle_search(_call(expand=expand))
+    assert first.private[-1] is True and blobs[-1]["blob"].get("legs") == held
+
+
+async def test_a_listings_page_stores_its_next_list_as_the_rest_of_its_answer_is_stored(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing stores the list of its next documents as a first answer
+    stores its own. Fails when the list of a page whose request read mirrored items is
+    stored outside private work, or another page's inside it."""
+    _Listing(monkeypatch)
+    private: list[bool] = []
+    marked: list[bool] = []
+    stored = search_pages.store_page
+
+    async def store(ch: Any, **row: Any) -> str:
+        private.append(codes_only())
+        return await stored(ch, **row)
+
+    monkeypatch.setattr(search_pages, "store_page", store)
+    monkeypatch.setattr(parked, "mirror_marked", lambda: marked[-1])
+    for read_mirrored in (False, True):
+        marked.append(read_mirrored)
+        page = await parked.search_query_recent_page(_call(), ("page/x", 0, _blob([])))
+        assert page is not None and page.knowledge["cut"].next is not None
+    assert private == [False, True] and len(blobs) == 2
+
+
+async def test_a_listings_page_names_no_namespace_its_first_answers_view_cut(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A first answer ordered by date stores the list of its next documents with the
+    namespaces its coverage view lists, as a cut does. Fails when the list of an answer
+    in the summary view holds a namespace that view cut to a count, so its page, asked
+    in the full view, names one the first answer did not; or when the list of an answer
+    in the full view loses a name."""
+    names = [f"collection-{i:02d}-of-the-archive" for i in range(60)]
+    legs = [
+        LegCoverage(leg="knowledge", state="searched", hits=1),
+        fanout_leg("conversations", names, hits=0),
+    ]
+    _FirstAnswer(monkeypatch, legs)
+    answer = await handler.handle_search(_call())
+    assert answer.coverage is not None
+    [listed] = [leg for leg in answer.coverage.legs if leg.leg == "conversations"]
+    shown, more = listed.namespaces or [], listed.namespaces_more
+    assert len(shown) < len(names) and len(shown) + (more or 0) == len(names)
+    [row] = blobs
+    held = row["blob"]["legs"]["conversations"]
+    assert (held.get("namespaces") or [], held.get("namespaces_more")) == (shown, more)
+    _Listing(monkeypatch)
+    page = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert page is not None and page.coverage is not None
+    [restated] = [leg for leg in page.coverage.legs if leg.leg == "conversations"]
+    assert (restated.state, restated.reason) == ("partial", "fanout_limit")
+    assert (restated.namespaces or [], restated.namespaces_more) == (shown, more)
+
+    await handler.handle_search(_call(coverage="full"))
+    assert blobs[-1]["blob"]["legs"]["conversations"]["namespaces"] == names
+
+
+async def test_a_listings_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing names only namespaces its caller reads when the page is
+    served, as a page of a cut does. Fails when a page ordered by date names a namespace
+    its list holds that the caller does not read then: in the leg of a section it does
+    not read again, in the documents leg of its own search past the cursor, which takes
+    the list's names, or in its summary; when the names are not checked for the first
+    call's org and namespace; when a leg whose names all drop loses its state or its
+    reason; or when the list the page stores for its next page holds a name the page
+    did not list."""
+    reads = {"ops"}
+    checked: list[tuple[str, str, list[str]]] = []
+
+    async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
+        checked.append((org, namespace, sorted(names)))
+        return [namespace, *(ns for ns in names if ns in reads)]
+
+    monkeypatch.setattr(readable, "readable_subset", subset)
+    _Listing(monkeypatch)
+    limited = {"state": "partial", "reason": "fanout_limit"}
+    held = {
+        "knowledge": {**limited, "namespaces": ["ops", "labs"]},
+        "conversations": {**limited, "namespaces": ["labs"]},
+    }
+    page = await parked.search_query_recent_page(
+        _call(), ("page/x", 0, {**_blob([]), "legs": held})
+    )
+    assert page is not None and page.coverage is not None
+    assert [
+        (leg.leg, leg.state, leg.reason, leg.namespaces, leg.hits) for leg in page.coverage.legs
+    ] == [
+        ("knowledge", "partial", "fanout_limit", ["ops"], 1),
+        ("conversations", "partial", "fanout_limit", None, 0),
+    ]
+    assert checked == [(ORG, NS, ["labs", "ops"])]
+    assert page.coverage.complete is False
+    assert REASON_WORDS["fanout_limit"] in page.coverage.summary
+    assert "labs" not in page.coverage.model_dump_json()
+    [row] = blobs
+    assert row["blob"]["legs"] == {
+        "knowledge": {**limited, "namespaces": ["ops"]},
+        "conversations": limited,
+    }
+
+
+async def test_a_page_whose_count_is_whole_is_complete_over_a_list_holding_that_leg_alone(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing counts its facets over the whole filter set, so the leg of its
+    own count stands in place of the first answer's. Fails when a page whose own count
+    is whole lists the `facet_counts` leg its list holds, reads incomplete when that leg
+    is the one its list holds, answers no counts, or stores the leg in the list of its
+    next page."""
+    _Listing(monkeypatch, counted=facet_reads.Counted(_COUNTS))
+    uncounted = {"facet_counts": {"state": "unavailable", "reason": "sources_unread"}}
+    found = _counting([])
+    page = await parked.search_query_recent_page(
+        _call(), (found[0], found[1], {**found[2], "legs": uncounted})
+    )
+    assert page is not None and page.coverage is not None
+    assert [(leg.leg, leg.state, leg.hits) for leg in page.coverage.legs] == [
+        ("knowledge", "searched", 1)
+    ]
+    assert page.coverage.complete is True
+    assert page.facet_counts == _COUNTS and page.coverage.facet_counts_scope == "filters"
+    [row] = blobs
+    assert "legs" not in row["blob"]
+
+
+async def test_a_listings_page_restates_what_else_kept_its_first_answer_from_complete(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A listing's first answer that searched every leg whole is still not complete for
+    two sources that are not current, a source it names as not read and a copy it
+    withheld. Fails when the list it stores holds no count of them, holds a name, or
+    counts the hits a page found changed, which are that page's own; when the page
+    after it answers complete, or counts a source its own search names again; when the
+    list that page stores counts more than the page answers, so the counts grow page by
+    page; or when the third page answers complete."""
+    behind = [
+        SourceCoverage(name="wiki-export", kind="wiki", state="behind"),
+        SourceCoverage(name="drive-export", kind="drive", state="paused"),
+        SourceCoverage(name="handbook", kind="wiki", state="current"),
+    ]
+    withheld = SourceNote(name="crm-accounts", namespace=NS)
+    first = present_coverage(
+        [LegCoverage(leg="knowledge", state="searched", hits=1)],
+        sources=behind,
+        withheld={"stale_copy": 1, "changed_since_page": 2},
+        notes=CoverageNotes(sources=[("source_withheld", withheld)]),
+        empty=False,
+        view="full",
+    )
+    held = {"sources": 2, "notes": 1, "withheld": {"stale_copy": 1}}
+    knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(), knowledge, _note(), first)
+    [row] = blobs
+    assert row["blob"].get("incomplete") == held and "legs" not in row["blob"]
+    assert "export" not in row["content"] and withheld.name not in row["content"]
+
+    # The second page's own search names one of the two sources, behind as it was.
+    listing = _Listing(monkeypatch)
+    listing.sources = behind[:1]
+    second = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert second is not None and second.coverage is not None
+    cov = second.coverage
+    assert [(source.name, source.state) for source in cov.sources] == [("wiki-export", "behind")]
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (1, 1, {"stale_copy": 1})
+    assert cov.complete is False
+    assert len(blobs) == 2 and blobs[-1]["blob"].get("incomplete") == held
+
+    # The third page's own search names no source.
+    listing.sources = []
+    third = await parked.search_query_recent_page(_call(coverage="full"), _page_of(blobs[-1]))
+    assert third is not None and third.coverage is not None
+    cov = third.coverage
+    assert (cov.sources, cov.sources_more, cov.source_notes_more) == ([], 2, 1)
+    assert cov.withheld == {"stale_copy": 1} and cov.complete is False
+    assert blobs[-1]["blob"].get("incomplete") == held
+
+
+def _held_by(row: dict[str, Any]) -> Any:
+    """What the list `row` stores holds of what else kept its answer from complete."""
+    return row["blob"].get("incomplete")
+
+
+async def test_a_listings_page_answers_the_larger_withheld_count_and_never_a_sum(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Every search of a request counts the namespaces it withheld for their label, a
+    listing's first answer and the search each of its pages runs past the cursor alike,
+    so the list's count and the page's can be of the same namespace. Fails when a page
+    answers the two counts of a reason added, so the count grows from page to page;
+    when the list a page stores for its next page holds another count than the page
+    answers; or when a page answers fewer for a reason than its own search withheld or
+    than its list holds."""
+    first = present_coverage(
+        [LegCoverage(leg="knowledge", state="searched", hits=1)],
+        withheld={"labelled_namespace": 1, "stale_copy": 2},
+        empty=False,
+        view="full",
+    )
+    knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(), knowledge, _note(), first)
+    assert _held_by(blobs[-1]) == {"withheld": {"labelled_namespace": 1, "stale_copy": 2}}
+
+    listing = _Listing(monkeypatch)
+    # What each page's own search withholds, and what the page answers and stores.
+    pages: list[tuple[dict[WithheldReason, int], dict[str, int]]] = [
+        ({"labelled_namespace": 1}, {"labelled_namespace": 1, "stale_copy": 2}),
+        ({"labelled_namespace": 1, "stale_copy": 3}, {"labelled_namespace": 1, "stale_copy": 3}),
+        ({"labelled_namespace": 1, "stale_copy": 1}, {"labelled_namespace": 1, "stale_copy": 3}),
+    ]
+    for own, answered in pages:
+        listing.withheld = own
+        page = await parked.search_query_recent_page(_call(), _page_of(blobs[-1]))
+        assert page is not None and page.coverage is not None
+        assert page.coverage.withheld == answered and page.coverage.complete is False
+        assert _held_by(blobs[-1]) == {"withheld": answered}
+    assert len(blobs) == 4
+
+
+async def test_a_listings_page_that_lists_more_sources_than_its_list_holds_stores_its_own_count(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page's own search past the cursor can list more sources that are not current
+    than the list it reads counts. Fails when such a page answers a count beside the
+    sources it lists, or when the list it stores for its next page holds fewer than the
+    page lists, so the page after it counts fewer than this one names."""
+    listing = _Listing(monkeypatch)
+    listing.sources = [
+        SourceCoverage(name="wiki-export", kind="wiki", state="behind"),
+        SourceCoverage(name="drive-export", kind="drive", state="paused"),
+        SourceCoverage(name="handbook", kind="wiki", state="current"),
+    ]
+    held = {**_blob([]), "incomplete": {"sources": 1}}
+    page = await parked.search_query_recent_page(_call(coverage="full"), ("page/x", 0, held))
+    assert page is not None and page.coverage is not None
+    cov = page.coverage
+    assert [source.state for source in cov.sources] == ["behind", "paused", "current"]
+    assert cov.sources_more is None and cov.complete is False
+    [row] = blobs
+    assert _held_by(row) == {"sources": 2}
+
+    # The page after it, whose own search lists none, counts the two.
+    listing.sources = []
+    following = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert following is not None and following.coverage is not None
+    assert following.coverage.sources_more == 2 and following.coverage.complete is False
 
 
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(
@@ -1220,7 +1583,7 @@ async def test_a_version_4_page_is_read_by_its_principal_alone(
     caller is answered `page_expired`, or when a reader of version 3 pages serves it."""
     _Listing(monkeypatch)
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(), knowledge, _note(), None)
+    await parked.continue_listing(_call(), knowledge, _note(), _whole())
     _stored(monkeypatch, blobs)
     sent = SearchInput.model_validate(knowledge["cut"]["next"]["arguments"])
     set_current_auth(_auth("bob"))
@@ -1250,7 +1613,7 @@ async def test_a_listing_s_next_call_reads_its_next_documents(
     cursor."""
     listing = _Listing(monkeypatch)
     knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
-    await parked.continue_listing(_call(), knowledge, _note(), None)
+    await parked.continue_listing(_call(), knowledge, _note(), _whole())
     _stored(monkeypatch, blobs)
     arguments = knowledge["cut"]["next"]["arguments"]
     assert arguments["query"] == "" and "kinds" not in arguments
