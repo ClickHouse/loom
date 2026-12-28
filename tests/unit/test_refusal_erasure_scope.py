@@ -649,8 +649,9 @@ async def test_a_waiting_row_past_the_bound_of_one_read_keeps_waiting(
     """`waiting` answers `WAITING_ROWS` rows at most, the oldest request first: a row of
     the scope past that bound is not answered, and keeps waiting."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
-    older, newer = _SAGA.format("8"), _SAGA.format("9")
-    await _store(ch, _saga("9"), _saga("8", age_h=72))
+    # The older request has the larger id, so the table's own order, by id, is not this one.
+    older, newer = _SAGA.format("9"), _SAGA.format("8")
+    await _store(ch, _saga("8"), _saga("9", age_h=72))
     until = datetime.now(UTC)
 
     found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)

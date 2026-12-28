@@ -2857,13 +2857,13 @@ abandoned, or under the ClickHouse authority one the restored ledger holds no su
 as one requested after the backup. Such a refusal ends when the erasure completes, once the
 run after the hold is placed again has replayed or requeued it, or when a later erasure of
 the same scope completes. That erasure pins the person hashes the waiting row pins beside
-its own, and before its completed row it writes the waiting row as completed at its own
-completion time and completes the erasure's ledger row, where the waiting row pins no hash
-it lacks and holds no label reach plan or the one it holds. A waiting row stays while the
-erasure's ledger row lists a shared head or a summary entry for its ClickHouse steps, or
-while it is a user erasure's and pins no person hash; under the ClickHouse authority
-neither applies. An erasure whose ledger row is open while the restored ClickHouse ledger
-holds no waiting row of it keeps refusing: no later erasure completes that ledger row
+its own, and before its completed row it writes the waiting row as completed and completes
+the erasure's ledger row, where the waiting row pins no hash it lacks and holds no label
+reach plan or the one it holds. A waiting row stays while the erasure's ledger row lists a
+shared head or a summary entry for its ClickHouse steps, or while it is a user erasure's
+and pins no person hash; under the ClickHouse authority neither applies. An erasure whose
+ledger row is open while the restored ClickHouse ledger holds no waiting row of it keeps
+refusing: no later erasure completes that ledger row
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
