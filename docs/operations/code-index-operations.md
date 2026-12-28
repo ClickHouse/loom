@@ -760,7 +760,7 @@ cadence setting and default is in the [workers reference](../reference/workers.m
 
 | Worker                 | Flag                                     | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ---------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds indexed files whose chunks predate their content at head and heals up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` per pass. Every `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` it purges the rows of a namespace's prefix twin that searches no longer serve, with a lightweight `DELETE` ([maintenance](maintenance.md#compaction-and-optimize)). Builds self-service first indexes.                                                                                                                     |
+| `code_ingest`          | `LOOM_CODE_INGEST_ENABLED` (on)          | every `LOOM_CODE_INGEST_INTERVAL_SECONDS`: fetch, then per first-parent commit re-chunk only changed content, refresh symbols and edges, tombstone deletions, build the merged PR's context pack, advance `git_head`. Hourly it also finds the files at head with no index row or with chunks older than their content, and ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS` of them, the files with no row first. Every `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` it purges the rows of a namespace's prefix twin that searches no longer serve, with a lightweight `DELETE` ([maintenance](maintenance.md#compaction-and-optimize)). Builds self-service first indexes.                                                                   |
 | `code_embed_recovery`  | `LOOM_CODE_EMBED_RECOVERY_ENABLED`       | embeds chunks left without a vector (provider outage, `--phase index`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `code_pr_history`      | `LOOM_CODE_PR_HISTORY_ENABLED`           | syncs newly merged PRs from GitHub, a Forgejo host or the git history of an entry with `forge: git`, and walks a GitHub entry's history window back (`LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR`); resolves the commits runs reported to merged PRs ([commits and pull requests](../features/runs.md#commits-and-pull-requests)), counted as `links_resolved` and `links_pending` in `/v1/admin/workers.status`, beside `trailer_markers` and `trailers_ambiguous` for the runs a merged PR's `Loom-Run:` trailer named, and `pr_reads_queued` and `prs_unchanged` for the merged PR descriptions it queued for read-back and those it held already ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests)) |
 | `code_pr_decisions`    | `LOOM_CODE_PR_HISTORY_ENABLED`           | reads the merged PR descriptions `code_pr_history` queued in a trunk whose read-back is on and writes the decisions they state as undecided decisions, within a daily number of PRs (`LOOM_CODE_PR_DECISIONS_MAX_PER_DAY`) and the namespace's daily cost cap ([decisions in pull requests](../features/tasks-and-decisions.md#decisions-in-pull-requests))                                                                                                                                                                                                                                                                                                                                                                                |
@@ -3054,8 +3054,9 @@ lap costs one re-extraction per live file, at most
 pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
 the setting shortens that while passes have time left. During a rolling upgrade a worker of
 the previous version waits instead: its pass fails the ingest tier with kind
-`dependents_backlog`, which clears once a worker of this version runs the step. A drain
-whose own write would pass the record's limit fails, and the worker log names it:
+`dependents_backlog`. The record clears at the first pass of this version that lands a
+commit of the entry, finds none left to land, or serves the entry in full. A drain whose own
+write would pass the record's limit fails, and the worker log names it:
 `dependents scan record write passes its size limit`. The drain then cannot write the
 record, no setting clears it and the entry stays stalled: report it as a defect with that
 log line.
@@ -3088,6 +3089,21 @@ A tier's record is read where each reader already looks:
   kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
   no other runner keeps a tier's entry count: a tier run from cron with its worker off,
   or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+A tier that passes but falls behind is not failing, so none of these report it as a problem.
+Across many entries, the `loom.code.tiers_behind` gauge counts those more than
+`LOOM_CODE_STALE_AFTER_COMMITS` behind, with its own alert
+([telemetry](../features/observability/telemetry.md)). One entry far behind is the
+`code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
+no failing record on its watermark trails the fetched tip by more than
+`LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
+counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
+tier whose record fails is not counted there, and until it has failed
+`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+`LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
+pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
+stopping at their budget, and, for a compiler tier, more workers pods under the Postgres
+authority, or less work per run with ClickHouse alone.
 
 On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
 these: no other process opens its data directory, so the tier runs nowhere and its last

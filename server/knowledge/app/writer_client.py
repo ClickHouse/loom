@@ -210,7 +210,8 @@ async def forward_vectors(
 
 async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int | None:
     """Ask the holder at `address` to hand its lease to `lease`: the token it drew, None
-    when it did not answer within the TTL or no longer holds it."""
+    when it did not answer within the TTL, no longer holds it, or answered an error
+    because its stop failed."""
     body = {
         "name": lease.name,
         "holder": lease.holder,

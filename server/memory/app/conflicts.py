@@ -24,9 +24,9 @@ duplicate of an undecided peer, which automatic recall leaves out.
 A key-identified row (KEY_IDENTIFIED_TYPES) skips the merge, duplicate and
 refines steps and the pinned short-circuit: a row under another key is
 another row, so a close peer is only ever a conflict, or nothing when it says the same
-in another repository. A row judged alone (JUDGED_ALONE_TYPES: a definition,
-requirement, hypothesis or experiment) returns before any of this: it reads no peers and
-is always clear. Two of them conflict only through a `memory.link contradicts`.
+in another repository. A row judged alone (JUDGED_ALONE_TYPES) returns before any of
+this: it reads no peers and is always clear. Two of them conflict only through a
+`memory.link contradicts`.
 """
 
 from __future__ import annotations
@@ -268,8 +268,8 @@ async def same_key_mark(
     same subject holds the row's key live: a shared key is not proof of one attribute,
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
-    (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity, nor for a row that disputes nothing
+    (`keys_held_elsewhere`), nor for a row judged alone (`JUDGED_ALONE_TYPES`), whose key
+    is its identity, nor for a row that disputes nothing
     (`memory_stage.disputes_nothing`). `namespace`: where the row is stored; a row
     in a derived shadow, whose rows the resolver never reads, is owed nothing. One query;
     fail-open."""
@@ -1190,8 +1190,8 @@ async def apply_refines(
     recorded (`auto_resolution.refuse_outranked`), its id is added to `refused`, and the
     new row's id to `flagged` when the flag landed on it. The standing of a peer
     `decided` names (a writer's keep in review of the rows it was shown it replaces) is
-    not read: no row outranks a writer's decision. A pin, a lock or a row judged alone (a
-    definition, requirement, hypothesis or experiment) still refuses."""
+    not read: no row outranks a writer's decision. A pin, a lock or a row judged alone
+    (`JUDGED_ALONE_TYPES`) still refuses."""
     from server.core.ch import sequential_reads
     from server.memory.store import get_by_id, supersede_duplicates
 

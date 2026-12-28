@@ -1,5 +1,6 @@
-"""The scan threshold of each vector class (`server/core/vectors/index/thresholds.py`):
-one live setting per class, read at call time.
+"""The scan and exact thresholds of each vector class
+(`server/core/vectors/index/thresholds.py`): one live setting each per class, read at call
+time.
 
 A defect these fail on: a class with no threshold setting, a threshold read once and
 kept past a settings change, and a separate training floor that would cluster a
@@ -46,6 +47,17 @@ def test_each_class_reads_its_own_exact_threshold_live(monkeypatch: pytest.Monke
         monkeypatch.setattr(settings, name, rows)
     assert [thresholds.exact_rows(cls) for cls in _EXACT] == list(range(20_001, 20_008))
     assert {cls: thresholds.scan_rows(cls) for cls in _EXACT} == scans
+
+
+@pytest.mark.parametrize("cls", VECTOR_CLASSES)
+def test_each_class_reads_its_own_exact_setting_live(
+    cls: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = thresholds.exact_setting(cls)  # type: ignore[arg-type]
+    assert name == f"vector_method_threshold_exact_{cls}"
+    assert thresholds.exact_rows(cls) == getattr(settings, name)  # type: ignore[arg-type]
+    monkeypatch.setattr(settings, name, 23_456)
+    assert thresholds.exact_rows(cls) == 23_456  # type: ignore[arg-type]
 
 
 def test_no_module_names_a_training_floor() -> None:

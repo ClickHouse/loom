@@ -25,6 +25,7 @@ _DATA_TABLES = frozenset(
         "loom.audit_log",
         "loom.blacklist",
         "loom.content_screen_terms",
+        "loom.content_term_stats",
         "loom.delegation_consents",
         "loom.document_facet_items",
         "loom.document_facets",

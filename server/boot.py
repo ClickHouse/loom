@@ -1093,11 +1093,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # These three before the task copy, which reads from their heads the spellings of the
-    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
-    # too, and every person's email alias, removed ones too. An open erasure deletes its
-    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
-    # and the aliases' ClickHouse rows stay.
+    # These three before the task copy, which reads the spellings of the users of
+    # unfinished erasures from the heads of the first two, in a read that requires the
+    # third's copy: the registry, every single sign-on link, unlinked ones too, and every
+    # person's email alias, removed ones too. An open erasure deletes its person's aliases
+    # from the head when it resumes (pg_person_aliases.delete). The links' and the aliases'
+    # ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
     "table_copied:sso_links": _copy_sso_links,
     "table_copied:person_aliases": _copy_person_aliases,
@@ -2130,6 +2131,17 @@ async def _disconnect(ch: Any) -> None:
     await disconnect_content_shard_clients()
 
 
+def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse` startup gate: `SELECT 1` answers 1."""
+    from server.core import readiness
+
+    async def check() -> readiness.CheckResult:
+        row = await ch.query_one("SELECT 1 AS one")
+        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
+
+    return check
+
+
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     """The `clickhouse_floor` readiness check: unready while a replica below the floor
     serves, one downgraded or one that joined after boot. A read that fails or is slow
@@ -2200,12 +2212,9 @@ def register_readiness_checks(ch: Any) -> None:
         readiness,
         restore_state,
     )
+    from server.insights.app import capacity_class as capacity_class_app
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
-
-    async def _clickhouse() -> readiness.CheckResult:
-        row = await ch.query_one("SELECT 1 AS one")
-        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
 
     async def _migrations() -> readiness.CheckResult:
         from server.core.schema.status import schema_status
@@ -2227,7 +2236,7 @@ def register_readiness_checks(ch: Any) -> None:
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("clickhouse", _clickhouse_check(ch), ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
@@ -2235,6 +2244,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
     readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
+    # Reported, not required: a deployment past its capacity class still serves, and
+    # ops.incidents lists the failing check as the class-bound incident.
+    readiness.register(
+        "capacity_class", capacity_class_app.readiness_check, required=False, ttl_s=300.0
+    )
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
     readiness.register("code_audience_config", audience_config.readiness_check, required=False)

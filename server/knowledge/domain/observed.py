@@ -21,14 +21,14 @@ OBSERVED_MIGRATION: Final = 509
 # What a person reads before presenting, and its version: a present request echoes the
 # version it was shown, and one that names another is refused (`preview_changed`). A
 # change of the text raises the version.
-NOTICE_VERSION: Final = 1
+NOTICE_VERSION: Final = 2
 NOTICE: Final = (
     "Loom lists and fetches the items your account can open in this source with your "
     "account, on the source's schedule, so the upstream's logs show these reads under your "
     "name. Loom stores one copy of each item, readable by you and by each other presenter "
     "whose own account can open it, and mines decisions from it where the source mines. "
-    "An item only you can open is stored only where you opt in, readable by you only. "
-    "Your credential is used only for this source. Stop presenting at any time in "
+    "An item no other presenter can open is stored only where you opt in, readable by you "
+    "only. Your credential is used only for this source. Stop presenting at any time in "
     "Connected accounts."
 )
 

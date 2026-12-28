@@ -43,15 +43,15 @@ class KnowledgeSourcePresenterSetInput(BaseModel):
     )
     single_presenter_opt_in: bool = Field(
         False,
-        description="With present true: store the items only you can open in this source, "
-        "readable by you only; default false. Not read with present false.",
+        description="With present true: store the items no other presenter can open in "
+        "this source, readable by you only; default false. Not read with present false.",
     )
     opt_in_spaces: list[Annotated[str, Field(min_length=1, max_length=SPACE_ID_MAX)]] = Field(
         default_factory=list,
         max_length=OPT_IN_SPACES_MAX,
-        description="With present true: the upstream spaces whose items only you can open are "
-        "stored, readable by you only, when single_presenter_opt_in is false; default none. "
-        "Not read with present false.",
+        description="With present true: the upstream spaces whose items no other presenter "
+        "can open are stored, readable by you only, when single_presenter_opt_in is false; "
+        "default none. Not read with present false.",
     )
 
 

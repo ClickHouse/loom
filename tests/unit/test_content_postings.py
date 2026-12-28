@@ -1,8 +1,8 @@
 """The postings and term counts of content namespaces
-(server/knowledge/domain/content_postings.py), their statistics cache
-(server/knowledge/app/content_bm25.py) and the recount's steps
+(server/knowledge/domain/content_postings.py) and the recount's steps
 (server/knowledge/app/content_recount.py), with no ClickHouse: a fake shard client, and
-clickhouse-local for the word split the cell's postings use and for the statistics read."""
+clickhouse-local for the word split the cell's postings use and for the statistics read.
+The lexical leg's plan and the term statistics are in test_content_term_stats.py."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
-from server.knowledge.domain.content_postings import Chunk, NamespaceStats, TermStats
+from server.knowledge.domain.content_postings import Chunk, ScopeStats, TermStats
 from server.knowledge.domain.hidden_text import HELD, ChunkMark, HiddenSpan
 from server.knowledge.store import content_postings as store
 from server.workers import leader, pass_context
@@ -247,7 +247,7 @@ def test_the_delta_token_names_the_namespace_the_version_and_the_change() -> Non
 
 
 def _crossings(levels: dict[int, int]) -> list[tuple[int, int, int]]:
-    """`TermStats.crossings` of a term's postings by level, as `store.STATS_SQL` keeps them:
+    """`TermStats.crossings` of a term's postings by level, as `store.stats_sql` keeps them:
     each level, best first, where the running count reaches a power of two, and the last."""
     held = sorted((lv, n) for lv, n in levels.items() if n > 0)
     out: list[tuple[int, int, int]] = []
@@ -290,85 +290,32 @@ def test_the_statistics_read_sums_each_term_and_returns_its_crossings_alone() ->
     # Another org's rows on the same shard.
     found = clickhouse_local.run(
         [_term_df_ddl(), insert(5, rows), insert(5, later), insert(6, rows)],
-        store.STATS_SQL,
+        store.stats_sql(
+            "org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)} "
+            "AND term IN {terms:Array(UInt64)}"
+        ),
         {"org_id": 5, "ns_ids": [1, 2, 3], "terms": [0, a, b, c]},
     )
-    stats = postings.namespace_stats(found)
-    assert len(found) == 5 and set(stats) == {1, 2}
-    assert (stats[1].chunks, stats[1].length) == (9, 1850)
-    held = stats[1].terms[a]
+    stats = {
+        (int(r["ns_id"]), int(r["term"])): postings.term_stats(r["chunks"], r["crossings"])
+        for r in found
+    }
+    assert len(found) == 5 and {ns for ns, _ in stats} == {1, 2}
+    corpus = next(r for r in found if (int(r["ns_id"]), int(r["term"])) == (1, 0))
+    assert (int(corpus["chunks"]), int(corpus["postings"])) == (9, 1850)
+    held = stats[1, a]
     assert held.chunks == len(common)
     assert list(held.crossings) == _crossings(common)
     # Hundreds of levels hold postings; about a dozen are kept.
     assert len(common) > 500 and len(held.crossings) <= sum(common.values()).bit_length() + 1
-    assert stats[1].terms[b] == TermStats(2, ((40, 0, 3),))
-    assert stats[1].terms[c] == TermStats(0, ())
-    assert (stats[2].chunks, stats[2].length) == (0, 0)
-    assert stats[2].terms == {a: TermStats(6, ((2, 0, 6),))}
-    summed = postings.summed(stats.values(), [a, b])
+    assert stats[1, b] == TermStats(2, ((40, 0, 3),))
+    assert stats[1, c] == TermStats(0, ())
+    assert (2, 0) not in stats
+    assert stats[2, a] == TermStats(6, ((2, 0, 6),))
+    terms = {t: postings.merged([s for (_, u), s in stats.items() if u == t]) for t in (a, b)}
+    summed = postings.summed(ScopeStats(9, 1850, {t: s for t, s in terms.items() if s}), [a, b])
     assert (summed.n, summed.avgdl) == (9, 1850 / 9)
     assert summed.idfs == {a: bm25.idf(held.chunks + 6, 9), b: bm25.idf(2, 9)}
-
-
-def _read(levels: dict[int, int], r: postings.TermRange) -> float:
-    """The postings `r` reads of a term whose postings by level are `levels`."""
-    above = sum(n for lv, n in levels.items() if lv < r.last_level)
-    at = levels.get(r.last_level, 0)
-    return above + (at if r.cutoff is None else at * r.cutoff / (1 << 64))
-
-
-def test_a_term_range_reads_down_to_the_level_that_reaches_the_read() -> None:
-    crossings = ((0, 0, 10), (40, 10, 50), (1023, 60, 100))
-    r = postings.term_range(1, 7, crossings, 30)
-    assert r is not None and r.last_level == 40
-    # The 20 left of the read, a quarter more, of the level's 50: half the posting keys.
-    assert r.cutoff == 1 << 63
-    whole = postings.term_range(1, 7, crossings, 1000)
-    assert whole is not None and (whole.last_level, whole.cutoff) == (1023, None)
-    # A cut-off past the level's keys reads all of it.
-    full = postings.term_range(1, 7, crossings, 55)
-    assert full is not None and (full.last_level, full.cutoff) == (40, None)
-    assert postings.term_range(1, 7, (), 30) is None
-    # A cut-off is a posting key, never past the last one.
-    tiny = postings.term_range(1, 7, ((0, 0, 1 << 62),), 1)
-    assert tiny is not None and tiny.cutoff is not None and 0 < tiny.cutoff < 1 << 64
-    # Levels 0 to 7 hold one posting each, and 0, 1, 3 and 7 are kept: a read of 6 ends in
-    # level 5, not kept, so the range reads the 7 postings above level 7.
-    ones = dict.fromkeys(range(8), 1)
-    assert _crossings(ones) == [(0, 0, 1), (1, 1, 1), (3, 3, 1), (7, 7, 1)]
-    assert postings.term_range(1, 7, _crossings(ones), 6) == postings.TermRange(1, 7, 6, None)
-
-
-def test_a_term_range_reads_at_least_its_read_and_fewer_than_twice() -> None:
-    rng = random.Random(3)
-    for _ in range(300):
-        levels = {lv: rng.choice([1, 1, 2, 5, 40, 900]) for lv in rng.sample(range(1024), 300)}
-        total = sum(levels.values())
-        for read in (1, 2, 3, 1000, 1024, 1500, 3000, 8192, 10_000, total, total + 1):
-            r = postings.term_range(1, 7, _crossings(levels), read)
-            assert r is not None
-            got = _read(levels, r)
-            if total <= read:
-                assert (r.last_level, r.cutoff, got) == (max(levels), None, total)
-            else:
-                assert read <= got < 2 * read, (read, got)
-
-
-def test_a_narrow_reader_widens_its_read() -> None:
-    def widen(share: float | None) -> float:
-        return postings.widening(share, below=0.3, most=8.0)
-
-    assert [widen(s) for s in (1.0, 0.3, 0.1, 0.0375, 0.03, 0.0, None)] == pytest.approx(
-        [1.0, 1.0, 3.0, 8.0, 8.0, 8.0, 8.0]
-    )
-    t = postings.term_id("alpha")
-    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, ((0, 0, 10_000),))})}
-    (one,) = postings.ranges(stats, [t], {1: 1.0}, per_term=1000, widen_below=0.3, widen_max=8)
-    (three,) = postings.ranges(stats, [t], {1: 0.1}, per_term=1000, widen_below=0.3, widen_max=8)
-    assert one.cutoff is not None and three.cutoff is not None
-    assert three.cutoff / one.cutoff == pytest.approx(3.0, rel=1e-6)
-    # A term the namespace does not hold reads nothing.
-    assert postings.ranges(stats, [t + 1], {}, per_term=10, widen_below=0.3, widen_max=8) == []
 
 
 # Document keys as the shards hold them, the bounds of the key space among them.
@@ -421,52 +368,6 @@ def test_one_row_a_chunk_version() -> None:
     assert postings.one_per_chunk([hit, hit._replace(group_index=5), other]) == [hit, other]
 
 
-def test_the_leg_statement_reads_one_range_a_term_and_only_readable_groups() -> None:
-    ranges = [
-        postings.TermRange(1, 7, 3, 1 << 63),
-        postings.TermRange(2, 7, 1015, None),
-    ]
-    readable = store.readable_groups({1: [0, 4], 2: [1]})
-    sql, params = store.leg_sql(9, ranges, {7: 1.5}, 200.0, readable, 200)
-    assert sql.count("term = {t0:UInt64}") == 1 and sql.count("term = {t1:UInt64}") == 1
-    assert "level = {l0:UInt16} AND doc_key8 <= {k0:UInt64}" in sql
-    assert "level <= {l1:UInt16}" in sql
-    assert (params["l0"], params["k0"], params["l1"]) == (3, 1 << 63, 1015)
-    assert "k1" not in params
-    assert (params["rn0"], params["rg0"], params["rn1"], params["rg1"]) == (1, [0, 4], 2, [1])
-    assert store.readable_groups({}) == ("0", {})
-
-
-def test_the_leg_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    t = postings.term_id("alpha")
-    stats = {1: NamespaceStats(100, 1000, {t: TermStats(5, ((0, 0, 10_000),))})}
-    s = content_bm25.settings
-    monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
-    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.3)
-    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 8.0)
-
-    def cutoff(share: float) -> int:
-        (r,) = content_bm25.leg_ranges(stats, [t], {1: share})
-        assert r.cutoff is not None
-        return r.cutoff
-
-    full = cutoff(1.0)
-    assert cutoff(0.1) / full == pytest.approx(3.0, rel=1e-6)
-    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 2.0)
-    assert cutoff(0.1) / full == pytest.approx(2.0, rel=1e-6)
-    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.1)
-    assert cutoff(0.1) == full
-    monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 500)
-    assert cutoff(1.0) / full == pytest.approx(0.5, rel=1e-6)
-    monkeypatch.setattr(s, "knowledge_content_lexical_candidates", 50)
-    ranges = content_bm25.leg_ranges(stats, [t], {1: 1.0})
-    readable = store.readable_groups({1: [0]})
-    _, params = content_bm25.leg_statement(
-        9, ranges, postings.summed(stats.values(), [t]), readable
-    )
-    assert params["keep"] == 50
-
-
 def test_the_recount_runs_on_its_interval_within_its_own_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -509,102 +410,15 @@ def test_a_recount_steps_through_even_term_ranges_with_its_heavy_terms_in_slices
 
 
 class FakeShard:
-    """A content shard client that answers `term_df` reads from rows and records what is
-    sent."""
+    """A content shard client that records what is sent."""
 
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
-        self.rows = rows or []
-        self.reads: list[dict[str, Any]] = []
+    def __init__(self) -> None:
         self.inserts: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        self.reads.append(dict(params or {}))
-        p = params or {}
-        return [
-            r
-            for r in self.rows
-            if r["ns_id"] in p.get("ns_ids", ()) and r["term"] in p.get("terms", ())
-        ]
 
     async def insert(
         self, table: str, rows: list[dict[str, Any]], settings: dict[str, Any] | None = None
     ) -> None:
         self.inserts.append((table, rows, settings))
-
-
-def _row(ns_id: int, term: int, chunks: int, postings: int) -> dict[str, Any]:
-    """A row of `store.STATS_SQL`: a term whose postings are all in level 2."""
-    return {
-        "ns_id": ns_id,
-        "term": term,
-        "chunks": chunks,
-        "postings": postings,
-        "crossings": [(2, 0, postings)],
-    }
-
-
-async def test_statistics_read_once_per_shard_cold_and_not_warm() -> None:
-    content_bm25.reset_cache()
-    a = postings.term_id("alpha")
-    c = FakeShard([_row(1, 0, 4, 40), _row(1, a, 2, 3), _row(2, 0, 6, 60)])
-    cold = await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1, 2, 3], terms=[a])
-    assert len(c.reads) == 1
-    assert (cold[1].chunks, cold[1].terms[a].chunks, cold[2].terms) == (4, 2, {})
-    assert (cold[3].chunks, cold[3].length, cold[3].terms) == (0, 0, {})
-    warm = await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1, 2], terms=[a])
-    assert len(c.reads) == 1 and warm == {1: cold[1], 2: cold[2]}
-    # A namespace that holds nothing and a term a namespace lacks are cached as empty; a
-    # new term is read for its own.
-    assert warm[2].terms == {}
-    await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[2, 3], terms=[a])
-    assert len(c.reads) == 1
-    b = postings.term_id("beta")
-    await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1], terms=[a, b])
-    assert c.reads[-1]["terms"] == [postings.CORPUS_TERM, b]
-
-
-async def test_statistics_are_not_served_past_their_ttl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    a = postings.term_id("alpha")
-    c = FakeShard([_row(1, a, 2, 3)])
-    content_bm25.reset_cache()
-    now = [1_000.0]
-    monkeypatch.setattr(content_bm25, "time", SimpleNamespace(time=lambda: now[0]))
-    monkeypatch.setattr(content_bm25.settings, "knowledge_bm25_corpus_ttl_s", 60.0)
-    await content_bm25.namespace_stats(c, shard=1, org_id=6, ns_ids=[1], terms=[a])
-    now[0] += 59
-    await content_bm25.namespace_stats(c, shard=1, org_id=6, ns_ids=[1], terms=[a])
-    assert len(c.reads) == 1
-    now[0] += 1
-    await content_bm25.namespace_stats(c, shard=1, org_id=6, ns_ids=[1], terms=[a])
-    assert len(c.reads) == 2
-    # The setting is live: lowered, it ends an entry read under the old one.
-    monkeypatch.setattr(content_bm25.settings, "knowledge_bm25_corpus_ttl_s", 0.5)
-    now[0] += 1
-    await content_bm25.namespace_stats(c, shard=1, org_id=6, ns_ids=[1], terms=[a])
-    assert len(c.reads) == 3
-
-
-async def test_the_term_cache_is_bounded_by_the_levels_it_keeps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    content_bm25.reset_cache()
-    a = postings.term_id("alpha")
-    three = [(0, 0, 1), (1, 1, 2), (2, 3, 4)]
-    c = FakeShard([{**_row(ns, a, 1, 7), "crossings": three} for ns in (1, 2, 3, 4)])
-    monkeypatch.setattr(content_bm25._TERMS, "maxweight", 10)
-    cold = await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1, 2, 3, 4], terms=[a])
-    assert {ns: s.terms[a].crossings for ns, s in cold.items()} == dict.fromkeys(
-        (1, 2, 3, 4), tuple(three)
-    )
-    # Each entry weighs its three levels and one: two fit, the namespaces read last.
-    assert (len(content_bm25._TERMS), content_bm25._TERMS.weight) == (2, 8)
-    await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[3, 4], terms=[a])
-    assert len(c.reads) == 1
-    await content_bm25.namespace_stats(c, shard=1, org_id=5, ns_ids=[1], terms=[a])
-    assert len(c.reads) == 2 and c.reads[-1]["ns_ids"] == [1]
-    content_bm25.reset_cache()
 
 
 # A mark's insert time as the driver reads a DateTime64: a naive UTC wall time.

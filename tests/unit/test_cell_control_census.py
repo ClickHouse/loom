@@ -512,6 +512,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The term statistics refresh's delete of a slice whose namespace left `active` while
+    # the refresh wrote it (`TABLE`, loom.content_term_stats): housekeeping of the counts.
+    "server/knowledge/store/content_term_stats.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
     # removed documents deleted by namespace and address, a source's rows written again
     # whole, queued for a spent or paused budget or pending again once its options change,

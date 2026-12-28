@@ -132,7 +132,8 @@ def _consumer(owner: ast.ClassDef, stem: str, field: str) -> ast.FunctionDef | N
         ):
             continue
         body = _body(member)
-        if not body or not member.args.args or member.args.args[0].arg != "self":
+        positional = member.args.posonlyargs or member.args.args
+        if not body or not positional or positional[0].arg != "self":
             continue
         match body[0]:
             case ast.If(

@@ -38,11 +38,11 @@ for a namespace of the request's org the gate read for the audience: every one u
 audience that narrows nothing (`Reach.narrowed`: the person the caller reads as by the
 person's own token, a delegation or a strict trusted caller, never by attribution), and
 under one that narrows, one the audience reads (a shadow by its target). A bot's runs for
-a person read its working namespace under an audience that does not read it, which only
-the namespace's label admits (docs/architecture/labels.md, "A bot's runs for people"), so
-it keeps `labelled` there. `public` and `internal` already say who reads; `personal`,
-`item_access` and `unknown` stay as they are, since a narrowed read leaves such items out
-and one that arrives must stay refusable.
+a person, and its own reads, read its working namespace under an audience that does not
+read it, which only the namespace's label admits (docs/architecture/labels.md, "Working
+for"), so it keeps `labelled` there. `public` and `internal` already say who reads;
+`personal`, `item_access` and `unknown` stay as they are, since a narrowed read leaves
+such items out and one that arrives must stay refusable.
 
 A namespace another org holds, such as a tracker a code scope names, never reads as the
 audience, which was resolved in the request's org, and with an audience or without one

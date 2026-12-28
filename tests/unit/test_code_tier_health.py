@@ -907,7 +907,7 @@ async def test_an_entry_a_held_call_stopped_is_not_recorded_healthy() -> None:
 
     fresh = PassBudget(started=time.monotonic(), stop_after=time.monotonic() + 600)
     await ingest_pass._run_leg(result, fresh, [plan], "walk", held)
-    ingest_pass._ingest_served(plan.cfg, result)
+    await ingest_pass._ingest_served(_StateRepo(), plan.cfg, result)
     assert result.unserved == {("o", "code-x")}
     assert result.tier_outcomes == {}
     assert not result.partial
@@ -931,8 +931,8 @@ async def test_a_held_commit_is_not_recorded_healthy(monkeypatch: pytest.MonkeyP
     stream = pass_stream.CommitStream(_Cfg(), _StateRepo(), "b" * 40, "a" * 40, ["c" * 40], result)
     stream._ctx = {}
     assert await stream.step(None) is False
-    ingest_pass._ingest_served(_Cfg(), result)
-    assert result.tier_outcomes == {}
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
+    assert result.tier_outcomes == {} and result.unblocked == set()
 
 
 @pytest.mark.asyncio
@@ -1052,7 +1052,8 @@ def test_a_full_disk_is_disk_even_when_the_transfer_hung_up() -> None:
     assert tier_health.classify(text) == "disk"
 
 
-def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
+@pytest.mark.asyncio
+async def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_full() -> None:
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
 
@@ -1061,9 +1062,85 @@ def test_an_ingest_pass_records_the_parser_tier_ok_only_for_an_entry_served_in_f
     result = CodeIngestResult()
     result.cut("code-y:walk", cfg=cut_cfg)
     for cfg in (_Cfg(), cut_cfg, other_org):
-        ingest_pass._ingest_served(cfg, result)
+        await ingest_pass._ingest_served(_StateRepo(), cfg, result)
     # another org's entry of the same namespace was served: the cut is not its
     assert result.tier_outcomes == {("o", "code-x", "ingest"): "", ("p", "code-y", "ingest"): ""}
+
+
+def _failing(kind: str, error: str) -> str:
+    """A failing ingest record of `kind`, as `recorder.record` stores it."""
+    return json.dumps(
+        {
+            "error": error,
+            "failed_passes": 148,
+            "failing_since": "2026-01-01T00:00:00+00:00",
+            "fix": "",
+            "kind": kind,
+            "last_failed_at": "2026-01-02T00:00:00+00:00",
+            "last_ok_at": "",
+            "state": "failing",
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "error", "unblocked", "readable", "cleared"),
+    [
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, True, True),
+        ("unknown", "commit bbbbbbbbbbbb: a write timed out", True, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", False, True, False),
+        ("dependents_backlog", "commit aaaaaaaaaaaa: ScanQueueFull", True, False, False),
+    ],
+    ids=["dependents_backlog", "another kind", "commits waited", "record unreadable"],
+)
+async def test_a_cut_pass_whose_commits_did_not_wait_clears_only_a_dependents_backlog_record(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    error: str,
+    unblocked: bool,
+    readable: bool,
+    cleared: bool,
+) -> None:
+    """A budget cut leaves the entry unserved, so its parser tier is not known healthy. A
+    `dependents_backlog` record says the next commit waits for the drain: an entry whose
+    commits did not wait this pass (one landed, or none was left) shows it no longer does,
+    and the recovered record is written. A record of another kind stays, since a commit
+    that did not wait says nothing about it, and so does the backlog record of an entry
+    whose commits waited or whose record cannot be read."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    now = datetime(2026, 1, 3, tzinfo=UTC)
+    monkeypatch.setattr(recorder, "utc_now", lambda: now)
+    stored = _failing(kind, error)
+    repo = _StateRepo({"tier_health:ingest": stored})
+    if not readable:
+
+        async def unreadable(org: str, ns: str, key: str) -> str:
+            raise RuntimeError("the state read timed out")
+
+        monkeypatch.setattr(repo, "get_state", unreadable)
+    result = CodeIngestResult()
+    result.cut("code-x:walk", cfg=_Cfg())
+    if unblocked:
+        result.unblocked.add(("o", "code-x"))
+    await ingest_pass._ingest_served(repo, _Cfg(), result)
+    for (org, ns, tier), failure in result.tier_outcomes.items():
+        await recorder.record(repo, org, ns, tier, failure or None)
+    if not cleared:
+        assert result.tier_outcomes == {} and repo.writes == []
+        return
+    assert json.loads(repo.state["tier_health:ingest"]) == {
+        "error": "",
+        "failed_passes": 0,
+        "failing_since": "",
+        "fix": "",
+        "kind": "",
+        "last_failed_at": "",
+        "last_ok_at": "2026-01-03T00:00:00+00:00",
+        "state": "ok",
+    }
 
 
 @pytest.mark.asyncio
@@ -1192,7 +1269,7 @@ async def test_a_walk_step_that_fails_in_its_own_handler_records_the_ingest_tier
     result = CodeIngestResult()
     run = ingest_pass._maybe_reconcile if step == "reconcile" else ingest_pass._maybe_rechunk
     await run(repo, _Cfg(), "a" * 40, result)  # logged, never raised
-    ingest_pass._ingest_served(_Cfg(), result)
+    await ingest_pass._ingest_served(_StateRepo(), _Cfg(), result)
     assert result.tier_outcomes[("o", "code-x", "ingest")] == f"{step}: RuntimeError"
 
 
