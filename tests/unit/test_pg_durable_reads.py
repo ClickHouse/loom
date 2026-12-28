@@ -161,17 +161,14 @@ _CALLERS = {
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
-    "server/memory/app/past_time_records.py": "the records whose head hides them, which a "
-    "record query at a past time drops; sends nothing",
     "server/memory/app/period_digest.py": "decides a write, which commits",
     "server/memory/app/pg_admission.py": "the barrier and the admission; a write commits",
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
-    "server/memory/app/records.py": "the heads `memory.record.query` serves and the records "
-    "whose head hides them, which `memory.record.history` drops (sends nothing); "
-    "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
-    "rows were read from ClickHouse, and commits the head it rewrites first",
+    "server/memory/app/records.py": "the heads `memory.record.query` serves (sends "
+    "nothing); a record rewrite's Postgres step only leaves records out of its ClickHouse "
+    "insert, whose rows were read from ClickHouse, and commits the head it rewrites first",
     "server/memory/app/records_boot.py": "the reconcile's heads are sent again, and the "
     "records no head holds closed, only through its own commit, which reads the keys' heads "
     "again under their locks",
@@ -223,6 +220,8 @@ _CALLERS = {
     "serve and feed the guidance on the answer, and send nothing; "
     "the pending heads of a proposal decision feed a write, which commits over the "
     "versions read",
+    "server/memory/store/record_query.py": "the records whose head hides them, which a "
+    "record history and a record query at a past time drop; sends nothing",
     "server/memory/store/records.py": "the heads of a key, of a decision and of a run to "
     "the caller; `live_writer_record` filters a request's read, which commits through "
     "`memory.set`",

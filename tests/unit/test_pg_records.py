@@ -1477,6 +1477,8 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
         ddl("memory_record_versions"),
         view("memory_record_versions_mv"),
         ddl("memory_record_fields"),
+        # The writers' rows the history judges an active record by: none here.
+        ddl("memory"),
     )
     await kept.insert("loom.memory_records", [_record(PRIOR)])
     reader = [LabelScope(targets=("team",))]
@@ -1525,6 +1527,8 @@ async def test_the_reconcile_relabels_a_version_published_with_the_defaults(
 
     assert (await repairs())[2] == []
     monkeypatch.setattr(h, "get_client", lambda: kept)
+    # The client the check of the writers' rows takes by default.
+    monkeypatch.setattr("server.core.ch.get_client", lambda: kept)
     (version,) = await h._records_by_ids("acme", "team", [PRIOR], history=True)
     assert (version.record_id, version.version, version.field_states) == (
         PRIOR,
