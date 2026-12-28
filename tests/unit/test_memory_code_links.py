@@ -26,6 +26,7 @@ from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
+from server.core.leases import LeaseBusy
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
@@ -43,6 +44,7 @@ from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.claims_fake import FakeLockTable
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_event_refs_store import _Recording as _Statements
 
@@ -5643,6 +5645,21 @@ async def test_a_linking_failure_still_rechecks_every_repository(monkeypatch) ->
     assert len(rechecked) == 1 and "TimeoutError" in rechecked[0].errors[0]
     # the failed linking leg is the supervisor's partial failure, not a clean pass
     assert ctx.count == 1 and ctx.first() == ("link", "TimeoutError", "backfill page timed out")
+
+
+@pytest.mark.asyncio
+async def test_a_killed_linking_process_keeps_an_erasure_waiting_two_minutes(monkeypatch) -> None:
+    table = FakeLockTable()
+    monkeypatch.setattr(code_link_pass.queue_locks, "_ch", table)
+    # taken, then neither renewed nor released: its process was killed
+    killed = await code_link_pass.queue_locks.take("code_links/queue")
+    table.advance(119)
+    with pytest.raises(LeaseBusy):
+        async with code_links.queue_lease(wait_s=0):
+            pass
+    table.advance(2)
+    async with code_links.queue_lease(wait_s=0) as erasure:
+        assert table.holder("code_links/queue") == erasure.holder != killed.holder
 
 
 @pytest.mark.asyncio
