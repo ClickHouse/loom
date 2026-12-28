@@ -125,10 +125,17 @@ async def _hand_over(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _refused(401, "AUTH_INVALID", "the writer listener's secret is required")
     body = await request.json()
-    token = await content_writer.hand_over(
-        str(body["name"]), str(body["holder"]), uuid.UUID(body["nonce"]), str(body["pod_address"])
-    )
-    return JSONResponse({"token": token})
+    name, holder = str(body["name"]), str(body["holder"])
+    nonce, address = uuid.UUID(body["nonce"]), str(body["pod_address"])
+    try:
+        handed = await content_writer.hand_over(name, holder, nonce, address)
+    except Exception as e:  # noqa: BLE001 — the operation reads an error as no token
+        log.warning("the writer listener could not hand a lease over: %s", type(e).__name__)
+        return _refused(500, "INTERNAL_ERROR", "the bucket's writer could not stop")
+    if handed is None:
+        return JSONResponse({"token": None})
+    token, wait_s = handed
+    return JSONResponse({"token": token, "wait_s": wait_s})
 
 
 def listener_app() -> Starlette:
@@ -192,7 +199,7 @@ async def start(client: ch.CHClient) -> Listener:
     """Start this process's writer listener. Refuses (RuntimeError) without the Postgres
     authority or the listener's secret, and when the batch log's table could lose an
     acknowledged row (`batch_logs.check_replicated`)."""
-    if pg.authority() != "postgres":
+    if not pg.enabled():
         raise RuntimeError("content_writer_port needs the Postgres authority")
     if not settings.content_writer_secret:
         raise RuntimeError("content_writer_port needs content_writer_secret")

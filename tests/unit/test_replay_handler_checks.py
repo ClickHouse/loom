@@ -1692,6 +1692,10 @@ _NOTES_NOTHING = {
         "cuts off)"
     ),
     "audience_withholds": "judges the request's narrowed audience, not the caller",
+    "audience_cuts": (
+        "judges the request's narrowed audience and the bot's working namespaces, not the "
+        "caller's role"
+    ),
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
     "holds_org_admin": "reads the token's own flat role, which a stored answer does not record",

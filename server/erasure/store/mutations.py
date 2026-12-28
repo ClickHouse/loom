@@ -33,6 +33,8 @@ from server.erasure.store.predicates import (
     NS_IN,
     READ_NS_HAS,
     READ_NS_HAS_ANY,
+    SHADOW_CLUSTERS_EQ,
+    SHADOW_CLUSTERS_IN,
 )
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
@@ -527,6 +529,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # a namespace's term statistics sit in every part of the table
+        "loom.content_term_stats",
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",
@@ -604,6 +608,10 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # A presenter's listings and the presenter sets that name a person: one person's
+        # rows sit among every presenter's of each source, and neither has a projection.
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
         # Decision stratum tasks and their labels: one user's rows sit in every task's
         # part, and the table has no projection.
         "loom.decision_strata",
@@ -758,10 +766,12 @@ async def wait_for_mutation(
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`), and the same for a label item's `mirror`;
-    `has(namespaces_read, {ns:String})` → `hasAny(namespaces_read, {ns:Array(String)})`."""
+    column name too (`memory_namespace`), and the same for a label item's `mirror` and a
+    shadow's clusters (`SHADOW_CLUSTERS_EQ`); `has(namespaces_read, {ns:String})` →
+    `hasAny(namespaces_read, {ns:Array(String)})`."""
     return (
-        where.replace(NS_EQ, NS_IN)
+        where.replace(SHADOW_CLUSTERS_EQ, SHADOW_CLUSTERS_IN)
+        .replace(NS_EQ, NS_IN)
         .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
         .replace(READ_NS_HAS, READ_NS_HAS_ANY)
     )

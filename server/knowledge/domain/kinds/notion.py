@@ -64,6 +64,8 @@ from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
     FACET_PREFIXES,
+    LISTING_CADENCE,
+    SINGLE_PRESENTER_OFFER,
     AuthorKind,
     Exposure,
     ExposureRoot,
@@ -143,7 +145,7 @@ SPEC = KindSpec(
     item_types=tuple(ITEM_FIELDS["notion"]),
     # '' for a copy written before pages carried a turn map.
     document_item_types=frozenset({"", "other_document", "meeting_transcript"}),
-    options=(AUTHOR_TAGS, UNSHARE_BOUND),
+    options=(AUTHOR_TAGS, UNSHARE_BOUND, LISTING_CADENCE, SINGLE_PRESENTER_OFFER),
     author_tags_default=frozenset(),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -975,6 +977,33 @@ def page_turn_map(
     return turn_map, {"transcript_unlabelled": unlabelled} if unlabelled else {}
 
 
+# What a page or database mention reads as once its title is left out
+# (`leave_out_mentions`): the same for every mention, so it names nothing.
+MENTION_LEFT_OUT: Final = "[a linked page]"
+# The mentions whose text is another page's title, which the store answers with that
+# title only to an account that opens the page.
+_TITLED_MENTIONS: Final = frozenset({"page", "database"})
+
+
+def leave_out_mentions(value: Any) -> int:
+    """Write every page and database mention in `value`, a page's blocks or properties
+    at any depth, as MENTION_LEFT_OUT with no link, in place; how many. The store
+    answers a mention's text with the mentioned page's title only to an account that
+    opens that page, so a page read through one person's account holds a title only they
+    may read."""
+    if isinstance(value, list):
+        return sum(leave_out_mentions(v) for v in value)
+    if not isinstance(value, dict):
+        return 0
+    mention = value.get("mention")
+    if value.get("type") == "mention" and isinstance(mention, dict):
+        if mention.get("type") not in _TITLED_MENTIONS:
+            return 0
+        value["plain_text"], value["href"] = MENTION_LEFT_OUT, None
+        return 1
+    return sum(leave_out_mentions(v) for v in value.values())
+
+
 def page_document(
     item: Mapping[str, Any],
     blocks: Sequence[Any],
@@ -1038,6 +1067,7 @@ __all__ = [
     "MAX_LEAD_CHARS",
     "MAX_LEAD_LINES",
     "MAX_PROPERTY_TAGS",
+    "MENTION_LEFT_OUT",
     "NOTION_QUEUE_MAX",
     "PAGE_IDS_PER_REQUEST",
     "PROPERTY_TAG",
@@ -1073,6 +1103,7 @@ __all__ = [
     "in_excluded_data_source",
     "is_gone",
     "items_exposure",
+    "leave_out_mentions",
     "lookup_cap",
     "mark_of",
     "page_document",

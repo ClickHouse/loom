@@ -21,7 +21,7 @@ from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
 from server.knowledge.domain.source_profile import SourceProfile
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource
 
 AuthorKind = Literal["person", "bot", "agent"]
 Status = Literal["current", "archived"]
@@ -86,6 +86,8 @@ class OptionSpec:
     answer: Callable[[Any], Any] = _same
     # Whether a source of these items takes it; None for a source of any items.
     for_items: Callable[[Sequence[Mapping[str, Any]]], bool] | None = None
+    # The `access` values of a source that takes it; None for a source of any access.
+    for_access: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +129,9 @@ class ExposureRoot:
 
     id: str
     title: str  # '' when no read gave it
-    kind: Literal["page", "database", "data_source"]
+    # `container`: a root of a kind with no page tree, as a source names it (a folder, a
+    # repository, a container a worker lists).
+    kind: Literal["page", "database", "data_source", "container"]
     items: int | None  # None when not counted
 
 
@@ -383,6 +387,40 @@ def parse_private_access(value: Any) -> dict[str, str]:
 # and while it is unset each document item type follows the kind's default.
 AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=parse_bool, expects="true or false")
 
+
+# The options of observed access, which every kind that offers it lists, each taken and
+# answered only by an observed source. The bounds of the listing cadence, in seconds: 15
+# minutes to a day.
+LISTING_CADENCE_MIN_S: Final = 900  # not a setting: the option's wire bounds
+LISTING_CADENCE_MAX_S: Final = 86_400  # not a setting: the option's wire bounds
+
+
+def _cadence(value: Any) -> int:
+    if type(value) is not int or not LISTING_CADENCE_MIN_S <= value <= LISTING_CADENCE_MAX_S:
+        raise ValueError
+    return value
+
+
+# How often an observed source lists each presenter's own account, in seconds. Refused
+# below the smallest cadence its rate holds for its presenters
+# (`observed.smallest_cadence_s`).
+LISTING_CADENCE = OptionSpec(
+    key="listing_cadence_s",
+    default=1_800,
+    parse=_cadence,
+    expects=f"a whole number of seconds, {LISTING_CADENCE_MIN_S:,} to {LISTING_CADENCE_MAX_S:,}",
+    for_access=frozenset({OBSERVED_ACCESS}),
+)
+# Whether an observed source offers its presenters the opt-in to storing the items only
+# they open: while it does not, such an item is held back whatever a presenter chose.
+SINGLE_PRESENTER_OFFER = OptionSpec(
+    key="single_presenter_offer",
+    default=True,
+    parse=parse_bool,
+    expects="true or false",
+    for_access=frozenset({OBSERVED_ACCESS}),
+)
+
 __all__ = [
     "AUTHOR_TAGS",
     "CAPABILITY_WORDS",
@@ -394,6 +432,9 @@ __all__ = [
     "Keyed",
     "KindLag",
     "KindSpec",
+    "LISTING_CADENCE",
+    "LISTING_CADENCE_MAX_S",
+    "LISTING_CADENCE_MIN_S",
     "ListedItem",
     "NativeDocument",
     "NumberedItems",
@@ -403,6 +444,7 @@ __all__ = [
     "PathOffer",
     "PermissionPaths",
     "REMOVE",
+    "SINGLE_PRESENTER_OFFER",
     "Stage",
     "Status",
     "Support",

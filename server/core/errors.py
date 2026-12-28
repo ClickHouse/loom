@@ -379,11 +379,9 @@ class ValidationError(LoomServerError):
     `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
     and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
     `mirror_purges` sent without `namespace`.
-    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
-    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
-    and with `public_grant_restricted`, `public_grant_role` or `public_grant_field_classes`
-    for a grant to `public` of a restricted collection, of a role above viewer or that
-    lists `field_classes`; nothing was written.
+    `grants.create` answers it with `reason` `public_grant_restricted`, `public_grant_role`
+    or `public_grant_field_classes` for a grant to `public` of a restricted collection, of a
+    role above viewer or that lists `field_classes`; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -2830,6 +2828,12 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    A grant to a person, a group or `everyone` (`grants.create`, `.invite`, `.approve`, a
+    join, and every other write of such a grant), and a person's source add, assignment
+    or acknowledgement that may need a collection-wide acknowledgement, answer it with
+    `reason: "fleet_unread"` and `retryable: true` while the versions the live processes
+    run cannot be read, so whether acknowledgements are kept is not known: nothing was
+    written, so resend the call.
     A write that makes or writes a namespace's mirror (`knowledge.source.add` of a
     mirrored source, `knowledge.source.worker.put` and `.put_identities` of one) answers it
     when the deployment's mirror latch could not be set first: nothing was written to the

@@ -88,6 +88,8 @@ async def test_two_adds_take_their_origin_s_default_and_list_and_inspect_say_why
             "kind": "notion",
             "items": [{"type": "page", "id": uuid.uuid4().hex}],
             "credential": "read-only-source-credential",
+            # Its path: a service token's acknowledgement stores it due.
+            "collection_wide_ack": "0" * 64,
             **extra,
         }
         r = await post(served, admin, "knowledge.source.add", body)

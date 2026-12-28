@@ -1381,6 +1381,13 @@ stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
 answers from the documents its caller may read then and keeps none (`replays=False`).
+`skill.review` and `memory.change_request_decide` admit only a person's own call, which
+their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
+which its handler alone judges, keeps none either (`dry_run_replays=False`), while a
+decision that landed keeps its answer. A `memory.set` or `memory.update_by_id` that names
+`disclosure` keeps none, a preview or a confirm (`Operation.keeps_answer`): its handler
+alone checks the person's dashboard session and their rights over each item and the
+target, so it decides every repeat, while the two ops' other calls keep theirs.
 Whatever an op declares, a call that kept the proof of a mirrored copy for the check
 before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
@@ -1606,7 +1613,8 @@ credential (`person_behind`), else the token's own actor (`process:sa:...`). A d
 extraction stores the owner when it is queued and stamps it on replay. A row with no writer
 (`''`, written before writers were recorded or by the previous build) is nobody's.
 
-`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.search`, `conversation.search_saved_messages` (both legs),
+`conversation.list_saved_messages`, `conversation.saved_status`, `conversation.get`,
 `conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
 session reach (`server/knowledge/app/session_reach.py`):
 
@@ -1619,10 +1627,12 @@ session reach (`server/knowledge/app/session_reach.py`):
   Record conversations switch is on, where every reader of the namespace reads every session,
   and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
   sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
-  `conversation.search_saved_messages` and the reads `memory.ask` makes inside the session reach
-  (its dated turns, the turns that state a counted value, a waiting batch's turns) serve such a
-  read no turn, the caller's own included. That is the rule and no failed read: the read is not
-  refused, and no answer's `degraded` names the turns left out.
+  `conversation.search_saved_messages`, `conversation.list_saved_messages` and the reads
+  `memory.ask` makes inside the session reach (its dated turns, the turns that state a counted
+  value, a waiting batch's turns) serve such a read no turn, the caller's own included. That is
+  the rule and no failed read: the read is not refused, and no answer's `degraded` names the
+  turns left out. `conversation.saved_status` answers message ids and no content, so no
+  audience narrows it: it reads inside the caller's own session reach.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
@@ -4461,13 +4471,19 @@ writes nothing into the namespace, such as a `viewer` token, has no such row to 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
 
 - **Fencing.** Recalled memory in a synthesis or extraction prompt, in the prompts of
-  `memory.ask`'s consistency and premise judges and in `memory.consolidate`'s merge prompt
-  is always wrapped in `<<memory LABEL NONCE>>` and
-  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is an
-  HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
+  `memory.ask`'s consistency and premise judges and of its deep pass's selector, and in
+  `memory.consolidate`'s merge prompt is always wrapped in `<<memory LABEL NONCE>>` and
+  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is
+  an HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
   a memory author cannot predict the closing marker; a forged one is neutralised. The
-  consolidation prompts, which nothing caches, draw a random nonce.
+  consolidation prompts, which nothing caches, draw a random nonce. The synthesis prompt
+  of `memory.ask` wraps the same way each knowledge passage, each raw conversation turn
+  and each working-memory block it quotes, and wraps in `<<data LABEL NONCE>>` blocks the
+  text its instructions quote: the names of amount candidates and a premise check's
+  premise and correction. Its blocks draw several codes, so its instructions add that a
+  block ends only at the closing marker that repeats the code of its opening marker
+  ([provenance](../features/provenance.md)).
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

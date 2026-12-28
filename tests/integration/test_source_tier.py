@@ -34,9 +34,12 @@ from tests.integration._resources import (
 )
 from tests.integration._source_states import stored_detail
 from tests.integration._sources import NAME, retirement, seed_source
+from tests.unit.notion_fake import PageStore
 
 REASON = "Shared test fixture for the release checks."
 OWNER = "owner@example.com"
+# The page a source names; each case adds it in an org of its own.
+PAGE = str(uuid.uuid4())
 # The audit rows of an add may land after its answer.
 _LANDED_S = 25.0
 
@@ -44,14 +47,21 @@ _LANDED_S = 25.0
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
     """`_in_process.served`, with a source's upstream probe answering, as for a source
-    whose items its credential reads."""
+    whose items its credential reads, and the page store answered by a fake, which an
+    add's acknowledgement reads what the source exposes from."""
+    from server.clients import notion
     from server.knowledge.app import source_probes
 
     monkeypatch.setattr(
         source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
     )
-    async with _in_process.served(monkeypatch) as client:
-        yield client
+    pages = httpx.AsyncClient(transport=httpx.MockTransport(PageStore().answer))
+    monkeypatch.setattr(notion, "get_client", lambda: pages)
+    try:
+        async with _in_process.served(monkeypatch) as client:
+            yield client
+    finally:
+        await pages.aclose()
 
 
 @pytest.fixture
@@ -93,10 +103,20 @@ def _add(org: str, ns: str, **tier: str) -> dict[str, Any]:
         "namespace": ns,
         "name": NAME,
         "kind": "notion",
-        "items": [{"type": "page", "id": str(uuid.uuid4())}],
+        "items": [{"type": "page", "id": PAGE}],
         "credential": "read-only-source-credential",
         **tier,
     }
+
+
+async def _acknowledged(
+    client: httpx.AsyncClient, token: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    """The add `body` naming its permission path: the person's acknowledgement of what the
+    source exposes, the hash its dry run answers."""
+    shown = await _post(client, token, "knowledge.source.add", {**body, "dry_run": True})
+    assert shown.status_code == 200, shown.text[:300]
+    return {**body, "collection_wide_ack": shown.json()["ack_hash"]}
 
 
 async def _answers(
@@ -169,7 +189,8 @@ async def test_an_add_of_another_tier_needs_an_admins_reason_and_audits_its_dige
     assert by_writer.json()["detail"]["reason"] == "admin_required"
     assert retirement(ch_client, org, ns) == []
 
-    added = await _post(served, admin, "knowledge.source.add", with_reason)
+    acknowledged = await _acknowledged(served, admin, with_reason)
+    added = await _post(served, admin, "knowledge.source.add", acknowledged)
     assert added.status_code == 200, added.text[:300]
     check = added.json()["tier_check"]
     assert (check["state"], check["override"]["reason"]) == ("override", REASON), check
@@ -245,7 +266,8 @@ async def test_an_override_binds_to_the_deployment_tier_it_was_given_for(
     admin = _person(mint_test_token, org, ns, ["admin", "writer"], "ana@example.com")
     viewer = _person(mint_test_token, org, ns, ["viewer"], "vera@example.com")
     with_reason = _add(org, ns, tier="production", tier_override_reason=REASON)
-    added = await _post(served, admin, "knowledge.source.add", with_reason)
+    acknowledged = await _acknowledged(served, admin, with_reason)
+    added = await _post(served, admin, "knowledge.source.add", acknowledged)
     assert added.status_code == 200, added.text[:300]
 
     for answer in await _answers(served, viewer, org, ns):
@@ -311,9 +333,13 @@ async def test_the_cli_add_of_another_tier_says_how_to_add_it_and_adds_it_with_a
         monkeypatch.delenv(name, raising=False)
     key = tmp_path / "credential"
     key.write_text("read-only-source-credential", encoding="utf-8")
-    page = json.dumps({"type": "page", "id": str(uuid.uuid4())})
+    # The hash of the acknowledgement the add sends, as its dry run answers it.
+    body = _add(org, ns, tier="staging", tier_override_reason=REASON)
+    ack = (await _acknowledged(served, admin, body))["collection_wide_ack"]
+    page = json.dumps({"type": "page", "id": PAGE})
     argv = ["knowledge", "source", "add", "--namespace", ns, "--org", org, "--name", NAME]
     argv += ["--kind", "notion", "--item-json", page, "--credential-file", str(key)]
+    argv += ["--collection-wide-ack", ack]
     argv += ["--tier", "staging", "--server-url", "http://loom.invalid", "--token", admin]
 
     code, _, err = await _loom(argv, capsys)

@@ -19,6 +19,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
     decode_assigned_source,
 )
+from server.knowledge.domain.kinds.github import BOT_SUFFIX
 from server.knowledge.domain.kinds.issues import (
     IgnoreLists,
     IssueComment,
@@ -300,6 +301,12 @@ def utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def bot_login(login: str) -> bool:
+    """Whether a stored login is a bot's. Comments and the ignore list's logins take the
+    same rule, since a listed comment matches only while their bot flags agree."""
+    return login.endswith(BOT_SUFFIX)
+
+
 def document_row(
     issue: dict[str, Any],
     comments: list[dict[str, Any]],
@@ -323,10 +330,11 @@ def document_row(
         (comment for comment in comments if comment["body"] or comment["author"]),
         key=lambda comment: (utc(comment["created_at"]), comment["comment_id"]),
     )
+    commenters = ignored.logins | ignored.comment_logins
     lists = IgnoreLists(
         labels=ignored.labels,
         issue_authors=ignored.logins,
-        comment_authors=ignored.logins | ignored.comment_logins,
+        comment_authors=frozenset((login, bot_login(login)) for login in commenters),
     )
     composed = None
     if issue["title"] or issue["body"] or issue["author"]:
@@ -346,14 +354,14 @@ def document_row(
                 labels=tuple(issue["labels"]),
                 author=issue["author"],
                 author_id=issue["author"],
-                author_non_human=issue["author"].endswith("[bot]"),
+                author_non_human=bot_login(issue["author"]),
                 opened_at=utc(issue["created_at"]),
                 body=issue["body"],
                 comments=tuple(
                     IssueComment(
                         author=comment["author"],
                         author_id=comment["author"],
-                        non_human=comment["author"].endswith("[bot]"),
+                        non_human=bot_login(comment["author"]),
                         created_at=utc(comment["created_at"]),
                         url="",
                         body=comment["body"],
@@ -365,7 +373,7 @@ def document_row(
             lists,
         )
     text = composed.text if composed else ""
-    kept = [comment for comment in listed if comment["author"] not in lists.comment_authors]
+    kept = [comment for comment in listed if comment["author"] not in commenters]
     return dict(
         number=issue["number"],
         item_id=issue["source_id"],

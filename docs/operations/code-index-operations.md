@@ -774,40 +774,39 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). On a
-ClickHouse-only deployment, triggers landing on different replicas coalesce into one pass.
-In Postgres mode the `code_ingest` pass takes the same lease for each entry it runs, skips
-an entry another process holds and writes nothing more for one whose lease it lost. Once
-the entry's own work in the pass has ended, it records the entry's tier health and gives
-up its lease. Its fetch may predate the push, so a trigger waits for the lease, whoever
-holds it, and then runs its own pass: within `wait_timeout_seconds` with `wait=true`, or
-in the background for up to the `code_ingest` deadline. Only a trigger that finds a
-refresh already running or waiting on its replica answers `already_running`. When the
-lease store does not answer, a call with `wait=true` fails with 503 and can be sent again,
-and a background trigger runs no pass. It answers 404 for a namespace no entry configures,
-so the pusher never decides what gets indexed. It works with the poller disabled
-(`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a deployment that no CI job has
-refreshed is the `code_repos_untriggered` health error
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`). The
+`code_ingest` pass takes the same lease for each entry it runs, skips an entry another
+process holds and writes nothing more for one whose lease it lost. Once the entry's own work
+in the pass has ended, it records the entry's tier health and gives up its lease. Its fetch
+may predate the push, so a trigger waits for the lease, whoever holds it, and then runs its
+own pass: within `wait_timeout_seconds` with `wait=true`, or in the background for up to the
+`code_ingest` deadline. Only a trigger that finds a refresh already running or waiting on
+its replica answers `already_running`. When the lease store does not answer, a call with
+`wait=true` fails with 503 and can be sent again, and a background trigger runs no pass. It
+answers 404 for a namespace no entry configures, so the pusher never decides what gets
+indexed. It works with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository
+of such a deployment that no CI job has refreshed is the `code_repos_untriggered` health
+error
 ([trigger-only deployments](../features/code-index/freshness.md#trigger-only-deployments)).
 After the pass it rechecks the memories linked to the namespace's code under the link
 worker's per-repository lease, with no model call, so link state does not wait for the
-`memory_code_links` interval; a busy lease or a failed recheck is logged and left to
-that worker.
+`memory_code_links` interval; a busy lease or a failed recheck is logged and left to that
+worker.
 
 `loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
 namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
-resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
-a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
-exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
-mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
-loses the lease before its last write stops with exit 1; run it again to resume. A backfill
-that loses it while its `--workers` processes retire, as they drain their last writes, waits
-for them: it keeps its exit and says so, unless one of them exits non-zero for a reason
-other than a Ctrl-C or SIGTERM: that fails the run. Under ClickHouse alone a `code.refresh`
-sent while one of these runs holds the lease answers `already_running` and runs no pass; in
-Postgres mode it waits for the lease, and runs none when the run outlasts that wait. With
-the poller off, send the trigger again once the run ends: a push that landed during it stays
-unindexed until the next trigger.
+resolves the head to its end. Each waits for the lease up to the `code_ingest` deadline.
+While a run holds it, neither a refresh nor the pass indexes the entry. `loom code ship`
+waits for the lease up to the same deadline, then exits 75 naming its holder. A run whose
+wait ends with the lease still held stops before its first write and names the holder, such
+as `the code_ingest pass on <host>:<pid>:<id>`. When the lease store does not answer, the
+run stops too. A run that loses the lease before its last write stops with exit 1; run it
+again to resume. A backfill that loses it while its `--workers` processes retire, as they
+drain their last writes, waits for them: it keeps its exit and says so, unless one of them
+exits non-zero for a reason other than a Ctrl-C or SIGTERM: that fails the run. A
+`code.refresh` sent while one of these runs holds the lease waits for it, and runs no pass
+when the run outlasts that wait. With the poller off, send the trigger again once the run
+ends: a push that landed during it stays unindexed until the next trigger.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 
@@ -3054,8 +3053,9 @@ lap costs one re-extraction per live file, at most
 pass: a repository of 70,000 files at 700 files a pass takes about 100 passes, and raising
 the setting shortens that while passes have time left. During a rolling upgrade a worker of
 the previous version waits instead: its pass fails the ingest tier with kind
-`dependents_backlog`, which clears once a worker of this version runs the step. A drain
-whose own write would pass the record's limit fails, and the worker log names it:
+`dependents_backlog`. The record clears at the first pass of this version that lands a
+commit of the entry, finds none left to land, or serves the entry in full. A drain whose own
+write would pass the record's limit fails, and the worker log names it:
 `dependents scan record write passes its size limit`. The drain then cannot write the
 record, no setting clears it and the entry stays stalled: report it as a defect with that
 log line.
@@ -3088,6 +3088,21 @@ A tier's record is read where each reader already looks:
   kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
   no other runner keeps a tier's entry count: a tier run from cron with its worker off,
   or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+A tier that passes but falls behind is not failing, so none of these report it as a problem.
+Across many entries, the `loom.code.tiers_behind` gauge counts those more than
+`LOOM_CODE_STALE_AFTER_COMMITS` behind, with its own alert
+([telemetry](../features/observability/telemetry.md)). One entry far behind is the
+`code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
+no failing record on its watermark trails the fetched tip by more than
+`LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
+counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
+tier whose record fails is not counted there, and until it has failed
+`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+`LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
+pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
+stopping at their budget, and, for a compiler tier, more workers pods under the Postgres
+authority, or less work per run with ClickHouse alone.
 
 On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
 these: no other process opens its data directory, so the tier runs nowhere and its last

@@ -10,7 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR, ROUTER_MIGRATIONS_DIR
+from server.core.paths import (
+    CONTENT_MIGRATIONS_DIR,
+    MIGRATIONS_DIR,
+    PG_MIGRATIONS_DIR,
+    ROUTER_MIGRATIONS_DIR,
+)
 from server.core.schema.journal import migration_order, sorted_migrations, through_target
 
 # The free numbers in the ClickHouse journal's older files. Nothing takes them; a baseline
@@ -80,9 +85,10 @@ def test_target_compares_numbers_not_names() -> None:
     [
         (PG_MIGRATIONS_DIR, {0}, POSTGRES_MERGED_REPEATS),
         (ROUTER_MIGRATIONS_DIR, {0}, set()),
+        (CONTENT_MIGRATIONS_DIR, {0}, set()),
         (MIGRATIONS_DIR, CLICKHOUSE_OLD_GAPS, set()),
     ],
-    ids=["postgres", "router", "clickhouse"],
+    ids=["postgres", "router", "content-shard", "clickhouse"],
 )
 def test_journals_leave_no_new_gap(
     directory: Path, old_gaps: set[int], merged_repeats: set[int]

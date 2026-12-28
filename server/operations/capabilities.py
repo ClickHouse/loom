@@ -51,7 +51,9 @@ def capability_snapshot() -> dict[str, Any]:
             # The request shapes the handler prices separately
             "shape_budgets_p99_ms": {k: int(v) for k, v in op.shape_budgets_p99_ms.items()},
             "idempotent": bool(op.idempotent),
-            # Whether a resend of a keyed call is answered with the first call's answer
+            # Whether a resend of a keyed call is answered with the first call's answer.
+            # An op that says so can still keep no answer of some of its calls, by their
+            # input (`dry_run_replays`, `keeps_answer`), which this does not name.
             "replays": not op.read_only and op.replays,
             "audit": bool(op.audit),
             "request_fields": sorted(op.input_model.model_fields),

@@ -1000,12 +1000,11 @@ async def test_the_next_call_keeps_the_reviewed_hit_and_its_output_options(
     from server.memory.app import search_pages
     from server.memory.app.loom_search import parked
     from server.memory.app.loom_search.handler import handle_search
-    from server.memory.domain.request_repo import set_request_repo, set_request_repos
+    from server.memory.domain.request_repo import set_request_repo
 
     monkeypatch.setattr(search_pages, "get_client", lambda: world.pages)
     monkeypatch.setattr(parked, "get_client", lambda: world.pages)
     set_request_repo("repo:aaaaaaaaaa")
-    set_request_repos("")
     tags = ["bills"]
     if scope == "repo":
         tags.append("repo:bbbbbbbbbb")

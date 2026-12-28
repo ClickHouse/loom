@@ -1173,3 +1173,8 @@ def test_writes_in_attribute_receivers_still_bind_in_the_surrounding_scope() -> 
     variables = {"entry": 1, "cache": 1, "send": 1, "hint": 1}
     assert _bindings(module) == {**variables, "name": 1, "key": 1}
     assert _bindings(module, namespace_only=True) == variables
+
+
+def test_annotation_targets_can_evaluate_assignments_without_binding_a_bare_name() -> None:
+    module = ast.parse("name: str\n(other := value).tag: int\nitems[(index := 0)]: str\n")
+    assert _bindings(module, namespace_only=True) == {"other": 1, "index": 1}

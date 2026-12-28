@@ -2143,6 +2143,11 @@ settings:
   # warn. [live]
   # code_tier_failing_error_lag_commits: 100
 
+  # An entry whose code-index tier is not failing but trails the fetched tip by more
+  # than this many commits counts in the `code_tier_far_behind` health problem (warn).
+  # [live]
+  # code_tier_far_behind_commits: 100
+
   # --- code.callers ---
 
   # code.callers/callees: a bare name with more distinct definitions than this returns
@@ -4649,24 +4654,59 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg on a content shard reads of a query term in a namespace,
-  # heaviest first: about this many, up to twice as many
+  # Postings the lexical leg over content shards reads of a query term across the whole
+  # search scope, before the read margin: the planner sets one level and key cut-off a
+  # term from the scope's term statistics, and every shard reads its part of them
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_postings_per_term: 1024
+  # knowledge_content_lexical_postings_per_term: 16384
+
+  # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
+  # aims a term's read at, so the read covers the scope's best postings of the term
+  # though the counts between two kept levels are estimated
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_read_margin: 2.0
+
+  # The share of a search scope's chunks above which a query term draws no lexical
+  # candidates on content shards: the leg reads none of its postings, and its IDF stays
+  # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
+  # [live]
+  # knowledge_content_lexical_df_share_cap: 0.1
 
   # Chunk versions the lexical leg on a content shard keeps, its best by BM25
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_candidates: 200
 
-  # The share of a content namespace a caller can read below which its lexical leg reads
-  # more postings a term: this share over the caller's times as many, at most
+  # The share of a search scope a caller can read below which the lexical leg reads more
+  # postings a term: this share over the caller's times as many, at most
   # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_below_share: 0.3
 
-  # The most times a narrow caller's lexical leg on a content shard widens its read
+  # The largest factor by which the lexical leg widens its read of a term for a caller
+  # who can read little of the search scope
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_max: 8.0
+
+  # Seconds between passes of the refresh that copies the term counts content shards
+  # changed into the cell's term statistics, which the lexical leg plans from
+  # (docs/architecture/content-shards.md#term-statistics). [restart]
+  # knowledge_content_term_stats_interval_seconds: 3600
+
+  # Seconds after an hour ends before the term statistics refresh reads the counts
+  # changed in it: longer than a content writer's count insert takes, so none still adds
+  # to the hour (docs/architecture/content-shards.md#term-statistics). [live]
+  # knowledge_content_term_stats_settle_s: 300.0
+
+  # Seconds one term statistics refresh pass may run. Each shard's turn takes an even
+  # share of what is left, so a large hour is copied over several passes and no shard
+  # waits for another's backlog (docs/architecture/content-shards.md#term-statistics).
+  # [restart]
+  # knowledge_content_term_stats_pass_seconds: 1800
+
+  # Seconds before the next term statistics refresh pass when a pass ran out of time
+  # with hours left to copy (docs/architecture/content-shards.md#term-statistics).
+  # [restart]
+  # knowledge_content_term_stats_behind_interval_seconds: 60
 
   # Seconds between passes of the recount that corrects the term counts of each content
   # namespace marked after a retried or lost count write
@@ -5051,9 +5091,10 @@ settings:
   # extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
-  # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer, or, in a source worker's mapped listing, an answer too large to
-  # read; at this size a failing page is asked again at the same size. [live]
+  # The smallest page a source's listing asks for after a page failed (a server error or
+  # no answer; in a GitHub listing also a body that is not JSON; in a source worker's
+  # mapped listing also an answer too large to read); at this size a failing page is
+  # asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and
@@ -6741,12 +6782,13 @@ settings:
   # At most this many memories are opened per ask. [live]
   # memory_ask_deep_evidence_max_memories: 5
 
-  # Source-text characters deep evidence may open per memory, so a window-linked memory
-  # cannot expand into its whole conversation. [live]
+  # Characters of the source-turn block one memory's turns may take, each counted with
+  # its date, keys, role and fence markers, so no memory expands into its whole
+  # conversation. [live]
   # memory_ask_deep_evidence_max_chars_per_memory: 2500
 
-  # Total source-text characters deep evidence may open across all memories of one ask.
-  # [live]
+  # Characters of the source-turn block deep evidence adds to one ask's prompt across
+  # all memories; a turn counts with its date, keys, role and fence markers. [live]
   # memory_ask_deep_evidence_max_chars: 8000
 
   # Default answer length in characters for asks that pass max_answer_chars=0, except
@@ -7026,7 +7068,9 @@ settings:
   # cut and marked. [live]
   # memory_ask_knowledge_passage_max_chars: 800
 
-  # Characters of the whole knowledge block; the lowest-ranked passages go first. [live]
+  # Characters of the knowledge block under its heading, each passage counted with its
+  # head and fence markers; a passage larger than that is left out, then the
+  # lowest-ranked go first. [live]
   # memory_ask_knowledge_block_max_chars: 6000
 
   # Conversation turns the recent-turns block carries at most, newest last. [live]
@@ -7993,6 +8037,11 @@ settings:
   # MiB of Postgres working memory for capacity statements; at least 1 MiB. [restart]
   # capacity_pg_work_mem_mib: 4
 
+  # The capacity class a class run admitted this deployment to ('' for none), judged on
+  # Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident
+  # names the next run. [live]
+  # capacity_class: ""
+
   # Most audit rows one verifier pass checks; the rest waits for the next pass, which
   # comes after `audit_verifier_behind_interval_seconds`. [live]
   # audit_verify_max_rows_per_pass: 500000
@@ -8056,9 +8105,10 @@ settings:
   # tenant_max_concurrent_held: 256
 
   # Share of each per-process pool (request and held slots, body bytes, uploads,
-  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
-  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
-  # [live]
+  # ClickHouse and document bucket slots, and the pools listed with them in
+  # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+  # of that share may take; a Postgres web process adds 2 such connections beside
+  # pg_pool_max_size. 0 = none. [live]
   # tenant_pool_reserve: 0.0
 
   # The rate of an upstream budget with no declared, header or learned limit, requests a

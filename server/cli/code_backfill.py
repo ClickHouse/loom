@@ -531,7 +531,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
+    if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)

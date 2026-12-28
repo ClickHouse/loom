@@ -559,6 +559,33 @@ bot taken out of `working_for` loses the rule once a process reads the settings 
 delegation token carries the bot's role in a claim only the rule reads (`ns_working`,
 [delegation](delegation.md#reach)), so the token admits nothing there once the rule stops.
 
+### A bot's own reads for an audience
+
+A bot's own token, or one of its agents', may read for an audience that narrows it, as a
+scheduled run that answers a group does. On the bot's working namespace the gate then keeps
+the bot's own check, and the audience step leaves the namespace to the label step
+(`working.audience_spares`, asked by `authz.audience_cuts`) for a check at most writer:
+
+- The audience reads the namespace's rows where it reads every namespace of its default
+  label, and a labelled row where it also reads every namespace of the row's label. When
+  it does not read the default label, the namespace is withheld for its label
+  (`withheld.labelled_namespace`), as in a run for a person.
+- The bot's own check decides its role there, live grants and its token's claim included,
+  so what the token cannot read without an audience stays refused under one: an audience
+  still only narrows. A role taken from the token alone, as a delegated run takes
+  `ns_working`, would not hold this: a flat token carries one role for every namespace, so
+  that role alone would admit the namespace under an audience where the same token,
+  without one, reads it as missing.
+- The collections the request reads keep a working collection the same way
+  (`sharing.readable`), and the label step notes it withheld for its label as the gate
+  does.
+- Another bot's token, a person's own token and a check above writer stay with the
+  audience step, which withholds the namespace from them as from any reader.
+
+Nothing is stored for the rule. A build before it withholds the namespace from such a read
+as an audience cut, which is narrower ([rolling upgrades](rolling-upgrades.md), rule
+1037).
+
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
@@ -2434,10 +2461,12 @@ stores it. `source_documents.get` records the copy it reads for `knowledge.get`,
 serves, never less: a search records each copy it ranked for its page before the page is
 cut, and `source_documents.get` the copy it read before its caller's own checks, so a
 write after the read can be kept for a copy the answer left out. A read that only counts
-or checks an item records nothing: a write's label and a report's target read a copy
-through `source_documents.get` with `serves=False`, which notes neither the copy nor its
-mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
-copy's or a namespace's, so a write after a download is not attributed to what it served.
+or checks an item records nothing: a report's target reads a copy through
+`source_documents.get` with `serves=False`, which notes neither the copy nor its mirror,
+and a write's label reads the head of a copy the write cites
+(`document_reads.readable_heads`) without noting its mirror. `GET /v1/knowledge.download`
+is served outside the op gate and records no read, a copy's or a namespace's, so a write
+after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key
@@ -4099,7 +4128,13 @@ which its handler alone checks, so a call sent again with its idempotency key is
 again. A request sent again answers the request its first call opened, with
 `requested: false`, while that request is open and names the same holders; once it is closed
 or its holders changed the call opens a request, and once the row is gone it answers
-`found: false`. A decline sent again answers `declined: false`, as for any closed request.
+`found: false`. A decline sent again answers `declined: false`, as for any closed request. A
+`memory.set` or `memory.update_by_id` that names `disclosure` keeps no stored answer either,
+a preview or a confirm (`Operation.keeps_answer`): its handler alone checks the person's
+dashboard session and their rights over each item and the target, so a call sent again with
+its idempotency key is checked again on the row as it is then, and the two ops' other calls
+keep their answer. A confirm sent again after it landed runs as the same call sent with no
+key does and writes what that call writes.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
@@ -4229,7 +4264,9 @@ an item of a source retired in favour of a survivor holding the same documents: 
 label set that carries a retired item is stored again with its items mapped, under its new
 id, and each live row of its shadow gets a new version under the new set, every other
 column as it was, its vectors and chunks relabelled, so the row reads under the survivor's
-lists. A set that already lost an item for good is left as it is.
+lists. A label set first stored by this pass names `worker:items-repoint` as its actor: no
+token's actor takes the kind `worker:`, so no principal reads as its writer. A set that
+already lost an item for good is left as it is.
 
 ## Erasure
 

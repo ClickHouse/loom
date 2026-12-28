@@ -12,7 +12,7 @@ from server.memory.app.ask.question_shapes import (
     is_amount_superlative_question,
     is_span_total_question,
 )
-from server.memory.domain.prompt_fence import printed_key
+from server.memory.domain.prompt_fence import fence_block, new_nonce, printed_key
 
 _SYNTH_SYSTEM = (
     "You answer a question using ONLY the stored memories provided below. "
@@ -265,7 +265,13 @@ def _amount_candidates_note(question: str, memories: list[Any]) -> str:
     """The amount-candidates note (every amount the pool states beside a named
     entity, largest first), or '' when the question is not an amount superlative or
     the pool yields fewer than two candidates. A candidate's key prints by the fence's
-    label rule (`prompt_fence.printed_key`), as the window prints its row's."""
+    label rule (`prompt_fence.printed_key`), as the window prints its row's.
+
+    A candidate's name is a memory's own words and this note is part of the system
+    prompt, so the list is one `data` block (`prompt_fence.fence_block`) under a nonce
+    drawn from it, and the sentences around it and the period that ends the note, which
+    are this module's, stay outside. The prompt says once what the markers mean
+    (`synthesis._context_notes`)."""
     if not is_amount_superlative_question(question):
         return ""
     cands = amount_candidates(memories, money=bool(_MONEY_Q_RE.search(question or "")))
@@ -278,7 +284,9 @@ def _amount_candidates_note(question: str, memories: list[Any]) -> str:
     return (
         "AMOUNT CANDIDATES, read off the memories and sorted largest first — rank from "
         "this list, verify each against its row, and keep a candidate whose date is "
-        "month-precise inside the asked window: " + items + "."
+        "month-precise inside the asked window: "
+        + fence_block("data", "amount_candidates", items, new_nonce(items))
+        + "."
     )
 
 
@@ -308,9 +316,14 @@ _PR_RECORD_NOTE = (
 
 def _has_pr_record(memories: list[Any]) -> bool:
     """Whether the synthesis pool carries an authoritative PR / GitHub-item row
-    from the code plane. Pure."""
+    from the code plane. Pure.
+
+    The code leg alone sets `source` to `code_index` on a row it adds
+    (`code_grounding`), and a memory's key is its writer's choice, so a row is known
+    as the code plane's by that field; its key then says which of the leg's rows it is."""
     return any(
-        str(getattr(m, "memory_key", "") or "").startswith(("code_pr:", "gh_item:"))
+        str(getattr(m, "source", "") or "") == "code_index"
+        and str(getattr(m, "memory_key", "") or "").startswith(("code_pr:", "gh_item:"))
         for m in memories
     )
 
@@ -543,8 +556,9 @@ _RECORD_NOTE = (
 
 _KNOWLEDGE_NOTE = (
     "A KNOWLEDGE PASSAGES block follows the memories: verbatim passages from "
-    "documents this namespace holds, each labelled [knowledge:<source>#<chunk>]. "
-    "They are evidence of what the document says, not of what the user did or "
+    "documents this namespace holds, each labelled [knowledge:<source>#<chunk>] "
+    "and fenced as a memory is, its title or section on the first line when it has "
+    "one. They are evidence of what the document says, not of what the user did or "
     "believes; cite a passage by its label when the answer rests on it, and "
     "prefer a memory when a memory and a passage state the same fact."
 )

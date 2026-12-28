@@ -420,13 +420,18 @@ async def test_two_first_promotions_of_a_key_commit_one_head_and_a_job_each(dsn:
         assert r["h"] == str(head_a.memory_id)
 
 
-async def test_a_held_job_is_not_claimed_and_completes_under_its_token(dsn: str) -> None:
+async def test_a_held_job_is_not_claimed_and_goes_with_its_index_once_sent(dsn: str) -> None:
     _, job = await _promote("alice")
-    _, taken = await jobs.claim(pg_shared.KIND, limit=10, lease_s=60)
-    assert taken == []
-    await jobs.complete(job)
-    row = await pg.fetchrow("SELECT state FROM loom.jobs WHERE org = 'o' AND id = $1", job.id)
-    assert row is not None and row["state"] == "done"
+    indexed = "SELECT count(*) FROM loom.job_memories WHERE org = 'o' AND job_id = $1"
+    assert await pg.fetchval(indexed, job.id) > 0
+
+    async def send() -> None:
+        _, taken = await jobs.claim(pg_shared.KIND, limit=10, lease_s=60)
+        assert taken == []
+
+    await pg_shared.send_held(job, send)
+    assert await pg.fetchrow("SELECT 1 FROM loom.jobs WHERE org = 'o' AND id = $1", job.id) is None
+    assert await pg.fetchval(indexed, job.id) == 0
 
 
 async def test_a_held_job_released_after_a_failed_send_is_claimed_again(dsn: str) -> None:
