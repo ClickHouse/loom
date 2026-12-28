@@ -86,6 +86,17 @@ class Writes:
         await run_reads.store.insert(rows)
         return {"X-Loom-Run-Id": run}
 
+    async def bot_wrote(
+        self, run: str, key: str, value: str, *, item: ItemRef | None = None, **more: Any
+    ) -> None:
+        """Bot w's `memory.set` of `key` into `eng` with `value` and `more`, sent by its run
+        `run`, which read `item` (`P` unless named): stored for the readers the item admits,
+        labelled with its item set and kept for no one."""
+        sent = await self.bot_run(run, item or self.w.item_p)
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": value, **more}
+        held = (await self.w.ok("wr", "memory.set", body, **sent))["withheld"]
+        assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+
     async def served(self, who: str, key: str, **more: Any) -> bool:
         """Whether `who`'s `memory.get` of `key` in `eng` serves it."""
         body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **more}

@@ -28,8 +28,9 @@ import pytest
 import pytest_asyncio
 
 from tests.integration import _scripted_answer_asgi as scripted
+from tests.integration._mirror_ask_case import SYNTHESIS_ONLY
 from tests.integration._per_item_entry import per_item_entry, withheld_count
-from tests.integration.per_item_world import AGENT, ENG, PerItemWorld, per_item  # noqa: F401
+from tests.integration.per_item_world import AGENT, ENG, per_item  # noqa: F401 — fixture reuse
 from tests.integration.per_item_writes import Writes, writes  # noqa: F401 — fixture reuse
 from tests.integration.test_write_label_rules import label_server
 
@@ -55,22 +56,13 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         yield pair
 
 
-async def _decided(writes: Writes) -> list[str]:  # noqa: F811
-    """Bot w's two versions of `OWNER`, each written by a run that read `P`; the version
-    of each, oldest first, as x's `memory.history` lists them."""
+async def _versions(writes: Writes) -> list[str]:  # noqa: F811
+    """Bot w's two versions of the decision `OWNER`, each written by a run that read `P`;
+    the version of each, oldest first, as x's `memory.history` lists them."""
     w = writes.w
     for text in VERSIONS:
-        sent = await writes.bot_run(f"bot-owner-{uuid4().hex[:6]}", w.item_p)
-        body = {
-            "namespace": ENG,
-            "agent": AGENT,
-            "memory_key": OWNER,
-            "value": text,
-            "tags": ["decision"],
-            "wait_for_verdict": True,
-        }
-        held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
-        assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+        run = f"bot-owner-{uuid4().hex[:6]}"
+        await writes.bot_wrote(run, OWNER, text, tags=["decision"], wait_for_verdict=True)
     body = {"namespace": ENG, "agent": AGENT, "memory_key": OWNER}
     rows = list(reversed((await w.ok("x", "memory.history", body))["rows"]))
     assert [row["value"] for row in rows] == list(VERSIONS), rows
@@ -87,7 +79,7 @@ async def test_the_assistant_cites_a_copy_and_each_version_of_a_decision_drawn_f
     is sent a hit of `P`, a version's text or a count of what it left out, or cites
     anything."""
     w = writes.w
-    versions = await _decided(writes)
+    versions = await _versions(writes)
     reads = scripted.Turn(
         calls=[
             ("loom_search", {"query": "price list"}),
@@ -145,7 +137,7 @@ def _scripted_synthesis(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]
         client: FakeLLMClient, system: str, user: str, *args: Any, **kwargs: Any
     ) -> LLMResult:
         result = await original(client, system, user, *args, **kwargs)
-        stage = str(current_stage())
+        stage = current_stage()
         sent.append((stage, user))
         if stage.startswith("ask_synthesize"):
             return replace(result, text=f"{VERSIONS[-1]} [{OWNER}]")
@@ -158,47 +150,8 @@ def _scripted_synthesis(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]
     return sent
 
 
-async def _answered(
-    w: PerItemWorld, who: str, op: str, body: dict[str, Any], *, mcp: bool
-) -> dict[str, Any]:
-    """`who`'s `op` of `eng` with `body` over HTTP, or with `mcp` as a `loom_op` tool call,
-    which must succeed: its answer, or the tool's structured one."""
-    sent = {"namespace": ENG, **body}
-    if not mcp:
-        return dict(await w.ok(who, op, sent))
-    rpc = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "loom_op", "arguments": {"op": op, "arguments": {"org": w.org, **sent}}},
-    }
-    headers = {
-        "Authorization": f"Bearer {w.tokens[who]}",
-        "Mcp-Session-Id": uuid4().hex,
-        "Accept": "application/json, text/event-stream",
-    }
-    r = await w.http.post("/mcp", json=rpc, headers=headers)
-    assert r.status_code == 200, r.text[:400]
-    result = r.json()["result"]
-    assert result.get("isError") is not True, result
-    return dict(result["structuredContent"])
-
-
-# `memory.ask` with every answer path but the synthesis off, as `_mirror_ask_case` asks.
-ASKED = {
-    "agent": AGENT,
-    "query": QUESTION,
-    "namespace_scope": "this",
-    "search_mode": "hybrid",
-    "reinforce": False,
-    "depth": "excerpt",
-    "precedents": False,
-    "llm_cache": False,
-    "decompose": "off",
-    "personalization": "none",
-    "personalize": False,
-    "world_knowledge": "forbid",
-}
+# `memory.ask` of `eng` with every answer path but the synthesis off.
+ASKED = {"namespace": ENG, "agent": AGENT, "query": QUESTION, **SYNTHESIS_ONLY}
 
 
 @pytest.mark.parametrize("mcp", [False, True], ids=["http", "mcp"])
@@ -214,24 +167,24 @@ async def test_an_asked_answer_cites_a_copy_and_a_decision_drawn_from_it_for_its
     text or a version's, r's answers cite the decision or `P`, or either answer counts
     what it left out."""
     w = writes.w
-    await _decided(writes)
+    await _versions(writes)
     sent = _scripted_synthesis(monkeypatch)
-    synthesize = {"source_uris": [w.p.public_uri], "task": QUESTION}
+    synthesize = {"namespace": ENG, "source_uris": [w.p.public_uri], "task": QUESTION}
 
-    asked = await _answered(w, "x", "memory.ask", ASKED, mcp=mcp)
+    asked = await w.call("x", "memory.ask", ASKED, mcp=mcp)
     assert OWNER in asked["memory_keys"], asked
     shown = [user for stage, user in sent if stage.startswith("ask_synthesize")]
     assert any(PRICE in user and VERSIONS[-1] in user for user in shown), sent
     sent.clear()
-    synthesized = await _answered(w, "x", "knowledge.synthesize", synthesize, mcp=mcp)
+    synthesized = await w.call("x", "knowledge.synthesize", synthesize, mcp=mcp)
     assert (synthesized["documents"], synthesized["abstain"]) == (1, False), synthesized
     cited = [c["source_uri"] for c in synthesized["cited_chunks"]]
     assert cited and all(uri.startswith(w.p.public_uri) for uri in cited), synthesized
     assert any(PRICE in user for _, user in sent), sent
 
     sent.clear()
-    unasked = await _answered(w, "r", "memory.ask", ASKED, mcp=mcp)
-    unsynthesized = await _answered(w, "r", "knowledge.synthesize", synthesize, mcp=mcp)
+    unasked = await w.call("r", "memory.ask", ASKED, mcp=mcp)
+    unsynthesized = await w.call("r", "knowledge.synthesize", synthesize, mcp=mcp)
     assert OWNER not in unasked["memory_keys"], unasked
     assert OWNER not in {hit["memory_key"] for hit in unasked["results"]}, unasked
     assert (unsynthesized["documents"], unsynthesized["abstain_reason"]) == (0, "no_chunks")

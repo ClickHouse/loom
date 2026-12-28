@@ -48,9 +48,9 @@ class _Reply:
         return self._url
 
 
-class MemoryProvider:
-    """One provider instance, initialized for one profile, whose `HERMES_LOOM_*` secrets are
-    `secrets` and whose requests reach `http`'s server."""
+class ProviderHarness:
+    """What drives one provider instance, `provider`, initialized for one profile, whose
+    `HERMES_LOOM_*` secrets are `secrets` and whose requests reach `http`'s server."""
 
     def __init__(self, http: httpx.AsyncClient, secrets: Mapping[str, str]) -> None:
         self._http = http

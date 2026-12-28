@@ -38,10 +38,8 @@ documents never a copy in `P`'s mirror that covers the file, asked or not.
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -56,9 +54,9 @@ from server.core.label_scope import ItemRef
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.memory.app import run_reads
 from tests.integration import _mirrored_copy
-from tests.integration._indexed_repo import Repo, index_commit, registry_snapshot
+from tests.integration._indexed_repo import Registered, registered
 from tests.integration._memory_provider import BASE_URL as PROVIDER_URL
-from tests.integration._memory_provider import MemoryProvider
+from tests.integration._memory_provider import ProviderHarness
 from tests.integration._per_item_entry import per_item_entry, without_unset
 from tests.integration._resources import grant_rows
 from tests.integration.fixtures.access import expected_per_item, previous_build, release_build
@@ -103,53 +101,6 @@ def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, An
     return without_unset(expected_per_item(requested, items, rows, left_out))
 
 
-async def _tool(
-    w: PerItemWorld,
-    who: str,
-    name: str,
-    arguments: dict[str, Any],
-    headers: dict[str, str],
-    *,
-    toolset: str = "",
-) -> dict[str, Any]:
-    """The result of `who`'s MCP call of the tool `name` with `arguments`, sent with
-    `headers` on a connection of `toolset`, the deployment's default when ''."""
-    rpc = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
-    }
-    sent = {
-        "Authorization": f"Bearer {w.tokens[who]}",
-        "Mcp-Session-Id": uuid4().hex,
-        "Accept": "application/json, text/event-stream",
-        **headers,
-    }
-    r = await w.http.post(f"/mcp?toolset={toolset}" if toolset else "/mcp", json=rpc, headers=sent)
-    assert r.status_code == 200, r.text[:400]
-    return dict(r.json()["result"])
-
-
-async def _call(
-    w: PerItemWorld,
-    who: str,
-    op: str,
-    body: dict[str, Any],
-    headers: dict[str, str],
-    *,
-    mcp: bool = False,
-) -> dict[str, Any]:
-    """`who`'s call of `op` with `body` and `headers` over HTTP, or with `mcp` as a
-    `loom_op` tool call, which must succeed: its answer, or the tool's structured one."""
-    if not mcp:
-        return dict(await w.ok(who, op, body, **headers))
-    call = {"op": op, "arguments": {"org": w.org, **body}}
-    result = await _tool(w, who, "loom_op", call, headers)
-    assert result.get("isError") is not True, result
-    return dict(result["structuredContent"])
-
-
 class _Bulk:
     """x's bulk reads of `eng`, each sending `include_per_item` as `asked` (None: left
     out) with `headers`, over HTTP, or with `mcp` as `loom_op` tool calls, which serve
@@ -162,7 +113,7 @@ class _Bulk:
 
     async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         sent = body if self.asked is None else {**body, "include_per_item": self.asked}
-        return await _call(self.w, "xw", op, {"namespace": ENG, **sent}, self.headers, mcp=self.mcp)
+        return await self.w.call("xw", op, {"namespace": ENG, **sent}, self.headers, mcp=self.mcp)
 
     async def listed(self) -> set[str]:
         """The keys `memory.list` serves with every identity at `*`."""
@@ -330,7 +281,7 @@ async def _got(
     """`who`'s `memory.get` of `key` under the user it is stored at, sent with `headers`
     over HTTP, or with `mcp` as a `loom_op` tool call."""
     body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "user_id": KEYS.get(key, "-")}
-    return await _call(w, who, "memory.get", body, headers or {}, mcp=mcp)
+    return await w.call(who, "memory.get", body, headers, mcp=mcp)
 
 
 async def _search(
@@ -344,7 +295,7 @@ async def _search(
     """`who`'s `memory.search` of `eng` for `query`, sent with `headers` over HTTP, or with
     `mcp` as a `loom_op` tool call."""
     body = {"namespace": ENG, "query": query, "read_scope": "namespace"}
-    return await _call(w, who, "memory.search", body, headers or {}, mcp=mcp)
+    return await w.call(who, "memory.search", body, headers, mcp=mcp)
 
 
 async def _searched(
@@ -480,7 +431,7 @@ async def _deliberate(
     per-item entry."""
 
     async def ok(op: str, **body: Any) -> dict[str, Any]:
-        return await _call(w, who, op, {"namespace": ENG, **body}, headers, mcp=mcp)
+        return await w.call(who, op, {"namespace": ENG, **body}, headers, mcp=mcp)
 
     def keys(answer: dict[str, Any]) -> set[str]:
         return {hit["memory_key"] for hit in answer.get("results", [])}
@@ -570,7 +521,7 @@ async def test_an_agent_reads_a_copy_whole_at_any_limit_and_a_non_reader_finds_n
 
     async def fetch(who: str, uri: str) -> dict[str, Any]:
         arguments = {"namespace": ENG, "source_uri": uri}
-        return await _tool(w, who, "loom_fetch", arguments, {}, toolset="context")
+        return await w.tool(who, "loom_fetch", arguments, toolset="context")
 
     fetched = await fetch("x-agent", w.p.public_uri)
     assert fetched.get("isError") is not True, fetched
@@ -611,10 +562,8 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
         access_json=to_json(AccessList(anyone=True)),
         tags=("source-id:" + w.p.source,),
     )
-    sent = await writes.bot_run("bot-open", ItemRef(w.p.mirror, str(copy["source_uri"])))
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": "open-note", "value": NOTE}
-    held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+    opened = ItemRef(w.p.mirror, str(copy["source_uri"]))
+    await writes.bot_wrote("bot-open", "open-note", NOTE, item=opened)
     stored = {**KEYS, "open-note": "-"}
     rows = set(stored)
 
@@ -655,6 +604,17 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
     assert entries == [clamped] * 4, entries
 
 
+# The decision bot w writes after its run read `P`, which a pack and a file's read serve.
+DECISION = "Quotes keep the list price until the quarter ends."
+
+
+async def _decided(writes: Writes, run: str, **more: Any) -> None:  # noqa: F811
+    """Bot w's decision `quote-decision` in `eng` with `more`, written by its run `run`,
+    which read `P`: labelled with `P`'s item set, as a decision drawn from `P` is."""
+    body = {"tags": ["decision"], "wait_for_verdict": True, **more}
+    await writes.bot_wrote(run, "quote-decision", DECISION, **body)
+
+
 async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -665,17 +625,7 @@ async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     w = writes.w
     await writes.read(w.item_p)
     await writes.ok("kept-file", NOTE, files=[PATH])
-    sent = await writes.bot_run("bot-decision", w.item_p)
-    decision = {
-        "namespace": ENG,
-        "agent": AGENT,
-        "memory_key": "quote-decision",
-        "value": "Quotes keep the list price until the quarter ends.",
-        "tags": ["decision"],
-        "files": [PATH],
-    }
-    held = (await w.ok("wr", "memory.set", decision, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+    await _decided(writes, "bot-decision", files=[PATH])
     rows = {"kept-file", "quote-decision"}
 
     async def read(who: str, **asked: Any) -> set[str]:
@@ -690,34 +640,16 @@ async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     assert await read("r", include_per_item=True) == set()
 
 
-# The decision bot w writes after its run read `P`, which a pack and a file's read serve.
-DECISION = "Quotes keep the list price until the quarter ends."
-
-
-async def _decided(writes: Writes, run: str) -> None:  # noqa: F811
-    """Bot w's decision `quote-decision` in `eng`, written by its run `run`, which read `P`:
-    labelled with `P`'s item set, as a decision drawn from `P` is."""
-    w = writes.w
-    sent = await writes.bot_run(run, w.item_p)
-    body = {
-        "namespace": ENG,
-        "agent": AGENT,
-        "memory_key": "quote-decision",
-        "value": DECISION,
-        "tags": ["decision"],
-        "wait_for_verdict": True,
-    }
-    held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
-
-
-async def _consented(w: PerItemWorld) -> str:
+async def _consented(w: PerItemWorld, monkeypatch: pytest.MonkeyPatch) -> str:
     """The token a consented bot holds for x: a bot registered with `delegation:
     consented`, and the token the exchange mints it under x's consent
-    (`consent.token_claims`), which reads as x within x's grants, a writer of `eng`."""
+    (`consent.token_claims`), which reads as x within x's grants, a writer of `eng`.
+    Delegation is turned on, as every request on such a token needs (`consent.verify`)."""
     from server.auth import consent, machines
     from server.auth.jwt import mint_token
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     name, now = f"desk{uuid4().hex[:6]}", int(time.time())
     bot = {
         "name": name,
@@ -757,8 +689,8 @@ async def test_a_delegated_workflows_pack_serves_a_copy_and_its_decision_only_wh
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A consented bot's token for x, an SDK workflow's, begins a run, packs `eng` with
-    `include_knowledge` and writes into `eng` in that run. Fails when a pack that does not
+    """A consented bot's token for x, sending the Python SDK's build header, begins a run,
+    packs `eng` with `include_knowledge` and writes into `eng` in that run. Fails when a pack that does not
     ask serves `P`, w's decision drawn from `P` or x's kept row, or when the run's write
     then declaring content from outside Loom is refused or not stored in `eng` itself:
     such a write is refused after a read of anything. Fails too when a pack sent
@@ -766,11 +698,10 @@ async def test_a_delegated_workflows_pack_serves_a_copy_and_its_decision_only_wh
     that run's write is not kept in x's own scope, carrying `P`."""
     w = writes.w
     monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
-    set_limits(monkeypatch, recall="any", bulk="any")
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
     await _decided(writes, "bot-decision")
-    w.tokens["bx"] = await _consented(w)
+    w.tokens["bx"] = await _consented(w, monkeypatch)
     sdk = {"X-Loom-SDK": release_build("loom-py")}
 
     async def run() -> dict[str, str]:
@@ -827,108 +758,39 @@ def _covering(line: str) -> str:
     return f"# Rounding\n\n<!-- loom:covers {COVERED} -->\n\n{line}\n"
 
 
-@dataclass
-class Indexed:
-    """A repository registered in the per-item world's org, with `COVERED` indexed at its
-    trunk code namespace `trunk`, whose id is `rid`."""
-
-    trunk: str
-    rid: str
-
-
 @pytest_asyncio.fixture
 async def indexed(
     writes: Writes,  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mint_test_token: Any,
-) -> AsyncIterator[Indexed]:
-    """acme/quotes-<tag> registered in the world's org with `COVERED` indexed and document
-    anchors on, as `test_memory_for_file_documents.py` sets one up; x reads its trunk with
-    the token `xc`."""
-    from server.code.app.index import repo_registry
-    from server.code.domain.index.remote import repo_tag
-    from server.code.domain.index.repos import RepoConfig, set_registry_repos
+) -> AsyncIterator[Registered]:
+    """acme/quotes-<tag> registered in the world's org with `COVERED` indexed
+    (`registered`); x reads its trunk with the token `xc`."""
     from server.core import grant_cache
-    from server.memory.app import for_file
-    from server.settings import settings
 
-    if shutil.which("git") is None:
-        pytest.skip("git is not installed")
-    w, tag = writes.w, uuid4().hex[:6]
-    remote = f"https://github.com/acme/quotes-{tag}.git"
-    git = Repo(tmp_path / "quotes")
-    cfg = RepoConfig(
-        org=w.org,
-        namespace=f"code-quotes-{tag}",
-        repo=f"acme/quotes-{tag}",
-        git_dir=str(git.root / ".git"),
-        git_remote=remote,
-        git_branch="main",
-        path_prefixes=("",),
-        github_token="",
-        source="registry",
-    )
-    set_registry_repos([cfg], frozenset())
-    monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
-    # The documents read is not cut by its wall-clock bound: the case asserts what it serves.
-    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 30.0)
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
-    monkeypatch.setattr(repo_registry, "registry_read", lambda: True)
-    head = git.commit({COVERED: "def round_quote(price):\n    return round(price, 2)\n"})
-    await index_commit(w.org, cfg.namespace, git, head, [COVERED])
-    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
-    row = {"org": w.org, "namespace": cfg.namespace, "subject": "x", "role": "viewer"}
-    await grant_rows(w.store, [{**row, "version": 1, "revoked_at": None, **granted}])
-    grant_cache.clear()
-    w.tokens["xc"] = mint_test_token(
-        org=w.org,
-        namespaces=[ENG, R1, cfg.namespace],
-        roles=["viewer"],
-        subject="x",
-        is_service_account=False,
-        session_id=f"s-{uuid4().hex[:8]}",
-        first_party=True,
-    )
-    try:
-        yield Indexed(cfg.namespace, repo_tag(remote).removeprefix("repo:"))
-    finally:
-        set_registry_repos([], frozenset())
-
-
-async def _published(org: str, namespace: str, uri: str, text: str, *reads: str, tag: str) -> None:
-    """`text` at `uri` in `namespace`, tagged with the repository `tag`, as `knowledge.upsert`
-    writes it for an author who reads `reads` besides: its sections parsed and its anchors
-    resolved on the repositories the author reads."""
-    from server.auth.context import current_auth, set_current_auth
-    from server.auth.jwt import AuthInfo
-    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-    from server.knowledge.app.writes import handle_knowledge_upsert
-    from server.operations.base import Role
-
-    before = current_auth()
-    author = AuthInfo(
-        subject="author@example.com",
-        org=org,
-        namespaces=(namespace, *reads),
-        roles=(Role.WRITER,),
-        is_service_account=False,
-    )
-    set_current_auth(author)
-    try:
-        await handle_knowledge_upsert(
-            KnowledgeUpsertInput(
-                org=org, namespace=namespace, source_uri=uri, content=text, tags=[tag]
-            )
+    w = writes.w
+    with registered(w.org, f"quotes-{uuid4().hex[:6]}", tmp_path, monkeypatch) as repo:
+        await repo.commit({COVERED: "def round_quote(price):\n    return round(price, 2)\n"})
+        granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
+        row = {"org": w.org, "namespace": repo.trunk, "subject": "x", "role": "viewer"}
+        await grant_rows(w.store, [{**row, "version": 1, "revoked_at": None, **granted}])
+        grant_cache.clear()
+        w.tokens["xc"] = mint_test_token(
+            org=w.org,
+            namespaces=[ENG, R1, repo.trunk],
+            roles=["viewer"],
+            subject="x",
+            is_service_account=False,
+            session_id=f"s-{uuid4().hex[:8]}",
+            first_party=True,
         )
-    finally:
-        set_current_auth(before)
+        yield repo
 
 
 async def test_a_files_documents_hold_no_mirrored_passage_even_when_asked(
     writes: Writes,  # noqa: F811
-    indexed: Indexed,
+    indexed: Registered,
 ) -> None:
     """`eng`'s own document and a copy in `P`'s mirror, whose list names x, each cover
     `COVERED`, and the copy holds the anchors of `eng`'s document, so a covering read whose
@@ -940,7 +802,7 @@ async def test_a_files_documents_hold_no_mirrored_passage_even_when_asked(
 
     w, tag = writes.w, f"repo:{indexed.rid}"
     own = f"doc://rounding-{indexed.rid}.md"
-    await _published(w.org, ENG, own, _covering(OWN_LINE), indexed.trunk, tag=tag)
+    await indexed.write(ENG, own, _covering(OWN_LINE))
     copy = f"{COVERING_COPY}#{w.p.source}"
     await _mirrored_copy.document(
         w.org,
@@ -951,13 +813,10 @@ async def test_a_files_documents_hold_no_mirrored_passage_even_when_asked(
         access_json=to_json(AccessList(emails=("x@example.com", "l@example.com"))),
         tags=("source-id:" + w.p.source, tag),
     )
-    anchors = await w.store.query_all(
-        f"SELECT * FROM {document_anchors.TABLE} FINAL WHERE org = {{org:String}}"
-        " AND code_namespace = {cns:String} AND namespace = {ns:String}"
-        " AND source_uri = {uri:String} AND tombstoned_at IS NULL"
-        " SETTINGS select_sequential_consistency = 1",
-        {"org": w.org, "cns": indexed.trunk, "ns": ENG, "uri": own},
+    by_uri = await document_anchors.for_documents(
+        w.org, ENG, [own], code_namespaces=[indexed.trunk], with_tombstones=False
     )
+    anchors = by_uri.get(own)
     assert anchors, "eng's document anchors nothing"
     await document_anchors.insert(
         [{**row, "namespace": w.p.mirror, "source_uri": copy} for row in anchors]
@@ -996,19 +855,11 @@ async def test_the_memory_providers_recall_and_read_serve_a_row_drawn_from_a_cop
     token, whom `P`'s list leaves out, or when either counts what it left out: each is a
     deliberate read of a client of this release."""
     w = writes.w
-    sent = await writes.bot_run("bot-provider", w.item_p)
-    body = {
-        "namespace": ENG,
-        "agent": AGENT,
-        "user_id": "x",
-        "memory_key": "provider-note",
-        "value": PROVIDED,
-        "wait_for_verdict": True,
-    }
-    held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+    await writes.bot_wrote(
+        "bot-provider", "provider-note", PROVIDED, user_id="x", wait_for_verdict=True
+    )
     for who, served_to in (("x", True), ("r", False)):
-        provider = MemoryProvider(
+        provider = ProviderHarness(
             w.http,
             {
                 "HERMES_LOOM_BASE_URL": PROVIDER_URL,
