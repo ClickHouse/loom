@@ -7483,6 +7483,7 @@ e505dc06e9cd	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS sess
 e508a28612ba	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS di
 e5097a97bb02	SELECT count() AS n FROM loom.live_specs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 e50c36f81631	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
+e51c6efdf467	DELETE FROM loom.knowledge_source_presenters WHERE org = {org:String} AND source_id = {id:String}
 e5252260df0e	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 e528fc8958b3	SELECT namespace, max(version) AS max_version, count() AS row_count FROM loom.documents WHERE org = {org:String} AND namespace IN {nss:Array(String)} GROUP BY namespace
 e52a9fd5dc89	SELECT memory_key, toString(memory_id) AS id, version, memory_type, toString(status) AS status, source_class, agent, user_id, session_id, actor, updated_at, sensitivity, org, namespace, redacted_at FR

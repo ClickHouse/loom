@@ -934,6 +934,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.source.presenter_set",
+        false,
+        false,
+        &["org"],
+        &[],
+    ),
     ("knowledge.source.list_org", true, false, &["org"], &[]),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
@@ -4995,6 +5002,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.reports.list",
     "knowledge.source.list_org",
     "knowledge.source.locate",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -76470,6 +76478,8 @@ pub enum KnowledgeSourceAddInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+    #[serde(rename = "observed")]
+    Observed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83078,6 +83088,30 @@ pub struct KnowledgeSourceEntry {
     pub tier_check: Option<TierCheckView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresentablePresenterState {
+    #[serde(rename = "presenting")]
+    Presenting,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresentable {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub namespace: String,
+    pub presenter_state: KnowledgeSourcePresentablePresenterState,
+    pub notice_version: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceCopyCounts {
@@ -83119,6 +83153,10 @@ pub struct KnowledgeSourceListOutput {
     pub audience: Option<String>,
     #[serde(default = "default_knowledge_source_list_output_sources")]
     pub sources: Vec<KnowledgeSourceEntry>,
+    #[serde(default = "default_knowledge_source_list_output_presentable")]
+    pub presentable: Option<Vec<KnowledgeSourcePresentable>>,
+    #[serde(default = "default_knowledge_source_list_output_presenter_notice")]
+    pub presenter_notice: Option<String>,
     #[serde(default = "default_knowledge_source_list_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_list_output_copy_counts")]
@@ -83199,6 +83237,12 @@ pub struct KnowledgeSourceListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub presentable: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -83219,6 +83263,7 @@ impl KnowledgeSourceListInput {
             org: None,
             namespace: None,
             unresolved: None,
+            presentable: None,
             include_per_item: None,
         }
     }
@@ -83272,6 +83317,10 @@ impl KnowledgeSourceListInput {
     }
     pub fn unresolved(mut self, unresolved: bool) -> Self {
         self.unresolved = Some(unresolved);
+        self
+    }
+    pub fn presentable(mut self, presentable: bool) -> Self {
+        self.presentable = Some(presentable);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -84037,6 +84086,105 @@ impl KnowledgeSourceParseLinksInput {
     ) -> Result<crate::CallResult<KnowledgeSourceParseLinksOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.parse_links", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresenterSetOutputPresenterState {
+    #[serde(rename = "presenting")]
+    Presenting,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresenterSetOutput {
+    pub source_id: String,
+    pub namespace: String,
+    pub presenter_state: KnowledgeSourcePresenterSetOutputPresenterState,
+    pub notice_version: Integer,
+    pub consented_at: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresenterSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub source_id: String,
+    pub present: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub notice_version: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub single_presenter_opt_in: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub opt_in_spaces: Option<Vec<String>>,
+}
+impl KnowledgeSourcePresenterSetInput {
+    pub fn new(source_id: impl Into<String>, present: bool) -> Self {
+        Self {
+            org: None,
+            source_id: source_id.into(),
+            present,
+            notice_version: None,
+            single_presenter_opt_in: None,
+            opt_in_spaces: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn notice_version(mut self, notice_version: impl Into<Integer>) -> Self {
+        self.notice_version = Some(Some(notice_version.into()));
+        self
+    }
+    pub fn notice_version_null(mut self) -> Self {
+        self.notice_version = Some(None);
+        self
+    }
+    pub fn single_presenter_opt_in(mut self, single_presenter_opt_in: bool) -> Self {
+        self.single_presenter_opt_in = Some(single_presenter_opt_in);
+        self
+    }
+    pub fn opt_in_spaces(
+        mut self,
+        opt_in_spaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.opt_in_spaces = Some(opt_in_spaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourcePresenterSetOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.presenter_set", &self, options)
             .await
     }
 }
