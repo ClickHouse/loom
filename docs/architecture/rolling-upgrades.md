@@ -25297,7 +25297,55 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_proposals_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1018. **A document drafted from code and the worklist entry of an owner who left name
+1018. **`memory.record.query` and `memory.record.history` are served for an audience that
+      narrows the read** (no migration; no wire field added or removed). N serves them for
+      such an audience: the records, and versions, written for no one user that both the
+      caller and the audience read, with those of the label sets the caller reads and the
+      audience does not counted under `withheld.label`; a record of one user, a count that
+      fails and a scope that leaves out rows by their removals leave the `memory` leg
+      `partial` with `audience`. N refuses a query with `known_as_of` or `as_of` under such
+      an audience 403 `audience_unsupported`, and N-1 refuses both ops under it the same
+      way. While both builds serve, the same request is answered by N and refused by N-1;
+      neither serves a record the audience does not read. A token pinned to one user is
+      refused both ops on both builds. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_record_reads_for_audience.py`, `tests/unit/test_read_scope_audience.py`
+      and `tests/unit/test_memory_record_query.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1019. **A worker turn's `person_listing` result** (`503_person_listing_gate.sql`, no
+      statement; `person_listing` in the `server_features` of a
+      `knowledge.source.worker.claim` answer; `enumeration_complete` on a result of a
+      `knowledge.source.worker.commit` report, in the stored report and on each word of a
+      contract view, as `knowledge.catalog`, `knowledge.source.list` and
+      `knowledge.source.inspect` answer it). N-1's report parser reads a stored report
+      that names a word it does not know as unreadable, which would leave every word of
+      the source unproven on N-1, and its commit model refuses the word with 422
+      `VALIDATION_FAILED`. So a claim lists `person_listing` only once every live process
+      runs migration 503, as one read of the heartbeats kept 30 seconds says
+      (`instances.fleet_at_cached` of `conformance.PERSON_LISTING_MIGRATION`), on `none`
+      answers too; an unread fleet lists nothing. A worker of N sends the word's result
+      only to a server whose claim lists it, so a turn N-1 answers carries none, and a
+      worker of N-1 knows no such word and never sends it. A turn's declared `contract`
+      may name the word among a data set's words whatever the claim lists: N-1's commit
+      model takes any word of that syntax, and its contract reader drops a word it does
+      not know. A report stored without the result leaves the word undeclared, the closed
+      side, and N asks for no new report of the same digest on that account: a source
+      qualified before every live process ran migration 503 shows the word once it is
+      qualified again (`sync-now --qualify` or Qualify). A report without the result,
+      as a claim that read no fleet sends, judges nothing of the word, so it owes no
+      `requalify` for a word an earlier report proved. N reads a stored result with or
+      without `enumeration_complete`, one without it as incomplete, and N-1's contract
+      view answers no flag, which the dashboard and the CLI read as none. A rollback
+      leaves a stored report that names the word, which N-1 reads as unreadable: the card
+      shows the source's words unproven and N-1's next claim past the day's wait asks the
+      turn to qualify again, and the report that turn sends, without the word, proves them
+      again. `tests/unit/test_source_worker_ops.py` checks the claim's gate and the stored
+      flag, `tests/unit/test_requalify.py` that a report without the result owes nothing,
+      `tests/unit/test_schema_baseline.py` that the constant names the migration, and
+      `source_worker/tests/test_sync_qualification.py` that a worker sends the result only
+      to a server that lists the word; the mixed-version gate does not check this rule.
+
+1020. **A document drafted from code and the worklist entry of an owner who left name
       the class of the text they quote** (no migration; no wire field added; nothing
       stored differs in shape). N's `code.draft_doc` stores a draft with the strictest
       class of the decisions it lists: `imported` or `external` when a listed decision

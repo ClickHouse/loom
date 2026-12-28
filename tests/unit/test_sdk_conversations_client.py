@@ -371,3 +371,11 @@ async def test_an_id_a_header_carries_is_sent_as_the_idempotency_key_of_its_call
         "/v1/conversation.append",
     ]
     assert transport.keys == ["thread-0001", "msg-0001", ""]
+
+
+@pytest.mark.parametrize("target", [{"thread_id": "t-1"}, {"ref": REF}])
+async def test_get_sketch_sends_one_text_budget(agent: Agent, target: dict[str, str]) -> None:
+    await agent.conversations.get(**target, mode="sketch", max_chars=420)
+    body = _sent(agent, "conversation.get", ConversationGetInput)
+    assert body["mode"] == "sketch" and body["max_chars"] == 420
+    assert target.items() <= body.items()

@@ -416,11 +416,13 @@ async def remove_below(
     if revision:
         only = "AND revision = {rev:UInt32} AND act IN {acts:Array(String)} "
         params |= {"rev": revision, "acts": list(acts)}
-    await ch.execute(
+    await clickhouse.mutate_org(
+        [org],
         "ALTER TABLE loom.skills DELETE "
         "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
         f"AND seq < {{seq:UInt32}} {only}"
         "AND ({tag:String} = {tag:String}) "
         "SETTINGS mutations_sync = 0",
         params=params,
+        client=ch,
     )

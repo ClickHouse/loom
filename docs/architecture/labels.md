@@ -1984,7 +1984,15 @@ of the documents leg ranks them in one scan beside its page, each over those row
 (`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
 out, and no row of a target itself). Those ranked at or above the page's last row are
 counted under `withheld.label`, in a count apart from that of the namespaces the audience
-cut, so either stands when the other fails. The count reads only sets the caller's own
+cut, so either stands when the other fails. `memory.record.query` and
+`memory.record.history` count them too, with one statement beside their read that repeats
+its conditions over those rows and over the records of one user, which a read for an
+audience never serves (`record_query.build_audience_cost`, `history_audience_cost`): the
+query counts the records updated no earlier than the last row of a full page, or every one
+of its first `limit` when the page is shorter, and the history every version of the
+record. A record of one user among them leaves the leg partial, as does a request whose
+scope leaves out rows by their removals: it judges a record by its writer's memory row
+too, which no count reads, so no count is sent. The count reads only sets the caller's own
 entries admit, so it never counts a row its caller could not read. Each read that takes
 the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
 the leg reads partial for the audience until a count of that shadow ran

@@ -9,6 +9,7 @@ import {
   type HeldDocument,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
+  type KnowledgeSourceSyncNowResult,
   type RuleOut,
   type SourceCaller,
 } from "../lib/knowledgeSources";
@@ -22,7 +23,7 @@ import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
-import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { SourceDetailsDialog, type SourceRowActions } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD, CONTRACT_ABSENT } from "./sourceDetail/Contract";
 import { FIRST_COMPLETE, LAST_COMPLETE, PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
@@ -63,6 +64,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   inspectKnowledgeSource: vi.fn(),
   excludeFromSource: vi.fn(),
   updateKnowledgeSource: vi.fn(),
+  syncKnowledgeSourceNow: vi.fn(),
 }));
 
 // The cases of a held file are read only when its administrator opens them.
@@ -2664,5 +2666,119 @@ describe("the Jobs section's history import", () => {
     await act(async () => void vi.advanceTimersByTime(POLL_MS));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the row's Edit items and Sync now in the details", () => {
+  const LISTED = { ...DETAIL, items: [{ type: "folder", id: "abc" }] };
+  const actions = (over: Partial<SourceRowActions> = {}): SourceRowActions => ({
+    edit: { reason: null, disabled: false, source: LISTED, canManage: true },
+    sync: { reason: null, disabled: false, worker: null },
+    onEditClosed: vi.fn(),
+    onUpdated: vi.fn(),
+    onSynced: vi.fn(),
+    ...over,
+  });
+  const open = (given: SourceRowActions | undefined, onChanged = vi.fn()) =>
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="team"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        actions={given}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+
+  // Fails when Edit items is not offered in the details, does not open over them with the
+  // source as the list answered it, or its close does not read the details and the list
+  // again.
+  it("opens Edit items over the details, and its close reads both again", async () => {
+    const given = actions();
+    open(given);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit items and options" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit items · design-docs" });
+    expect(within(edit).getByRole("checkbox", { name: /abc/ })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "design-docs", hidden: true })).toBeInTheDocument();
+    const reads = vi.mocked(api.inspectKnowledgeSource).mock.calls.length;
+    await user.click(within(edit).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull());
+    expect(given.onEditClosed).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(api.inspectKnowledgeSource).mock.calls.length).toBe(reads + 1));
+  });
+
+  // Fails when a list read while Edit items is open, which moves the row or fails, remounts
+  // the dialog and drops what the person changed, or closes it.
+  it("keeps Edit items and its input over a list read that changes the row or fails", async () => {
+    const view = open(actions());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit items and options" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit items · design-docs" });
+    // Checked marks the item for removal.
+    await user.click(within(edit).getByRole("checkbox", { name: /abc/ }));
+    const moved = { ...LISTED, sync: { ...LISTED.sync, last_synced_at: "2026-12-01T09:00:00Z" } };
+    const rerender = (given: SourceRowActions | undefined) =>
+      view.rerender(
+        <SourceDetailsDialog
+          org="acme"
+          namespace="team"
+          name="design-docs"
+          noun="namespace"
+          caller={ADMIN}
+          actions={given}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    rerender(actions({ edit: { reason: null, disabled: false, source: moved, canManage: true } }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+    rerender(undefined);
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+  });
+
+  // Fails when Sync now is not offered in the details, sends another request than the
+  // row menu's, or has the page read its documents again, which a sync request leaves as
+  // they were.
+  it("requests a sync from Overview, over the details", async () => {
+    const answer: KnowledgeSourceSyncNowResult = { name: "design-docs", enabled: true, starts_after: "" };
+    vi.mocked(api.syncKnowledgeSourceNow).mockResolvedValue(answer);
+    const given = actions();
+    const onChanged = vi.fn();
+    open(given, onChanged);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Sync now" }));
+    const sync = await screen.findByRole("dialog", { name: "Sync design-docs now" });
+    await user.click(within(sync).getByRole("button", { name: "Request sync" }));
+    await waitFor(() =>
+      expect(api.syncKnowledgeSourceNow).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "design-docs", false),
+    );
+    await waitFor(() => expect(given.onSynced).toHaveBeenCalledTimes(1));
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a control the row menu gives a reason, or does not offer, is offered as
+  // usable in the details.
+  it("offers neither where the row menu offers neither, and says why where it gives a reason", async () => {
+    open(undefined);
+    await screen.findByText("Last sync");
+    expect(screen.queryByRole("button", { name: "Edit items and options" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
+    cleanup();
+    const stale = "Refresh sources to load the current items.";
+    open(actions({ edit: { reason: stale, disabled: false, source: LISTED, canManage: true }, sync: null }));
+    const edit = await screen.findByRole("button", { name: "Edit items and options" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription(stale);
+    await userEvent.click(edit);
+    expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
   });
 });
