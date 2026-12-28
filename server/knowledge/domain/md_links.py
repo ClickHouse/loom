@@ -4,19 +4,22 @@ The document check reports a link to a Loom document that does not exist
 (`document_link_broken`); a parse stores the links it follows (`document_parses.md_links`),
 so the check reads no document text. External links are never followed, so nothing is fetched.
 
-Pure: no I/O. The patterns run on one line at a time, so none backtracks across a document.
+Pure: no I/O. The link patterns run on one line at a time, so none backtracks across a
+document; code spans and comments are blanked first, across the lines of one paragraph.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
-from bisect import bisect_right
-from collections.abc import Sequence
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from urllib.parse import unquote
 
 from server.code.domain.index.repo_documents import address, is_markdown
+from server.core.html_comments import OPEN, comment_close
 from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import frontmatter_end, prose_lines
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection
@@ -37,7 +40,15 @@ _INLINE = re.compile(
 # A destination that opens with `<` closes with `>`, else the line defines no link.
 _REFERENCE = re.compile(r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)")
 _TICKS = re.compile(r"`+")
+# What the scan for hidden spans stops at: a backslash with the character it escapes, a
+# backtick run, a comment's `<!--`.
+_MARK = re.compile(rf"\\.|`+|{OPEN}", re.DOTALL)
+_QUOTE_MARKS = re.compile(r"(?: {0,3}>)+ ?")
+_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+# A line that is a block of its own: an ATX heading, a setext underline or a rule.
+_OWN_BLOCK = re.compile(r" {0,3}(?:#{1,6}(?:\s|$)|=+\s*$|([-*_])(?:[ \t]*\1)*\s*$)")
 
+Line = tuple[int, int, str]  # (1-based line number, offset, line), as `prose_lines` yields
 Target = tuple[str, str, str]  # (target_namespace, target_uri, alt_uri)
 
 
@@ -70,41 +81,70 @@ class TextLinks:
     cut: bool = False  # the text holds more: those past the LINKS_MAX-th are not kept
 
 
-def _without_code(line: str) -> str:
-    """`line` with each inline code span blanked. A backtick run opens one and the next run
-    of the same length closes it, so ``a`b`` is one span; a run no later run matches is
-    text. Each run's closer is found in one pass from the end of the line: a pattern would
-    rescan the rest of the line from every run that never closes."""
-    runs = [m.span() for m in _TICKS.finditer(line)]
-    closer: list[int | None] = [None] * len(runs)
-    next_of_size: dict[int, int] = {}
-    for i in range(len(runs) - 1, -1, -1):
-        size = runs[i][1] - runs[i][0]
-        closer[i] = next_of_size.get(size)
-        next_of_size[size] = i
-    parts: list[str] = []
-    pos = i = 0
-    while i < len(runs):
-        j = closer[i]
-        if j is None:
-            i += 1
-            continue
-        start, end = runs[i][0], runs[j][1]
-        parts += (line[pos:start], " " * (end - start))
-        pos, i = end, j + 1
-    return "".join(parts) + line[pos:]
+def _is_table_rule(line: str) -> bool:
+    """Whether `line` is the `|---|:--:|` row under a table's header."""
+    return "|" in line and "-" in line and not line.strip(" \t\r|:-")
 
 
-def _without_comments(line: str) -> str:
-    """`line` with each HTML comment `<!-- ... -->` blanked. Found with `str.find`: a lazy
-    pattern would rescan the rest of the line from every unclosed `<!--`."""
-    parts: list[str] = []
+def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
+    """`lines` in the runs a code span or a comment may cross. A blank line, a heading, a
+    rule, a list item, a deeper quote, a table row and a line `prose_lines` leaves out (a
+    fence, an HTML block) each end the run above. In doubt a run ends: a span cut short
+    reports a link that is none, one that runs on hides a broken link."""
+    run: list[Line] = []
+    last = depth = 0  # the line above: its number and quote depth
+    table = False
+    for number, offset, line in lines:
+        marks = _QUOTE_MARKS.match(line)
+        quoted = marks[0].count(">") if marks else 0
+        body = line[marks.end() :] if marks else line
+        joined = number == last + 1 and bool(body.strip())
+        if joined and not table and _is_table_rule(body):
+            table = True
+            if run[:-1]:  # the row above is the table's header
+                yield run[:-1]
+                run = run[-1:]
+        table = table and joined
+        alone = table or _OWN_BLOCK.match(body) is not None
+        if run and (not joined or alone or quoted != depth or _LIST_ITEM.match(body)):
+            yield run
+            run = []
+        run.append((number, offset, line))
+        if alone:
+            yield run
+            run = []
+        last, depth = number, quoted
+    if run:
+        yield run
+
+
+def _hidden_spans(text: str) -> Iterator[tuple[int, int]]:
+    """The code spans and HTML comments of one paragraph, in order, read in one pass where
+    whichever opens first wins. A backtick run opens a code span and the next run of the
+    same length closes it, so ``a`b`` is one span; a run no later run matches, a comment
+    nothing ends and an escaped opener are text. Closing runs are looked up by length and
+    the search for a comment's end stops at the first with none, so the pass stays linear."""
+    runs: defaultdict[int, list[int]] = defaultdict(list)  # length -> starts, in order
+    for m in _TICKS.finditer(text):
+        runs[m.end() - m.start()].append(m.start())
     pos = 0
-    while (start := line.find("<!--", pos)) >= 0 and (end := line.find("-->", start + 4)) >= 0:
-        end += 3
-        parts += (line[pos:start], " " * (end - start))
-        pos = end
-    return "".join(parts) + line[pos:]
+    comments = True
+    while mark := _MARK.search(text, pos):
+        start, pos = mark.span()
+        if mark[0] == OPEN:
+            close = comment_close(text, start) if comments else None
+            comments = close is not None
+            end = close.end if close else 0
+        elif mark[0][0] == "`":
+            size = pos - start
+            starts = runs[size]
+            i = bisect_left(starts, pos)
+            end = starts[i] + size if i < len(starts) else 0
+        else:  # an escape: a run after it is one shorter
+            continue
+        if end:
+            yield start, end
+            pos = end
 
 
 def links(
@@ -120,17 +160,28 @@ def links(
     """Every link of `text` the document check follows, in text order, at most LINKS_MAX
     (`cut` when it holds more): inline links `[t](target "title")` and reference
     definitions `[id]: target`, outside fenced code and HTML blocks, inline code spans and
-    HTML comments; never an image `![a](src)`, an autolink or a footnote. A link inside a
-    `hidden` range (`hidden_text.row_ranges`) is left out, as the parse leaves out the
-    anchors there. A link belongs to the section whose body holds it: one on a heading
-    line to the section above, one in a document with no heading to the document."""
+    HTML comments, which may run over the lines of a paragraph; never an image
+    `![a](src)`, an autolink or a footnote. A link inside a `hidden` range
+    (`hidden_text.row_ranges`) is left out, as the parse leaves out the anchors there. A
+    link belongs to the section whose body holds it: one on a heading line to the section
+    above, one in a document with no heading to the document."""
     text = blank_ranges(text, hidden)
     starts = [s.start for s in sections]
     out: list[DocLink] = []
-    for line_no, offset, line in prose_lines(text, start=frontmatter_end(text)):
-        clean = _without_comments(_without_code(line))
+    prose = list(prose_lines(text, start=frontmatter_end(text)))
+    masked = blank_ranges(
+        text,
+        [
+            (run[0][1] + start, run[0][1] + end)
+            for run in _paragraphs(prose)
+            for start, end in _hidden_spans("\n".join(line for _, _, line in run))
+        ],
+    )
+    for line_no, offset, line in prose:
+        clean = masked[offset : offset + len(line)]
         found = [(m.start(), m.group(2)) for m in _INLINE.finditer(clean) if not m.group(1)]
-        if ref := _REFERENCE.match(clean):
+        # Blanked text before the `[` is no indentation: only blanks as written are.
+        if (ref := _REFERENCE.match(clean)) and not line[: ref.start(1) - 1].strip():
             found.append((ref.start(), ref.group(2)))
         for col, written in found:
             raw = written[1:-1] if written.startswith("<") else written

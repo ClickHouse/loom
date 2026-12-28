@@ -1610,9 +1610,9 @@ backticked name waits out its window with no finding.
 
 **Links.** A parse stores the Markdown links of the text in the record's `md_links`
 (`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
-that opens one included), code spans, comments and the passages the original hid
-([hidden text](#hidden-text)), at most 500, each with its section
-key, line, target as written and one or two addresses; a text with more sets
+that opens one included), code spans and comments (over the lines of one paragraph too)
+and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
+its section key, line, target as written and one or two addresses; a text with more sets
 `md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
 same link twice on a line is two places and a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address

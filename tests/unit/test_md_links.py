@@ -100,8 +100,84 @@ def test_a_code_span_closes_on_a_run_of_its_own_length_and_unclosed_markup_is_te
     assert _raws(text) == ["kept.md", "lone.md", "open.md"]
 
 
-@pytest.mark.parametrize("unit", ["`", "x``", "<!--", "<!-- `"])
-def test_a_line_of_backtick_runs_and_comment_openers_costs_linear_time(unit: str) -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See ``foo\n[broken](missing.md)\nbar`` here [kept](kept.md).\n",
+        "Text before <!--\n[broken](missing.md)\n--> after [kept](kept.md)\n",
+        "See ``foo\r\n[broken](missing.md)\r\nbar`` here [kept](kept.md).\r\n",
+        "> See `foo\n> [broken](missing.md)\n> bar` here [kept](kept.md).\n",
+        "- See `foo\n  [broken](missing.md)\n  bar` here [kept](kept.md).\n",
+    ],
+    ids=["code", "comment", "crlf", "quote", "list item"],
+)
+def test_a_code_span_or_comment_over_several_lines_hides_the_links_in_it(text: str) -> None:
+    """Fails when a span is read one line at a time, or when the text after its end stays
+    hidden or moves to another line."""
+    assert [(link.raw, link.line) for link in _links(text)] == [("kept.md", 3)]
+
+
+def test_a_link_after_a_multi_line_span_keeps_its_line_and_section() -> None:
+    text = "# Top\nA `x\n[gone](a.md)\ny` then [kept](b.md)\n# Next\n[also](c.md)\n"
+    by_key = {s.path: s.key for s in _sections(text)}
+    assert [(link.raw, link.line, link.section_key) for link in _links(text)] == [
+        ("b.md", 4, by_key[("Top",)]),
+        ("c.md", 6, by_key[("Next",)]),
+    ]
+
+
+def test_whichever_of_a_code_span_and_a_comment_opens_first_hides_the_other() -> None:
+    text = (
+        "Text <!-- a ` tick\nends --> [a](a.md) and ` alone\n\n"
+        "Code `<!--\nends` [b](b.md) and --> alone\n"
+    )
+    assert _raws(text) == ["a.md", "b.md"]
+
+
+@pytest.mark.parametrize("opener", ["a ` tick", "a <!-- mark"])
+@pytest.mark.parametrize(
+    "between",
+    [
+        "\n",
+        "# Heading\n",
+        "---\n",
+        "===\n",
+        "- ",
+        "2. ",
+        "> ",
+        "> x\n> - ",
+        "```\nx\n```\n",
+        "<div>\n\n",
+    ],
+)
+def test_an_unclosed_opener_hides_no_link_past_its_paragraph(opener: str, between: str) -> None:
+    """Fails when a stray backtick or `<!--` pairs with one in another block: the broken
+    link between them would never be reported."""
+    assert _raws(f"{opener}\n{between}[a](a.md) b ` c --> d\n") == ["a.md"]
+
+
+def test_an_unclosed_opener_in_a_table_hides_no_link_of_another_row() -> None:
+    text = (
+        "Intro ` tick\n| a ` | b |\n| --- | :-: |\n| [x](x.md) ` | <!-- |\n| [y](y.md) ` | --> |\n"
+    )
+    assert _raws(text) == ["x.md", "y.md"]
+
+
+def test_an_escaped_opener_hides_nothing() -> None:
+    text = "a \\` tick\n[a](a.md) ` and \\<!-- [b](b.md) -->\n\n\\``[c](span.md)` [d](d.md)\n"
+    assert _raws(text) == ["a.md", "b.md", "d.md"]
+
+
+def test_text_after_a_hidden_span_defines_no_reference() -> None:
+    """Fails when the blanks a span leaves at the start of a line read as indentation."""
+    assert _raws("a ``b\n`` [id]: ref.md\n\n`x`[id]: other.md\n") == []
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["`", "x``", "<!--", "<!-- `", "`\n", "x``\n", "<!--\n", "<!-- `\n", "\\`\n", "> ", "|-"],
+)
+def test_backtick_runs_and_comment_openers_cost_linear_time(unit: str) -> None:
     def run(n: int) -> None:
         links("x" + unit * n, [], source_uri="guide/intro.md", owner="loom")
 
