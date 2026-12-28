@@ -34421,7 +34421,15 @@ class VectorSearchReportEntry(TypedDict, total=False):
     serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     pending_build: NotRequired[Optional[Literal["queued", "building", "held", "moving"]]]
     graph_refused: NotRequired[
-        Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
+        Optional[
+            Literal[
+                "indexes_off",
+                "fleet_upgrading",
+                "clickhouse_release",
+                "part_budget",
+                "memory_budget",
+            ]
+        ]
     ]
     threshold_state: Required[Literal["clear", "report", "over"]]
     not_helping: Required[bool]
@@ -34634,7 +34642,15 @@ class ScopeThreshold(TypedDict, total=False):
     evaluated_method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     pending_build: NotRequired[Optional[Literal["queued", "building", "held", "moving"]]]
     graph_refused: NotRequired[
-        Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
+        Optional[
+            Literal[
+                "indexes_off",
+                "fleet_upgrading",
+                "clickhouse_release",
+                "part_budget",
+                "memory_budget",
+            ]
+        ]
     ]
     share: Required[float]
     binding: NotRequired[

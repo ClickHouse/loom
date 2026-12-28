@@ -95721,6 +95721,8 @@ pub enum VectorSearchReportEntryGraphRefused {
     FleetUpgrading,
     #[serde(rename = "clickhouse_release")]
     ClickhouseRelease,
+    #[serde(rename = "part_budget")]
+    PartBudget,
     #[serde(rename = "memory_budget")]
     MemoryBudget,
 }
@@ -96208,6 +96210,8 @@ pub enum ScopeThresholdGraphRefused {
     FleetUpgrading,
     #[serde(rename = "clickhouse_release")]
     ClickhouseRelease,
+    #[serde(rename = "part_budget")]
+    PartBudget,
     #[serde(rename = "memory_budget")]
     MemoryBudget,
 }

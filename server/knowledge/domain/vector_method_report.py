@@ -42,9 +42,10 @@ refusal of a graph or of an `ivf` router, which also counts the graphs already h
 the watch's to name. Whether `ivf` would help weighs the clusters a build of the scope's
 copy trains, read at the settings' probes; below the scan threshold a build trains none,
 so `ivf` is not named there. A graph in place does not hold `ivf` back: a move to it
-keeps the graph serving until its recall check passes. A scope whose own set waits to
-serve (`PendingBuild`) is recommended nothing: a set of anything else would replace what
-the admin chose before it served. Nor is a scope no set writes: a mirror, whose method is
+keeps the graph serving until its recall check passes. A scope whose configured method
+is still to serve and that a set of it would queue no build for (`PendingBuild`) is
+recommended nothing: a set of it changes nothing, and a set of anything else would replace
+the build under way. Nor is a scope no set writes: a mirror, whose method is
 fixed, and the scopes `READ_ONLY` lists, memory's `chunks` among them.
 
 A scope whose searches are mostly filtered, key-range or version-resolved and that no
@@ -81,19 +82,24 @@ Binding = Literal[
 ]
 Flag = Literal["method_threshold_passed", "method_not_helping"]
 RateSource = Literal["ledger", "default"]
-# The phase of a method the scope's own set chose while it serves nothing yet: a graph its
-# `method` row set that is `queued`, `building` or `held`, clusters it set that are
-# `queued` or `building` (trained, filled or checked), or a move to a scan or to clusters
-# whose recall check has not passed (`moving`), the method it moves from serving
-# meanwhile. A set of the same method changes nothing then. A failed build or move is
-# none: a set starts it again, so the scope is told the method again.
+# The phase of the scope's configured method while it serves nothing yet and a set of it
+# would queue no build, so changes nothing: a graph `queued`, `building` or `held`, or
+# `building` while it waits for its copy's clusters, clusters `queued` or `building`
+# (trained, filled or checked), or a move to a scan or to clusters whose recall check has
+# not passed (`moving`), the method it moves from serving meanwhile. A failed build or
+# move is none, nor is a build a set would queue: a set starts it, so the scope is told
+# the method.
 PendingBuild = Literal["queued", "building", "held", "moving"]
 # Why a graph or clusters are refused for a scope now, on the facts
 # `knowledge.vector_search_set` refuses `hnsw` or `ivf` on: every index turned off, a live
 # process below the migration the set waits for, the oldest ClickHouse replica below
-# Loom's floor or its version unread (a graph's alone), or the memory budget or the org's
+# Loom's floor or its version unread (a graph's alone), a document namespace's index to
+# place anew while every index table it could take is at its part budget or the org's
+# share of it, or their parts unread (a graph's alone), or the memory budget or the org's
 # share of it.
-GraphRefusal = Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]
+GraphRefusal = Literal[
+    "indexes_off", "fleet_upgrading", "clickhouse_release", "part_budget", "memory_budget"
+]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
 CLEAR: Final = "clear"
@@ -153,8 +159,9 @@ class ScopeFacts:
     # The scope holds a built graph: a graph serves it, or keeps serving while a rebuild
     # or a method change runs.
     graph_built: bool
-    # The phase of the method the scope's own set chose, while it serves nothing yet;
-    # None otherwise, and on a failed build or move, which a set starts again.
+    # The phase of the scope's configured method while it serves nothing yet and a set of
+    # it would queue no build; None otherwise, as on a failed build or move, which a set
+    # starts again.
     pending_build: PendingBuild | None = None
     # A set of `ivf` would serve the scope: its class serves `ivf`, and the scope is a
     # namespace's whole one or a memory scope a set writes.
@@ -379,8 +386,8 @@ def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: boo
     the scan whatever its share, since most of its reads scan already, and a clear scope
     lists nothing otherwise. The serving method changes nothing. A mirror's method is
     fixed, whatever its class, no set writes a scope `READ_ONLY` lists, and a scope whose
-    own set waits to serve (`ScopeFacts.pending_build`) has its admin's choice under way:
-    each lists none."""
+    configured method is still to serve (`ScopeFacts.pending_build`) has its build under
+    way: each lists none."""
     if f.kind == "mirror" or (f.cls, f.scope) in READ_ONLY or f.pending_build is not None:
         return []
     scan = [f.scan] if f.scan != f.serving else []
@@ -398,8 +405,8 @@ def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
     """Whether a new graph would change the scope and help it: a graph can serve the
     scope, none serves it now, the scope is no shadow, the graph would not read as not
     helping at once, and its share of its bounds is below the report share. A configured
-    `hnsw` that serves the scan by the class default stays a candidate: no graph is built
-    until `hnsw` is set."""
+    `hnsw` that serves the scan by the class default stays a candidate while no build of
+    it is asked for, which a set of `hnsw` asks for."""
     return (
         f.graphed
         and f.serving != "hnsw"
@@ -416,7 +423,8 @@ def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
     its copy trains clusters (the copy is past the scan threshold), and a read of the
     scope's rows of them at the settings' probes is below the report share, refused or
     not: `judge` withholds a refused one. A configured `ivf` that serves the scan by the
-    class default stays a candidate: no clusters are built until `ivf` is set."""
+    class default stays a candidate while no build of it is asked for, which a set of
+    `ivf` asks for."""
     share, _ = ivf_share(f.rows, f.ivf_build_clusters, t.ivf_probes, t.scan_rows[f.cls])
     return f.ivf_settable and f.ivf_build_clusters > 0 and f.serving != "ivf" and share < t.report
 

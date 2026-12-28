@@ -16,17 +16,18 @@ import pytest
 from server.core import org_registry, pg
 from server.core.errors import AuthInsufficientError
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods, pg_state, thresholds
+from server.core.vectors.index import budget, methods, pg_state, placement, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.core.vectors.index.domain import (
     REPORT_KINDS,
     HeldBytes,
+    IndexState,
     Move,
     ReportSlot,
     graph_slot,
 )
-from server.core.vectors.index.state import SlotValues
+from server.core.vectors.index.state import SlotValues, SlotVectors
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -85,8 +86,13 @@ class World:
         # names another, and the slots of each read of them.
         self.generations: list[dict[str, Any]] = []
         self.generations_read: list[list[str]] = []
-        # The indexes whose build states the pass read.
+        # The indexes whose build states the pass read, and the build states of each.
         self.build_states_read: list[Any] = []
+        self.build_states: dict[Any, list[IndexState]] = {}
+        # The setting a new placement of an org's document index is held behind ('' for
+        # one with room; None when the part counts cannot be read), and the orgs placed.
+        self.part_limit: str | None = ""
+        self.placed: list[str] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -181,7 +187,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def build_states(spec: Any, org: str, **_: Any) -> list[Any]:
         w.build_states_read.append(spec)
-        return []
+        return [i for i in w.build_states.get(spec, []) if i.org == org]
+
+    async def choose(spec: Any, org: str, *, fleet_ready: bool, **_: Any) -> placement.Placement:
+        assert spec == DOCUMENT_INDEX and fleet_ready == w.fleet
+        w.placed.append(org)
+        if w.part_limit is None:
+            raise ConnectionError("parts unreadable")
+        return placement.Placement(None if w.part_limit else spec.index_table, w.part_limit)
 
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
@@ -194,6 +207,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.index_state, "declared_width", width)
     monkeypatch.setattr(watch.index_state, "org_build_states", build_states)
     monkeypatch.setattr(watch.index_state, "read_slots", read_slots)
+    monkeypatch.setattr(watch.placement, "choose", choose)
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     monkeypatch.setattr(watch.mirrors, "owners_of", owners)
@@ -354,8 +368,9 @@ def test_a_documents_namespace_on_the_default_graph_is_told_to_set_it(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With no `method` row a documents namespace is configured `hnsw` by the class
-    default, but no graph is built until `hnsw` is set: past its threshold on the scan it
-    is told `hnsw`, with the graph's estimate."""
+    default, and the scan serves while no build of its graph is asked for: past its
+    threshold on the scan it is told `hnsw`, which a set asks for, with the graph's
+    estimate."""
     monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
     world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
     run(world)
@@ -393,6 +408,98 @@ def test_a_namespace_waiting_on_the_graph_it_set_is_not_told_to_set_it_again(
     assert run(world)["written"] == 1
     row = written(world)["big", "threshold/documents/"]
     assert row.detail["recommended"] == ["hnsw"] and row.detail["pending_build"] is None
+
+
+@pytest.mark.parametrize(
+    ("build", "phase"), [("", "queued"), ("building", "building"), ("held", "held")]
+)
+def test_a_documents_namespace_whose_default_graph_is_asked_for_names_its_build(
+    world: World, monkeypatch: pytest.MonkeyPatch, build: str, phase: str
+) -> None:
+    """Once the index build asked for the default graph of a namespace past the graph
+    minimum, a set of `hnsw` writes the `method` row alone and queues nothing: while that
+    graph waits, builds or is held, the entry names the phase and recommends nothing."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    rows = {("big", "build"): build} if build else {}
+    world.values[False] = SlotValues(rows, graphs=["big"])
+    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.value, row.detail["configured"], row.detail["serving"]) == (
+        "report",
+        "hnsw",
+        "codes_first",
+    )
+    assert (row.detail["recommended"], row.detail["pending_build"]) == ([], phase)
+    assert row.detail["cost"] is None and world.live_read == []
+
+
+@pytest.mark.parametrize("method", ["hnsw", ""])
+@pytest.mark.parametrize(
+    ("clusters", "phase"),
+    [("queued", "queued"), ("clustering", "building"), ("verifying", "building")],
+)
+def test_a_graph_waiting_for_its_copys_clusters_names_their_build(
+    world: World, monkeypatch: pytest.MonkeyPatch, method: str, clusters: str, phase: str
+) -> None:
+    """A built graph past the scan threshold serves once its coded copy's clusters do:
+    the scan serves meanwhile, and a set of `hnsw`, by a `method` row or over the class
+    default's graph, queues nothing. The entry names the clusters' phase; once they fail,
+    a set of `hnsw` begins again, so it is told `hnsw`."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    copy = methods.slot("copy", "documents")
+
+    def waiting(value: str) -> SlotValues:
+        rows = {("big", "build"): "ready", ("big", "clusters"): value}
+        if method:
+            rows["big", "method"] = method
+        vectors = {("big", copy): SlotVectors("acme-embed", 3_000_000)}
+        return SlotValues(rows, vectors=vectors, graphs=["big"])
+
+    world.values[False] = waiting(clusters)
+    world.sizes = [store.Sized("documents", "acme", "big", "", 3_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.value, row.detail["configured"], row.detail["serving"]) == (
+        "over",
+        "hnsw",
+        "codes_first",
+    )
+    assert (row.detail["recommended"], row.detail["pending_build"]) == ([], phase)
+    world.slots, world.written = world.slot_rows(), []
+    world.values[False] = waiting("failed")
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert row.detail["pending_build"] is None and "hnsw" in row.detail["recommended"]
+
+
+@pytest.mark.parametrize(
+    ("build", "phase"),
+    [("queued", "queued"), ("clustering", "building"), ("verifying", "building")],
+)
+def test_a_memory_scope_on_the_default_clusters_names_the_copy_the_other_asked_for(
+    world: World, monkeypatch: pytest.MonkeyPatch, build: str, phase: str
+) -> None:
+    """A memory scope that follows an `ivf` class default reads the namespace's one coded
+    copy, whose build the other scope's row asked for: a set of `ivf` on it queues
+    nothing while that build waits, trains, fills or checks, so the entry names the phase
+    and recommends nothing, a graph included."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    rows = {("support", "method/memory/private"): "ivf", ("support", "build"): build}
+    world.values[True] = SlotValues(rows)
+    world.sizes = [
+        store.Sized("memory", "acme", "support", "private", 500_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
+    ]
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.value, row.detail["configured"], row.detail["serving"]) == (
+        "over",
+        "ivf",
+        "codes_first",
+    )
+    assert (row.detail["recommended"], row.detail["pending_build"]) == ([], phase)
+    assert row.detail["cost"] is None
 
 
 @pytest.mark.parametrize(
@@ -442,6 +549,48 @@ def test_a_graph_the_set_would_refuse_is_withheld_and_its_refusal_named(
         assert set(world.fleet_asked) == {
             max(methods.METHOD_SLOTS_MIGRATION, state_spec(c).migration) for c in VECTOR_CLASSES
         }
+
+
+@pytest.mark.parametrize(
+    "limit", ["vector_index_part_budget", "vector_index_parts_per_org_max", None]
+)
+def test_a_graph_a_new_placement_holds_for_its_parts_is_withheld(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: str | None
+) -> None:
+    """The set refuses `hnsw` on a namespace whose index it would place anew while every
+    index table offered is at its part budget or the org's share of it, or their parts
+    cannot be read: that namespace is told nothing and names `part_budget`, and its graph
+    is not weighed. A namespace whose index is placed already keeps its table, and a
+    memory graph places nothing: each is still told `hnsw`, from one placement of the
+    org."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.part_limit = limit
+    placed = IndexState(
+        "acme", "kept", "", 0, 0, False, "", 0, {}, {}, placed=DOCUMENT_INDEX.tables[1]
+    )
+    world.build_states = {DOCUMENT_INDEX: [placed]}
+    world.sizes = [
+        store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True),
+        store.Sized("documents", "acme", "kept", "", 2_000_000, graphed=True),
+        store.Sized("memory", "acme", "big", "shared", 984_400, graphed=True),
+    ]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "part_budget")
+    assert row.detail["cost"] is None
+    for ns, slot in (("kept", "threshold/documents/"), ("big", "threshold/memory/shared")):
+        detail = written(world)[ns, slot].detail
+        assert (detail["recommended"], detail["graph_refused"]) == (["hnsw"], None)
+    assert world.placed == ["acme"] and world.live_read == [("acme", "kept")]
+    world.slots = world.slot_rows()
+    entries = asyncio.run(report_app.rows("acme", None))
+    entry = next(e for e in entries if (e.namespace, e.vector_class) == ("big", "documents"))
+    assert report_app.advice_text(entry).endswith(NO_RECOMMENDATION["part_budget"])
+    # Once a table has room, the graph is told again.
+    world.written, world.placed, world.part_limit = [], [], ""
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == (["hnsw"], None)
 
 
 def test_a_namespace_below_the_graph_minimum_or_under_a_retention_is_told_a_graph(

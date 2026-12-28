@@ -828,13 +828,18 @@ serving until its recall check passes. The scan an entry recommends is the class
 one `brute_force` reads as: `codes_first`, or `exact` on a table whose vector column
 carries no codec. A graph that is not helping and whose threshold is clear is told that
 scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
-class default serves the scan, since no graph or clusters are built until the method is
-set, so it is measured on the scan and its entry can recommend that method. Once a
-method is set and before it serves, a set of it changes nothing: while the graph set
-waits, builds or is held, while the clusters set for a memory scope wait to be built or
-are being built, or while a move to a scan or to clusters waits for its recall check
-(`moving`, the method it moves from serving meanwhile), the entry names that phase in
-`pending_build` in place of a recommendation.
+class default serves the scan until that graph or those clusters are built, so it is
+measured on the scan, and its entry recommends that method while a set of it would
+queue their build: no build reads a default `ivf`, and a document namespace's default
+graph is queued by the index build once the namespace passes
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`. While the configured method does not serve
+yet and a set of it would queue nothing, so changes nothing, the entry names its phase
+in `pending_build` in place of a recommendation: while the graph waits, builds or is
+held, whether a set or the index build asked for it, while it waits for its coded copy's
+clusters, while clusters wait to be built or are being built, a memory scope's included
+whose namespace's copy the other memory scope's set asked for, or while a move to a scan
+or to clusters waits for its recall check (`moving`, the method it moves from serving
+meanwhile).
 A failed build or move is judged as any other, since a set starts it again. A memory
 scope is recommended the graph a set of that scope builds, a graph of its own, and names
 its build's phase the same way. While neither memory scope asks for a graph, that set
@@ -848,7 +853,11 @@ entry names the refusal in `graph_refused` instead, the graph's first: `indexes_
 (every vector index turned off by a `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` of 0),
 `fleet_upgrading` (a process below the migration the set waits for),
 `clickhouse_release` (a ClickHouse release below Loom's floor, or one that cannot be
-read; this refuses a graph alone) or `memory_budget` (the graph, or the `ivf` router of
+read; this refuses a graph alone), `part_budget` (a document namespace whose index a
+set would place anew while every index table offered is at its part budget or the org's
+share of it, or their parts cannot be read, as
+[the part budget](#index-tables-and-the-part-budget) refuses it; this refuses a graph
+alone) or `memory_budget` (the graph, or the `ivf` router of
 the clusters it would train, past the vector index memory budget or the org's share of
 it, beside the graphs already held, as the set weighs it: a namespace's documents by
 their live chunks not past their expiry, a memory scope's graph by the rows its build

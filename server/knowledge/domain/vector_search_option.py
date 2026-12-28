@@ -32,6 +32,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -343,22 +344,22 @@ BINDING_TEXT: Final[dict[str, str]] = {
     "below_minimum": "fewer rows than the graph minimum",
 }
 # What a report with no recommended method says in its place: a scope's no set writes
-# (`READ_ONLY`), else the phase of the method set for the scope that serves nothing yet,
+# (`READ_ONLY`), else the phase of the scope's configured method that serves nothing yet,
 # else why a graph or clusters that would help are refused now, else the last.
 NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
     "chunks": f"No method to change: the chunks scope {_CHUNKS_FOLLOW}",
     "queued": (
-        "No method to change: the graph or cluster index set for this scope waits to be "
-        "built, and searches scan until it is ready."
+        "No method to change: the graph or cluster index configured for this scope waits "
+        "to be built, and searches scan until it is ready."
     ),
     "building": (
-        "No method to change: the graph or cluster index set for this scope is building, "
-        "and searches scan until it is ready."
+        "No method to change: the graph or cluster index configured for this scope is "
+        "building, and searches scan until it is ready."
     ),
     "held": (
-        "No method to change: the build of the graph set for this scope is held, and "
-        "searches scan until it is ready."
+        "No method to change: the build of the graph configured for this scope is held, "
+        "and searches scan until it is ready."
     ),
     "moving": (
         "No method to change: the method set for this scope serves once its recall check "
@@ -377,6 +378,11 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "No method to change now: a graph would bring this scope below its threshold, but "
         "graphs are refused while a ClickHouse replica is below Loom's floor or its "
         "version cannot be read."
+    ),
+    "part_budget": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "every index table it could take is at its part budget or the organization's "
+        "share of it, or their parts cannot be read."
     ),
     "memory_budget": (
         "No method to change now: a graph or cluster index would bring this scope below its "
@@ -400,10 +406,10 @@ def binding_text(binding: str, share: float, method: str, filtered: float | None
 
 
 def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
-    """The sentence a report of `scope` with no recommended method ends with, whose method
-    set and still to serve is in phase `pending_build`, and whose graph or clusters that
-    would help are refused for `graph_refused` (None for none). A scope no set writes
-    (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
+    """The sentence a report of `scope` with no recommended method ends with, whose
+    configured method still to serve is in phase `pending_build`, and whose graph or
+    clusters that would help are refused for `graph_refused` (None for none). A scope no
+    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
     if scope in _READ_ONLY_SCOPES:
         return NO_RECOMMENDATION[scope]
     key = pending_build or graph_refused or "other"
@@ -679,6 +685,30 @@ def refusal(facts: Facts, method: Method) -> str:
             template = PART_LIMIT_REFUSAL if facts.half_limit else PART_BUDGET_REFUSAL
             return template.format(budget=f"{facts.part_budget:,}")
     return ""
+
+
+def placed_table(index: vi.IndexState) -> str | None:
+    """The index table a documents namespace's index is in: the one its graph slot names,
+    the first for a build that holds partitions with none; None when it is not placed
+    yet."""
+    if index.placed in DOCUMENT_INDEX.tables:
+        return index.placed
+    if index.asks_graph() and index.holds_partitions():
+        return DOCUMENT_INDEX.index_table
+    return None
+
+
+def kept_table(index: vi.IndexState) -> str | None:
+    """The index table a set of a graph keeps a documents namespace's index in: the one it
+    is in (`placed_table`), but none for an index with no graph slot row whose build
+    failed. A set of `hnsw` begins that build again from a `queued` row
+    (`methods.Switch.builds`), and a build that begins from it with no slot row places
+    the index like a new one (`build._placement`): so the set and the status judge it by
+    the part budget, as the build will."""
+    failed = index.build == vi.FAILED and not index.failed_for_cache()
+    if failed and index.placed not in DOCUMENT_INDEX.tables:
+        return None
+    return placed_table(index)
 
 
 def _failed(index: vi.IndexState) -> bool:

@@ -17,8 +17,10 @@ namespace's, whose one build clusters both memory scopes' rows.
 A recommendation names the class's scan as it reads (`codes_first` where the base column
 carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_set`
 would refuse the graph: every index turned off, a process below the migration a set of
-it waits for, a ClickHouse release below the floor or unread, or a graph past the memory
-budget or the org's share of it beside the graphs already held. Nor is `ivf` named where
+it waits for, a ClickHouse release below the floor or unread, a document namespace's
+index to place anew while every index table it could take is at its part budget or the
+org's share of it or their parts are unread, or a graph past the memory budget or the
+org's share of it beside the graphs already held. Nor is `ivf` named where
 the set would refuse it: every index off, below the set's migration, or a router past
 that budget or share beside the graphs already held; a graph in place does not hold it
 back, since a move to it keeps the graph serving until its recall check passes. The slot
@@ -30,11 +32,12 @@ copies and, where the set builds the namespace's chunk graph again beside it (ne
 memory scope asks for a graph yet), the chunk graph's too, and a graph of another class
 by the live rows of its base tables a build copies; the pass weighs them so, and reads
 them only for a scope it would tell `hnsw`. Each scope's method rows and graph figures
-are read from its own index (`_index_of`), and its width from its class's. A scope whose
-own set chose a method that serves nothing yet names its phase in `pending_build` and is
-told nothing else: a graph or clusters still to build, or a move whose recall check has
-not passed; a set changes nothing then, but for a failed build or move, which a set
-starts again.
+are read from its own index (`Scope.spec`), and its width from its class's. A scope whose
+configured method serves nothing yet, and for which a set of that method would queue no
+build (`methods.plan`), names its phase in `pending_build` and is told nothing else: a
+graph or clusters still to build, a graph that waits for its copy's clusters, or a move
+whose recall check has not passed. A failed build or move, or a class default's graph
+or clusters that no build reads yet, is told the method: a set starts its build.
 
 A scope's slots are written while they say something a reader acts on
 (`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
@@ -59,7 +62,7 @@ from server.core.ch import get_client, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, methods, thresholds
+from server.core.vectors.index import budget, classes, methods, placement, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
@@ -84,6 +87,7 @@ from server.memory.domain.vector_index import (
     INDEX_SPECS,
     MEMORY_CHUNK_INDEX,
     MEMORY_INDEX,
+    scope_spec,
     state_spec,
 )
 from server.settings import settings
@@ -105,6 +109,16 @@ _STATE_READS: Final = 8
 # The class-wide graph refusals that refuse a set of `ivf` too: its router needs the
 # memory budget, and the set waits for the same migration.
 _IVF_REFUSALS: Final[frozenset[report.GraphRefusal]] = frozenset({"indexes_off", "fleet_upgrading"})
+# The phase a configured method still to serve names (`report.PendingBuild`), by its
+# `methods.MethodPhase`: clusters trained, filled or checked, and a graph that waits for
+# its copy's clusters to be so, are `building`.
+_PENDING: Final[Mapping[methods.MethodPhase, report.PendingBuild]] = {
+    "queued": "queued",
+    "building": "building",
+    "held": "held",
+    "clustering": "building",
+    "verifying": "building",
+}
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
 # (class, org, namespace, `generation` slot): the clusters an `ivf` scope reads.
@@ -161,6 +175,11 @@ class Scope(NamedTuple):
     rows: int
     graphed: bool  # a graph table can hold its rows (`store.Sized.graphed`)
     at: Address
+
+    @property
+    def spec(self) -> IndexSpec:
+        """The index whose state holds the scope's method and build rows (`scope_spec`)."""
+        return scope_spec(self.cls, self.scope)
 
 
 def _thresholds(graph_memory: int) -> report.Thresholds:
@@ -263,6 +282,50 @@ async def _budget_refusals(
     return no_graph, {u for u, need in routers.items() if weights[u].passed(need)}
 
 
+async def _part_refusals(units: Iterable[GraphUnit]) -> set[GraphUnit]:
+    """The document build units among `units` whose graph `knowledge.vector_search_set`
+    refuses for the part budget: a namespace whose index a set would place anew
+    (`rules.kept_table`: not placed in an index table yet, or failed with no graph slot
+    row) while a new placement of its org's index is held (`_placement_held`). No other
+    class places its index. One read of each org's build states serves its namespaces."""
+    docs = [u for u in units if u.cls == "documents"]
+    if not docs:
+        return set()
+    orgs = sorted({u.org for u in docs})
+    found = await bounded_gather(
+        _STATE_READS, [index_state.org_build_states(DOCUMENT_INDEX, org) for org in orgs]
+    )
+    kept = {(i.org, i.namespace) for states in found for i in states if rules.kept_table(i)}
+    placing = [u for u in docs if (u.org, u.namespace) not in kept]
+    held = await _placement_held({u.org for u in placing})
+    return {u for u in placing if u.org in held}
+
+
+async def _placement_held(orgs: Collection[str]) -> set[str]:
+    """The orgs a new placement of a documents index is held for now, as the set reads it
+    (`placement.choose`): every index table offered is at its part budget or the org's
+    share of it, or the fleet or a part count cannot be read, which the set refuses too.
+    One count of each table serves every org."""
+    if not orgs:
+        return set()
+    try:
+        ready = await fleet_at(get_client(), DOCUMENT_INDEX.tables_migration)
+    except Exception as e:  # noqa: BLE001 — an unread fleet refuses graphs, never fails the pass
+        log.warning("vector method watch: fleet unread: %s", error_summary(e))
+        return set(orgs)
+    counted = placement.Counted()
+    held: set[str] = set()
+    for org in sorted(orgs):
+        try:
+            chosen = await placement.choose(DOCUMENT_INDEX, org, fleet_ready=ready, counted=counted)
+        except Exception as e:  # noqa: BLE001 — unread parts refuse the graph, never fail the pass
+            log.warning("vector method watch: index parts unread: %s", error_summary(e))
+            chosen = placement.Placement(None)
+        if chosen.table is None:
+            held.add(org)
+    return held
+
+
 async def _weigh(unit: GraphUnit) -> budget.Weight:
     """What a set of `unit`'s graph or router is weighed against, as
     `knowledge.vector_search_set` weighs it (`budget.weigh`): the graphs of every index of
@@ -276,28 +339,41 @@ async def _weigh(unit: GraphUnit) -> budget.Weight:
     )
 
 
-def _pending_build(state: methods.MethodState, *, graphed: bool) -> report.PendingBuild | None:
-    """The phase of the method the scope's own set chose, while it serves nothing yet: a
-    move to a scan or to clusters whose recall check has not passed (`moving`, under an
-    override or a cleared one alike, since its `build` row is the set's), the clusters its
-    `method` row set, still to build or trained, filled or checked (a memory scope's: a
-    set of a document namespace's clusters is a checked move), or, where a graph can serve
-    the scope (`graphed`), the graph its `method` row set. A set of the same method
-    changes nothing then. None otherwise, and on a failed build or move, which a set
-    starts again. A graph that serves while its build runs is the one the build replaces,
-    until its swap."""
+async def _pending_build(
+    s: Scope, state: methods.MethodState, values: index_state.SlotValues
+) -> report.PendingBuild | None:
+    """The phase of the scope's configured method while it serves nothing yet and a set
+    of it would queue no build (`methods.plan`, `methods.Switch.builds`), so changes
+    nothing: a move to a scan or to clusters whose recall check has not passed (`moving`,
+    under an override or a cleared one alike, since its `build` row is the set's), a
+    graph or clusters still to build, trained, filled or checked, whichever row or class
+    default asked for them (a memory scope's copy, which another scope's set asked for,
+    included), or a graph that waits for its copy's clusters. A graph counts only where
+    one can serve the scope (`Scope.graphed`). None otherwise: a failed build or move, a
+    build a set would queue (a class default's that no build reads yet), and a scope no
+    set writes (`READ_ONLY`). A graph that serves while its build runs is the one the
+    build replaces, until its swap."""
     if state.reason == "moving":
         return "moving"
-    if state.source != "override" or state.serving == state.configured:
+    phase = _PENDING.get(state.phase)
+    if (
+        phase is None
+        or state.serving == state.configured
+        or (state.configured == "hnsw" and not s.graphed)
+        or (s.cls, s.scope) in rules.READ_ONLY
+    ):
         return None
-    match state.configured, state.phase:
-        case "ivf", "queued":
-            return "queued"
-        case "ivf", "clustering" | "verifying":
-            return "building"
-        case "hnsw", "queued" | "building" | "held" as phase if graphed:
-            return phase
-    return None
+    change = await methods.plan(
+        s.org,
+        s.namespace,
+        s.cls,
+        s.scope,
+        state.configured,
+        clear=False,
+        spec=s.spec,
+        values=values,
+    )
+    return None if change.builds else phase
 
 
 def _scopes(sizes: Iterable[store.Sized], owners: Mapping[tuple[str, str], str]) -> list[Scope]:
@@ -335,12 +411,6 @@ def _reads(
         reads, filtered = out.get(key, (0, 0))
         out[key] = (reads + n, filtered + (n if parts[5] != "-" else 0))
     return out
-
-
-def _index_of(s: Scope) -> IndexSpec:
-    """The index whose state holds the scope's method and build rows: the chunk index's
-    for memory's `chunks`, its class's (`state_spec`) for any other."""
-    return MEMORY_CHUNK_INDEX if (s.cls, s.scope) == ("memory", CHUNKS_SCOPE) else state_spec(s.cls)
 
 
 async def _values(
@@ -561,11 +631,11 @@ async def _pass() -> dict[str, int]:
     slots: dict[tuple[str, str], dict[str, store.SlotRow]] = defaultdict(dict)
     for r in await store.report_slots():
         slots[r.org, r.namespace][r.slot] = r
-    values = await _values({(s.org, _index_of(s)) for s in scopes})
+    values = await _values({(s.org, s.spec) for s in scopes})
     no_graph = await _refused_graphs()
     widths = await _widths()
-    served = _served(scopes, values, graphs)
-    graphed = {(v.scope.org, _index_of(v.scope)) for v in served if v.graph is not None}
+    served = await _served(scopes, values, graphs)
+    graphed = {(v.scope.org, v.scope.spec) for v in served if v.graph is not None}
     loaded = await _loaded_by(graphed)
     routes = await _routes(served)
     copies, chunk_rows = _memory_rows(scopes)
@@ -585,7 +655,7 @@ async def _pass() -> dict[str, int]:
         est = _estimate(_dry_run("hnsw", s.cls, priced, width))
         loaded_bytes = 0
         if graph is not None:
-            held = loaded[s.org, _index_of(s)].get((s.namespace, _unit_scope(s)))
+            held = loaded[s.org, s.spec].get((s.namespace, _unit_scope(s)))
             loaded_bytes = est.memory_bytes if held is None else held
         route = (s.cls, s.org, s.namespace, _generation_slot(s))
         clusters, probes = routes.get(route, (0, 0)) if v.generation else (0, 0)
@@ -653,7 +723,7 @@ class _Served(NamedTuple):
     scope: Scope
     configured: Method
     serving: Method
-    # The phase of the graph its own `method` row set, while it serves nothing yet.
+    # The phase of its configured method while that serves nothing yet (`_pending_build`).
     pending: report.PendingBuild | None
     # The `ivf` generation it reads; 0 for none.
     generation: int
@@ -661,13 +731,13 @@ class _Served(NamedTuple):
     graph: store.Graph | None
 
 
-def _served(
+async def _served(
     scopes: Iterable[Scope],
     values: Mapping[tuple[str, IndexSpec], index_state.SlotValues | None],
     graphs: Mapping[tuple[str, str, str, str], store.Graph],
 ) -> list[_Served]:
     """Each scope whose org's state was read, with its configured and serving method
-    (`methods.method_from` over its own index's state, `_index_of`), as a search reads
+    (`methods.method_from` over its own index's state, `Scope.spec`), as a search reads
     it: an unread state says nothing of the scope's method. A mirror's method is fixed:
     the class's scan. A namespace that follows an `ivf` class default serves the scan,
     whatever generation an earlier row left, and a memory scope that follows one the
@@ -676,7 +746,7 @@ def _served(
     between tables counts once."""
     out: list[_Served] = []
     for s in scopes:
-        found = values[s.org, _index_of(s)]
+        found = values[s.org, s.spec]
         if found is None:
             continue
         if s.at.kind == "mirror":
@@ -687,7 +757,7 @@ def _served(
         graph = None
         if state.serving == "hnsw" and state.table:
             graph = graphs.get((state.table, s.org, s.namespace, s.scope))
-        pending = _pending_build(state, graphed=s.graphed)
+        pending = await _pending_build(s, state, found)
         out.append(_Served(s, state.configured, state.serving, pending, state.generation, graph))
     return out
 
@@ -781,18 +851,24 @@ async def _withhold_refused(
     widths: Mapping[IndexSpec, int],
 ) -> list[_Judged]:
     """`judged`, with each scope told `hnsw` or `ivf` judged again where the set refuses
-    its graph or its router for the memory budget or the org's share of it beside the
-    graphs already held (`_budget_refusals`): that method is withheld and the refusal
-    named."""
+    its graph for the part budget (`_part_refusals`), or its graph or its router for the
+    memory budget or the org's share of it beside the graphs already held
+    (`_budget_refusals`): that method is withheld and the refusal named, the part
+    budget's first, which the set meets first. A graph refused for its parts is not
+    weighed."""
     graphs = {k for j in judged if (k := _told_graph(j)) is not None}
+    no_parts = await _part_refusals(graphs)
     routers = {
         k: _ivf_estimate(j).memory_bytes for j in judged if (k := _told_router(j)) is not None
     }
-    no_graph, no_router = await _budget_refusals(graphs, routers, widths)
+    no_graph, no_router = await _budget_refusals(graphs - no_parts, routers, widths)
     out: list[_Judged] = []
     for j in judged:
         f = j.facts
-        if _told_graph(j) in no_graph:
+        graph = _told_graph(j)
+        if graph in no_parts:
+            f = replace(f, graph_refused="part_budget")
+        elif graph in no_graph:
             f = replace(f, graph_refused="memory_budget")
         if _told_router(j) in no_router:
             f = replace(f, ivf_refused="memory_budget")

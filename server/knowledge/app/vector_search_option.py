@@ -21,7 +21,7 @@ dry run meets the same ones:
   conversations scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for a graph
-  whose build would place the namespace's index anew (`_kept_table`: an index not
+  whose build would place the namespace's index anew (`rules.kept_table`: an index not
   placed in an index table yet, or a failed one with no graph slot row) while every
   table it could take is at the part budget, or at the org's share of it
   (`placement.choose`): its build would be held;
@@ -202,7 +202,12 @@ from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
-from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
+from server.memory.domain.vector_index import (
+    INDEX_SPECS,
+    MEMORY_CHUNK_INDEX,
+    scope_spec,
+    state_spec,
+)
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import VECTOR_PART_BUDGET_SETTING, settings
@@ -347,17 +352,6 @@ def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rul
     return facts._replace(part_refusal=chosen.limit, part_budget=limit, half_limit=half)
 
 
-def _placed(index: vi.IndexState) -> str | None:
-    """The index table the namespace's index is in: the one its graph slot names, read
-    with `index` now (a build may just have placed the index), the first for a build
-    that holds partitions with none; None when it is not placed yet."""
-    if index.placed in DOCUMENT_INDEX.tables:
-        return index.placed
-    if index.asks_graph() and index.holds_partitions():
-        return DOCUMENT_INDEX.index_table
-    return None
-
-
 def _parts_table(docs: _Documents) -> str | None:
     """The index table whose parts the namespace's graph holds: the one it is placed in
     (`_Documents.placed`), or while a move off the graph keeps it serving, the one its
@@ -367,20 +361,6 @@ def _parts_table(docs: _Documents) -> str | None:
     if docs.index.serving_graph() is not None:
         return DOCUMENT_INDEX.table_of(docs.index.placed)
     return None
-
-
-def _kept_table(docs: _Documents) -> str | None:
-    """The index table a set of a graph keeps the namespace's index in: the one it is in
-    (`_Documents.placed`), but none for an index with no graph slot row whose build
-    failed. A set of `hnsw` begins that build again from a `queued` row
-    (`methods.Switch.builds`), and a build that begins from it with no slot row places
-    the index like a new one (`build._placement`): so the set and the status judge it by
-    the part budget, as the build will."""
-    index = docs.index
-    failed = index.build == vi.FAILED and not index.failed_for_cache()
-    if failed and index.placed not in DOCUMENT_INDEX.tables:
-        return None
-    return docs.placed
 
 
 async def _choose(org: str) -> placement.Placement | None:
@@ -448,7 +428,7 @@ class _Documents:
     chunk rows an index holds (`rows`: under a retention, those not past their expiry,
     `days` after their time) and those the coded copy holds (`live`: every one until a
     TTL merge removes it), and the index table its index is in (`placed`, None before
-    it is placed: `_placed`)."""
+    it is placed: `rules.placed_table`)."""
 
     index: vi.IndexState
     model: str
@@ -470,7 +450,7 @@ async def _documents(org: str, namespace: str) -> _Documents:
     live = await repo.live_chunks(org, namespace, model=model)
     rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
     index = await index_state.fresh_build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows, live, days, _placed(index))
+    return _Documents(index, model, embedder.dim, dims, rows, live, days, rules.placed_table(index))
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -827,8 +807,7 @@ async def _scope(
     """One scope's status, with what the threshold watch found of it (`threshold`). The
     documents whole-namespace scope (`docs` given) also reads what its index holds, and
     for an admin (`reads`) the part figures."""
-    spec = MEMORY_CHUNK_INDEX if (cls, scope) == ("memory", CHUNKS_SCOPE) else state_spec(cls)
-    state = await methods.method_for(org, namespace, cls, scope, spec=spec)
+    state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
     # of its own: a graph not built yet, or a state that could not be read.
@@ -1118,11 +1097,11 @@ class _AdminReads:
         return rules.parts_share(limit, settings.vector_index_parts_per_org_max, mine)
 
     async def chosen(self, docs: _Documents) -> placement.Placement | None:
-        """Where a set of a graph keeps the namespace's index (`_kept_table`), or else
+        """Where a set of a graph keeps the namespace's index (`rules.kept_table`), or else
         where a new placement of it would go now (`_choose`), read once; None when
         unread."""
         if not self._chose:
-            kept = _kept_table(docs)
+            kept = rules.kept_table(docs.index)
             self._chosen = placement.Placement(kept) if kept else await _choose(self.org)
             self._chose = True
         return self._chosen
@@ -1235,7 +1214,7 @@ async def _dry_run(
     scopes (`watched`, by scope). The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the TTL merge grace of the graph table the set keeps
-    it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
+    it in or would place it in (`rules.kept_table`, `_budget_table`) when its rows expire; the
     parts of a table the placement counted are not read again. A memory graph is priced
     by the rows the scope's build copies, a value row of each head of the scope and a key
     row of each key vector of the build's width, and the chunk graph's rows when the set
@@ -1275,7 +1254,7 @@ async def _dry_run(
     if method == vi.HNSW and (graph := _graph_table(cls)):
         if docs is not None:
             chosen = await reads.chosen(docs)
-            graph = _budget_table(_kept_table(docs), chosen) or graph
+            graph = _budget_table(rules.kept_table(docs.index), chosen) or graph
             counted = None if chosen is None else chosen.parts.get(graph)
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:

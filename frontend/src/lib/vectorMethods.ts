@@ -18,17 +18,17 @@ export const BINDING_TEXT: Record<VectorBinding, string> = {
 };
 
 /** What a report with no recommended method says in its place: a scope's no set writes (a
- *  mirror, memory chunks), else the phase of the method set for the scope that serves nothing
+ *  mirror, memory chunks), else the phase of the scope's configured method that serves nothing
  *  yet, else why a graph or clusters that would help are refused now, else the last. */
 export const NO_RECOMMENDATION = {
   mirror: "No method to change: mirrored sources keep compressed scan in this release.",
   chunks:
     "No method to change: the chunks scope follows the namespace's private and shared memory scopes; set those scopes to change it.",
   queued:
-    "No method to change: the graph or cluster index set for this scope waits to be built, and searches scan until it is ready.",
+    "No method to change: the graph or cluster index configured for this scope waits to be built, and searches scan until it is ready.",
   building:
-    "No method to change: the graph or cluster index set for this scope is building, and searches scan until it is ready.",
-  held: "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
+    "No method to change: the graph or cluster index configured for this scope is building, and searches scan until it is ready.",
+  held: "No method to change: the build of the graph configured for this scope is held, and searches scan until it is ready.",
   moving:
     "No method to change: the method set for this scope serves once its recall check passes, and the method it moves from serves until then.",
   indexes_off:
@@ -37,6 +37,8 @@ export const NO_RECOMMENDATION = {
     "No method to change now: a graph or cluster index would bring this scope below its threshold, but both are refused until every server runs this release.",
   clickhouse_release:
     "No method to change now: a graph would bring this scope below its threshold, but graphs are refused while a ClickHouse replica is below Loom's floor or its version cannot be read.",
+  part_budget:
+    "No method to change now: a graph would bring this scope below its threshold, but every index table it could take is at its part budget or the organization's share of it, or their parts cannot be read.",
   memory_budget:
     "No method to change now: a graph or cluster index would bring this scope below its threshold, but it would pass the vector index memory budget or the organization's share of it.",
   other: "No method this release serves would bring this scope below its threshold.",
@@ -65,8 +67,8 @@ export function bindingText(binding: VectorBinding, share: number, method: strin
     .replace("{filtered}", String(percent(filtered ?? 0)));
 }
 
-/** The sentence a report of `scope` with no recommended method shows, whose method set
- *  and still to serve is in phase `pendingBuild`, and whose graph or clusters that would
+/** The sentence a report of `scope` with no recommended method shows, whose configured
+ *  method still to serve is in phase `pendingBuild`, and whose graph or clusters that would
  *  help are refused for `graphRefused`. A scope no set writes, a mirror or memory chunks,
  *  says why. */
 export function noRecommendationText(

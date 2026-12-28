@@ -48,5 +48,6 @@ describe("vector threshold report words", () => {
     expect(noRecommendationText("shared", null, "memory_budget")).toBe(NO_RECOMMENDATION.memory_budget);
     expect(noRecommendationText("", null, "memory_budget")).toBe(NO_RECOMMENDATION.memory_budget);
     expect(noRecommendationText("", null, "indexes_off")).toBe(NO_RECOMMENDATION.indexes_off);
+    expect(noRecommendationText("", null, "part_budget")).toBe(NO_RECOMMENDATION.part_budget);
   });
 });

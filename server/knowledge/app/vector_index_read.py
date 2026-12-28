@@ -638,12 +638,8 @@ async def plan(
     # Those of them whose fallback may read their clusters: where one does, the scope and
     # the withheld sources below are read for it too, and its scan reads no copy.
     fallen: set[str] = set()
-    # The namespaces a scan serves, whatever the request.
-    scans: list[str] = []
-    for ns in names:
-        state = methods.method_from(values, ns, "documents")
-        if off or state.serving != "hnsw":
-            scans.append(ns)
+    states = {ns: methods.method_from(values, ns, "documents") for ns in names}
+    for ns, state in states.items():
         full = state.serving == "exact" or class_exact
         if state.asks_graph():
             graphs[ns] = state
@@ -689,6 +685,8 @@ async def plan(
     if copied:
         ready = {ns: rows for ns, rows in copied.items() if ns not in held}
         legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
+    # The namespaces a scan serves, whatever the request.
+    scans = [ns for ns, state in states.items() if off or state.serving != "hnsw"]
     would = await _scan_would_skips(q, scans, removals=removals, scope=scope)
     return Plan(tuple(with_would_skip(legs[ns], would.get(ns, "")) for ns in names))
 

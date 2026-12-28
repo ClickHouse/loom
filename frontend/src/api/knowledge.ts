@@ -1981,21 +1981,27 @@ export type VectorBinding =
   | "filtered_share"
   | "below_minimum";
 export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
-/** The phase of a method a scope's own set chose while it serves nothing yet: a graph
- *  queued, building or held, or a move to a scan or to clusters whose recall check has not
- *  passed (`moving`). A set changes nothing then, so no method is recommended. A failed
- *  build or move is none: a set starts it again. */
+/** The phase of a scope's configured method while it serves nothing yet and a set of it
+ *  would queue no build: a graph or clusters queued, building or held, or a move to a scan
+ *  or to clusters whose recall check has not passed (`moving`). A set changes nothing then,
+ *  so no method is recommended. A failed build or move is none: a set starts it again. */
 export type VectorPendingBuild = "queued" | "building" | "held" | "moving";
 /** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
  *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
- *  replica below the floor or unread, or the memory budget. */
-export type VectorGraphRefusal = "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "memory_budget";
+ *  replica below the floor or unread, every index table a new placement could take at its
+ *  part budget or unread, or the memory budget. */
+export type VectorGraphRefusal =
+  | "indexes_off"
+  | "fleet_upgrading"
+  | "clickhouse_release"
+  | "part_budget"
+  | "memory_budget";
 
 /** What the threshold watch last found of a scope. */
 export interface VectorScopeThreshold {
   threshold_state: VectorThresholdState;
   evaluated_method: VectorSearchMethod;
-  /** The phase of the method the namespace's own set chose, while it serves nothing yet. */
+  /** The phase of the scope's configured method while it serves nothing yet. */
   pending_build?: VectorPendingBuild | null;
   /** Why a graph that would bring the scope under the report share is refused now. */
   graph_refused?: VectorGraphRefusal | null;
@@ -2025,7 +2031,7 @@ export interface VectorSearchReportEntry {
   scope_kind: "namespace" | "memory" | "derived" | "mirror";
   configured: VectorSearchMethod;
   serving: VectorSearchMethod;
-  /** The phase of the method the scope's own set chose, while it serves nothing yet. */
+  /** The phase of the scope's configured method while it serves nothing yet. */
   pending_build?: VectorPendingBuild | null;
   /** Why a graph that would bring the scope under the report share is refused now. */
   graph_refused?: VectorGraphRefusal | null;
