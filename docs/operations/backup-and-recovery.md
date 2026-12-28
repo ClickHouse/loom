@@ -2176,7 +2176,9 @@ With no journal store, or for what the run could not make again:
    again, then run `loom reconcile` again in place of a new request; that run also
    publishes the knowledge documents the first one kept held. Until each has completed,
    after that run has replayed or requeued it, memory intake of the scope of each user or
-   namespace erasure held back whose ledger row is open or waiting answers 503. When a
+   namespace erasure held back answers 503 while the policy read of a memory write lists a
+   ledger row of it with no terminal state: with no Postgres authority its ClickHouse row,
+   which a waiting row is, and under the Postgres authority its Postgres row. When a
    change after the earliest replay start may be in no record (no journal store, a journal
    held in the Postgres that was restored, or one with no genesis or whose coverage starts
    after the replay start), make again every deletion, erasure and revocation made since

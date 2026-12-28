@@ -2866,16 +2866,17 @@ Postgres for it: it writes the restored ClickHouse row as waiting for a reconcil
 row would still run, and such a row from the erasure's entry where ClickHouse holds no row
 of a user or namespace erasure requested less than 88 days before the run started. Where the
 ledger holds no row of that erasure either, the recovery pass copies the waiting row into it
-as an open row once the workers run (`pg_ledger.backfill`), and the policy read then lists
-that row too. While the erasure waits, the policy read of a memory write refuses the intake
-it may reach, of its org for a user erasure and of its namespace for a namespace erasure,
-where it lists a row of the erasure with no terminal state: the ledger row, or under the
-ClickHouse authority the row of `loom.erasure_requests`, which a waiting row is. An erasure
-with no such row refuses none: one whose ledger row reads completed or abandoned, or under
-the ClickHouse authority one whose restored row reads completed or abandoned, one with no
-restored row that was requested 88 days or more before the run started, and a speaker
-erasure. Such a refusal ends when the erasure completes, once the run after the hold is
-placed again has replayed or requeued it, or when a later erasure of the same scope
+as an open row once the workers run, where it was requested less than
+`LOOM_ERASURE_LEDGER_DAYS` before the pass (`pg_ledger.backfill`), and the policy read then
+lists that row too. While the erasure waits, the policy read of a memory write refuses the
+intake it may reach, of its org for a user erasure and of its namespace for a namespace
+erasure, where it lists a row of the erasure with no terminal state: the ledger row, or
+under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting row is.
+An erasure with no such row refuses none: one whose ledger row reads completed or abandoned,
+or under the ClickHouse authority one whose restored row reads completed or abandoned, one
+with no restored row that was requested 88 days or more before the run started, and a
+speaker erasure. Such a refusal ends when the erasure completes, once the run after the hold
+is placed again has replayed or requeued it, or when a later erasure of the same scope
 completes. That erasure pins the person hashes the waiting row pins beside its own, and
 before its completed row it writes the waiting row as completed and completes the erasure's
 ledger row, where the waiting row pins no hash it lacks and holds no label reach plan or the
