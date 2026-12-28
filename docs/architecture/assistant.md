@@ -682,9 +682,10 @@ statement ran more than once with different parameters. A plan sends no SQL, so 
 never binds one, and a result whose statement could not be read binds no block. Its
 citation's `sql_digest` is '' and its `doc_sets` empty: the result returns no digest, and
 a plan reads no document set. The step of a typed count shows that statement too.
-The assistant runs one `documents` count per answer in its home namespace. Where
-SQL is enabled it can compare filters in one call with separate `doc_sets`.
-Otherwise it explains why it cannot verify separate counts in that answer.
+The instructions ask the assistant to run one `documents` count per answer in
+its home namespace. Where SQL is enabled it can compare filters in one call with
+separate `doc_sets`. Otherwise the instructions ask it to explain why it cannot
+verify separate counts in that answer.
 
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no

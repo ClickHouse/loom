@@ -1344,7 +1344,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 ## `knowledge.query`
 
-Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves.
+Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets.
 
 `POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · contract 1 (stable)
 
@@ -1387,7 +1387,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and a facets dataset groups a field whose class your access does not include as `masked`, with null for every aggregate of it but `count`. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
+| `complete` | `bool` | False when an ingested dataset is incomplete or rejected rows, or when a document or facet count left readable indexed items out. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 

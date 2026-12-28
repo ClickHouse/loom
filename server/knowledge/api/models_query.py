@@ -191,10 +191,10 @@ class QueryOrder(BaseModel):
 
 
 class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
-    """Calculate over the live snapshots of ingested datasets with a typed
-    plan: filters, inner joins, groups and aggregates, or the rows themselves.
-    Every row of the datasets is read, never a sample, and the receipt names
-    the snapshots. A facets dataset ({kind: "facets", fields}) reads one row per
+    """Use a typed plan to count indexed documents, group items by facet or
+    calculate over ingested datasets. For ingested datasets the plan filters,
+    joins, groups or selects rows from live snapshots. The receipt names each
+    snapshot. A facets dataset ({kind: "facets", fields}) reads one row per
     live readable item, with group_by over facet values, count and count_distinct
     over any field, sum over number and duration, and avg, min, max, p50 or p95
     over number, duration and datetime facets. A documents dataset counts each
@@ -282,8 +282,8 @@ class KnowledgeQueryOutput(SparseEnvelope, AudienceEcho):
     row_ids: list[list[int]] = Field(default_factory=list)
     # True when more rows matched than `limit` returned.
     truncated: bool = False
-    # False when a dataset read is incomplete or rejected rows, or a facets dataset's count
-    # set left readable items out: the result may not cover the source.
+    # False when an ingested dataset is incomplete or rejected rows, or when a document
+    # or facet count left readable indexed items out.
     complete: bool
     # Why the result is not complete, one reason per dataset.
     incomplete: list[str] = Field(default_factory=list)
