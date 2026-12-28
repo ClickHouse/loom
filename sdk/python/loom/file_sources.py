@@ -831,7 +831,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or (
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
-                or file_scoped_pairs.shared_file(catalog, query, _terms) is not None
+                or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -1513,12 +1513,14 @@ def _preview_request(
     if org != catalog.org or namespace != catalog.namespace:
         return None
     files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
+        return None
+    if len(files) < 2:
         return None
     return _pair_request(catalog, query, files, preview) or behavior_request(
         catalog, query, files, preview, _terms
@@ -2094,17 +2096,21 @@ class SourceCatalog:
             pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
         ):
             return pair
-        if (
-            self._branches.scoped
-            and (shared := file_scoped_pairs.shared_file(self.catalog, query, _terms))
-            and shared.supported(self._branches.scoped)
-            and any(
-                doc.path == shared.path and shared.modifiers.issubset(doc.positions)
-                for doc in self._documents
-            )
-            and (len(self._documents) == 1 or self._leads(shared.path, query))
+        if self._branches.direct and (
+            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
         ):
-            return (shared.path,)
+            if isinstance(shared, file_scoped_pairs.RelatedActions):
+                if shared.supported(self._branches.direct):
+                    return shared.paths
+            elif (
+                shared.supported(self._branches.scoped)
+                and any(
+                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
+                    for doc in self._documents
+                )
+                and (len(self._documents) == 1 or self._leads(shared.path, query))
+            ):
+                return (shared.path,)
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):

@@ -1823,8 +1823,13 @@ the PR or tried to: then it is read, so the decisions that text stated and this 
 minutes, then after a wait that doubles up to 6 hours, while the PRs after it are read; 7 days after it was queued it is
 skipped (`retries_over`). A refusal every later read would get too, such as a blacklisted decision or a locked decision
 the description no longer states, does not hold the PR: it is read, and the worker's log names the refusal. A PR whose
-description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`). A
-row read or skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip
+description changed before it was read is read once, at its newest text, and its older texts are skipped (`replaced`).
+Where a repository's name is not the one its GitHub remote has, the remote's pull request of that number is read again
+first: a text it does not state is skipped the same way, and so is one of a pull request the sync would not queue
+(merged into another branch or before read-back was turned on, or by an author the namespace keeps out). One it states
+is read with that pull request's files and block. A failed read of the remote, its file list included, leaves the row
+queued. A sync queues the text again if it returns after the worker skipped it as replaced, or if it belongs to a
+different repository. A row read or skipped keeps no title, description or block claims. `/v1/admin/workers.status` counts `prs_read`, each skip
 and wait reason (`prs_skipped_too_short`, `prs_skipped_daily_cap`, `prs_skipped_cost_cap`, `prs_skipped_no_model`,
 `prs_skipped_switch_off`, `prs_skipped_replaced`, `prs_retries_over`), `decisions_written`,
 `decisions_already_in_block`, `decisions_already_recorded`, `decisions_revised`, `decisions_retired` and

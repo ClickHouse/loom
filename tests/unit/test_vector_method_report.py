@@ -336,6 +336,18 @@ def test_recommend_names_nothing_for_the_memory_chunks_scope() -> None:
     assert r.judge(exact, T, r.Prev()).recommended == ()
 
 
+def test_recommend_names_nothing_for_memorys_derived_scope() -> None:
+    """No set writes memory's `derived` (`READ_ONLY`): the memory scan ranks a shadow's
+    memories, so it is told no scan that differs from what it serves, where a documents
+    shadow in the same state is told its own."""
+    exact = {"configured": "exact", "serving": "exact", "scan": "codes_first", "rows": 280_000}
+    memory = facts(scope="derived", kind="derived", **exact)
+    j = r.judge(memory, T, r.Prev())
+    assert j.state != "clear" and j.recommended == ()
+    documents = replace(memory, cls="documents", rows=500_000)
+    assert r.judge(documents, T, r.Prev()).recommended == ("codes_first",)
+
+
 def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() -> None:
     """`ivf` comes after the scan and the graph, where a set of it would serve the scope
     and a read of the clusters a build of its rows trains, at the settings' probes, is

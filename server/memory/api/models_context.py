@@ -209,6 +209,9 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
     # match prompts and files itself.
     vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Also count the rows kept in the caller's own scope because they drew on items only
+    # some readers may open (`kept`): a coding-agent plugin's session start sends it.
+    kept_count: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @model_validator(mode="after")
     def _pins_need_startup(self) -> ContextPackInput:
@@ -221,6 +224,18 @@ class ScopedEnded(BaseModel):
     # How many ended, and the newest five distinct keys.
     count: int = 0
     keys: list[str] = Field(default_factory=list)
+
+
+class KeptCount(BaseModel):
+    """The live rows kept in the caller's person's own scope that the caller still reads,
+    whoever wrote them, and where the dashboard lists them."""
+
+    # How many, at most 10,000.
+    count: int = 0
+    # True when there are more than 10,000.
+    capped: bool = False
+    # The dashboard's Memories page, in the namespace that holds them when one does.
+    link: str = ""
 
 
 class OutOfDateItem(BaseModel):
@@ -400,6 +415,9 @@ class ContextPackOutput(HoldsPrivateNotes, AudienceEcho):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
+    # The caller's kept rows (`KeptCount`), 0 included; set only when the request sent
+    # `kept_count` and the count was read.
+    kept: KeptCount | None = None
     # What the pack covers, in the summary view: one leg per section the request asked for,
     # in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet,
     # `unavailable` with the error code, or skipped by the request), the sources of the

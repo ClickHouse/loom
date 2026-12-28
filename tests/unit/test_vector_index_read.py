@@ -2879,8 +2879,16 @@ async def test_a_held_row_behind_the_page_a_shadow_merged_into_is_not_counted(
 ) -> None:
     """Fails when the scan of the copies counts a held row its copy ranking holds
     ahead of its own last row but that ranks behind the page's last hit once the readable
-    shadow's chunks are merged in: only the held rows at or nearer than that hit count."""
-    shadow = _shadow_readable(monkeypatch, "kb")
+    shadow's chunks are merged in: only the held rows at or nearer than that hit count.
+    The shadow of the namespace the audience cut is readable too, so the shadows' scan
+    counts what it holds as well."""
+    shadow = naming.shadow_of("kb")
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (7,) for t in ("kb", "cut")}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
     _hold()
     _hold_copied("kb", "cut")
     ch = _Counted(
@@ -3124,23 +3132,62 @@ async def test_a_readable_shadow_beside_a_copy_is_scanned_and_ranked_once(
     assert report.ranked == {"kb": SCAN}
 
 
-async def test_a_shadow_beside_a_copy_is_scanned_as_its_namespace_s_scan_reads(
+def _chunks_coded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let `loom.chunks`'s vector column carry codes, so a shadow's scan, by default,
+    reads them first."""
+    from server.core.vectors import codes_state
+
+    real = codes_state.is_coded
+    monkeypatch.setattr(
+        codes_state,
+        "is_coded",
+        lambda table, column: table.removeprefix("loom.") == "chunks" or real(table, column),
+    )
+
+
+def _hold_derived(namespace: str, method: str) -> None:
+    """Put a `method` row of `namespace`'s scope `derived`, its shadow's, in the org's
+    cached state."""
+    row = {"namespace": namespace, "slot": methods.slot("method", "documents", "derived")}
+    _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
+    index_state._cache[(DOCUMENT_INDEX, ORG)] = (
+        math.inf,
+        index_state._State(
+            DOCUMENT_INDEX, [*held.rows, {**row, "value": method}], held.indexed, WIDTH
+        ),
+    )
+
+
+def _shadow_statements(ch: _CH) -> dict[str, str]:
+    """The statement of each scan of a shadow's chunks, by the shadow it names."""
+    return {
+        shadow: sql
+        for kind, sql, params, _ in ch.calls
+        if kind == "scan"
+        for shadow in params.values()
+        if isinstance(shadow, str) and shadow.endswith("~derived")
+    }
+
+
+async def test_a_shadow_beside_a_copy_is_scanned_by_its_own_method(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The readable shadows of the namespaces read through their copy are scanned as each
-    namespace's own scan reads, one statement per scan: beside an `exact` namespace at
-    full precision, beside a `codes_first` one codes first. Read so whether the copy is
+    """The readable shadows of the namespaces read through their copy are scanned by each
+    shadow's own method, its namespace's scope `derived`, whatever the namespace's, one
+    statement per precision: with no row beside an `exact` namespace codes first, set
+    `exact` beside a `codes_first` one at full precision. Read so whether the copy is
     complete or not, a shadow's chunks rank the same."""
-    from server.core import label_scope
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
         shadows = {f"{t}~derived": (7,) for t in targets or ()}
         return label_scope.LabelScope(targets=targets, shadows=shadows)
 
     monkeypatch.setattr(label_scope, "_loader", loader)
+    _chunks_coded(monkeypatch)
     _hold()
     _hold_copied("ke", method="exact")
     _hold_copied("kc", method="codes_first")
+    _hold_derived("kc", "exact")
     ch = _CH(
         clustered=[
             _candidate("doc://e", 0.1, namespace="ke"),
@@ -3155,16 +3202,59 @@ async def test_a_shadow_beside_a_copy_is_scanned_as_its_namespace_s_scan_reads(
     hits, _report = await _search(_q(namespaces=("ke", "kc")), ch)
 
     assert [h.source_uri for h in hits] == ["doc://e", "doc://de", "doc://c", "doc://dc"]
-    scans = {
-        shadow: sql
-        for kind, sql, params, _ in ch.calls
-        if kind == "scan"
-        for shadow in params.values()
-        if isinstance(shadow, str) and shadow.endswith("~derived")
-    }
+    scans = _shadow_statements(ch)
     assert scans.keys() == {"ke~derived", "kc~derived"}
-    assert "vector_search_use_quantized_codes" not in scans["ke~derived"]
-    assert "vector_search_use_quantized_codes = 1" in scans["kc~derived"]
+    assert "vector_search_use_quantized_codes = 1" in scans["ke~derived"]
+    assert "vector_search_use_quantized_codes" not in scans["kc~derived"]
+
+
+async def test_a_brute_force_request_scans_every_shadow_at_full_precision(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brute force reads a shadow exactly whatever its method, as it does its target:
+    a shadow set to `codes_first` on a deployment whose chunks carry codes too."""
+    shadow = _shadow_readable(monkeypatch, "kb")
+    _chunks_coded(monkeypatch)
+    _hold()
+    _hold_copied("kb")
+    _hold_derived("kb", "codes_first")
+    ch = _ShadowedScan(scan=[_scanned("doc://a", 0.1, "kb"), _scanned("doc://d", 0.2, shadow)])
+
+    hits, _report = await _search(_q(namespaces=("kb",), top_k=2, brute_force=True), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://a", "doc://d"]
+    assert "vector_search_use_quantized_codes" not in _shadow_statements(ch)[shadow]
+
+
+@pytest.mark.parametrize("scanned", [True, False], ids=["scanned", "shadow_scan"])
+async def test_a_failing_shadow_statement_stops_the_other_precisions(
+    monkeypatch: pytest.MonkeyPatch, scanned: bool
+) -> None:
+    """Fails when the shadows' statements of one scan, one per precision, are gathered so
+    that one that fails leaves the other running past the search: it is cancelled before
+    the error escapes."""
+    q = _q(namespaces=("kb",))
+    cancelled = asyncio.Event()
+
+    async def parts(asked: HybridSearchQuery) -> list[tuple[HybridSearchQuery, bool]]:
+        return [(q, False), (q, True)]
+
+    async def scan(part: HybridSearchQuery, ch: Any, *, exact: bool, shadows_only: bool) -> Any:
+        if not exact:
+            await asyncio.sleep(0)
+            raise ConnectionError("shadow scan failed")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(search, "_shadow_parts", parts)
+    monkeypatch.setattr(search, "_scanned", scan)
+    ch: Any = _CH()
+    with pytest.raises(ConnectionError, match="shadow scan failed"):
+        await (search._shadows_scanned(q, ch) if scanned else search._shadow_scan(q, ch, scan))
+    assert cancelled.is_set()
 
 
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(
@@ -3217,9 +3307,9 @@ async def test_a_plan_reads_the_copies_models_only_where_it_may_read_a_ready_one
     q = _q(namespaces=("kb",))
     ch: Any = _CH()
 
-    assert not (await vector_index_read.plan(q, ch, copies=False)).routed()
+    assert not (await vector_index_read.plan(q, ch, copies=False)).indexed()
     brute = await vector_index_read.plan(_q(namespaces=("kb",), brute_force=True), ch)
-    assert not brute.routed()
+    assert not brute.indexed()
     assert read == []
     assert (await vector_index_read.plan(q, ch)).copied(exact=False) == ("kb",)
     assert read == [ORG]

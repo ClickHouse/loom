@@ -382,9 +382,12 @@ loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in its shadow, past the re
 whole), a failed check and a failed read of a set's items leave rows out that no count
 holds, so the answer names no count, and so do label sets that cannot be read and, once
 the gate could not verify a grant, any set that carries items the scope leaves out, since
-one answer covers every grant. The count's loads take an item rows bound of their own of
-that size, so a count in one scope of a call never refuses the caller's own rows in
-another. A request that counts nothing and serves no such row checks no item.
+one answer covers every grant. The shadow of a namespace the audience cut, whose rows no
+count holds, takes no number away when it is capped or holds a set refused for an
+unverified grant, and neither do unreadable label sets of a scope of such namespaces
+alone. The count's loads take an item rows bound of their own of that size, so a count in
+one scope of a call never refuses the caller's own rows in another. A request that counts
+nothing and serves no such row checks no item.
 
 A label scope counts toward the answer of a read that counts the rows it leaves out,
 `memory.get`, `memory.search`, `memory.list`, `memory.keys`, `memory.bulk_get`,

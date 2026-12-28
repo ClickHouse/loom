@@ -2310,7 +2310,9 @@ cosine and entity overlap (never a redacted one, nor a row judged alone:
 joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
-summary carries the union of its sources' entities. A mark the entity extractor leaves on
+summary carries the union of its sources' entities. Any two rows that name files must
+share a file, and any two that name repositories through `repo:` tags must share a
+repository. A row that names neither can still merge. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
 identifier or name one of its sources carried, or holds fewer of a negation than one of them
@@ -2333,9 +2335,11 @@ such as a merged row's value when a delete removed that row after the read. A su
 merged row's key tombstones that row's verbatim chunks; a `high` summary never takes a
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
-changed since the read fails the cluster (`held_since_read`). Any other merged row the merge
-cannot retire, changed, pinned, locked, redacted or scoped since the read, is left live
-beside the summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
+changed since the read fails the cluster (`held_since_read`). Both the summary write and
+retirement check the member's files and repository tags again, even when the text hash
+still matches. Any other member changed, pinned, locked, redacted or scoped since the
+read stays live beside the summary. The merge records a `merged_row_left_live` drop
+and a failure reason on the written run;
 under Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves
 the cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
 merged source after the merge does not reach the summary: redact it too. The summary's
@@ -2361,13 +2365,16 @@ takes the clusters in the order sent and starts none after 30 seconds. For each 
 recomputes the hash from the request, reads the members again through the candidate
 statement narrowed to their ids and keys, and writes only while the hash verifies and
 every member is still a candidate with the key and content hash that were previewed. The
-merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
+rows must still agree on memory type and polarity and have compatible file and repository
+scopes. The merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
 tombstones and the run row are the ones a merging call writes, and the run names no model.
 Nothing is stored between the preview and the apply: the request carries the cluster and
 the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
-other members are gone; members still as previewed are retired and no second summary is
+other members are gone. Members still as previewed are retired only when they and the
+stored summary remain compatible and the summary covers every file and repository they
+name. Otherwise the cluster is `changed`. No second summary is
 written. The members that are gone are read in one read over every row
 (`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
 and one that is live and not as previewed makes the cluster `changed`. A member that is itself

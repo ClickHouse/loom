@@ -210,6 +210,16 @@ names the client as the script's third argument (`… PostToolUse codex`). As un
 Code, every text a hook hands its host shows each character that is not drawn as its escape
 ([recalled content](claude-code.md#recalled-content-and-local-data)).
 
+## Kept memories
+
+As under Claude Code, session start counts the person's [kept
+memories](claude-code.md#kept-memories). Codex shows no hook `systemMessage`, so the line is
+the last one of the hook's output, after the primer, as a `Tell the user once:` line for the
+agent to pass on. A resumed or forked session's run continues the run of the session it came
+from, and a write held for an unreadable record goes again as it was held, never rebuilt
+from the transcript, through the same fallbacks as its first send ([hook writes and
+labels](claude-code.md#hook-writes-and-labels)).
+
 ## Documents that cover a file
 
 The file hook prints the document sections that cover a file the agent reads, and

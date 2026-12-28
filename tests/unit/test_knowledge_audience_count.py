@@ -473,14 +473,14 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     [
         # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
         # graph read and in each of the exact and the codes-first scans of the copy,
-        # each scan beside one scan of the shadows, and the shadows of the graph's
-        # namespaces in one more.
-        ({}, {}, 3 + 2 * (3 + 1) + 1),
+        # each scan beside a scan of the shadows for each precision they are read at,
+        # and the shadows of the graph's namespaces in one statement per precision more.
+        ({}, {}, 3 + 2 * (3 + 2) + 2),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 1) + 1),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 2) + 2),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 1) + 1),
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 2) + 2),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -492,10 +492,10 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
     request shows before its plan: a scan per scan method, each with the keyed reads of
-    its ranking of the copy and the scan of the readable shadows beside it, the
-    scan of the readable shadows of the namespaces read through an index and the keyed
-    reads of the groups of graph legs it can form; with no room it is not sent, and the
-    page is served."""
+    its ranking of the copy and the scans of the readable shadows beside it, one per
+    precision, the scans of the readable shadows of the namespaces read through an index,
+    one per precision too, and the keyed reads of the groups of graph legs it can form;
+    with no room it is not sent, and the page is served."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
@@ -872,20 +872,22 @@ def test_the_rewrite_leg_reads_no_cut_namespace() -> None:
 
 
 class _Labelled:
-    """The vector leg's statements over `k`, whose shadow holds a set the audience
-    withheld and none the request reads: the page's answer two hits; the scan of the
-    withheld rows two more, the nearer ahead of the page's last hit, or fails."""
+    """The vector leg's statements over `k`, a shadow of whose namespace (`k`'s unless
+    named) holds a set the audience withheld and none the request reads: the page's answer
+    two hits; the scan of the withheld rows two more, the nearer ahead of the page's last
+    hit, or fails."""
 
-    def __init__(self, *, fails: bool = False) -> None:
+    def __init__(self, *, fails: bool = False, shadow: str = "k~derived") -> None:
         self.fails = fails
+        self.shadow = shadow
         self.counted: list[tuple[str, dict[str, Any], str]] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
-        if params.get("nss") == ["k~derived"]:
+        if params.get("nss") == [self.shadow]:
             self.counted.append((sql, params, current_query_tag()))
             if self.fails:
                 raise ConnectionError("store down")
-            return [_row("k~derived", "doc/w1", 0.2), _row("k~derived", "doc/w2", 0.9)]
+            return [_row(self.shadow, "doc/w1", 0.2), _row(self.shadow, "doc/w2", 0.9)]
         return [{**_hit("k", "a"), "distance": 0.1}, {**_hit("k", "b"), "distance": 0.3}]
 
 
@@ -923,6 +925,51 @@ async def test_the_vector_leg_counts_the_rows_withheld_for_their_label_in_a_scan
     with coverage_tally.collect() as tally:
         await search.hybrid_search(_query(), ch=ch)
     assert ch.counted == [] and tally.counts() == {}
+
+
+async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rows the audience withheld for their label in the shadow of a namespace it cut
+    are scanned beside that namespace's own read, in one count that asks for a pool slot
+    for each statement of both, and each read counts under its own reason. Fails when the
+    shadow of a cut namespace goes uncounted, the count asks for the slots of one read
+    alone, or a chunk is counted under both `audience` and `label`."""
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        names = tuple(sorted(targets))
+        return LabelScope(targets=names, withhold={"s~derived": (7,)} if "s" in names else {})
+
+    async def cut_nearest(q: search.HybridSearchQuery, ch: Any) -> list[search.ChunkHit]:
+        return [search.cut_hit(_row("s", f"doc/{d}", d), d) for d in (0.2, 0.9)]
+
+    async def cut_slots(q: search.HybridSearchQuery) -> int:
+        return 5
+
+    rooms: list[int] = []
+
+    def room(slots: int) -> bool:
+        rooms.append(slots)
+        return True
+
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(search, "_cut_nearest", cut_nearest)
+    monkeypatch.setattr(search, "_cut_slots", cut_slots)
+    monkeypatch.setattr(coverage_tally, "pool_has_room", room)
+    ch = _Labelled(shadow="s~derived")
+    with coverage_tally.collect() as tally:
+        tally.labels_taken.add("s~derived")
+        q = _query(audience_withheld=("s",), counts_labels=True)
+        page = await search.hybrid_search(q, ch=ch)
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
+    assert len(ch.counted) == 1 and rooms == [5 + 1]
+    # The page's last hit is at 0.3: the cut chunk and the shadow chunk at 0.2 count.
+    assert tally.withheld == {
+        "audience": {("s", "doc/0.2")},
+        "label": {("s~derived", "doc/w1")},
+    }
+    assert not tally.audience_uncounted
 
 
 async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(
