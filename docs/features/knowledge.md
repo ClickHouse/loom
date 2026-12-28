@@ -4097,6 +4097,10 @@ prerequisite in `red` and the setting in `setting`, while
 As for a mirrored source, the choice holds for the source's life. This build runs no
 listing pass with a presenter's account, so an observed source takes no sync turn and
 stores no copy: presenting records who presents, and nobody reads anything through it.
+Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
+`sync_now` and an `update` of its items, file kinds, kind options or config answer 422
+`SOURCE_NOT_SERVED`, whose message names the removal with its documents and the new add
+that change what it reads.
 
 A person presents to an observed source by their own act, in Settings → Connected
 accounts → **Present to**, after reading the notice, which says what Loom reads with
@@ -4127,13 +4131,13 @@ sign_in_session_required`. With `present: true` it needs:
 `single_presenter_opt_in` and `opt_in_spaces` say whether an item only the presenter can
 open is stored, read by them alone; by default it is not. A present answers the row's
 `presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
-the call reads no notice and no grant, and no history policy judges it, so a person
-with an old tab, or who lost the collection, can always stop; it answers 404 only when
-the caller never presented, or
-once the source is removed. A stop takes effect at once: a stopped presenter reads none
-of the source's copies through their presence, and no listing uses their account. The
-audit log records each call with the source, whether it presented or stopped, and a
-present's notice version and opt-ins. Removing the source deletes who presented to it.
+the call reads no notice and no grant, and no history policy judges it, so a person with
+an old tab, or who lost the collection, can always stop; it answers 404 only when the
+caller never presented, or once the source is removed. A stop takes effect at once: a
+stopped presenter reads none of the source's copies through their presence, and no
+listing uses their account. The audit log records each call with the source, whether it
+presented or stopped, and a present's notice version and opt-ins. Removing the source
+deletes who presented to it.
 
 ### Items a shared source already gives you
 

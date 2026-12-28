@@ -5,15 +5,15 @@ account of its kind, within the presenter cap; a stop needs none of it.
 `knowledge.source.list` with `presentable` lists the observed sources the caller reads.
 
 A defect these fail on: a bot, a minted token or an MCP call presenting for someone; a
-present under an old notice, from a person who lost the collection or whose token does
-not reach it, or with no account of the kind; a present past the cap; a failed grant read
+present under an old notice, from a person who lost the collection or whose token does not
+reach it, or with no account of the kind; a present past the cap; a failed grant read
 taken as no access, or as access; a present through a new account keeping the old
 account's listing; a present filed under no collection or judged by no history rule, a
 refused one filed under the collection, or a stop judged by one; a stop refused for an old
 tab or a lost collection, or written after the source's removal; a present or stop that
-reads the source outside the lease or from a lagging replica; a list that shows a source on a collection the caller does not read or
-another person's state, or drops a sent `unresolved` without naming it; and a present the
-op does not route to the person.
+reads the source outside the lease or from a lagging replica; a list that shows a source
+on a collection the caller does not read or another person's state, or drops a sent
+`unresolved` without naming it; and a present the op does not route to the person.
 """
 
 from __future__ import annotations

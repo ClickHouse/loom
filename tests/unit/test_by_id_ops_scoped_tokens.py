@@ -298,14 +298,13 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
-    # assistant.feedback.submit in the function that reads the run's answer row,
-    # memory.publish_request in the function that reads the row as the caller does, and
-    # knowledge.source.presenter_set in the function that decides who reads the collection.
+    # assistant.feedback.submit in the function that reads the run's answer row, and
+    # memory.publish_request in the function that reads the row as the caller does.
     from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
-    from server.knowledge.app import presenters, source_worker_turns
+    from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
     from server.memory.app import (
         apply_everywhere,
@@ -322,7 +321,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "decision.review": decision_review._reviewed_row,
         "erasure.list": erasure_handlers._erasure_list,
         "erasure.status": erasure_handlers._erasure_status,
-        "knowledge.source.presenter_set": presenters._reads_collection,
         "knowledge.source.worker.claim": source_worker_turns._claim,
         "live.query": live_query.resolve,
         "credentials.list": credentials._Views.of,

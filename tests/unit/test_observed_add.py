@@ -1,15 +1,17 @@
 """`access: observed` on `knowledge.source.add` (server/knowledge/app/sources.py): taken
 only for a kind whose release proves `person_listing`, then only once every live process
 runs the presenter migration, then only while this replica serves per-item paths; and
-stored as observed, in the namespace's mirror.
+stored as observed, in the namespace's mirror, where check, rotate, sync_now and a change
+of what it reads do not serve it.
 
 A defect these fail on: an observed source stored for a kind whose listing is not proven
 per person, stored while an older build would serve a source whose `access` it does not
 know, stored with mirrored sources off, without sign-in or with readiness red, a dry run
 that waits on the fleet, the refusals in another order, an add stored as another
-access, a repository tag refused in a mirrored source's words, a removal that fails
-once link rows may exist, or presenter rows left behind by a removal or a namespace's
-deletion.
+access, a repository tag refused in a mirrored source's words, a check, rotate, sync or
+change of what the source reads that tells the caller to wait for an upgrade, a removal
+that fails once link rows may exist, or presenter rows left behind by a removal or a
+namespace's deletion.
 """
 
 from __future__ import annotations
@@ -21,7 +23,13 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import LoomServerError
-from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceCheckInput,
+    KnowledgeSourceRemoveInput,
+    KnowledgeSourceRotateInput,
+    KnowledgeSourceSyncNowInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import conformance, item_links_write, mirror_readiness, mirrors
 from server.knowledge.app import sources as app
 from server.knowledge.domain import observed
@@ -29,7 +37,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import PERSON_LISTING, person_listing_from
 from server.knowledge.store import presenters as presenter_store
 from server.settings import settings
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 KEY = (ORG, NS, "design-decks")
@@ -206,6 +214,36 @@ def test_an_observed_add_takes_no_repository_tag(fake: _Store, world: dict[str, 
         "repo: a source whose copies live in the namespace's mirror takes no repository tag",
     )
     assert world["asked"] == [] and fake.rows == {}
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name=KEY[2])
+        ),
+        lambda: app.handle_knowledge_source_rotate(
+            KnowledgeSourceRotateInput(org=ORG, namespace=NS, name=KEY[2], credential=SECRET)
+        ),
+        lambda: app.handle_knowledge_source_sync_now(
+            KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name=KEY[2])
+        ),
+        lambda: app.handle_knowledge_source_update(
+            KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name=KEY[2], include=["pdf"])
+        ),
+    ],
+    ids=["check", "rotate", "sync_now", "update"],
+)
+def test_an_observed_source_takes_no_turn_under_its_credential(
+    fake: _Store, world: dict[str, Any], call: Any
+) -> None:
+    """Only its presenters' accounts list an observed source. Fails when one of these ops
+    tells the caller to wait for an upgrade, or calls the source one read per item whose
+    sync passes keep it current."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    refused = _refusal(call())
+    assert refused["code"] == "SOURCE_NOT_SERVED"
+    assert refused["message"] == app._OBSERVED_FIXED.format(name=KEY[2])
 
 
 def test_removing_an_observed_source_deletes_who_presented_to_it(

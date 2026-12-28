@@ -4927,18 +4927,16 @@ reads those grants again for each presenter, so a present it would stop is refus
 once. Either refusal answers as for a source that does not exist. Once both admit it, the
 call is filed under the source's collection, whose history rules judge the present before
 anything is written (`policy_gate.gate_row`), as for any other call by a row's id. The
-notice says that
-Loom lists and fetches with their account on the source's schedule, so the upstream's
-logs show those reads under their name, and who reads what it stores. A present echoes
-the notice's version (`observed.NOTICE_VERSION`), and an old version is refused
-`preview_changed`, so a person consents to the text they were shown. The act stays a
-person's: MCP never offers the op, and a bot, a service token, a minted token or a call
-acting for someone else is refused. A stop reads no notice and no grant and asks no
-history rule, so it always lands while the source exists; a stopped presenter admits
-nothing at once, before any
-pass runs. A present and a stop write under the namespace's sources lease and read the
-source again there with sequential consistency, so neither writes a row after a removal
-deleted the source's rows.
+notice says that Loom lists and fetches with their account on the source's schedule, so
+the upstream's logs show those reads under their name, and who reads what it stores. A
+present echoes the notice's version (`observed.NOTICE_VERSION`), and an old version is
+refused `preview_changed`, so a person consents to the text they were shown. The act
+stays a person's: MCP never offers the op, and a bot, a service token, a minted token or
+a call acting for someone else is refused. A stop reads no notice and no grant and asks
+no history rule, so it always lands while the source exists; a stopped presenter admits
+nothing at once, before any pass runs. A present and a stop write under the namespace's
+sources lease and read the source again there with sequential consistency, so neither
+writes a row after a removal deleted the source's rows.
 
 `loom.knowledge_source_presenters` holds one row per source and person
 (`ReplacingMergeTree(version)`, ordered by org, source and person): the person's login
@@ -4962,6 +4960,10 @@ that does not run the migration that adds the presenter table
 `mirrored_sources_off`); and [mirror readiness](#mirror-readiness) not green (409
 `mirror_readiness_red` naming each red prerequisite). Until the listing pass that reads
 presenters runs, a registered observed source takes no sync turn and stores no copy.
+Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
+`sync_now` and an update of its items, file kinds, kind options or config answer 422
+`SOURCE_NOT_SERVED`, naming the removal with its documents and the new add that change
+what it reads.
 
 ### Threat model
 

@@ -355,6 +355,14 @@ _PER_ITEM_FIXED = (
     "current; to give it another credential or change what it reads, remove it with its "
     "documents and add a new source under another name"
 )
+# An observed source: only its presenters' own accounts list it (`domain.is_observed`),
+# never a turn under its credential. A removed observed source keeps its name too.
+_OBSERVED_FIXED = (
+    "source {name!r} is observed: only its presenters' own accounts list it, never its "
+    "credential, so check, rotate, sync_now and a change of its items, file kinds, kind "
+    "options or config do not serve it; to change what it reads, remove it with its "
+    "documents and add a new source under another name"
+)
 # A shared add's `access: observed` on a kind whose release does not prove each person's
 # listing names only what that person may open.
 _OBSERVED_UNPROVEN = (
@@ -1054,7 +1062,9 @@ def _require_served(src: KnowledgeSource) -> None:
     tracker source of private channels or teams kept for their members, and a recording
     source whose meetings are kept for their attendees. A shared `gdrive` source read per
     item is synced into the mirror (`mirror_synced`) and changed only by a new add
-    (`_PER_ITEM_FIXED`); any other `access` is a later build's."""
+    (`_PER_ITEM_FIXED`), and an observed source is listed only by its presenters' own
+    accounts and changed only by a new add (`_OBSERVED_FIXED`); any other `access` is a
+    later build's."""
     if (
         domain.served(src)
         or domain.slack_mirrored(src)
@@ -1062,6 +1072,8 @@ def _require_served(src: KnowledgeSource) -> None:
         or domain.recording_mirrored(src)
     ):
         return
+    if domain.is_observed(src):
+        raise ValidationError(_OBSERVED_FIXED.format(name=src.name), code="SOURCE_NOT_SERVED")
     if src.kind == "gdrive" and domain.mirror_synced(src):
         raise ValidationError(_PER_ITEM_FIXED.format(name=src.name), code="SOURCE_NOT_SERVED")
     raise ValidationError(

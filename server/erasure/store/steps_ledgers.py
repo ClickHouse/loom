@@ -1551,8 +1551,10 @@ async def delete_presenters_by_user(
 ) -> int:
     """Every version of the user's presenter rows, under any of `spellings`: their
     presents, their connection id and their listing times on every observed source of the
-    org. The sort key orders a source's presenters, not a person's, so every part is read
-    with sequential consistency."""
+    org. The sort key orders a source's presenters, not a person's, so the predicate
+    matches no prefix of it past the org and the step reads every part of the org. The
+    count runs with sequential consistency, so a present another replica acknowledged is
+    deleted too."""
     with sequential_reads():
         return await delete_scoped(
             PRESENTERS_TABLE,
