@@ -698,10 +698,10 @@ class TurnResult:
     # The id of this turn's pass record (`source_passes.PassRecord.pass_id`), one a turn:
     # not the sync loop's `Pass.pass_id`, which names a pass over every source.
     pass_id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    # The containers (channels, projects, repositories) the turn read, by id (`container`);
-    # the source's container ids now, None for a kind that keeps none or a turn that did
-    # not learn them; and the container each listed item is under, by item id.
-    # `_record_turn` merges them into the sync state's `containers`.
+    # The containers (channels, projects, repositories, boards) the turn read, by id
+    # (`container`); the source's container ids now, None for a kind that keeps none or a
+    # turn that did not learn them; and the container each listed item is under, by item
+    # id. `_record_turn` merges them into the sync state's `containers`.
     containers: dict[str, source_containers.Seen] = field(default_factory=dict)
     container_ids: frozenset[str] | None = None
     listed_in: dict[str, str] = field(default_factory=dict)

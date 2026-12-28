@@ -3009,16 +3009,26 @@ describe("a source's containers", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when a GitHub source's repositories and boards are headed and captioned as
-  // channels, or when a repository's owner/name or a board's name gains a prefix.
-  it("heads a GitHub source's table as its repositories and boards", async () => {
+  // Fails when a GitHub source's repositories are headed and captioned as channels, when
+  // a source without a board is headed as having boards, or when a repository's
+  // owner/name gains a prefix.
+  it("heads a GitHub source's table as its repositories", async () => {
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
+    const table = await screen.findByRole("table", { name: "Repositories of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a GitHub source whose items select a board heads its table as
+  // repositories alone, or when a board's name gains a prefix.
+  it("heads a GitHub source's table as its repositories and boards once it has a board", async () => {
     const board = { ...entry(1), id: "board:acme/7", name: "acme/projects/7" };
     open([{ ...entry(0), id: "acme/api", name: "acme/api" }, board], 2, "github");
     const table = await screen.findByRole("table", { name: "Repositories and boards of tracker" });
     expect(within(table).getByText("acme/api")).toBeInTheDocument();
     expect(within(table).getByText("acme/projects/7")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
   });
 
   // Fails when a table that lists every container still says some are left out, or when

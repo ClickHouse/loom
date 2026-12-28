@@ -328,8 +328,8 @@ export interface KnowledgeSourceRevalidation {
  *  board, with its own health. */
 export interface KnowledgeSourceContainer {
   id: string;
-  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>; a
-   *  Linear project's id. */
+  /** A channel's name, a repository's owner/name or a board's <owner>/projects/<number>
+   *  (its id until its first listing); a Linear project's id. */
   name: string;
   /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
   health: string;

@@ -13,12 +13,12 @@ its other declared fields as attributes keyed by field id (`field.<id>`), so a r
 field keeps its key. An item the installation cannot read, or one in a repository outside
 it, is counted, never fetched another way.
 
-A board is due a listing a sync interval after its last one started, or
-BOARD_REFRESH_MAX_S after under a longer interval (`refresh_s`), since its status reaches
-Loom only through that listing. Each selected
-board is a container of its source (`source_containers`), `board:<owner>/<number>`,
-named `<owner>/projects/<number>` and kept apart from every repository's `owner/name`,
-with the health its listing's end maps to (`CONTAINER_HEALTH`).
+A board's status reaches Loom only through its listing, so a board is listed at the first
+turn at least its refresh time after its last listing started: the sync interval clamped
+to BOARD_REFRESH_MIN_S to BOARD_REFRESH_MAX_S (`refresh_s`). Each selected board is a
+container of its source (`source_containers`), `board:<owner>/<number>`, kept apart from
+every repository's `owner/name`, named `<owner>/projects/<number>` (by its id until its
+first listing), with the health its status maps to (`CONTAINER_HEALTH`).
 """
 
 from __future__ import annotations
@@ -37,6 +37,12 @@ from server.knowledge.domain.source_containers import ContainerHealth
 # When a board is due again under a longer sync interval, so a turn between passes (a sync
 # request's) lists it too.
 BOARD_REFRESH_MAX_S: Final = 900  # not a setting: half the kind's freshness target
+# When a board is due again under a shorter sync interval. Board listings draw on the
+# installation's GraphQL budget (5,000 queries an hour) with comment pages, issue events,
+# pull request reads and the existence sweep: at the 60 s least interval, 50 boards of 5
+# pages would need about 15,000 queries an hour. 300 s keeps a board within a 10-minute
+# freshness target.
+BOARD_REFRESH_MIN_S: Final = 300  # not a setting: bounded by the installation's budget
 PROPOSAL_REFRESH_S: Final = 3600  # not a setting: proposals are titles, an admin acts on them
 OWNER_LIST_PAGES: Final = 10  # not a setting: 1,000 boards an owner; none past it proposed
 BOARD_ITEM_PAGES: Final = 100  # not a setting: 10,000 items a board listing in one turn
@@ -51,16 +57,15 @@ FIELD_ATTRIBUTE: Final = "field."  # a field's attribute is `field.<field id>`
 COUNTS: Final = ("member", "withheld", "not_indexed", "drafts", "pending")
 # The kind of a board's node in a links read: no item stands for a board.
 NODE_KIND: Final = "board"
-# A board's container health by how its listing ended: its status, or a rate limit, which
-# ends the turn and leaves the status as it was. A `pending` board (not listed yet, or
-# listed while its links could not be written) has none and keeps its stored entry.
+# A board's container health by its status. A `pending` board (not listed yet, or listed
+# while its links could not be written) has none and keeps its stored entry; a listing a
+# rate limit stopped, which leaves the status as it was, is `rate_limited`.
 CONTAINER_HEALTH: Final[Mapping[str, ContainerHealth]] = {
     "ok": "ok",
     "failed": "failing",
     "too_large": "failing",
     "no_access": "no_access",
     "no_permission": "no_access",
-    "rate_limited": "rate_limited",
 }
 _CONTAINER: Final = "board:"
 _ADDRESS: Final = re.compile(rf"{re.escape(ADDRESS_ROOT)}([^/]+)/projects/([0-9]+)")
@@ -88,9 +93,9 @@ def board_of(text: str) -> BoardId | None:
 
 def refresh_s(interval_s: int) -> int:
     """How long after a board's listing started it is due again, under a sync interval of
-    `interval_s`: the interval, up to BOARD_REFRESH_MAX_S. The sync waits the interval after
-    each pass, so a turn finds a board listed at the turn before due."""
-    return min(BOARD_REFRESH_MAX_S, interval_s)
+    `interval_s`: the interval clamped to BOARD_REFRESH_MIN_S to BOARD_REFRESH_MAX_S. The
+    first turn after that lists it."""
+    return max(BOARD_REFRESH_MIN_S, min(BOARD_REFRESH_MAX_S, interval_s))
 
 
 def container_id(b: BoardId) -> str:
@@ -295,6 +300,7 @@ __all__ = [
     "AUTHORITY_RULE",
     "BOARD_ITEM_PAGES",
     "BOARD_REFRESH_MAX_S",
+    "BOARD_REFRESH_MIN_S",
     "CARRIED_TYPES",
     "CONTAINER_HEALTH",
     "COUNTS",

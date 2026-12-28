@@ -15292,7 +15292,7 @@ export interface KnowledgeSourceSync {
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
-  /** The channel, project, repository or board past the source's freshness bound longest, a Linear project by its id; empty when none is. */
+  /** The channel, project, repository or board past the source's freshness bound longest, a Linear project by its id and a board by <owner>/projects/<number> (by its */
   lagging_container?: string;
   /** For a source whose kind reads its copies again one at a time: where that stands. Null until its first revalidation pass, and for a mirrored source. */
   revalidated?: KnowledgeSourceRevalidation | null;
@@ -15461,7 +15461,7 @@ export interface KnowledgeSourceIdentities {
 export interface KnowledgeSourceContainer {
   /** The channel's or project's id; a repository's owner/name; a board's board:<owner>/<number>. */
   id: string;
-  /** The channel's name, the repository's owner/name or the board's <owner>/projects/<number>; a Linear project's id, since its turn reads no name. */
+  /** The channel's name, the repository's owner/name or the board's <owner>/projects/<number> (its id until its first listing); a Linear project's id, since its turn */
   name?: string;
   /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted, left or withdrawn from the installation), which */
   health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";

@@ -9,13 +9,16 @@ import {
 import { ListTime } from "../../components/ui/ListTime";
 import { SectionHeading } from "../../components/ui";
 
-/** What a source of each kind calls its containers; a Slack source's are channels, and a
- *  GitHub source's its repositories and the boards they select. */
+/** What a source of each kind calls its containers; a Slack source's are channels. A
+ *  GitHub source's are its repositories and, when its items select any, its boards. */
 const NOUNS: Record<string, { one: string; many: string }> = {
   linear: { one: "Project", many: "Projects" },
-  github: { one: "Repository and board", many: "Repositories and boards" },
+  github: { one: "Repository", many: "Repositories" },
 };
+const BOARDS = { one: "Repository and board", many: "Repositories and boards" };
 const CHANNELS = { one: "Channel", many: "Channels" };
+/** The prefix of a GitHub board's container id, `board:<owner>/<number>`. */
+const BOARD_ID = "board:";
 
 /**
  * A Slack, Linear or GitHub source's channels, projects, or repositories and boards, each
@@ -28,7 +31,8 @@ export function Containers({ detail }: { detail: KnowledgeSourceDetail }) {
   const containers = detail.sync.containers ?? [];
   if (containers.length === 0) return null;
   const total = Math.max(detail.sync.containers_total ?? 0, containers.length);
-  const noun = NOUNS[detail.kind] ?? CHANNELS;
+  const boards = detail.kind === "github" && containers.some((c) => c.id.startsWith(BOARD_ID));
+  const noun = boards ? BOARDS : (NOUNS[detail.kind] ?? CHANNELS);
   const more = containersShownLine(containers.length, total);
   return (
     <section className="space-y-2">

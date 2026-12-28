@@ -2800,6 +2800,21 @@ Causes and remedies:
   the key's or the installation's reach, or remove the item from the source. A channel or
   repository that is `stopped` (archived, private, withdrawn from the installation) never
   holds the source behind.
+- Behind through a GitHub board (`Behind: <owner>/projects/<number>`): its entry in
+  `sync.containers` carries the board's status as its code, and `knowledge.source.inspect`
+  answers each selected board's status and error in `boards`
+  ([boards](../features/knowledge.md#boards)). A board's listing writes no document, so
+  the source's status stays `ok` for every code but `rate_limited`. `failed`: the listing
+  failed, and the next listing retries it, or the link writer refused its links, which the
+  board's error names; for `attribute_unknown`, declare `status` and `field.*` on the
+  namespace's own `member_of`. `too_large`: the board holds more than 10,000 items; remove
+  it from its item's `boards`. `no_access`: the installation cannot see the board; check
+  its owner and number, or remove it from its item's `boards`. `no_permission`: the GitHub
+  App lacks `organization_projects: read`, which the turn's `sync.error` also notes; grant
+  it. `rate_limited`: the installation's GraphQL budget ran out, which board listings
+  share with comment and pull request reads, and the turn ends `rate_limited`
+  ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
+  across the installation's sources.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the

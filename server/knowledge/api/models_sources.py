@@ -1793,7 +1793,8 @@ class KnowledgeSourceContainer(BaseModel):
         default="",
         max_length=CONTAINER_NAME_MAX,
         description="The channel's name, the repository's owner/name or the board's "
-        "<owner>/projects/<number>; a Linear project's id, since its turn reads no name.",
+        "<owner>/projects/<number> (its id until its first listing); a Linear project's id, "
+        "since its turn reads no name.",
     )
     health: ContainerHealth = Field(
         ...,
@@ -2590,7 +2591,8 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         max_length=CONTAINER_NAME_MAX,
         description="The channel, project, repository or board past the source's freshness "
-        "bound longest, a Linear project by its id; empty when none is.",
+        "bound longest, a Linear project by its id and a board by <owner>/projects/<number> "
+        "(by its id until its first listing); empty when none is.",
     )
     revalidated: KnowledgeSourceRevalidation | None = Field(
         default=None,
