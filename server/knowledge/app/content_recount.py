@@ -420,7 +420,7 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     # Behind only when the time ran out in a first walk. A walk through held steps is not
     # behind, since under steady writes a sooner read would hold its steps again. A failed
     # namespace or shard does not cancel the behind wait of a pass that moved a walk; a pass
-    # whose failures spent its time moved none and waits the partial retry.
+    # that moved none, as when every read or every insert failed, waits the partial retry.
     if reads.cut is not None and not reads.cut.retry:
         pass_context.mark_behind(despite_failures=any(ns.moved for ns in order))
     return result
