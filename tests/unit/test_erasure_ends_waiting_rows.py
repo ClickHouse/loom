@@ -9,7 +9,8 @@ Under the Postgres authority a waiting row also keeps waiting while its Postgres
 row lists a shared copy for its ClickHouse steps, or while it is a user's and pins no
 person hash; each one ended is completed in the Postgres ledger. Each one ended gets an
 `erasure.completed` audit row that names the erasure that ended it. A speaker erasure
-ends none, and a write that fails leaves the completing erasure open.
+ends none, and a read or the write of the waiting rows that fails leaves the completing
+erasure open.
 """
 
 from __future__ import annotations
@@ -44,26 +45,32 @@ def _plan(plan: Any) -> str:
 class World:
     """The stores a completing erasure writes, each call recorded in order. `waiting`
     answers `rows`, `shared` what each id's Postgres ledger row lists (heads, entries),
-    and `end_waits` each id handed but those of `stopped`, whose rows no longer waited."""
+    and `end_waits` each id handed but those of `stopped`, whose rows no longer waited.
+    The one call `fails` names, of `waiting`, `shared_erased` and `end_waits`, raises."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.events: list[tuple[Any, ...]] = []
         self.rows: list[dict[str, Any]] = []
         self.shared: dict[str, tuple[list[Any], list[str]]] = {}
         self.stopped: set[str] = set()
-        self.fails = False
+        self.fails = ""
+
+        def failing(call: str) -> None:
+            if self.fails == call:
+                raise RuntimeError(f"{call} failed")
 
         async def waiting(org: str, scope_type: str, scope_value: str, *, until: datetime) -> Any:
+            failing("waiting")
             self.events.append(("waiting", org, scope_type, scope_value, until))
             return [dict(row) for row in self.rows]
 
         async def end_waits(sagas: Any, completed_at: datetime) -> list[str]:
-            if self.fails:
-                raise RuntimeError("the ledger write failed")
+            failing("end_waits")
             self.events.append(("end_waits", list(sagas), completed_at))
             return [erasure_id for _, erasure_id in sagas if erasure_id not in self.stopped]
 
         async def shared_erased(org: str, erasure_id: str) -> Any:
+            failing("shared_erased")
             self.events.append(("shared_erased", org, erasure_id))
             return self.shared.get(erasure_id, ([], []))
 
@@ -231,17 +238,22 @@ async def test_a_speaker_erasure_ends_no_wait(monkeypatch: pytest.MonkeyPatch) -
     assert world.ended() == [FIRST]
 
 
+@pytest.mark.parametrize("call", ["waiting", "shared_erased", "end_waits"])
 async def test_a_wait_that_cannot_be_ended_leaves_the_completing_erasure_open(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
-    """A failed write of the waiting rows raises before the completed checkpoint, so the
-    erasure's next run ends them; nothing is completed in Postgres or audited for them."""
+    """A read of the waiting rows or of a waiting row's Postgres list, or the write of the
+    waiting rows, that fails raises before the completed checkpoint, so the erasure's
+    next run ends them; nothing is completed in Postgres or audited for them. Fails on a
+    handler that answers no row for a failed read, or that goes on past a failed write."""
     world = World(monkeypatch, postgres=True)
     world.waits(FIRST, _pins())
-    world.fails = True
-    with pytest.raises(RuntimeError, match="the ledger write failed"):
+    world.fails = call
+    with pytest.raises(RuntimeError, match=f"{call} failed"):
         await saga._record_completed(_run())
-    assert world.named("receipt") and world.named("waiting")
+    assert world.named("receipt")
+    assert bool(world.named("waiting")) == (call != "waiting")
+    assert not world.named("end_waits")
     assert not world.named("checkpoint") and not world.named("complete")
     assert world.named("audit") == []
 
@@ -269,9 +281,9 @@ async def test_under_postgres_the_ended_erasure_is_completed_in_its_ledger(
 async def test_an_erasure_whose_row_stopped_waiting_before_the_write_is_left_as_it_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`end_waits` answers the ids whose rows it wrote as completed, and a row that no
-    longer waited is not among them: only an id it answers is completed in the Postgres
-    ledger and gets an audit row."""
+    """`end_waits` answers the ids whose rows read completed at the time handed, and a row
+    that stopped waiting any other way is not among them: only an id it answers is
+    completed in the Postgres ledger and gets an audit row."""
     world = World(monkeypatch, postgres=True)
     world.waits(FIRST, _pins())
     world.waits(SECOND, _pins())

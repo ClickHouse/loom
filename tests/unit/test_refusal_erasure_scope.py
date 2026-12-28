@@ -643,9 +643,27 @@ async def test_a_wait_is_ended_only_for_the_same_org_scope_and_an_earlier_reques
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_waiting_row_past_the_bound_of_one_read_keeps_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`waiting` answers `WAITING_ROWS` rows at most, the oldest request first: a row of
+    the scope past that bound is not answered, and keeps waiting."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    older, newer = _SAGA.format("8"), _SAGA.format("9")
+    await _store(ch, _saga("9"), _saga("8", age_h=72))
+    until = datetime.now(UTC)
+
+    found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
+    assert [row["id"] for row in found] == [older, newer]
+    monkeypatch.setattr(ledger, "WAITING_ROWS", 1)
+    found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
+    assert [row["id"] for row in found] == [older]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_ending_a_wait_twice_writes_one_row(tmp_path: Path) -> None:
-    """A row that no longer waits is not written: the second call adds no version and
-    answers no id."""
+    """A row that no longer waits is not written: the second call, at a later time, adds
+    no version and answers no id."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     first = _SAGA.format("a")
     await _store(ch, _saga("a"))
@@ -665,6 +683,26 @@ async def test_ending_a_wait_twice_writes_one_row(tmp_path: Path) -> None:
     assert await ledger.end_waits([("org-a", first)], later, ch=ch) == []
     assert await versions() == (2, 8)
     assert (await _stored(ch, "a"))[first]["completed_at"] == _ENDED_AT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_row_written_again_after_it_was_ended_is_not_answered(tmp_path: Path) -> None:
+    """`end_waits` answers an id by the newest version of its row: a row written again
+    after it was ended, which reads `in_progress`, is not answered by a second call at
+    the same time, and is left as it reads."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    first = _SAGA.format("a")
+    await _store(ch, _saga("a"))
+    assert await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch) == [first]
+
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests SELECT * REPLACE ('in_progress' AS status, "
+        "version + 10 AS version) FROM loom.erasure_requests FINAL WHERE id = {id:UUID}",
+        {"id": first},
+    )
+    assert await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch) == []
+    row = (await _stored(ch, "a"))[first]
+    assert (row["status"], row["version"]) == ("in_progress", 18)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
