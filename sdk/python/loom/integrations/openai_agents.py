@@ -50,6 +50,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import warn_kept
 from loom.session_protection import require_automatic_allowed
 from loom.tools import ToolSource, framework_tools
 
@@ -143,9 +144,8 @@ class LoomSession:
     labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it.
     So do the reads behind ``pop_item`` and ``clear_session``, which at ``"own"`` pop or
     clear only the token's own such items and at ``False`` none.
-    An addition after a read of per-item content in the run raises ``ValidationError``
-    (422 ``per_item_append``) and stores nothing: ``memory.append_batch`` keeps no entry
-    apart from the readers of the namespace.
+    An addition Loom kept where the session does not read it back, in another namespace
+    or anywhere at ``False``, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -251,8 +251,11 @@ class LoomSession:
                         "value": value,
                     }
                 )
-            await self._agent.call("memory.append_batch", {"entries": entries}, **self._scope())
+            answer = await self._agent.call(
+                "memory.append_batch", {"entries": entries}, **self._scope()
+            )
             require_automatic_allowed(self._agent.transport.session_protection)
+            warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
 
     async def pop_item(self) -> TResponseInputItem | None:
         with self._protection.observing(self._agent.transport.session_protection):

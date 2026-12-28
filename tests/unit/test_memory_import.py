@@ -10,6 +10,7 @@ not refused.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -456,6 +457,37 @@ async def test_an_item_whose_chunks_are_not_stored_is_not_counted(
     assert sorted(w.memory_key for w, _ in chunk_writes) == sorted(
         map(import_key, (lost, _LONG_ITEM))
     )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_import_cancels_its_chunk_writes(
+    harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call cancelled while its follow-ups run (its client gone, a shutdown) cancels the
+    chunk writes beside them, rather than waiting them out first."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def _write(input: Any, **_: Any) -> int:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return 1
+
+    async def _follow_ups(*_: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("server.memory.app.set_chunks.write_set_chunks_fail_open", _write)
+    monkeypatch.setattr(_bulk_set_mod, "_bulk_follow_ups", _follow_ups)
+    harness(_StoreCH())
+    call = asyncio.create_task(handle_memory_import(_input({"value": _LONG_ITEM})))
+    await asyncio.wait_for(started.wait(), 5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 5)
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio

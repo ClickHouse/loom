@@ -24,9 +24,11 @@ from server.core.principals import personal_name
 from server.insights.api.models_ops import OpsIncidentsInput, OpsIncidentsOutput
 from server.insights.app import incidents
 from server.insights.app.incidents import handle_ops_incidents
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
 from server.knowledge.app import archive_import, source_controls
 from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION
 from server.knowledge.store import archive_imports, entity_catalog_state
 from server.knowledge.store import sources as sources_store
 from server.observability import degradations, provider_health
@@ -89,6 +91,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
     # The org's failed archive imports: none.
     monkeypatch.setattr(archive_imports, "failing", AsyncMock(return_value=[]))
+    # No vector scope listed by the threshold watch (its own cases below and in
+    # tests/unit/test_vector_method_watch.py).
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[]))
     org_quota.reset()
     provider_health.reset()
     degradations.begin()
@@ -407,6 +412,91 @@ async def test_a_provider_failure_older_than_the_window_is_not_current(monkeypat
 
     out = await _incidents()
 
+    assert out.incidents == []
+
+
+def _scope(namespace: str, state: str = "over", **kw: Any) -> VectorSearchReportEntry:
+    """One memory scope the threshold watch lists, past its threshold by default."""
+    return VectorSearchReportEntry.model_validate(
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "vector_class": "memory",
+            "scope": "shared",
+            "scope_kind": "memory",
+            "configured": "codes_first",
+            "serving": "codes_first",
+            "threshold_state": state,
+            "not_helping": False,
+            "share": 1.05,
+            "binding": "vector_rows",
+            "scan_cpu_share": 0.1,
+            "scope_vectors": 1_123_500,
+            "projected_p95_ms": 262.5,
+            "cpu_ms_per_search": 525.0,
+            "rate_source": "ledger",
+            "recommended": ["hnsw"],
+            "flags": ["method_threshold_passed"],
+            "evaluated_at": "2026-01-01T00:00:00Z",
+        }
+        | kw
+    )
+
+
+@pytest.mark.asyncio
+async def test_listed_vector_scopes_are_one_incident_per_kind_and_severity(monkeypatch) -> None:
+    """However many scopes the watch lists, they take at most three incidents, so worker
+    incidents still fit under the cap: each names the scope with the most scan CPU and how
+    many more share it."""
+    _ch(monkeypatch)
+    hurt = {"not_helping": True, "binding": "filtered_share", "filtered_share": 0.8}
+    scopes = [
+        *(_scope(f"over-{i:02}", scan_cpu_share=i / 100) for i in range(25)),
+        _scope("near", "report", share=0.85, recommended=[]),
+        _scope("filtered", "clear", recommended=["codes_first"], **hurt),
+    ]
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=scopes))
+    out = await _incidents()
+    assert [(i.kind, i.severity, i.subject) for i in out.incidents] == [
+        ("vector_method_threshold", "error", "over-24/memory/shared"),
+        ("vector_method_not_helping", "warn", "filtered/memory/shared"),
+        ("vector_method_threshold", "warn", "near/memory/shared"),
+    ]
+    over, filtered, near = (i.detail for i in out.incidents)
+    assert over == "105% of the codes_first row threshold; recommended: hnsw (24 more scopes)"
+    assert filtered.endswith("which the graph does not serve; recommended: codes_first")
+    assert near.endswith(NO_RECOMMENDATION["other"])
+    # A viewer over every namespace does not read the org whole, so reads none, nor
+    # the advice in them.
+    incidents._cache.clear()
+    out = await _incidents(auth=_token())
+    assert out.incidents == []
+
+
+@pytest.mark.asyncio
+async def test_a_listed_vector_scope_is_an_incident_and_a_failed_read_is_named(
+    monkeypatch,
+) -> None:
+    _ch(monkeypatch)
+    scope = _scope("team")
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents()
+    assert out.status == "degraded"
+    assert [(i.kind, i.subject, i.severity) for i in out.incidents] == [
+        ("vector_method_threshold", "team/memory/shared", "error")
+    ]
+    incidents._cache.clear()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(side_effect=RuntimeError("x")))
+    out = await _incidents()
+    assert (out.status, out.incidents) == ("ok", [])
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: vector_methods_unread"
+    ]
+    # A caller that does not read the org whole reads none of them.
+    incidents._cache.clear()
+    degradations.begin()
+    monkeypatch.setattr(incidents, "_vector_methods", AsyncMock(return_value=[scope]))
+    out = await _incidents(org="*")
     assert out.incidents == []
 
 

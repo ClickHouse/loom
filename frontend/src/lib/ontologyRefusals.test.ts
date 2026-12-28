@@ -1,12 +1,13 @@
 /**
  * The Structure page's multi-term applies: the document built from the exported terms with
  * only the action's field changed, `only`, `keep_source` and the plan's `expect` sent; a
- * refused plan sending nothing; one retry of a lease-busy apply; and each failure's toast.
+ * refused plan sending nothing; a failed export or plan thrown as a read; one retry of a
+ * lease-busy apply; and each failure's toast.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyOntology, exportOntology, type OntologyPlan, planOntology } from "../api/structure";
 import { ApiError } from "./errors";
-import { applyTerms, entriesMax, fileBusySeconds, TermsRefused, termsFailure } from "./ontologyRefusals";
+import { applyTerms, entriesMax, fileBusySeconds, PlanUnread, TermsRefused, termsFailure } from "./ontologyRefusals";
 
 vi.mock("../api/structure", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/structure")>()),
@@ -77,6 +78,48 @@ describe("applyTerms", () => {
     expect(termsFailure(err, "billing")).toBe("Not applied: accept service first.");
   });
 
+  // Fails if a failed export or plan, after which nothing was written, reaches the caller as
+  // a failure it words as a write's, or without its cause.
+  it.each([
+    ["export", exportOntology],
+    ["plan", planOntology],
+  ] as const)("throws a lost connection on the %s as a plan it could not read", async (_step, step) => {
+    exported();
+    vi.mocked(planOntology).mockResolvedValue(PLAN);
+    const lost = new TypeError("Failed to fetch");
+    vi.mocked(step).mockRejectedValueOnce(lost);
+    const err = await applyTerms(scope, KEYS, (t) => t).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PlanUnread);
+    expect((err as PlanUnread).cause).toBe(lost);
+    expect(applyOntology).not.toHaveBeenCalled();
+  });
+
+  // Fails if a refusal of the plan, which the apply would meet too and the caller says as
+  // the change's own, or the caller's own abort, reaches it as a plan not read.
+  it.each([
+    ["a refusal", new ApiError({ status: 422, code: "VALIDATION_ERROR", detail: { reason: "alias_taken" } })],
+    ["a term changed since it was read", new ApiError({ status: 409, code: "PRECONDITION_FAILED" })],
+    ["a server without the op", new ApiError({ status: 404, code: "UNKNOWN_OP" })],
+    [
+      "an unfinished upgrade",
+      new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+    ],
+  ])("throws %s of the plan as it came", async (_case, err) => {
+    exported();
+    vi.mocked(planOntology).mockRejectedValueOnce(err);
+    expect(await applyTerms(scope, KEYS, (t) => t).catch((e: unknown) => e)).toBe(err);
+    expect(applyOntology).not.toHaveBeenCalled();
+  });
+
+  it("throws the caller's abort of the export as it came", async () => {
+    const run = new AbortController();
+    run.abort();
+    const aborted = new DOMException("The operation was aborted.", "AbortError");
+    vi.mocked(exportOntology).mockRejectedValueOnce(aborted);
+    expect(await applyTerms(scope, KEYS, (t) => t, undefined, run.signal).catch((e: unknown) => e)).toBe(aborted);
+    expect(planOntology).not.toHaveBeenCalled();
+  });
+
   it("sends a lease-busy apply once more", async () => {
     exported();
     vi.mocked(planOntology).mockResolvedValue(PLAN);
@@ -109,6 +152,8 @@ describe("termsFailure", () => {
     expect(termsFailure(limited, "billing")).toBe(
       "Too many vocabulary changes in billing right now; try again in 4 s. Nothing was changed.",
     );
+    // A busy plan says so as a busy apply does.
+    expect(termsFailure(new PlanUnread(limited), "billing")).toBe(termsFailure(limited, "billing"));
     expect(fileBusySeconds(new ApiError({ status: 503, detail: { reason: "parse_busy", retry_after_s: 2 } }))).toBe(2);
     expect(termsFailure(new ApiError({ status: 503, code: "OVERLOADED", detail: {} }), "billing")).toBe(
       "Another change to billing's vocabulary is being saved; try again shortly. Nothing was changed.",
@@ -118,6 +163,7 @@ describe("termsFailure", () => {
       "billing holds 5,000 live terms, the limit; retire terms first, or ask an operator to raise the limit.",
     );
     expect(termsFailure(new ApiError({ status: 500 }), "billing")).toBeNull();
+    expect(termsFailure(new PlanUnread(new ApiError({ status: 500 })), "billing")).toBeNull();
   });
 });
 

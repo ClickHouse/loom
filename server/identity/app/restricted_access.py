@@ -18,7 +18,9 @@ source) is named in an answer only to a caller who reads that namespace as a
 viewer, whether it is restricted or not: `reads_named_namespace` asks for one
 name and `named_namespaces` for several. Both make the viewer check, which can
 read the caller's grants, and a restricted namespace that passes leaves the
-audit row a read of it leaves.
+audit row a read of it leaves. The admins a label settings change's audit row
+names are answered only to an admin of the row's namespace
+(`administered_namespaces`).
 """
 
 from __future__ import annotations
@@ -204,6 +206,35 @@ async def named_namespaces(
     return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
 
 
+async def administered_namespaces(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """The namespaces among `namespaces` the current principal administers
+    (`authz.row_in_scope` at the admin role), each distinct one asked once,
+    `_CHECKS_AT_ONCE` at a time: those whose label settings change an audit answer names
+    the admins of (`caller_audit_subject`). The answer's reader reads each of them
+    already, so a check notes no restricted access. One that fails or cannot be verified
+    leaves its namespace out and marks the request, so it withholds the names and never
+    fails the answer."""
+    from server.auth import authz
+    from server.auth.fail_closed import note_answered_unverified
+    from server.core.errors import LoomServerError
+
+    async def administers(namespace: str) -> bool:
+        try:
+            return await authz.row_in_scope(org, namespace, authz.Role.ADMIN)
+        except LoomServerError as e:
+            note_answered_unverified()
+            log.warning(
+                "the caller's admin role on a namespace an audit answer is of could not "
+                "be checked (%s); the admins its rows name are withheld",
+                type(e).__name__,
+            )
+            return False
+
+    asked = sorted({ns for ns in namespaces if ns})
+    verdicts = await bounded_gather(_CHECKS_AT_ONCE, (administers(ns) for ns in asked))
+    return frozenset(ns for ns, ok in zip(asked, verdicts, strict=True) if ok)
+
+
 async def note_restricted_grants(
     auth: AuthorizationClaims | None, *, op: str, org: str, namespaces: list[str], granted_to: str
 ) -> None:
@@ -237,6 +268,7 @@ async def note_worker_access(worker: str, *, org: str, namespace: str) -> None:
 
 __all__ = [
     "EVENT_TYPE",
+    "administered_namespaces",
     "digest_text",
     "drain",
     "named_namespaces",

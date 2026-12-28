@@ -606,7 +606,8 @@ class _CH:
             return {"parts": self.table_parts.get(f"loom.{p['table']}", 0)}
         if sql == budget.MAX_PARTS:
             assert f"loom.{p['table']}" in GRAPHS, "the part limit of a graph table"
-            return {"own": self.part_limits.get(f"loom.{p['table']}", ""), "server": 100_000}
+            own = self.part_limits.get(f"loom.{p['table']}", "")
+            return {"engine": "MergeTree", "own": own, "plain": 100_000}
         if sql == budget.ORG_PARTS:
             assert p["org"] == ORG
             return {"parts": self.org_parts.get(f"loom.{p['table']}", 0)}
@@ -4277,7 +4278,7 @@ async def test_the_placements_of_one_pass_spread_over_the_tables_with_room(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two first builds of one pass: the second weighs the partition the first adds, so
-    the two take the two tables with the most room, the counts read once."""
+    the two take the two tables with the fewest active parts, the counts read once."""
     monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 4)
     second = (ORG, "notes")
     ch.add(1)

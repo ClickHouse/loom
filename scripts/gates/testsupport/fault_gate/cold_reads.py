@@ -1,7 +1,7 @@
 """I4 on content shards: no search reads a byte of a scanned table (`vector_codes`,
 `vector_centres`) from object storage, and none loads a mark or a primary index, outside a
-`Window` a case recorded, in which a member may read a scanned part cold. Keyed reads may
-miss: a source read of a keyed table's data file passes.
+`Window` a case recorded, in which a search service may read a scanned part cold. Keyed
+reads may miss: a source read of a keyed table's data file passes.
 
 A local shard keeps its data on a local object store behind a filesystem cache, with the
 cache log on (dev/clickhouse-shard/). `STATEMENTS` and `SOURCE_READS` read a shard's search
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from scripts.gates.testsupport.fault_gate.oracle import Report
 
-# The tables every search scans, which stay in each member's cache.
+# The tables every search scans, which stay in each search service's cache.
 SCANNED = ("vector_codes", "vector_centres")
 # The operations whose statements are searches: the first word of a statement's
 # `log_comment`, which Loom sets to "<op> <request id>".
@@ -81,7 +81,7 @@ class SourceRead:
 
 @dataclass(frozen=True)
 class Window:
-    """A span in which a shard's member may read a scanned part cold, and why."""
+    """A span in which a shard's search service may read a scanned part cold, and why."""
 
     shard: str
     kind: str

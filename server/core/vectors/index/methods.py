@@ -14,12 +14,13 @@ one, after its kind and class, which hold none.
 `method_for` reads every value a newer build may store and serves what this build can:
 
 - a method this build does not serve for the class (`SERVED`: `ivf` is served for
-  documents and memory) reads as the class's scan method and names
-  `method_not_served`; any other string reads as the scan and names `unknown_method`;
+  documents and memory) reads as the scope's scan method (`scope_scan`, the class's
+  but for a derived shadow) and names `method_not_served`; any other string reads as
+  the scan and names `unknown_method`;
 - a stored `brute_force`, the word `knowledge.vector_search_set` writes for a scan,
-  reads as the class's scan method;
-- a stored `default` is a cleared override: the class default, with no fallback to the
-  namespace-wide row;
+  reads as the scope's scan method;
+- a stored `default` is a cleared override: the scope's default (`scope_default`, the
+  class default but for a derived shadow), with no fallback to the namespace-wide row;
 - a row the upgrade wrote (`state.SlotValues.by_upgrade`) reads as any other but for its
   source, `upgrade`: a namespace from before the staging build that keeps its scan
   (`server/knowledge/app/vector_index_upgrade.py`);
@@ -38,16 +39,15 @@ one, after its kind and class, which hold none.
   (`_namespace_graph`). Until then the scan serves, and a document namespace reads phase
   `below_minimum`, or `queued` while the discovery's row lists it past the minimum with
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
-  budget (`state.SlotValues.over_budget`). A memory scope, a code store and a derived
-  shadow get no such graph, and read `default_not_built` as any other scope does. A
-  graph of a class whose copy holds every namespace's rows (documents,
-  `WHOLE_COPY_CLASSES`), set or the class default's, whose copy holds the class's scan
-  threshold's rows and is not clustered and verified waits for those clusters
-  (`clustered_enough`), so a search its graph cannot serve reads the probed clusters,
-  never every row, unless it served when its namespace's first clusters build was
-  queued: that graph keeps serving through every later reset and rebuild. A waiting
-  graph's scope serves the scan, in its clusters build's phase (`clusters_phase`), with
-  the reason `copy_not_clustered`;
+  budget (`state.SlotValues.over_budget`). A memory scope and a code store get no such
+  graph, and read `default_not_built` as any other scope does. A graph of a class whose
+  copy holds every namespace's rows (documents, `WHOLE_COPY_CLASSES`), set or the class
+  default's, whose copy holds the class's scan threshold's rows and is not clustered and
+  verified waits for those clusters (`clustered_enough`), so a search its graph cannot
+  serve reads the probed clusters, never every row, unless it served when its
+  namespace's first clusters build was queued: that graph keeps serving through every
+  later reset and rebuild. A waiting graph's scope serves the scan, in its clusters
+  build's phase (`clusters_phase`), with the reason `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
   copies hold the rows of the namespaces with an `ivf` scope alone, filled by the
@@ -68,6 +68,13 @@ one, after its kind and class, which hold none.
   serves, the graph it moves from only while the row keeps that graph's figures
   (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
   of any other scope serves at once: no build checks it;
+- a derived shadow (`naming.shadow_of`) is read under its target's scope `derived`
+  (`state_address`), which takes a scan alone: it reads no namespace-wide row, takes
+  the scan that ranks the shadow's rows (`shadow_scan`) whatever the class default,
+  and serves that scan for a graph or clusters a newer build may store
+  (`method_not_served`). A graph cannot apply the per-reader label predicate a
+  shadow's rows are read through, and no coded copy holds them. Memory's scope
+  `derived` takes no set: the fact statement ranks a shadow's memories by its own scan;
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
   names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
@@ -96,8 +103,8 @@ that holds none. A `queued` row is also written by the build's discovery, which 
 the graph of a namespace past the graph minimum
 (`server/knowledge/app/vector_index_discovery.py`), and by the index build, for a build
 that waits for a slot and for a move whose row was lost (`build.requeue_move`).
-`classes_present` and `scopes_of` are what the status reads to list a namespace's
-classes and scopes.
+`classes_present`, `shadow_classes` and `scopes_of` are what the status reads to list a
+namespace's classes and scopes.
 
 A memory scope's set writes that scope's rows alone: a reset of its own before a queued
 graph, its queued build row and its method row. A set of `ivf` queues the namespace's
@@ -123,12 +130,18 @@ which fills the copy with both scopes' rows, and its scan otherwise.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
-from server.core.naming import is_mirror_name, is_reserved_name
+from server.core.naming import (
+    is_mirror_name,
+    is_reserved_name,
+    is_shadow,
+    shadow_of,
+    target_of,
+)
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
@@ -137,7 +150,10 @@ from server.core.vectors.index import ivf, state, thresholds
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
     CLASS_TABLES,
+    DERIVED_SCOPE,
     MEMORY_SCOPES,
+    SHADOWED_CLASSES,
+    SHADOWED_TABLES,
     VECTOR_CLASSES,
     WHOLE_COPY_CLASSES,
     Method,
@@ -204,6 +220,9 @@ _FOLLOWERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType({"memory": (
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
+# The methods a derived shadow's scope serves: its scans. Its rows are read through a
+# per-reader label predicate, which a graph cannot apply, and no coded copy holds them.
+DERIVED_METHODS: Final[frozenset[Method]] = frozenset({"exact", "codes_first"})
 # The kinds a class holds one of, with no scope.
 _CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade", "discovery"})
 # The slot kinds a scope of its own holds rows of.
@@ -217,9 +236,9 @@ Source = Literal["default", "override", "upgrade"]
 # document namespace below the graph minimum (`below_min_size`) or past it with its
 # back-fill unsettled (`backfill_pending`) or its graph past the memory budget
 # (`over_budget`), or any other scope (`default_not_built`), whose class default no build
-# reads: a code store's or a derived shadow's whole namespace among them. A memory
-# scope whose `ivf` is the class default reads `default_not_built` too while no scope's
-# row asks for the namespace's copy (`_copy_asked`).
+# reads: a code store's whole namespace among them. A memory scope whose `ivf` is the
+# class default reads `default_not_built` too while no scope's row asks for the
+# namespace's copy (`_copy_asked`).
 Reason = Literal[
     "method_not_served",
     "unknown_method",
@@ -335,6 +354,41 @@ def scan_method(table: str, column: str = "embedding") -> Scan:
 def class_scan(cls: VectorClass) -> Scan:
     """The scan method of the column the class's scans read (`scanned_columns`)."""
     return scan_method(*scanned_columns(cls)[0])
+
+
+def shadow_scan(cls: VectorClass) -> Scan:
+    """The scan of a derived shadow's rows: that of the class's first base table, which
+    holds them, since no coded copy does. A memory search ranks a shadow's memories in
+    the fact statement that ranks the namespace's, so memory's is `exact` where the
+    memory default is `exact`, which takes that statement to full precision, and the
+    base table's scan otherwise. The statement also reads at full precision while
+    `vector_search_quantized_codes` is off or the table holds patch parts
+    (`patch_parts.fact_codes_first`), which this does not read."""
+    if cls == "memory" and class_default(cls) == "exact":
+        return "exact"
+    return scan_method(CLASS_TABLES[cls][0].base)
+
+
+def scope_scan(cls: VectorClass, scope: str = "") -> Scan:
+    """The scan a scope of the class reads: a derived shadow's (`shadow_scan`) for the
+    scope `derived`, the class's (`class_scan`) for every other."""
+    return shadow_scan(cls) if scope == DERIVED_SCOPE else class_scan(cls)
+
+
+def scope_default(cls: VectorClass, scope: str = "") -> Method:
+    """The method a scope with no `method` row takes: for the scope `derived`, its scan,
+    whatever the class default, which can be a graph no shadow takes; the class default
+    (`class_default`) for every other."""
+    return shadow_scan(cls) if scope == DERIVED_SCOPE else class_default(cls)
+
+
+def state_address(namespace: str) -> tuple[str, str]:
+    """The (namespace, scope) whose slots hold a namespace's method: a derived shadow's
+    are its target's, under the scope `derived`, so no slot is written under a shadow's
+    name; any other namespace's are its own, of the whole namespace."""
+    if is_shadow(namespace):
+        return target_of(namespace), DERIVED_SCOPE
+    return namespace, ""
 
 
 def class_default(cls: VectorClass) -> Method:
@@ -485,11 +539,12 @@ def _method_row(
     values: state.SlotValues, ns: str, cls: VectorClass, scope: str
 ) -> tuple[str, Source]:
     """The `method` row a scope follows and who wrote it: a scope with no row of its own
-    takes the namespace-wide row, and a stored `vi.DEFAULT` is the class default, with no
-    fallback to that row."""
+    takes the namespace-wide row, but a derived shadow's takes its scan, since the
+    namespace's method can be a graph; a stored `vi.DEFAULT` is the scope's default, with
+    no fallback to that row."""
     method_slot = (ns, slot("method", cls, scope))
     raw = values.get(method_slot, "")
-    if scope and not raw:
+    if scope and not raw and scope != DERIVED_SCOPE:
         method_slot = (ns, slot("method", cls))
         raw = values.get(method_slot, "")
     if not raw or raw == vi.DEFAULT:
@@ -503,10 +558,11 @@ def method_from(
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
-    the class's scan. An access mirror reads no slot: it serves `codes_first`, its one
+    the scope's scan. An access mirror reads no slot: it serves `codes_first`, its one
     method in this release, as its default, the compressed scan of the access lists that
     may admit the reader with the per-row access check, which reads the whole mirror by
-    exact scan where those lists do not narrow the read."""
+    exact scan where those lists do not narrow the read. A derived shadow is read as its
+    target's scope `derived` (`state_address`)."""
     if is_mirror_name(ns):
         fixed = served("codes_first", cls)
         return MethodState(
@@ -520,7 +576,9 @@ def method_from(
         )
     if cls == "memory" and scope == CHUNKS_SCOPE:
         return _chunks(values, ns)
-    scan = class_scan(cls)
+    if not scope:
+        ns, scope = state_address(ns)
+    scan = scope_scan(cls, scope)
     if values is None:
         return MethodState(
             cls,
@@ -532,7 +590,7 @@ def method_from(
             reason="state_unread",
         )
     raw, source = _method_row(values, ns, cls, scope)
-    method, reason = _configured(raw, cls)
+    method, reason = _configured(raw, cls, scope)
     serving: Method = method
     phase: MethodPhase = "ready"
     # The `build` row that says whether the scope's method is ready (`build_scope`): a
@@ -540,7 +598,7 @@ def method_from(
     build_slot = (ns, slot("build", cls, build_scope(cls, scope, method)))
     build = values.get(build_slot, "")
     move = values.moves.get(build_slot) if moves_checked(cls, scope) else None
-    if method not in SERVED[cls]:
+    if method not in SERVED[cls] or (scope == DERIVED_SCOPE and method not in DERIVED_METHODS):
         serving, reason = scan, "method_not_served"
     elif move is not None and move.target == method:
         # The method moved from serves until the build's check of the move passes, a
@@ -728,19 +786,19 @@ def _graph_table(cls: VectorClass, scope: str, placed: str) -> str:
     return placed if placed in graph else graph[0]
 
 
-def configured(raw: str, cls: VectorClass) -> Method:
-    """The method a stored `method` value, `raw`, configures for the class, as
-    `method_from` reads it: the class default for none or `default`, the class's scan
-    for `brute_force` or a word this release does not know, and `exact` for
-    `codes_first` where the class's scan is `exact`."""
-    return _configured("" if raw == vi.DEFAULT else raw, cls)[0]
+def configured(raw: str, cls: VectorClass, scope: str = "") -> Method:
+    """The method a stored `method` value, `raw`, configures for a scope of the class,
+    as `method_from` reads it: the scope's default (`scope_default`) for none or
+    `default`, its scan (`scope_scan`) for `brute_force` or a word this release does not
+    know, and `exact` for `codes_first` where that scan is `exact`."""
+    return _configured("" if raw == vi.DEFAULT else raw, cls, scope)[0]
 
 
-def _configured(raw: str, cls: VectorClass) -> tuple[Method, Reason | None]:
+def _configured(raw: str, cls: VectorClass, scope: str = "") -> tuple[Method, Reason | None]:
     """`configured` of a value that is not `default`, and why it is not the stored one:
     `unknown_method` for a word this release does not know."""
-    scan = class_scan(cls)
-    stored = raw or class_default(cls)
+    scan = scope_scan(cls, scope)
+    stored = raw or scope_default(cls, scope)
     method: Method
     reason: Reason | None = None
     if stored == vi.BRUTE_FORCE:
@@ -806,9 +864,9 @@ def _unasked(
     no build is asked for: a document namespace waits for the graph minimum, or with the
     discovery's row listing it past the minimum for its back-fill or for room in the
     memory budget; any other scope has no build that the default begins
-    (`builds_default`), and neither has a code store or a derived shadow, which the
-    build's discovery leaves out whatever its size and a set of a graph refuses. A mirror
-    never reaches here: its method is fixed (`method_from`)."""
+    (`builds_default`), and neither has a code store, which the build's discovery leaves
+    out whatever its size. A mirror never reaches here, its method being fixed, nor a
+    derived shadow, whose scope's default is a scan (`method_from`)."""
     if not builds_default(cls, scope, vi.HNSW) or is_reserved_name(ns):
         return "queued", "default_not_built"
     if ns in values.waiting:
@@ -841,27 +899,61 @@ def generation_of(value: str) -> int:
     return int(number) if number.isdigit() else 0
 
 
-def _present_sql() -> str:
-    """One existence read of every class's base tables in a namespace: a row per class
-    with a row of any of its tables, each table read on its `(org, namespace)` key
-    prefix with `LIMIT 1`. Table names come from `CLASS_TABLES`, never from a request."""
-    return " UNION ALL ".join(
-        f"SELECT '{cls}' AS c FROM (SELECT 1 FROM {t.base} "
-        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1)"
-        for cls in VECTOR_CLASSES
-        for t in CLASS_TABLES[cls]
-    )
+def _present_sql(tables: Iterable[tuple[VectorClass, str, bool]]) -> str:
+    """One existence read of (class, table, shadow) triples: a row per table with a row in
+    the namespace, or with `shadow` in its derived shadow (`{shadow:String}`), tagged with
+    the class and `shadow`, each table read on its `(org, namespace)` key prefix with
+    `LIMIT 1`. Table names come from `CLASS_TABLES`, never from a request."""
+    branches = []
+    for cls, table, shadow in tables:
+        param = "{shadow:String}" if shadow else "{ns:String}"
+        branches.append(
+            f"SELECT '{cls}' AS c, {int(shadow)} AS shadow FROM (SELECT 1 FROM {table} "
+            f"WHERE org = {{org:String}} AND namespace = {param} LIMIT 1)"
+        )
+    return " UNION ALL ".join(branches)
 
 
-PRESENT: Final = _present_sql()
+_SHADOWED: Final = tuple((cls, table, True) for cls, table in SHADOWED_TABLES)
+# Every class's base tables in the namespace and, in its derived shadow, the base tables a
+# shadow's rows are written to; for a status of one class, the shadow's tables of it alone.
+PRESENT: Final = _present_sql(
+    [*((cls, t.base, False) for cls in VECTOR_CLASSES for t in CLASS_TABLES[cls]), *_SHADOWED]
+)
+SHADOW_PRESENT: Final[Mapping[VectorClass, str]] = MappingProxyType(
+    {cls: _present_sql(t for t in _SHADOWED if t[0] == cls) for cls in SHADOWED_CLASSES}
+)
 
 
-async def classes_present(
-    org: str, ns: str, *, ch: _CHClient | None = None
+@dataclass(frozen=True)
+class Present:
+    """The classes a namespace holds rows of (`own`), and those its derived shadow holds
+    rows of (`shadowed`), each the scope `derived` of the namespace."""
+
+    own: frozenset[VectorClass]
+    shadowed: frozenset[VectorClass]
+
+
+async def classes_present(org: str, ns: str, *, ch: _CHClient | None = None) -> Present:
+    """The classes the namespace and its derived shadow hold rows of, from one statement.
+    Raises when unread."""
+    params = {"org": org, "ns": ns, "shadow": shadow_of(ns)}
+    rows = await (ch or _default_client()).query_all(PRESENT, params=params)
+    return Present(_classes(rows, shadow=False), _classes(rows, shadow=True))
+
+
+async def shadow_classes(
+    org: str, ns: str, cls: VectorClass, *, ch: _CHClient | None = None
 ) -> frozenset[VectorClass]:
-    """The classes the namespace holds rows of. Raises when unread."""
-    rows = await (ch or _default_client()).query_all(PRESENT, params={"org": org, "ns": ns})
-    held = {r["c"] for r in rows}
+    """`Present.shadowed` of `cls`, one of `SHADOWED_CLASSES`, read from the shadow's
+    tables of that class alone. Raises when unread."""
+    params = {"org": org, "shadow": shadow_of(ns)}
+    rows = await (ch or _default_client()).query_all(SHADOW_PRESENT[cls], params=params)
+    return _classes(rows, shadow=True)
+
+
+def _classes(rows: list[dict[str, Any]], *, shadow: bool) -> frozenset[VectorClass]:
+    held = {r["c"] for r in rows if bool(r["shadow"]) == shadow}
     return frozenset(c for c in VECTOR_CLASSES if c in held)
 
 
@@ -938,8 +1030,14 @@ class Switch:
         namespace-wide row writes its own row alone: its graph vouches for those rows. An
         `hnsw` row over the class default's graph, its build asked for, queues none: the
         build reads the namespace as asking for that graph either way (`vi.asks_graph`),
-        and goes on."""
-        if self.unbuilt_default or self.namespace_graph or self.namespace_copy:
+        and goes on. A derived shadow's scope queues none: no build reads it, and its scans
+        serve at once."""
+        if (
+            self.unbuilt_default
+            or self.namespace_graph
+            or self.namespace_copy
+            or self.scope == DERIVED_SCOPE
+        ):
             return False
         newly = (
             self.value in (vi.HNSW, vi.IVF)
@@ -1073,7 +1171,7 @@ async def plan(
         values = await state.fresh_slot_values(spec, org)
     current = method_from(values, ns, cls, scope)
     effective: Method = (
-        "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
+        "exact" if method == "codes_first" and scope_scan(cls, scope) == "exact" else method
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
     built = stored

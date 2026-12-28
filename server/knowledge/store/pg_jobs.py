@@ -39,6 +39,7 @@ _KEY = "org = $1 AND namespace = $2 AND ingestion_id = $3"
 TTL = timedelta(days=30)  # not a setting: the ClickHouse table's TTL
 _LIVE = f"updated_at >= now() - make_interval(days => {TTL.days})"
 _EXPIRED = f"updated_at < now() - make_interval(days => {TTL.days})"
+_UNFENCED = org_registry.pg_unfenced_sql("knowledge_jobs.org")
 # The queue's columns, from the row.
 _COLUMNS = (
     "org, namespace, ingestion_id, source_uri, state, next_attempt_at, created_at,"
@@ -217,7 +218,7 @@ _DUE_SQL: dict[Lane, str] = {lane: _due_sql(lane) for lane in Lane}
 _EXPIRE = (
     "WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE ctid IN ("
     f"SELECT ctid FROM loom.knowledge_jobs WHERE {_EXPIRED}"
-    " AND updated_at >= coalesce($2::timestamptz, '-infinity')"
+    f" AND updated_at >= coalesce($2::timestamptz, '-infinity') AND {_UNFENCED}"
     f" AND {election_fence.fence(3, 4)}"
     " ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING updated_at)"
     " SELECT count(*), max(updated_at) FROM gone"
@@ -680,7 +681,7 @@ async def expired_age(after: datetime | None = None) -> float:
     """Seconds since the first job `expire` would delete from `after` expired; 0 for none."""
     age = await pg.fetchval(
         f"SELECT extract(epoch FROM now() - updated_at - make_interval(days => {TTL.days})) "
-        f"FROM loom.knowledge_jobs WHERE {_EXPIRED} "
+        f"FROM loom.knowledge_jobs WHERE {_EXPIRED} AND {_UNFENCED} "
         "AND updated_at >= coalesce($1::timestamptz, '-infinity') ORDER BY updated_at LIMIT 1",
         after,
     )

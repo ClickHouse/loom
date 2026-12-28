@@ -10,7 +10,10 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_contract import DeclaredContract
-from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerLinkPatternCheck,
+    KnowledgeSourceWorkerQualification,
+)
 from server.knowledge.app import conformance, contract_view
 from server.knowledge.domain.contract_choice import (
     DEFAULT_DATA_SET,
@@ -59,6 +62,19 @@ def test_only_an_admin_is_shown_the_report_and_the_reasons() -> None:
     # Each part but those three is the same to both.
     shown = {"qualification", "words", "spec_digest"}
     assert admin.model_dump(exclude=shown) == reader.model_dump(exclude=shown)
+
+
+# Fails when the view drops whether a proven person listing is enumeration complete, for
+# an admin or any other reader: it is a fact of the proof, and every contract view
+# answers it from these words.
+def test_every_reader_is_shown_whether_a_proven_person_listing_is_complete() -> None:
+    raw = _report(listing=("proven", ""), person_listing=("proven", "")).model_dump(mode="json")
+    raw["results"][-1]["enumeration_complete"] = True
+    detail = _stored(KnowledgeSourceWorkerQualification.model_validate(raw))
+    for admin in (True, False):
+        words = contract_view.view(_assigned(), detail, CardContract(), admin=admin).words
+        assert words["person_listing"].enumeration_complete is True
+        assert words["listing"].enumeration_complete is None
 
 
 def test_the_admins_stored_choice_is_in_the_view() -> None:

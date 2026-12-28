@@ -3,6 +3,7 @@ the loaded corpus, open loop, with bursts, while another namespace runs at its p
 back-fill writes beside it. Each consumer class sends under its own token, and the
 deployment's rate limits stay in force: the harness never raises them.
 
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on the dedicated test server for the insights calls.
 The mix (`MIX`) is 60% search (half of it filtered by source or date, a fifth literal),
 15% fetch, 10% catalogue, 5% insights, 5% assistant answers and 5% live reads. Arrivals
 take entries in shuffled blocks of 100, each block holding every entry's exact share,

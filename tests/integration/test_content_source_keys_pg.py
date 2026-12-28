@@ -517,7 +517,7 @@ async def test_a_shards_speaker_keys_match_only_under_their_own_orgs_key(shards:
         assert key is not None
         keys[org] = key
     assert keys[a] != keys[b]
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     for org, e in entries.items():
         await client.execute(
             "INSERT INTO discussion_turns (org_id, ns_id, doc_key, content_version, org, "

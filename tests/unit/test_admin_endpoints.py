@@ -110,7 +110,9 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
 ):
     from server.insights.app import admin_routes
     from server.insights.domain.analysis import EVENT_VIEWS
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
     present = ["memory", "_migration_lock", *(view for view in EVENT_VIEWS if view != missing_view)]

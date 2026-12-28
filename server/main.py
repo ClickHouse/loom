@@ -224,12 +224,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Before this process enrolls, so a refused boot leaves no participant behind.
     await boot.require_embedder_before_enrolling(ch)
 
-    # Apply pending migrations on every boot, in the server's own lifespan, so
-    # the migrations the server runs match the migrations its code expects.
-    # Idempotent — the ledger skips already-applied files. Every process of the
-    # deployment runs this step; the runner takes the deployment's migration
-    # lock (a KeeperMap key) before applying, so they apply in turn and the
-    # later ones find nothing pending.
+    # Apply pending migrations on every boot, in the server's own lifespan, so the
+    # migrations the server runs match the migrations its code expects. Idempotent — the
+    # ledger skips already-applied files. Every process of the deployment runs this step;
+    # the runner takes the deployment's migration lock (a KeeperMap key) before applying, so
+    # they apply in turn and the later ones find nothing pending.
     from server.core.schema import migrate as _migrate_mod
 
     # Postgres's migrations first: the ClickHouse ones' fence is a row of its leases.
@@ -246,6 +245,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await boot.require_storage_authority(ch)
     await boot.point_sql_surface(ch)
     await boot.carry_clickhouse_only_rows(ch)
+    await boot.start_model_switches()
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
     # serving and before the lease is decided on it.

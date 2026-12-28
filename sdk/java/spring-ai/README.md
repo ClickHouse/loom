@@ -78,8 +78,13 @@ store. See [session protection](../README.md#session-protection).
 
 ## Build and test
 
+Install the client and adapter locally. The last command runs the Jackson tests in
+a separate Maven project that gets its Jackson dependencies from the installed adapter.
+
 ```bash
-mvn -f sdk/java install && mvn -f sdk/java/spring-ai verify
+mvn -f sdk/java install &&
+  mvn -f sdk/java/spring-ai install &&
+  mvn -f sdk/java/spring-ai/src/it verify
 ```
 
 The tests run against a local fake HTTP server. One more test runs against a real Loom

@@ -2271,7 +2271,7 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
-def _batch_paths(paths: Collection[str]) -> list[str]:
+def batch_paths(paths: Collection[str]) -> list[str]:
     """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
     one git reads as relative to its working directory (`./`, `../`), which a bare
     mirror refuses and which no tree holds."""
@@ -2288,8 +2288,8 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name (`_batch_paths`)."""
-    wanted = _batch_paths(paths)
+    as is one the batch input cannot name (`batch_paths`)."""
+    wanted = batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
@@ -2316,8 +2316,8 @@ async def blob_meta_at(
 ) -> dict[str, tuple[str, int]]:
     """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
     `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
-    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
-    wanted = _batch_paths(paths)
+    a submodule) or that a batch line cannot name (`batch_paths`) is left out."""
+    wanted = batch_paths(paths)
     if not wanted:
         return {}
     revision = _rev(rev)

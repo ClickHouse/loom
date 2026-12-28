@@ -30,7 +30,7 @@ import pytest
 
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.knowledge.api.models_query import KnowledgeQueryInput
+from server.knowledge.api.models_query import KnowledgeQueryInput, KnowledgeQueryOutput
 from server.knowledge.app import (
     coverage_sources,
     item_links_read,
@@ -46,6 +46,7 @@ from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import sources as sources_store
 from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
+from server.settings import settings
 from tests.integration._in_process import drain, stores
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
@@ -227,6 +228,38 @@ def _parts(kinds: str) -> list[str]:
     return [*parts, kinds[start:].strip()]
 
 
+async def test_document_count_reads_only_current_readable_items_without_analysis(
+    ch_client: Any, gate_open: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    org = unique_org("document-count")
+
+    async def count(*where: dict[str, Any]) -> int:
+        request = KnowledgeQueryInput.model_validate(
+            {
+                "org": org,
+                "namespace": NS,
+                "datasets": [{"kind": "documents"}],
+                "aggregates": [{"fn": "count", "name": "tickets"}],
+                "where": list(where),
+            }
+        )
+        out = await _as(org, lambda: query.handle_knowledge_query(request))
+        assert out.complete and out.rows == [[out.receipt.items]]
+        assert out.receipt.items is not None
+        return out.receipt.items
+
+    async with stores():
+        await _world(ch_client, org)
+        await _source(ch_client, org, "other", PROFILE, [{"id": "6"}])
+        await drain()
+        text = {**_col("text"), "op": "contains", "value": "cHeCkOuT"}
+        prefix = {**_col("source_uri"), "op": "starts_with", "value": BASE + NS + "/1"}
+        assert await count() == len(ITEMS)
+        assert await count(text, prefix) == 1
+        assert await count({**text, "value": "revision 0."}) == 0
+
+
 async def test_groups_count_each_item_per_value_with_an_exact_quantile(
     ch_client: Any, gate_open: None
 ) -> None:
@@ -254,7 +287,9 @@ async def test_groups_count_each_item_per_value_with_an_exact_quantile(
         ["B", date(2026, 1, 1), 1, pytest.approx(8.0)],
         ["B", date(2026, 2, 1), 1, pytest.approx(5.0)],
     ]
-    assert out["complete"] is True and out["truncated"] is False
+    # SparseEnvelope omits a false truncated flag on the wire.
+    result = KnowledgeQueryOutput.model_validate(out)
+    assert result.complete is True and result.truncated is False
     assert receipt["snapshots"] == []
     assert org not in receipt["sql"] and "component" not in receipt["sql"]  # bound, not spliced
     assert receipt["coverage"] == {"component": 0.8, "opened": 1.0, "points": 0.8}
@@ -355,8 +390,8 @@ async def test_sources_and_kinds_narrow_the_rows_to_their_items(
     assert answer(other_kind) == answer(both) == ([["A", 3], ["B", 2]], 5, {"component": 0.8})
 
 
-async def _mirror_reader_query(org: str, subject: str) -> dict[str, Any]:
-    """A facets query as `subject`, in a task of its own with its own request bag, as the
+async def _mirror_reader_query(org: str, subject: str, *, prefix: str = "") -> dict[str, Any]:
+    """A count as `subject`, in a task of its own with its own request bag, as the
     transport runs one, so the read of the mirror is marked for this request alone."""
     from server.core import request_work
 
@@ -371,15 +406,22 @@ async def _mirror_reader_query(org: str, subject: str) -> dict[str, Any]:
                 session_id=str(uuid.uuid4()),
             )
         )
+        filters = (
+            {
+                "datasets": [{"kind": "documents"}],
+                "where": [
+                    {**_col("text"), "op": "contains", "value": "mirrored"},
+                    {**_col("source_uri"), "op": "starts_with", "value": prefix},
+                ],
+            }
+            if prefix
+            else {"group_by": [_col("component")]}
+        )
+        request = _input(
+            org, ["component"], aggregates=[{"fn": "count", "name": "items"}], **filters
+        )
         with request_work.bind(request_work.RequestWork()):
-            out = await query.handle_knowledge_query(
-                _input(
-                    org,
-                    ["component"],
-                    group_by=[_col("component")],
-                    aggregates=[{"fn": "count", "name": "items"}],
-                )
-            )
+            out = await query.handle_knowledge_query(request)
         return out.model_dump()
 
     return await asyncio.create_task(call())
@@ -390,7 +432,6 @@ async def test_a_mirrored_copy_is_a_row_for_a_reader_its_list_admits(
 ) -> None:
     from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
-    from server.settings import settings
     from tests.integration import _mirrored_copy
 
     # A mirrored copy is served where the server requires auth.
@@ -418,6 +459,11 @@ async def test_a_mirrored_copy_is_a_row_for_a_reader_its_list_admits(
         )
         owner = await _mirror_reader_query(org, "source-owner")
         other = await _mirror_reader_query(org, "someone-else")
+        matched = await _mirror_reader_query(org, "source-owner", prefix=copy.public_uri)
+        withheld = await _mirror_reader_query(org, "someone-else", prefix=copy.public_uri)
+        suffix = await _mirror_reader_query(org, "source-owner", prefix=copy.public_uri + "#")
+    assert matched["rows"] == [[1]] and withheld["rows"] == [[0]]
+    assert suffix["rows"] == [[0]]
     assert owner["rows"] == [["A", 3], ["B", 2], ["C", 1]]
     assert owner["receipt"]["items"] == 6
     assert owner["receipt"]["coverage"] == {"component": round(5 / 6, 4)}

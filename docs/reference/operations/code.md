@@ -1540,6 +1540,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
 | `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
+| `settings` | `CodeRepoSettings \| None` | The entry's settings; null in the brief answer and for a namespace no entry indexes. |
 
 ## `code.map`
 

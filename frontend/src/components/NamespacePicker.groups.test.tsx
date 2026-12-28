@@ -81,6 +81,28 @@ describe("NamespacePicker groups", () => {
   });
   afterEach(() => cleanup());
 
+  it("separates the role, row text, sessions badge and visibility in the button name", async () => {
+    seed("team", [
+      row("team", { role: "admin" }),
+      row("idx-loom", {
+        kind: "code",
+        role: "jwt",
+        description: "acme/loom",
+        in_sessions: false,
+        visibility: "public",
+      }),
+    ]);
+    render(<NamespacePicker />);
+    const dialog = await openPicker();
+    expect(within(dialog).getByRole("button", { name: /\bteam\b/ })).toHaveAccessibleName(
+      "You're an admin team Private",
+    );
+    fireEvent.click(group(dialog, /^Repositories/));
+    expect(within(dialog).getByRole("button", { name: /idx-loom/ })).toHaveAccessibleName(
+      "Your token's access acme/loom idx-loom Not in your sessions Public",
+    );
+  });
+
   it("keeps code indexes and tracker records out of the memory groups, folded", async () => {
     seed("team");
     render(<NamespacePicker />);

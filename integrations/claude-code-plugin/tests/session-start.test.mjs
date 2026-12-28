@@ -25,6 +25,7 @@ import {
   groupsLine,
   headerMay,
   indexStatusBody,
+  keptLine,
   instructionsRouteCode,
   localFirstBlock,
   matchNoteLine,
@@ -429,6 +430,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     session_block: "session:loom",
     session_id: "s1",
     attention_slot: true,
+    kept_count: true,
     vocabulary_manifest: true,
   };
   for (const options of [{}, { recallAhead: false }]) {
@@ -1117,6 +1119,23 @@ const offerStateOf = (home) =>
     repoIdentity("git@github.com:x/y.git").id
   ];
 const offerJobs = (home) => fs.readdirSync(home).filter((name) => name.startsWith("loom-instructions-offer-"));
+
+test("only a memory-only case session leaves the broad startup pack out", async (t) => {
+  const { home, dir } = checkout(t);
+  for (const mode of ["memory", "both", "code"]) {
+    const loom = await fakeLoom();
+    t.after(loom.close);
+    await startSession(loom.url, dir, home, {
+      env: {
+        ...PLUGIN,
+        LOOM_MODE: mode === "memory" ? "both" : "memory",
+        LOOM_CASE_KEY: "cases/OPS-42",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, mode),
+      },
+    });
+    assert.equal(loom.ops.includes("context.pack"), mode === "both", mode);
+  }
+});
 
 test("SessionStart in a seeded checkout spawns no offer refresh", async (t) => {
   const { home, dir } = checkout(t);
@@ -2333,6 +2352,34 @@ test("a new session on another branch than its bookmark names hears no bookmark;
   g("tag", here);
   assert.equal(g("symbolic-ref", "--short", "HEAD").toString().trim(), `heads/${here}`);
   assert.deepEqual(await start("startup"), own);
+});
+
+test("a pack asked again for another branch counts the kept rows once: the first answer's count stands", async (t) => {
+  const { home, dir } = checkout(t);
+  const key = blockKeyFor(path.basename(dir));
+  const kept = { count: 3, capped: false, link: "https://loom.example.com/memories" };
+  const loom = await fakeLoom({
+    pack: (body) => ({
+      rendered: body.session_block === key ? servedNote(key, "## feat/parser") : "",
+      ...(body.kept_count && { kept }),
+    }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, {
+    env: {
+      ...PLUGIN,
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
+    },
+    source: "startup",
+  });
+  assert.deepEqual(
+    loom.packs.map((body) => [body.session_block, body.kept_count]),
+    [
+      [key, true],
+      ["-", undefined],
+    ],
+  );
+  assert.ok(out.includes(keptLine(kept)), out);
 });
 
 test("a new session outside any checkout keeps a bookmark that names a branch", async (t) => {

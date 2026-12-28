@@ -194,18 +194,21 @@ An older writer can still reproduce the unchecked expiry race during that transi
 ## Atomic episodic appends
 
 `memory.append_batch` appends 1–1,000 episodic occurrences under one identity tuple.
-Every key must be distinct and absent, including from tombstoned heads. Equal values
-remain separate rows. The handler requires the Postgres authority before memory or
-provider mutation, then reuses bulk row preparation, blacklist checks, sensitivity,
-provenance and policy admission. It runs no embedding, identity deduplication, entity
-resolution or semantic supersession. Any refused entry aborts the entire batch.
+Every key must be distinct and absent under the target and its derived shadow,
+including from tombstoned heads. Equal values remain separate rows. A batch drawn from
+per-item reads takes one outcome and is stored whole in the derived shadow, kept or
+labelled ([outcomes](labels.md#outcomes)). The handler requires the Postgres authority
+before memory or provider mutation, then reuses bulk row preparation, blacklist checks,
+sensitivity, provenance and policy admission. It runs no embedding, identity
+deduplication, entity resolution or semantic supersession. Any refused entry aborts the
+entire batch.
 
-The commit checks absence again under the authority's head locks, and again whenever
-another commit lands in the namespace before its write. Heads, revision rows, hash-only
-audit rows, delivery obligations and the bound idempotency result commit together. A
-competing writer that creates one key refuses the complete append. Ordinary
-`memory.bulk_set` keeps its per-entry verdicts and identity deduplication; its partial
-selection is unsuitable for native history.
+The commit checks absence again, under both names, under the authority's head locks,
+and again whenever another commit lands in either namespace before its write. Heads,
+revision rows, hash-only audit rows, delivery obligations and the bound idempotency
+result commit together. A competing writer that creates one key refuses the complete
+append. Ordinary `memory.bulk_set` keeps its per-entry verdicts and identity
+deduplication; its partial selection is unsuitable for native history.
 
 Publication follows the commit. `PUBLICATION_PENDING` means the batch is committed and its
 remaining delivery belongs to the publication lanes. A replay of that request's idempotency
@@ -2855,7 +2858,15 @@ row, or under the ClickHouse authority the row of `loom.erasure_requests`, which
 row is. An erasure with no such row refuses none: one whose ledger row reads completed or
 abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
 as one requested after the backup. Such a refusal ends when the erasure completes, once the
-run after the hold is placed again has replayed or requeued it
+run after the hold is placed again has replayed or requeued it, or when a later erasure of
+the same scope completes. That erasure pins the person hashes the waiting row pins beside
+its own, and before its completed row it writes the waiting row as completed and completes
+the erasure's ledger row, where the waiting row pins no hash it lacks and holds no label
+reach plan or the one it holds. A waiting row stays while the erasure's ledger row lists a
+shared head or a summary entry for its ClickHouse steps, or while it is a user erasure's
+and pins no person hash; under the ClickHouse authority neither applies. An erasure whose
+ledger row is open while the restored ClickHouse ledger holds no waiting row of it keeps
+refusing: no later erasure completes that ledger row
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as

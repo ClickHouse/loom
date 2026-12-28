@@ -153,6 +153,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def read_own_sets(org: str, actor: str, pairs: Any) -> set[tuple[str, int]]:
         return set(pairs) & w.own_sets if actor == ME else set()
 
+    async def requested(org: str) -> namespace_labels.Requested:
+        """No open publication request names the caller."""
+        return namespace_labels.NONE_REQUESTED
+
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
@@ -164,6 +168,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(label_scope, "_item_check", check)
     monkeypatch.setattr(fail_closed, "note_answered_unverified", note_answered_unverified)
     monkeypatch.setattr(namespace_labels, "_read_own_sets", read_own_sets)
+    monkeypatch.setattr(namespace_labels, "requested", requested)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     return w
 
