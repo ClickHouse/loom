@@ -5913,3 +5913,160 @@ def test_a_source_whose_credential_a_job_cannot_open_gives_its_media_up() -> Non
     got = asyncio.run(source_sync._queue_media(src, f, uri, "audio", run, turn))
     assert got == "given_up"
     assert turn.reasons == {"transcription_failed:unsupported_source": 1}
+
+
+# ---- a rolling source's revoked token ---------------------------------------------------
+
+
+class _Revoked:
+    """A rolling source (`source`, else a namespace one with `kind_options`) whose token
+    exchange the folder store refuses while `refusing` and leaves unanswered while
+    `unanswered`, and each revocation purge its turns queued: the source, the cause, the
+    time learned and whether the sources lease was held."""
+
+    def __init__(
+        self,
+        world: _World,
+        monkeypatch: pytest.MonkeyPatch,
+        source: KnowledgeSource | None = None,
+        **kind_options: Any,
+    ):
+        self.world = world
+        self.rolling = _Rolling(world, monkeypatch, source, **kind_options)
+        self.refusing = True
+        self.unanswered = False
+        self.held = False
+        self.below: set[int] = set()
+        self.queued: list[tuple[str, str, datetime, bool]] = []
+        self.entries: dict[str, Any] = {}
+
+        async def _token(account: Any) -> str:
+            if self.unanswered:
+                raise gdrive.VendorError("token exchange: http_503", status=503)
+            if self.refusing:
+                raise gdrive.CredentialRefused("token exchange: http_400", status=400)
+            return "tok"
+
+        @contextlib.asynccontextmanager
+        async def _lease(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+            self.held = True
+            try:
+                yield
+            finally:
+                self.held = False
+
+        async def _of_sources(org: str, ns: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+            return {i: self.entries[i] for i in ids if i in self.entries}
+
+        async def _queue(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+            self.queued.append((src.name, cause, learned_at, self.held))
+            self.entries[src.source_id] = SimpleNamespace(learned_at=learned_at, state="pending")
+            return True
+
+        async def _fleet_at_cached(migration: int) -> bool:
+            world.fleet_reads.append(migration)
+            return world.rolling_fleet and migration not in self.below
+
+        from server.knowledge.app import revocation_purge
+
+        monkeypatch.setattr(gdrive, "access_token", _token)
+        monkeypatch.setattr(source_sync.source_ops, "sources_lease", _lease)
+        monkeypatch.setattr(source_sync.revocation_queue, "of_sources", _of_sources)
+        monkeypatch.setattr(revocation_purge, "queue", _queue)
+        monkeypatch.setattr(source_sync.instances, "fleet_at_cached", _fleet_at_cached)
+
+    def turn_at(self, minutes: float) -> dict[str, Any]:
+        """One turn `minutes` after the first; the sync state it leaves."""
+        self.rolling.now = T0 + timedelta(minutes=minutes)
+        asyncio.run(source_sync.run_sync())
+        return _detail(self.world)
+
+
+def test_a_rolling_source_s_refused_token_queues_its_purge_once_it_reads_revoked(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one refused exchange queues a rolling source's purge, when the purge is
+    queued outside the sources lease or from a time other than the first refusal, or when
+    each later refused turn queues it again."""
+    r = _Revoked(world, monkeypatch)
+    first = r.turn_at(0)
+    assert first["revoked_since"] == T0.isoformat()
+    assert first["status"] == "credential_invalid"
+    assert r.turn_at(9)["status"] == "credential_invalid"
+    assert r.queued == []
+    revoked = r.turn_at(10)
+    assert (revoked["status"], revoked["revoked_since"]) == ("credential_revoked", T0.isoformat())
+    assert r.queued == [("decks", "credential_revoked", T0, True)]
+    assert r.turn_at(20)["status"] == "credential_revoked"
+    assert len(r.queued) == 1
+    # A token that opens again clears the clock: a later refusal starts a new one.
+    r.refusing = False
+    world.files = []
+    assert r.turn_at(30).get("revoked_since", "") == ""
+    r.refusing = True
+    assert r.turn_at(40)["revoked_since"] == (T0 + timedelta(minutes=40)).isoformat()
+    assert len(r.queued) == 1
+
+
+def test_a_refused_token_queues_its_purge_again_once_the_leg_cancelled_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revocation whose entry a removal took over, and the leg cancelled once
+    the removal failed, is never purged while the token is still refused."""
+    r = _Revoked(world, monkeypatch)
+    r.turn_at(0)
+    r.turn_at(10)
+    assert len(r.queued) == 1
+    (src,) = world.sources
+    r.entries[src.source_id].state = "cancelled"
+    assert r.turn_at(20)["status"] == "credential_revoked"
+    assert r.queued[1:] == [("decks", "credential_revoked", T0, True)]
+
+
+def test_a_listing_refusal_or_an_attested_source_queues_no_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing's 403, an item's access, starts the clock, or when a source
+    that keeps its copies as any source queues a purge."""
+    r = _Revoked(world, monkeypatch)
+    r.refusing = False
+    world.fail_listing = 403
+    for minutes in (0, 10, 20):
+        assert r.turn_at(minutes).get("revoked_since", "") == ""
+    assert r.queued == []
+    attested = _Revoked(world, monkeypatch, **ATTESTED)
+    world.fail_listing = 0
+    for minutes in (0, 10, 20):
+        assert "revoked_since" not in attested.turn_at(minutes)
+    assert attested.queued == []
+
+
+def test_below_the_gate_a_refused_token_runs_no_clock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refused token starts the clock, or queues the purge, while an earlier
+    build serves: its leg reads a shared source's card rather than its window and would
+    end the entry `not_rolling`, and it shows a running clock as a chat source's deletion
+    date."""
+    r = _Revoked(world, monkeypatch)
+    r.below.add(source_sync.TERMS_ATTESTATION_MIGRATION)
+    assert "revoked_since" not in r.turn_at(0)
+    assert r.turn_at(10)["status"] == "credential_invalid"
+    assert r.queued == []
+
+
+def test_a_source_that_stops_rolling_clears_its_clock(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the clock of a source attested with no window outlives the attestation,
+    so that once the attestation is withdrawn a single refused exchange reads revoked and
+    queues a purge learned, and due, at the stale time."""
+    r = _Revoked(world, monkeypatch)
+    assert r.turn_at(0)["revoked_since"] == T0.isoformat()
+    (src,) = world.sources
+    world.sources = [dataclasses.replace(src, kind_options=ATTESTED)]
+    assert r.turn_at(5).get("revoked_since", "") == ""
+    world.sources = [src]
+    again = r.turn_at(60)
+    assert again["revoked_since"] == (T0 + timedelta(minutes=60)).isoformat()
+    assert again["status"] == "credential_invalid" and r.queued == []

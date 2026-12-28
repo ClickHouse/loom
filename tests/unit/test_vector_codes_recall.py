@@ -1534,7 +1534,9 @@ def test_the_mirror_set_read_ranks_only_the_reader_s_sets() -> None:
     assert "WHERE {' AND '.join(terms)}" in sent
     # At the documents multiplier, as knowledge_copy's probe reads.
     assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
-    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    assert '_key_ranges(ranges, "set_ranges")' in sent
+    term, _bound = copy_repo._key_ranges([("mirror", 1)], "set_ranges")
+    assert term.startswith("(namespace, set_id) IN {set_ranges:")
     searched = "server/knowledge/app/source_search.py"
     ranged = _function_source(searched, "_ranged")
     assert "if any(r.fallback for r in ranges.values())" in ranged
@@ -1572,7 +1574,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
-        "set_candidates": "terms = [*where, _SET_RANGES, _OF_SOURCES]",
+        "set_candidates": "terms = [*where, in_ranges, _OF_SOURCES]",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":

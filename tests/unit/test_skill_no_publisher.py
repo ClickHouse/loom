@@ -256,8 +256,9 @@ async def test_an_administrator_publishes_their_own_draft_where_the_rule_is_off(
     out = await _save(ADA)
     assert (out.no_publisher, out.self_publish, out.publishers) == ("", True, [TOM])
     assert out.next == (
-        "The draft is not served until it is published. You may publish it yourself from "
-        "the dashboard, the CLI or an SDK; an agent's tool connection does not publish."
+        "Only writers can read this draft. You may publish it yourself from the dashboard, the "
+        "CLI or an SDK. In a shared namespace you can ask for a review first. Agents cannot "
+        "approve or publish via MCP."
     )
     assert store.admins_asked[-1][0] == ("ada@example.com",)
     got = await _get(ADA, 1)
@@ -315,8 +316,9 @@ async def test_under_the_rule_the_author_is_told_who_else_publishes(store: Skill
     assert (out.no_publisher, out.self_publish) == ("", False)
     assert out.publishers == ["carol@example.com", TOM]
     assert out.next.endswith(
-        "carol@example.com or tom@example.com can publish it from the dashboard, the CLI or "
-        "an SDK; an agent's tool connection does not publish."
+        "carol@example.com or tom@example.com can publish it from the dashboard, the CLI or an "
+        "SDK. Other writers may review it. Approval by an administrator who did not contribute "
+        "lets a contributor publish this revision. Agents cannot approve or publish via MCP."
     )
     store.admins = ["ada@example.com"]
     alone = await _save(ADA, "two", 1)
@@ -343,8 +345,10 @@ async def test_an_unread_rule_leaves_the_hint_empty(store: Skills) -> None:
     assert out.written
     assert (out.no_publisher, out.self_publish, out.publishers) == ("", False, [])
     assert out.next.endswith(
-        f" An administrator of {NAMESPACE} publishes it from the dashboard, the CLI or an "
-        "SDK; an agent's tool connection does not publish."
+        f" An eligible administrator of {NAMESPACE} can publish it from the dashboard, "
+        "the CLI or an SDK. Other writers may review it. Approval by an administrator "
+        "who did not contribute lets a contributor publish this revision. "
+        "Agents cannot approve or publish via MCP."
     )
     assert store.admins_asked == []
 
@@ -428,6 +432,7 @@ def test_the_next_sentence_names_up_to_three_and_says_when_there_are_more() -> N
     # The author is no publisher where the rule is on, an org administrator included.
     assert said(code=NO_OTHER_ADMIN).endswith(NO_OTHER_ADMIN_NEXT)
     assert said().endswith(
-        " An administrator of team publishes it from the dashboard, "
-        "the CLI or an SDK; an agent's tool connection does not publish."
+        " An eligible administrator of team can publish it from the dashboard, the CLI or an "
+        "SDK. Other writers may review it. Approval by an administrator who did not contribute "
+        "lets a contributor publish this revision. Agents cannot approve or publish via MCP."
     )

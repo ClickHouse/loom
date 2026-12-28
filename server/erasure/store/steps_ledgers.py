@@ -59,6 +59,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PRESENTER_PERSON,
     QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
@@ -1531,6 +1532,37 @@ async def delete_copy_rules_by_namespace(
     first: a step that stops between the two leaves rules to delete, never a run row
     whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
+
+
+PRESENTERS_TABLE = "loom.knowledge_source_presenters"
+
+
+async def delete_presenters_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Who presented to each observed source registered in the namespace, every version."""
+    return await delete_scoped(
+        PRESENTERS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenters_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the user's presenter rows, under any of `spellings`: their
+    presents, their connection id and their listing times on every observed source of the
+    org. The sort key orders a source's presenters, not a person's, so the predicate
+    matches no prefix of it past the org and the step reads every part of the org. The
+    count runs with sequential consistency, so a present another replica acknowledged is
+    deleted too."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTERS_TABLE,
+            org=org,
+            scope_where=PRESENTER_PERSON,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
 
 
 async def delete_org_identity_members_by_user(

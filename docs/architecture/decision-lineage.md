@@ -664,6 +664,12 @@ other privacy cause purges the extractor's decisions only.
   statements and between groups. A row whose tombstone or demote is contended waits
   quietly for the next pass, and one whose step or group fails is logged and noted
   without keeping the other rows back.
+- **No wait for its own demote.** Under the Postgres authority a purge waits, inside its
+  fence, for every run that may still send a row it removes, and that wait can outlast the
+  fence. So a demote deletes its `shared.publish` job once its inserts were answered
+  ([storage layout](storage-layout.md)), and the purge that follows in the same pass finds
+  no run of it to wait out. A demote whose send failed, or an insert of which may have been sent
+  twice after a dropped connection, keeps its job, and its row waits for a later pass.
 - **Reach.** An edge names keys, not identities: a writer allowed `memory.link` in the
   namespace can declare another writer's key derived from a decision, and that writer's
   rows written since the decision's head was created are then purged with it. And an

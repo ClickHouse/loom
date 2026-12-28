@@ -83,6 +83,7 @@ from server.erasure.store.predicates import (
     PAYLOAD_UID,
     PERSON_EVENT_ROWS,
     PERSON_TASK_ROWS,
+    PRESENTER_PERSON,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -133,6 +134,7 @@ from server.erasure.store.steps_item_links import (
 )
 from server.erasure.store.steps_labels import LABEL_SET_USER, REQUEST_USER, REQUEST_USER_BRANCHES
 from server.erasure.store.steps_memory import (
+    CONTENT_TERM_STATS_TABLE,
     PRINCIPAL_TABLES,
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
@@ -889,6 +891,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "org_identity_members.rewrite",
         sequential=True,
     ),
+    # Who presented their own connected account to each observed source: the person's
+    # login handle, their connection id and their listing times, under the source's
+    # collection. Counted with sequential consistency, every version.
+    Substrate(
+        "loom.knowledge_source_presenters",
+        PRESENTER_PERSON,
+        "knowledge_source_presenters.delete",
+        "knowledge_source_presenters.delete",
+        sequential=True,
+    ),
     # A replayed response body quotes whatever the op returned. The rows name the
     # org the call acted in, the caller's subject and no end user, and a namespace
     # only in what the answer records for its replay (`row_namespace`, the namespace
@@ -1438,6 +1450,9 @@ _CENSUS: tuple[Substrate, ...] = (
 # its document by the first 8 bytes of the key (`content_postings.doc_key8`), so postings
 # are read by the user's heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
+# The census names these content erasure steps, but no saga step runs them yet and no code
+# moves a `placement` row off `active`: until they land, an erased namespace's rows stay on
+# its shards.
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 _OF_USER_HEADS = (
@@ -1512,6 +1527,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
     _content_row("document_blobs", None),
     *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
+    # The terms each hour's count inserts changed, which the term statistics refresh reads.
+    _content_row("term_changes", None),
     *(_content_row(t, None) for t in ("access_groups", "access_members")),
     *(_content_row(t, UID) for t in ("sync_entries", "embed_queue", "held_keys")),
     # A namespace's drop keeps its `placement` row, `dropped` with its names cleared, so its
@@ -1591,11 +1608,15 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       memory content. Every other code table is a
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
-    # The content writers' batch logs, on the cell's service and keyed by the directory's
-    # ids, not names: a content namespace's drop deletes its rows by (org_id, ns_id), an
-    # org's deletion every row of its org_id, and a document's or a user's rows leave with
-    # the table's 8-day TTL (docs/architecture/content-writers.md#the-batch-log).
-    CONTENT_DROP: ("loom.content_batch_logs",),
+    # The content writers' batch logs, and the term statistics that copy the shards' counts:
+    # both on the cell's service and keyed by the directory's ids. The content drop step
+    # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
+    # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
+    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`). The batch logs
+    # have no `org` column and no org step yet, so their rows leave with the 8-day TTL
+    # (docs/architecture/content-writers.md#the-batch-log); an org's deletion takes the term
+    # statistics by `org` (docs/architecture/content-shards.md#term-statistics).
+    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.
@@ -1651,7 +1672,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
     # The spelling counts are a census row; the other aggregates are not.
-    "term_aggregates.delete": tuple(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
+    "term_aggregates.delete": (
+        *(t for t in TERM_AGGREGATE_TABLES if t != SPELLING_TABLE),
+        CONTENT_TERM_STATS_TABLE,
+    ),
     "code_index.purge": ("loom.code_term_df", "loom.code_repo_audience"),
     # Who began each still-open run (KeeperMap: ids and user ids, no run text); dropped
     # beside the runs, not counted. Under the Postgres authority the first boot empties it,
@@ -2275,6 +2299,8 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "Postgres ledger keeps in `person_hashes`"
     ),
     "loom.knowledge_group_members": _GROUP_MEMBERS,
+    # A Loom user's presents of their connected account to observed sources.
+    "loom.knowledge_source_presenters": _PRINCIPALS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",

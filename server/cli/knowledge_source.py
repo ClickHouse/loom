@@ -135,8 +135,9 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "remove",
         help="Retire a source: its row goes inactive and its credential is cleared. The "
         "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
+        "for an assigned source the answer's documents_pending counts those still live. "
+        "Removing a rolling Drive source deletes every copy it wrote for good, whatever "
+        "--delete-documents says (knowledge.source.remove).",
     )
     _common(p_remove)
     p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -386,6 +387,14 @@ def _register_reads(ssub: Any) -> None:
         help="Print a table of what each source's last complete full listing did not read, "
         "by reason, instead; an admin of the namespace is shown the counts",
     )
+    shown.add_argument(
+        "--presentable",
+        action="store_true",
+        help="Print a table of the observed sources on every collection you read, with your "
+        "presenter state, instead, then the notice a present confirms: the sources you may "
+        "present your own connected account to in the dashboard's Settings → Connected "
+        "accounts",
+    )
     p_list.add_argument(
         "--unresolved",
         action="store_true",
@@ -474,12 +483,14 @@ def _register_add(ssub: Any) -> None:
     )
     p_add.add_argument(
         "--access",
-        choices=("namespace", "mirrored"),
+        choices=("namespace", "mirrored", "observed"),
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
-        "namespace, or what the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
+        "the readers who presented their own account and whose last listing held the item, "
+        "for a kind whose release proves it lists per person. Left out: namespace, or what "
+        "the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -867,8 +878,17 @@ def _register_update(ssub: Any) -> None:
         type=int,
         default=None,
         metavar="N",
-        help="gdrive: the rolling window, 2 to 30 days: each copy is derived again before it "
-        "is N days old (kind_options.rolling_days)",
+        help="gdrive: the rolling window, 2 to 30 days, or to 365 with a terms attestation: "
+        "each copy is derived again before it is N days old (kind_options.rolling_days)",
+    )
+    p_update.add_argument(
+        "--terms-attestation",
+        default=None,
+        metavar="REFERENCE",
+        help="gdrive, an org admin: record the content owner's written permission, named by "
+        "where it is kept, which lifts the source's 30-day limit on keeping copies; '' "
+        "withdraws it, with --rolling-days 30 or less when the window is longer "
+        "(kind_options.terms_attestation)",
     )
     _rating(p_update, clears=True)
     p_update.add_argument(
@@ -2847,6 +2867,14 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return _call(args, "knowledge.source.list", {}, show=_print_progress)
     if args.unread:
         return _call(args, "knowledge.source.list", {}, show=_print_unread)
+    if args.presentable:
+        return _call(
+            args,
+            "knowledge.source.list",
+            {"presentable": True},
+            show=_print_presentable,
+            sent=["presentable"],
+        )
 
     def notes(out: dict[str, Any]) -> list[str]:
         return (
@@ -2877,7 +2905,7 @@ _UNRESOLVED_ADMIN_ONLY = (
     "only a namespace admin reads unresolved references: the server answered none for this caller"
 )
 _UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
-_UNRESOLVED_ALONE = "--unresolved goes without --progress or --unread"
+_UNRESOLVED_ALONE = "--unresolved goes without --progress, --unread or --presentable"
 # The parts of a group's line, each with what it prints in place of an empty value: the
 # server serves scheme '' for a target address without one, and container '' for one
 # whose only `/` is its first character.
@@ -2891,7 +2919,7 @@ _UNRESOLVED_GROUP_PARTS = (
 def _cmd_list_unresolved(args: argparse.Namespace) -> int:
     """`list --unresolved`: each source's unresolved references in words on standard
     output, or the answer as JSON with `--json`."""
-    if args.progress or args.unread:
+    if args.progress or args.unread or args.presentable:
         print(_UNRESOLVED_ALONE, file=sys.stderr)
         return 2
     failed: list[int] = []
@@ -3048,6 +3076,36 @@ def _print_unread(out: dict[str, Any]) -> None:
     _print_table(rows)
 
 
+# What `list --presentable` prints with no observed source to present to.
+NO_PRESENTABLE = "No observed source on the collections you read."
+
+
+def _print_presentable(out: dict[str, Any]) -> None:
+    """`list --presentable`: one row an observed source, its kind, its collection and the
+    caller's presenter state ('—' for none), then the notice a present confirms. A server
+    that ignored `presentable` answers no rows, and `_call` names the field."""
+    found = out.get("presentable")
+    if not isinstance(found, list):
+        return
+    sources = [s for s in found if isinstance(s, dict)]
+    if not sources:
+        print(NO_PRESENTABLE)
+        return
+    rows = [("SOURCE", "KIND", "NAMESPACE", "YOUR STATE")]
+    rows += [
+        (
+            _one_line(str(source.get("name") or "")),
+            _one_line(str(source.get("kind") or "")),
+            _one_line(str(source.get("namespace") or "")),
+            _one_line(str(source.get("presenter_state") or "—")),
+        )
+        for source in sources
+    ]
+    _print_table(rows)
+    if notice := str(out.get("presenter_notice") or ""):
+        print(f"\nPresenting means: {_one_line(notice)}")
+
+
 # What an admin below platform admin is told of a source whose every item is private.
 PRIVATE_ONLY = "platform admins only: every item of the source is private"
 
@@ -3121,8 +3179,10 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
-# What an add sent with `--access mirrored` prints when the server stored the source
-# without `access`: an update keeps who reads a source, so only a new add changes it.
+# The add's accesses other than the default, which it sends.
+_PER_READER_ACCESS = ("mirrored", "observed")
+# What an add sent with `--access mirrored` or `observed` prints when the server stored the
+# source without `access`: an update keeps who reads a source, so only a new add changes it.
 _ACCESS_NOT_ADDED = (
     "Every reader of the namespace reads its copies. Remove it with its documents, then add "
     "it again once every replica runs this build:"
@@ -3339,7 +3399,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     # Sent only when it changes what is stored: namespace is the default, and options that
     # keep the copies for members store the source mirrored on every build that takes
     # them. An older server names a sent key in `ignored_args` of an add it stored as asked.
-    if args.access == "mirrored" and not _kept_for_members(body):
+    if args.access == "observed" or (args.access == "mirrored" and not _kept_for_members(body)):
         body["access"] = args.access
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
@@ -3622,7 +3682,7 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
-    if args.access == "mirrored":
+    if args.access in _PER_READER_ACCESS:
         flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
@@ -3836,9 +3896,9 @@ def _warning_lines(out: Mapping[str, Any]) -> list[str]:
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
-# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`, and
+# `kept`, `retiring`, `expiring` (worded with the answer's two times) or `none`,
 # `withheld_after_acl_bound` after the pause of a mirrored source Loom syncs itself
-# (shared, connected or crawl).
+# (shared, connected or crawl), and `purging` after the removal of a rolling source.
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
@@ -3846,6 +3906,7 @@ _COPIES = {
     "withheld_after_acl_bound": (
         "Its copies are withheld once its last listing is older than the permission bound."
     ),
+    "purging": "Its copies are being deleted for good.",
 }
 _NOT_CHANGED = (
     "Not changed: the server that answered does not pause or refresh worker sources yet. Try again."
@@ -4187,7 +4248,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
 
 def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
-    # carries `documents_pending` and, for a worker source, `copies`.
+    # carries `documents_pending` and, for a worker or rolling source, `copies`.
     body = {
         "name": args.name,
         "confirm": args.confirm,
@@ -4212,7 +4273,7 @@ def _cmd_exclude(args: argparse.Namespace) -> int:
 
 def _show_removed(out: dict[str, Any]) -> None:
     """A removal's answer as JSON on standard output, which a script parses, and what
-    becomes of a worker source's stored copies on standard error."""
+    becomes of a worker or rolling source's stored copies on standard error."""
     print(json.dumps(out, indent=2, sort_keys=True))
     if sentence := _copies_sentence(out):
         print(sentence, file=sys.stderr)
@@ -4261,6 +4322,7 @@ _UPDATE_CHANGES = (
     "private_repositories_attested",
     "kind_option",
     "rolling_days",
+    "terms_attestation",
     "config",
     "participants_notified",
     "recheck_after_s",
@@ -4698,24 +4760,16 @@ def _cmd_update(args: argparse.Namespace) -> int:
         body["expected_notice_sha256"] = args.notice_sha256
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
-    if args.kind_option:
-        options = _kind_options(args.kind_option)
-        if options is None:
-            return 2
+    options = _update_kind_options(args)
+    if options is None:
+        return 2
+    if options:
         body["kind_options"] = options
-    if args.rolling_days is not None:
-        # The server checks the bound: an update names no kind to check it by here.
-        body["kind_options"] = {**body.get("kind_options", {}), "rolling_days": args.rolling_days}
     if args.config is not None or args.participants_notified:
         config = _update_config(args)
         if config is None:
             return 2
         body["config"] = config
-    if args.private_repositories_attested:
-        body["kind_options"] = {
-            **body.get("kind_options", {}),
-            "private_repositories_attested": True,
-        }
     check = _AppliedCheck(body)
 
     def show(out: dict[str, Any]) -> None:
@@ -4727,6 +4781,22 @@ def _cmd_update(args: argparse.Namespace) -> int:
         args, "knowledge.source.update", body, show=show, refused=_update_refusal, whole=True
     )
     return check.exit_code(code)
+
+
+def _update_kind_options(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The kind options an update's flags set: `--kind-option`, then each typed flag over
+    it; None once a `--kind-option` is refused, which is printed."""
+    options = _kind_options(args.kind_option) if args.kind_option else {}
+    if options is None:
+        return None
+    if args.rolling_days is not None:
+        # The server checks the bound: an update names no kind to check it by here.
+        options["rolling_days"] = args.rolling_days
+    if args.terms_attestation is not None:
+        options["terms_attestation"] = {"reference": args.terms_attestation}
+    if args.private_repositories_attested:
+        options["private_repositories_attested"] = True
+    return options
 
 
 def _mining_update(args: argparse.Namespace) -> int:

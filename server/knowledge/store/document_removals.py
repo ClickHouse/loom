@@ -288,6 +288,27 @@ async def count_candidates(
     return int((row or {}).get("n") or 0)
 
 
+async def deferred_of(
+    org: str,
+    namespace: str,
+    hashes: Sequence[str],
+    *,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> list[Removal]:
+    """Each of these addresses' newest `store_retired` record of the source a legal hold
+    deferred."""
+    return await _by_hashes(
+        org,
+        namespace,
+        hashes,
+        "state = 'deferred' AND cause = 'store_retired' AND source_name = {name:String}",
+        "ORDER BY address_sha256, changed_at DESC LIMIT 1 BY address_sha256",
+        {"name": source_name},
+        ch,
+    )
+
+
 async def deferred_uris(
     org: str, namespace: str, *, source_name: str, ch: _CHClient | None = None
 ) -> set[str]:

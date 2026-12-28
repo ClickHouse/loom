@@ -164,7 +164,7 @@ async def handle_knowledge_source_set_rules(
     now = utc_now()
     as_of = bucket_of(now)
     previews = _previews(
-        input, added, removed, duplicates, matches, titled=src.access != domain.MIRRORED_ACCESS
+        input, added, removed, duplicates, matches, titled=src.access not in domain.MIRROR_ACCESS
     )
     if input.dry_run:
         would = (
@@ -267,9 +267,10 @@ def _resolved(src: KnowledgeSource, rule: Rule, found: Mapping[str, str | None])
 def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
     """An added rule under its provisional id `add:<i>`; BAD_CONFIG names `add[i]`. A
     `document` rule keeps its reason (default privacy) and its requester (default the
-    caller); another kind takes neither, and a mirrored source takes no other kind. A
-    mirrored source's rule keeps no note: every admin reads the rules, and a document's
-    note is its title, which only the readers the copy's access admits may know."""
+    caller); another kind takes neither, and a source whose copies live in the mirror
+    (mirrored or observed) takes no other kind. Its rule keeps no note: every admin reads
+    the rules, and a document's note is its title, which only the readers the copy's
+    access admits may know."""
     if r.kind != "document":
         if r.reason is not None or r.requester.strip():
             raise BadConfigError(
@@ -279,12 +280,13 @@ def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
             )
         if not domain.served(src):
             raise BadConfigError(
-                f"add[{i}]: a mirrored source takes document rules only; the deletions "
-                "other rules open run in namespace sources alone",
+                f"add[{i}]: a source whose copies live in the namespace's mirror takes "
+                "document rules only; the deletions other rules open run in namespace "
+                "sources alone",
                 reason="rule_kind",
                 index=i,
             )
-    note = "" if src.access == domain.MIRRORED_ACCESS else r.note.strip()
+    note = "" if src.access in domain.MIRROR_ACCESS else r.note.strip()
     reason, requester = "", ""
     try:
         kind, value, keys = parse_rule(src.kind, r.kind, r.value, note)
@@ -352,7 +354,8 @@ async def _unswept(
     """The stored `document` rules a confirm sends again whose removal never finished, and
     their live copies: not marked swept (a confirm that failed after writing the rule) and
     still holding a copy where the source's copies live. The call removes them now, since
-    a mirrored source has no governance pass to; the rule was confirmed when written."""
+    a source whose copies live in the mirror has no governance pass to; the rule was
+    confirmed when written."""
     # not served: the copies are read without their content
     stored = {r.rule_id: r for r in ruleset.rules if r.kind == "document"}
     named = [stored[rid] for rid in dict.fromkeys(duplicates.values()) if rid in stored]
@@ -801,8 +804,8 @@ def _previews(
     titled: bool,
 ) -> list[RulePreview]:
     """One preview per entry of `add` (a duplicate names the stored rule), then one per
-    removed rule. Without `titled` (a mirrored source) a sample names no title: the copy's
-    title is for the readers its access admits, not every admin."""
+    removed rule. Without `titled` (a mirrored or observed source) a sample names no
+    title: the copy's title is for the readers its access admits, not every admin."""
     by_index = {_index(a): a for a in added}
     out: list[RulePreview] = []
     for i in range(len(input.add)):
@@ -904,9 +907,9 @@ async def _answer(
     removed: str = "",
 ) -> KnowledgeSourceSetRulesOutput:
     """The answer with the source's rules as they read now: three reads (rules, the
-    governance row, the sync state) and the change rows. A mirrored source's rules carry
-    no value: a document rule's address names a copy only the readers its access admits
-    may know of, and every admin reads the rules."""
+    governance row, the sync state) and the change rows. A mirrored or observed source's
+    rules carry no value: a document rule's address names a copy only the readers its
+    access admits may know of, and every admin reads the rules."""
     ruleset, bad = source_rules.decoded(src, await _rule_rows(src))
     gov = (await gov_store.read_states(src.org, src.namespace, [src.name])).get(src.name)
     sync = await source_ops._read_state(src)
@@ -922,7 +925,7 @@ async def _answer(
             if c.cause == "rule" and c.state == "pending"
         },
     )
-    if src.access == domain.MIRRORED_ACCESS:
+    if src.access in domain.MIRROR_ACCESS:
         rules = [r.model_copy(update={"value": {}}) for r in rules]
     return KnowledgeSourceSetRulesOutput(
         name=src.name,

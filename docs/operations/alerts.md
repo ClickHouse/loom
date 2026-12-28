@@ -1230,17 +1230,25 @@ First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 
 ## LoomCodeContentDrift
 
-More entries than the chart's floor and share of the ingest tier's entries have more
-stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
-hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
-positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
-Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
-refreshed.
+More entries than the chart's floor and share of the ingest tier's entries have more stale
+paths left after their last reconcile than one reconcile ingests
+(`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3 hours: content drifts faster than the hourly
+reconcile repairs it, the heal fails, or files missing from the index take the reconcile's
+budget first, so positional answers (`code.symbol` lines, `code.enclosing`) are wrong for
+those files. Every tier lag can read 0 meanwhile, since a watermark counts commits walked,
+not rows refreshed.
 
-First step: the `code_ingest` worker's log for a failing heal.
-`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
-re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
-still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+First step: the `code_ingest` worker's reconcile line for the entry, which gives the paths
+it healed, backfilled, refused and left missing, and its log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal` re-ingests
+them ([repairs](code-index-operations.md#repairs)). When the paths healed, backfilled and
+refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the entry still falls behind, raise
+that setting. When they stop short of it, and the `code_ingest` row in `loom.worker_status`
+for the pass that ran the reconcile has a `heal@` cut for the entry in the `resume` of its
+`detail`, the pass ran out of time first: `LOOM_CODE_INGEST_MAX_PASS_SECONDS` and
+`LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it more. While commits wait, so does a larger
+`LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share of the pass the commit phase leaves to the
+steps after it, the reconcile among them.
 
 ## LoomVectorIndexBudget
 
@@ -1481,6 +1489,22 @@ their parts are unread (a graph alone), or the graph or the `ivf` router past th
 budget or the org's share of it beside the graphs already held. The method is
 recommended again once the refusal clears. A scope with no recommendation otherwise
 needs fewer rows.
+
+## LoomCapacityClassNearBound
+
+The deployment has been past 0.8 of the bound of its admitted capacity class for 30
+minutes: the largest of its vectors, documents and namespaces against the class's bounds
+(`loom.capacity.class_share`, [capacity class](monitoring.md#capacity-class)). The class's
+published SLOs still read `admitted` up to the bound and `not_admitted` past it. A
+deployment with no class admitted reports no share and never fires.
+
+First step: `loom doctor --capacity` names the class, the bound used and the class run
+the next class needs. Run that class run on the reference shape
+([class run](../benchmarks/running.md#documents-class-run)), and set `capacity_class` to
+the next class only after its report reads admissible. A class that is not built, `1b`
+or larger, has no class run yet. No class admits more namespaces than `10m`: when the
+doctor says none is defined, or that the next class does not raise the namespaces bound,
+keep the namespaces under that bound.
 
 ## LoomVectorMethodNotHelping
 

@@ -71,7 +71,6 @@
 "setting:code_fork_upstream_cache_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_fork_upstream_miss_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_gh_items_backfill_days" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
-"setting:code_ingest_ignore_file" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_ingest_live_paths_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_ingest_sibling_text_ttl_s" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }
 "setting:code_ingest_slice_share" = { owner = "code", reason = "No test names this setting or its LOOM_ env var." }

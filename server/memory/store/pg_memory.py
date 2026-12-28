@@ -1704,6 +1704,14 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
+def _encoded_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    stored = [encode_row(r) for r in rows]
+    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
+        # A namespace's generation shares its key with the policy generations.
+        raise ValidationError("'*' and '' are not namespace names")
+    return stored
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1742,10 +1750,7 @@ async def commit_versions(
     refused-value check answers is raised after the admission (`_held_refusal`), and a
     copy's deleted memory before both (`_refuse_deleted_copies`)."""
     started = time.monotonic()
-    stored = [encode_row(r) for r in rows]
-    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
-        # A namespace's generation shares its key with the policy generations.
-        raise ValidationError("'*' and '' are not namespace names")
+    stored = _encoded_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
@@ -2198,6 +2203,9 @@ class Claimed:
     staged: Staged | None = None
     # Seconds since its revision's commit, at the claim.
     age_s: float = 0.0
+    # Why its stored revision, audit row or staged vectors do not decode: nothing of it is
+    # sent.
+    undecoded: Exception | None = None
 
 
 async def claim_due(
@@ -2215,7 +2223,8 @@ async def claim_due(
     of the `refused` orgs and of deleted ones (`org_registry.work_refused`); one out of
     attempts is parked here or comes back for its stub, and one whose revision's payload
     was cleared sends its head's row, or is parked here when the revision is no longer
-    the head (storage-authority.md, "Delivery"). `scope`: only those of one (org,
+    the head (storage-authority.md, "Delivery"). One whose revision does not decode comes
+    back `undecoded`, for its publisher to count. `scope`: only those of one (org,
     namespace), in journal order, and of `seqs` alone when given (`seqs` needs a
     `scope`)."""
     started = time.monotonic()
@@ -2330,9 +2339,18 @@ async def claim_due(
 
 
 def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
-    """One claim of `claim_due` from its returned row."""
-    # `_SENT`: the journal row's typed columns and payload row in one object.
-    row = decode_head({**r["row"], "content_key": r["content_key"]})
+    """One claim of `claim_due` from its returned row, `undecoded` when that does not
+    decode."""
+    row: dict[str, Any] = {}
+    audit: dict[str, Any] = {}
+    staged, undecoded = None, None
+    try:
+        # `_SENT`: the journal row's typed columns and payload row in one object.
+        row = decode_head({**r["row"], "content_key": r["content_key"]})
+        audit = decode_audit(r["audit"])
+        staged = _staged(r, row)
+    except Exception as e:  # noqa: BLE001 — the other claims are held and must be sent
+        undecoded = e
     return Claimed(
         org=r["org"],
         namespace=r["namespace"],
@@ -2341,15 +2359,16 @@ def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
         lease_token=int(r["lease_token"]),
         attempts=int(r["attempts"]),
         row=row,
-        audit=decode_audit(r["audit"]),
+        audit=audit,
         deadline=deadline,
         taken_over=bool(r["taken_over"]),
         replaced_lease_s=float(r["replaced_lease_s"]),
         suspect=bool(r["suspect"]),
         isolate=bool(r["isolate"]),
         silent_sends=int(r["silent_sends"]),
-        staged=_staged(r, row),
+        staged=staged,
         age_s=float(r["age_s"]),
+        undecoded=undecoded,
     )
 
 
@@ -2855,9 +2874,10 @@ async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
 
 async def parked_count() -> int:
     """Parked deliveries, every one with an endless lease: those past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, or, owing only
-    DECISION_RECORD or OLD_VECTORS, a retirement), those parked at their claim with
-    PAYLOAD_CLEARED; left out of claims and watermarks; an operator reads `last_error`."""
+    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, revisions that do
+    not decode, or, owing only DECISION_RECORD or OLD_VECTORS, a retirement), and those
+    parked at their claim with PAYLOAD_CLEARED; left out of claims and watermarks; an
+    operator reads `last_error`."""
     return int(
         await pg.fetchval(
             # Parked is an endless lease (`claim_due`, `record_failure`) on a delivery still
@@ -3812,6 +3832,55 @@ async def head_by_id(
         *args,
     )
     return _counted(row) if row else None
+
+
+async def revision_heads(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    *,
+    peer_id: str | None,
+    scope: ReadFilters,
+) -> list[dict[str, Any]]:
+    """The target and the peers it names, in the same snapshot. A conflict can
+    already be visible to its writer before its projection reaches the queue."""
+    try:
+        mid = UUID(memory_id)
+    except ValueError:
+        return []
+    if pg.unstorable(org) or pg.unstorable(namespace) or pg.unstorable(peer_id or ""):
+        return []
+    args: list[Any] = [mid, org, peer_id or ""]
+    names = await label_scope.where_pg(args, org=org, targets=[namespace], table="loom.memory")
+    visible = (
+        f"org = $2 AND {names}"
+        + pg_scope_and(scope, args)
+        + _live_sql(include_tombstoned=False, include_expired=True)
+        + " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
+    )
+    found = await pg.fetch(
+        f"""
+        WITH target AS (
+            SELECT memory_id, row->'conflict_with' AS peers
+            FROM loom.memory_current
+            WHERE memory_id = $1 AND {visible}
+            ORDER BY version DESC LIMIT 1
+        ), wanted AS (
+            SELECT memory_id FROM target
+            UNION ALL
+            SELECT p.mid::uuid FROM target, jsonb_array_elements_text(peers) AS p(mid)
+            WHERE $3::text = '' OR p.mid = $3
+        )
+        SELECT {HEAD_COLUMNS} FROM (
+            SELECT DISTINCT ON (memory_id) * FROM loom.memory_current
+            WHERE memory_id IN (SELECT memory_id FROM wanted) AND {visible}
+            ORDER BY memory_id, version DESC
+        ) c
+        ORDER BY c.memory_id = $1 DESC, c.row->>'created_at' DESC, c.memory_id
+        """,
+        *args,
+    )
+    return [decode_head(r) for r in found]
 
 
 async def heads_by_ids(

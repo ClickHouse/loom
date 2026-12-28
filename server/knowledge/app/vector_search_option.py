@@ -18,7 +18,7 @@ Every refusal comes before any write, and a dry run meets the same ones:
 - 422 for the scope `derived`, the namespace's derived shadow, which takes a scan alone
   (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of,
   `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
-  predicate, and `method_unavailable` for `ivf`, since no coded copy holds its rows;
+  predicate, and `method_unavailable` for `ivf`, since no build clusters its rows;
 - 422 `scope_not_settable` for a scope the status lists and no set writes
   (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, documents'
   `mirror`, whose method is fixed, and memory's `derived`, whose memories the fact
@@ -845,8 +845,9 @@ async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCop
     """The namespace's coded copy: `ready`, since it is complete (`vector_copy`,
     `vector_copy_state`), with the namespace's live chunk rows of the serving `model`
     (`rows`), and when its `copy/documents` row says it began and became ready. None for a
-    derived shadow, which has no copy, and for a namespace with no live chunk."""
-    if not rows or not vector_copy.holds(namespace):
+    derived shadow, whose copy may lack rows until its fill (`shadow_copy`), and for a
+    namespace with no live chunk."""
+    if not rows or not vector_copy.complete(namespace):
         return None
     held = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.COPY_SLOT], org=org, namespace=namespace

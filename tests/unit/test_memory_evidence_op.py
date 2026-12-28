@@ -25,7 +25,7 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import everyone, mine_only
+from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -422,6 +422,17 @@ def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
     return _FakeCH(links=[link], evidence=[row], conversations=conversations)
 
 
+def _every_session(read: list[str]) -> Callable[[str], Reach]:
+    """A reach that reads every session, and lists in `read` each namespace it was read
+    for: a read that takes no reach leaves `read` as it was."""
+
+    def reach(namespace: str) -> Reach:
+        read.append(namespace)
+        return everyone(namespace)
+
+    return reach
+
+
 async def _evidence_item(
     monkeypatch: pytest.MonkeyPatch, ch: _FakeCH, reach: Callable[[str], Reach] = everyone
 ) -> Any:
@@ -570,18 +581,35 @@ async def test_failed_turn_read_no_link(monkeypatch: pytest.MonkeyPatch) -> None
 async def test_narrowed_scope_no_link(
     monkeypatch: pytest.MonkeyPatch, narrowed: ReadFilters
 ) -> None:
-    # A token bounded below the namespace gets no link, and its read reads no reach and
-    # sends no probe.
+    # A token bounded below the namespace gets no link to a recorded thread every reader
+    # of the namespace opens, and its read reads no reach and sends no probe.
     from server.memory.app import evidence_reads
 
-    def no_reach(_namespace: str) -> Reach:
-        raise AssertionError("a narrowed read reads no session reach")
-
+    read: list[str] = []
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
     ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
-    item = await _evidence_item(monkeypatch, ch, no_reach)
+    item = await _evidence_item(monkeypatch, ch, _every_session(read))
     assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
-    assert not any("tids" in call for call in ch.calls)
+    assert read == [] and not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+async def test_a_read_for_an_audience_gets_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A read for an audience that narrows it holds the rows of no one user, a scope
+    # bounded below the namespace: the excerpt of a recorded thread every reader of the
+    # namespace opens is served with no link, and the read reads no reach and sends no
+    # probe. Read for the caller alone, the same item links its thread and its turn.
+    read: list[str] = []
+    recorded = [{"thread_id": "s1", "msg_id": "u-1"}]
+    alone = await _evidence_item(monkeypatch, _turn_ch(recorded), _every_session(read))
+    assert (alone.thread_id, alone.msg_id, alone.recorded) == ("s1", "u-1", True)
+    assert read == ["ns"]
+    ch = _turn_ch(recorded)
+    with read_for_a_group("o"):
+        item = await _evidence_item(monkeypatch, ch, _every_session(read))
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    assert read == ["ns"] and not any("tids" in call for call in ch.calls)
 
 
 @pytest.mark.asyncio

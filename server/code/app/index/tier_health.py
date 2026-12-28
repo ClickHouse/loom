@@ -18,6 +18,9 @@ orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which t
 tiers whose worker is enabled (`enabled_tiers`); a failing record is a problem whoever
 wrote it, since a tier run from cron or by `code.refresh` records the same way, except
 the record of a tier switched off on Lite (`switched_off_tiers`).
+
+It keeps the lags of the tiers with no failing record on their watermark the same way
+(`passing_lags`), which the `code_tier_far_behind` problem reads.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import caller_text
 
 if TYPE_CHECKING:
+    from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.state import IndexState
     from server.code.store.index import CodeRepo
 
@@ -99,6 +103,17 @@ async def record(
             new.fix,
         )
     return new
+
+
+async def failing_kind(repo: CodeRepo, org: str, ns: str, tier: str) -> str:
+    """The kind of the entry's failing `tier` record; '' when it is not failing or cannot
+    be read."""
+    try:
+        health = tier_health.parse(tier, await repo.get_state(org, ns, tier_health.state_key(tier)))
+    except Exception as e:  # noqa: BLE001 — a health read never fails the pass it serves
+        logger.warning("tier health %s/%s %s not read: %s", org, ns, tier, e)
+        return ""
+    return health.kind if health is not None and health.failing else ""
 
 
 async def note_unavailable(
@@ -223,6 +238,9 @@ def switched_off_tiers() -> frozenset[str]:
 _FAILING: tuple[FailingTier, ...] | None = None
 # tier -> (entries running it, their distinct orgs), read with `_FAILING`.
 _RUNNING: dict[str, tuple[int, int]] = {}
+# tier -> the known lag above 0 of each entry that runs the tier with no failing record on
+# its watermark (`_refresh_behind`), read after `_FAILING`; None until the first read.
+_BEHIND: dict[str, tuple[int, ...]] | None = None
 
 
 async def refresh_failing(ch: Any | None = None) -> None:
@@ -238,15 +256,17 @@ async def refresh_failing(ch: Any | None = None) -> None:
     (removed from the config, or retired), of a tier switched off on Lite
     (`switched_off_tiers`), or kept while code intelligence is off, is not a problem:
     nothing runs it. Until the registry is first read, which entries are configured is
-    unknown, and the snapshot stays as it was. Never raises: a failed read keeps the
-    last snapshot."""
-    global _FAILING, _RUNNING
+    unknown, and the snapshot stays as it was. The lags of the tiers with no failing record
+    on their watermark are read after it (`_refresh_behind`). Never raises: a failed read
+    keeps the last snapshot."""
+    global _FAILING, _RUNNING, _BEHIND
     from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
     if not settings.code_intel_enabled:
-        _FAILING, _RUNNING = (), {}  # nothing runs a tier: no record is a live failure
+        # nothing runs a tier: no record is a live failure and no tier trails
+        _FAILING, _RUNNING, _BEHIND = (), {}, {}
         return
     from server.code.app.index import repo_registry
 
@@ -298,8 +318,54 @@ async def refresh_failing(ch: Any | None = None) -> None:
                 )
         _FAILING = tuple(sorted(out, key=lambda f: (f.org, f.namespace, f.health.tier)))
         _RUNNING = {tier: n for tier, n in running.items() if n[0] > 0}
+        failing_marks = {
+            (o, n, tier_health.WATERMARK_FOR_TIER[h.tier])
+            for o, n, h in failing
+            if h.tier in tier_health.WATERMARK_FOR_TIER
+        }
+        await _refresh_behind(store, local, failing_marks)
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("tier health: failing tiers not re-read: %s", e)
+
+
+async def _refresh_behind(
+    store: CodeRepo, entries: list[RepoConfig], failing_marks: set[tuple[str, str, str]]
+) -> None:
+    """Per tier, the known lags above 0 of `entries` whose tier has no failing record on its
+    watermark (`failing_marks`), from one read of every entry's lag rows. Never raises: a
+    failed read keeps the last lags."""
+    global _BEHIND
+    from server.code.app.index.tier_lags import lag_tiers, max_age_s
+    from server.code.domain.index import tier_lags
+
+    states: dict[tuple[str, str], IndexState] = {(c.org, c.namespace): {} for c in entries}
+    tiers = lag_tiers()
+    if not states or not tiers:
+        _BEHIND = {}
+        return
+    keys = [*tier_lags.LAG_STATE_KEYS, *(tier_health.state_key(t) for t in tier_lags.LAG_TIERS)]
+    try:
+        rows, _ = await store.state_rows_for_keys(keys)
+    except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
+        logger.warning("tier health: tier lags not re-read: %s", e)
+        return
+    for key, by_entry in rows.items():
+        for pair, row in by_entry.items():
+            if pair in states:
+                states[pair][key] = row
+    now, age = utc_now(), max_age_s()
+    behind: dict[str, list[int]] = {}
+    for (org, ns), state in states.items():
+        for tier, lag in tier_lags.entry_lags(state, tiers=tiers, now=now, max_age_s=age):
+            if lag > 0 and (org, ns, tier_health.WATERMARK_FOR_TIER[tier]) not in failing_marks:
+                behind.setdefault(tier, []).append(lag)
+    _BEHIND = {tier: tuple(lags) for tier, lags in behind.items()}
+
+
+def passing_lags() -> dict[str, tuple[int, ...]] | None:
+    """Per tier, the lags the last read found where the tier has no failing record on its
+    watermark (`_refresh_behind`); None until the first read."""
+    return None if _BEHIND is None else dict(_BEHIND)
 
 
 async def _restricted(org: str, ns: str) -> bool:
@@ -327,8 +393,8 @@ def _published_lag(state: IndexState, tier: str) -> int:
 
 
 def reset_for_tests() -> None:
-    global _FAILING, _RUNNING
-    _FAILING, _RUNNING = None, {}
+    global _FAILING, _RUNNING, _BEHIND
+    _FAILING, _RUNNING, _BEHIND = None, {}, None
     _HELD.clear()
 
 

@@ -559,6 +559,33 @@ bot taken out of `working_for` loses the rule once a process reads the settings 
 delegation token carries the bot's role in a claim only the rule reads (`ns_working`,
 [delegation](delegation.md#reach)), so the token admits nothing there once the rule stops.
 
+### A bot's own reads for an audience
+
+A bot's own token, or one of its agents', may read for an audience that narrows it, as a
+scheduled run that answers a group does. On the bot's working namespace the gate then keeps
+the bot's own check, and the audience step leaves the namespace to the label step
+(`working.audience_spares`, asked by `authz.audience_cuts`) for a check at most writer:
+
+- The audience reads the namespace's rows where it reads every namespace of its default
+  label, and a labelled row where it also reads every namespace of the row's label. When
+  it does not read the default label, the namespace is withheld for its label
+  (`withheld.labelled_namespace`), as in a run for a person.
+- The bot's own check decides its role there, live grants and its token's claim included,
+  so what the token cannot read without an audience stays refused under one: an audience
+  still only narrows. A role taken from the token alone, as a delegated run takes
+  `ns_working`, would not hold this: a flat token carries one role for every namespace, so
+  that role alone would admit the namespace under an audience where the same token,
+  without one, reads it as missing.
+- The collections the request reads keep a working collection the same way
+  (`sharing.readable`), and the label step notes it withheld for its label as the gate
+  does.
+- Another bot's token, a person's own token and a check above writer stay with the
+  audience step, which withholds the namespace from them as from any reader.
+
+Nothing is stored for the rule. A build before it withholds the namespace from such a read
+as an audience cut, which is narrower ([rolling upgrades](rolling-upgrades.md), rule
+1037).
+
 ## Declassify role
 
 `declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
@@ -1922,22 +1949,23 @@ compares and supersedes the key's versions under both names ([one current versio
 key](#one-current-version-per-key)). A document stored in a shadow keeps its head and
 effects there and takes the target's source claim; a `derived_from` entry that names no
 namespace still names the target; a write that sends `replaces` is refused 422, and a
-write the review would hold as a draft is refused 403 `review_required`, since no reviewer
-of the target reads a draft stored apart. A labelled `memory.set` the review rule would
-hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
-same reason, and every other labelled write the rule covers is refused so at its commit: a
-shadow has no rules of its own, and its rows answer to the target's review rule, its
-[memory protection](security.md#memory-protection) and its
-[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the address the caller is
-not served is written over as none, and the reply's `chunks_superseded` counts none of its
-chunks.
-No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
-shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
-copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
-target through its index, clusters or copy, whose statements name no shadow, scans the
-target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
-reads its shadow in the same statement, so each shadow chunk is ranked once. A search
+write the review would hold as a draft is refused 403 `review_required`, since no
+reviewer of the target reads a draft stored apart. A labelled `memory.set` the review
+rule would hold as a proposal, or that sends `proposed`, is refused 403
+`review_required` for the same reason, and every other labelled write the rule covers is
+refused so at its commit: a shadow has no rules of its own, and its rows answer to the
+target's review rule, its [memory protection](security.md#memory-protection) and its
+[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the
+address the caller is not served is written over as none, and the reply's
+`chunks_superseded` counts none of its chunks. No index is built, and no method or
+cluster kept, for a shadow: `state.write_build`, `write_method` and `write_slot` refuse
+one, so no index or cluster holds its rows. A chunk write takes a copy row of a shadow's
+chunk in its label set once every live process runs migration 508, and the chunk keeps
+its own vector ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
+knowledge search that reads a target through its index, clusters or copy, whose
+statements name no shadow, reads the target's readable shadow beside it
+(`search._shadow_scan`): from the copy by the reader's label sets once the shadow's copy
+is filled, by a scan of its chunks before, so each shadow chunk is ranked once. A search
 under a narrowed audience leaves out the shadow of each namespace the audience cuts with
 that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
 
@@ -2433,10 +2461,12 @@ stores it. `source_documents.get` records the copy it reads for `knowledge.get`,
 serves, never less: a search records each copy it ranked for its page before the page is
 cut, and `source_documents.get` the copy it read before its caller's own checks, so a
 write after the read can be kept for a copy the answer left out. A read that only counts
-or checks an item records nothing: a write's label and a report's target read a copy
-through `source_documents.get` with `serves=False`, which notes neither the copy nor its
-mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
-copy's or a namespace's, so a write after a download is not attributed to what it served.
+or checks an item records nothing: a report's target reads a copy through
+`source_documents.get` with `serves=False`, which notes neither the copy nor its mirror,
+and a write's label reads the head of a copy the write cites
+(`document_reads.readable_heads`) without noting its mirror. `GET /v1/knowledge.download`
+is served outside the op gate and records no read, a copy's or a namespace's, so a write
+after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key
@@ -3927,14 +3957,21 @@ The confirm then writes:
   dropped; once the label names nothing, it moves from the shadow to the target, and the
   target's webhooks are sent `memory.revised` when the key's version there is live or is
   the deletion the row's revision left unannounced, else `memory.written`;
-- a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
-  kept entry, read by every reader of the target; the kept row stays as it was. A kept
+- a kept row: a copy into the target over `memory.set`'s path with neither its items nor
+  its kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
-  name, where the copy is its next version. A copy that merges into a row of the target
-  that states the value already stores nothing, and the confirm is refused 409
-  `already_stated`, with nothing recorded. A value whose text the read did not carry
-  cannot be copied as it is: once the checks above pass, the preview and the confirm
-  refuse it 422;
+  name, where the copy is its next version. The copy declares the row's class where that
+  is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
+  text its publisher did not state stays marked. The copy of an `extracted` or `observed`
+  row carries a trace prefix that implies the class and names nothing; any other copy
+  carries no trace, since its new readers may not be served what a trace names. The copy
+  of a profile built under agent `-` keeps its trace in the row's own target:
+  `memory.redact` of a memory there finds the profiles built from it by the ids the trace
+  names. It finds no copy in another target or in the target's shadow. A copy that merges
+  into a row of the target that states the value already stores nothing, and the confirm
+  is refused 409 `already_stated`, with nothing recorded. A value whose text the read did
+  not carry cannot be copied as it is: once the checks above pass, the preview and the
+  confirm refuse it 422;
 - a new write: stored in the target with neither the items nor a kept entry. A write that
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422
@@ -4343,13 +4380,13 @@ outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain, kept or in a
-bot's form, in any case, under any spelling the directory ties to the user that names no
-other account (an entry declared under an address too), in both stores; a run's read of a
-person entry names that person among its `subjects`, so the same erasure reaches it. A
-run's item reads go with their mirror's namespace erasure, the user erasure of a person
-they were read as or for, their session's erasure, and the person erasure of their
-namespace or mirror when they name its person by an address or chat member id that is no
-Loom account and name no Loom user (`speaker.receipts` for the item rows of
+bot's form, in any case, under any spelling the directory ties to the user that their
+account alone holds (an entry declared under an address too), in both stores; a run's
+read of a person entry names that person among its `subjects`, so the same erasure
+reaches it. A run's item reads go with their mirror's namespace erasure, the user erasure
+of a person they were read as or for, their session's erasure, and the person erasure of
+their namespace or mirror when they name its person by an address or chat member id that
+is no Loom account and name no Loom user (`speaker.receipts` for the item rows of
 `loom.run_reads` in ClickHouse, `speaker.pg_reads` for `run_read_items` in Postgres); a
 privacy removal's whole purge of a document deletes the item reads of its address, by
 `item_bloom` in ClickHouse and by `run_read_items`' namespace index in Postgres
@@ -4357,9 +4394,9 @@ privacy removal's whole purge of a document deletes the item reads of its addres
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
 deletes the shadow's requests before its label sets), and with the user erasure of a person
-they name as their person or as a holder, under any spelling the directory ties to the user,
-in both stores; the residue census counts both. A request holds no row content: it names a
-version by its id, label set and content hash.
+they name as their person or as a holder, under any spelling the directory ties to the user
+that their account alone holds, in both stores; the residue census counts both. A request
+holds no row content: it names a version by its id, label set and content hash.
 
 ## Rolling upgrades
 

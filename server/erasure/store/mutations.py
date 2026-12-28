@@ -267,8 +267,8 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
     ),
     "loom.decision_mining": (
         "the mining worker's state of a document: no document a hold keeps, it names an "
-        "address, a revision and where its mining stands, never its text; the worker "
-        "deletes the row of a document it reads as removed"
+        "address, a revision, where its mining stands and decision keys to compare, never "
+        "its text; the worker deletes the row of a document it reads as removed"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
@@ -521,6 +521,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # a namespace's term statistics sit in every part of the table
+        "loom.content_term_stats",
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",

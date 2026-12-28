@@ -1,9 +1,10 @@
 """`live.query` resolves each call without a read upstream, runs the calls in parallel
-through the broker and answers them in request order. An address in a namespace the caller,
-or the request's audience, cannot read answers exactly as a missing one, close matches come
-only from namespaces the caller reads (under an audience, only from namespaces the audience
-reads, and only operations open to every reader), and a refused call says why in fixed words
-that name the parameter at fault."""
+through the broker and answers them in request order. An address in a namespace the caller
+cannot read answers exactly as a missing one, and one in a namespace the caller reads and the
+request's audience does not answers `skipped: audience`; close matches come only from
+namespaces the caller reads (under an audience, only from namespaces the audience reads, and
+only operations open to every reader), and a refused call says why in fixed words that name
+the parameter at fault."""
 
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom import WITHHELD_FOR_AUDIENCE
+from loom.audience import asker_note
 
 from server.auth import reach as auth_reach
 from server.clients import upstream_draw
@@ -25,7 +28,7 @@ from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, engines, query, registrations
-from server.live.domain import jsonrows, outcomes
+from server.live.domain import digests, jsonrows, outcomes
 from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
     CredentialMode,
@@ -44,8 +47,9 @@ from server.live.domain.model import (
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
+from server.observability import metrics
 from server.settings import settings
-from tests.fixtures.live.audience import ALONE, GROUP, real_reach
+from tests.fixtures.live.audience import ALONE, CLOSED, GROUP, real_reach
 from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
@@ -829,26 +833,98 @@ def own_reach(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("own_reach")
-async def test_under_an_audience_a_call_runs_only_where_the_audience_reads(
-    store: Store, engine: TableEngine
+async def test_under_an_audience_a_call_where_only_the_caller_reads_is_skipped_for_it(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`ops` is the caller's and not the audience's: its call answers exactly as an
-    operation that does not exist, its registration is never read and nothing runs."""
+    """`ops` is the caller's and not the audience's. Fails when its call, or a composite
+    call there, answers as an operation that does not exist, names its source, reads its
+    registration or runs, when its coverage leg does not say the audience cut it, which
+    leaves the asker no note that the audience was kept from live evidence, or when the
+    request is counted in `loom.read.audience` as served rather than withheld. An
+    operation that does not exist where both read, and a namespace the caller cannot read,
+    still answer `not_found` alike."""
+    ticks: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticks.append)
     with auth_reach.bound(GROUP):
         out = await query.handle_live_query(
-            _input(_call(id="in"), _call("ops/jobs/daily", id="cut"), _call("ops/nowhere/daily"))
+            _input(
+                _call(id="in"),
+                _call("ops/jobs/daily", id="cut"),
+                {"op": "ops/composite/weekly", "id": "composite"},
+                _call("team/nowhere/daily", id="missing"),
+                _call(f"{CLOSED}/jobs/daily", id="closed"),
+            )
         )
-    served, cut, missing = out.calls
+    assert ticks == ["withheld"]
+    served, cut, composite, missing, closed = out.calls
     assert (served.status, served.row_count) == ("ok", 1)
-    assert cut.status == missing.status == "not_found"
-    assert cut.model_dump(exclude={"id", "op", "rewrite"}) == missing.model_dump(
+    assert (cut.status, cut.reason, cut.source, cut.rewrite) == ("skipped", "audience", None, None)
+    assert (composite.status, composite.reason, composite.parts) == ("skipped", "audience", None)
+    assert missing.status == closed.status == "not_found"
+    assert missing.model_dump(exclude={"id", "op", "rewrite"}) == closed.model_dump(
         exclude={"id", "op", "rewrite"}
     )
-    assert cut.rewrite is not None and missing.rewrite is not None
-    assert cut.rewrite["text"].replace("ops/jobs", "ops/nowhere") == missing.rewrite["text"]
-    assert ("ops", "jobs") not in store.read
+    assert missing.rewrite is not None and closed.rewrite is not None
+    assert (
+        closed.rewrite["text"].replace(f"{CLOSED}/jobs", "team/nowhere") == missing.rewrite["text"]
+    )
+    assert ("ops", "jobs") not in store.read and (CLOSED, "jobs") not in store.read
     assert [leg.id for leg in engine.calls] == ["in"]
-    assert out.coverage is not None and "audience" not in out.coverage.withheld
+    assert out.coverage is not None
+    legs = {leg.leg: (leg.state, leg.reason) for leg in out.coverage.legs}
+    assert legs["live:ops/jobs/daily"] == legs["live:ops/composite/weekly"]
+    assert legs["live:ops/jobs/daily"] == ("skipped", "audience")
+    assert legs[f"live:{CLOSED}/jobs/daily"] == ("not_found", "unknown_operation")
+    assert not out.coverage.complete
+    assert "ops" not in out.coverage.summary and "audience" not in out.coverage.withheld
+    assert asker_note(out.model_dump(mode="json")) == WITHHELD_FOR_AUDIENCE
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_an_ad_hoc_call_where_only_the_caller_reads_is_skipped(
+    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an ad hoc statement or query on a source of a namespace the audience
+    does not read answers as a missing source, reads the source's row, or leaves out the
+    `generated` mark and digest every ad hoc answer but `not_found` carries, while one on a
+    source of a namespace the caller cannot read still answers `not_found`."""
+    rows: list[tuple[str, str]] = []
+
+    async def row(org: str, namespace: str, name: str, *, fresh: bool = False) -> None:
+        rows.append((namespace, name))
+
+    monkeypatch.setattr(registrations, "row", row)
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(
+            _input(
+                {"source": "ops/jobs", "sql": "SELECT 1", "id": "cut"},
+                {"source": "ops/jobs", "promql": "up", "id": "cut_promql"},
+                {"source": f"{CLOSED}/jobs", "sql": "SELECT 1", "id": "closed"},
+            )
+        )
+    cut, cut_promql, closed = out.calls
+    for skipped, text in ((cut, "SELECT 1"), (cut_promql, "up")):
+        assert (skipped.status, skipped.reason, skipped.source) == ("skipped", "audience", None)
+        assert skipped.generated is True
+        assert skipped.statement_digest == digests.statement_digest(text)
+    assert (closed.status, closed.reason) == ("not_found", "unknown_operation")
+    assert (closed.generated, closed.statement_digest) == (False, None)
+    assert rows == [] and engine.calls == []
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_an_audience_of_the_caller_alone_runs_the_call_it_would_skip(
+    store: Store, engine: TableEngine
+) -> None:
+    """A person reading for themselves narrows nothing: the call in `ops` runs."""
+    person = "sa:reader"
+    own = auth_reach.Reach(
+        org="acme", person=person, audience=auth_reach.Audience("user", person, f"user:{person}")
+    )
+    with auth_reach.bound(own):
+        out = await query.handle_live_query(_input(_call("ops/jobs/daily")))
+    assert [(c.status, c.row_count) for c in out.calls] == [("ok", 1)]
+    assert out.coverage is not None and asker_note(out.model_dump(mode="json")) is None
 
 
 @pytest.mark.usefixtures("own_reach")

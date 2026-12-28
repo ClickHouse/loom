@@ -277,12 +277,21 @@ class _Scope(NamedTuple):
 def _scope(tree: ast.Module) -> _Scope:
     guards = {"TYPE_CHECKING"}
     redirected: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.alias) and node.name == "TYPE_CHECKING" and node.asname:
-            guards.add(node.asname)
+    # Imports and global declarations are statements. Visit nested
+    # suites, including handlers and match cases, without walking expressions.
+    pending: list[ast.stmt | ast.ExceptHandler | ast.match_case] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name == "TYPE_CHECKING" and alias.asname:
+                    guards.add(alias.asname)
         elif isinstance(node, ast.Global):
             # Even a nested class body can replace an imported name.
             redirected.update(node.names)
+        else:
+            for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                pending.extend(getattr(node, field, ()))
     return _Scope(frozenset(guards), frozenset(redirected))
 
 

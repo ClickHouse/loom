@@ -308,6 +308,53 @@ async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: 
     assert len(left) == 2 and not any(c.isolate for c in left)
 
 
+async def test_a_revision_that_does_not_decode_holds_back_no_other_and_is_parked(
+    stores: None, monkeypatch: pytest.MonkeyPatch, ch_client: Any
+) -> None:
+    """A journal row stored plain, which no reader opens, is claimed beside a healthy
+    revision: the pass lands the healthy one, and the other counts an attempt a claim
+    until it is parked. Fails when its decoding ends the pass, which leaves every claim of
+    the batch leased."""
+    monkeypatch.setattr(settings, "pg_delivery_max_attempts", 2)
+    org = unique_org("lanes")
+    await drain.stage([(org, "plain"), (org, "sound")], 2, staged=False)
+    await pg.execute(
+        "UPDATE loom.memory_journal SET payload = jsonb_set(payload, '{row}', "
+        "(payload->'row') - 'enc') WHERE org = $1 AND namespace = 'plain'",
+        org,
+    )
+    done = await pg_delivery.lane_pass()
+    assert (done.claimed, done.published, done.failed) == (2, 1, 1)
+    refused = await _delivery(org, "plain")
+    assert (refused["attempts"], refused["last_error"]) == (1, "RuntimeError")
+    assert 0 < refused["due_in"] < float("inf")  # retried once the claim's lease ends
+    left = await pg.fetchval(
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = 'sound' "
+        "AND NOT settled",
+        org,
+    )
+    assert left == 0
+
+    await pg.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 s' "
+        "WHERE org = $1 AND namespace = 'plain'",
+        org,
+    )
+    # Owing its search document alone it gets no stub either: none can be built from it.
+    await pg.execute(
+        "UPDATE loom.memory_deliveries SET targets = $2 WHERE org = $1 AND namespace = 'plain'",
+        org,
+        pg_memory.SEARCH_DOC,
+    )
+    assert (await pg_delivery.lane_pass()).failed == 1
+    parked = await pg.fetchrow(
+        "SELECT attempts, lease_until = 'infinity' AS parked FROM loom.memory_deliveries "
+        "WHERE org = $1 AND namespace = 'plain'",
+        org,
+    )
+    assert (parked["attempts"], parked["parked"]) == (2, True)
+
+
 async def test_suspects_beside_a_revision_that_hangs_land(
     stores: None, monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:

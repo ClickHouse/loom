@@ -250,6 +250,7 @@ describe("a source's list columns", () => {
     ["collection_wide", "Everyone here"],
     ["owner_only", "Its owner"],
     ["current_team_access", "Its owner and linked members"],
+    ["presenters_listed", "Presenters who can open it"],
     ["unavailable", "Nobody for now"],
     ["toString", "—"],
   ])("word who reads a %s source in a few words", (reader_policy, words) => {

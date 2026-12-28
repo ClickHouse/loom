@@ -6,8 +6,9 @@ import ast
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_stream_sizes
 from loom.file_intent import LocationPair, simple_report
-from loom.file_lookups import _body
+from loom.file_lookups import _assigned, _body
 from loom.file_selection import _EXCLUSION
 from loom.file_validators import _bindings, _digest, _name
 
@@ -113,6 +114,9 @@ class Request(NamedTuple):
 
 
 def request(query: str, pair: LocationPair) -> Request | None:
+    if size := file_stream_sizes.request(pair):
+        field, rendered = size
+        return Request("measure", frozenset({_digest(field)}), _digest(field), _digest(rendered))
     report = pair.report
     if not report or _EXCLUSION.search(query) or _RESTRICTED.search(report):
         return None
@@ -261,13 +265,6 @@ def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
             case _:
                 return frozenset()
     return frozenset(map(_digest, fields))
-
-
-def _assigned(node: ast.stmt) -> tuple[str, ast.expr | None]:
-    match node:
-        case ast.AnnAssign(ast.Name(key), _, expr) | ast.Assign([ast.Name(key)], expr):
-            return key, expr
-    return "", None
 
 
 def _scale(
@@ -1111,6 +1108,8 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef, link: Link) -> bool:
     """Discard unrelated calls before walking the caller or searching imports."""
     if link.caller.path == link.target.path or link.target.kind != "function":
         return False
+    if file_stream_sizes.candidate(fn, helper):
+        return True
     final = helper.body[-1]
     return isinstance(final, ast.Return) and (
         (fn.name == "__init__" and len(helper.args.args) == 1)
@@ -1143,6 +1142,7 @@ def inspect_call(
     bindings: Mapping[str, int],
     caller: Frame | None,
     *,
+    measures: Callable[[], bool],
     builtin_len: bool,
 ) -> Use | None:
     """Keep a compact use record only for a single verified import call."""
@@ -1166,6 +1166,12 @@ def inspect_call(
     for base in cls.bases:
         names.update(_owner_words(_name(base.value if isinstance(base, ast.Subscript) else base)))
     owner = frozenset(map(_digest, names))
+
+    if size := file_stream_sizes.measurement(
+        fn, helper, call, writes, redirected, bindings, measures
+    ):
+        field, rendered = size
+        return Use("measure", frozenset({_digest(field)}), owner, _digest(rendered))
 
     def ordinary(name: str) -> bool:
         return name not in redirected and _ordinary(tree, name, writes.get(name, 0))

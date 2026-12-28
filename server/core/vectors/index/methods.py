@@ -73,8 +73,8 @@ one, after its kind and class, which hold none.
   the scan that ranks the shadow's rows (`shadow_scan`) whatever the class default,
   and serves that scan for a graph or clusters a newer build may store
   (`method_not_served`). A graph cannot apply the per-reader label predicate a
-  shadow's rows are read through, and no coded copy holds them. Memory's scope
-  `derived` takes no set: the fact statement ranks a shadow's memories by its own scan;
+  shadow's rows are read through, and no build clusters them. Memory's scope `derived`
+  takes no set: the fact statement ranks a shadow's memories by its own scan;
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
   names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
@@ -221,7 +221,7 @@ _FOLLOWERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType({"memory": (
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
 # The methods a derived shadow's scope serves: its scans. Its rows are read through a
-# per-reader label predicate, which a graph cannot apply, and no coded copy holds them.
+# per-reader label predicate, which a graph cannot apply, and no build clusters them.
 DERIVED_METHODS: Final[frozenset[Method]] = frozenset({"exact", "codes_first"})
 # The kinds a class holds one of, with no scope.
 _CLASS_KINDS: Final = frozenset({"table", "copy", "upgrade", "discovery"})
@@ -314,6 +314,11 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
 GENERATION_SLOT: Final = slot("generation", "documents")
 COPY_SLOT: Final = slot("copy", "documents")
 TABLE_SLOT: Final = slot("table", "documents")
+# The target's row of its derived shadow's rows in the documents copy: `ready` once a
+# fill copied every chunk of the shadow, with the start of each fill statement
+# (`vi.FILL_STARTED_AT`), which an erasure waits out. Apart from the scope's own rows
+# (`_SCOPE_KINDS`), which a build of the scope would write.
+SHADOW_COPY_SLOT: Final = f"{COPY_SLOT}/{DERIVED_SCOPE}"
 # The upkeep of its clusters (counts and a split's plan), and the clusters whose rows a
 # delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
 MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
@@ -357,13 +362,17 @@ def class_scan(cls: VectorClass) -> Scan:
 
 
 def shadow_scan(cls: VectorClass) -> Scan:
-    """The scan of a derived shadow's rows: that of the class's first base table, which
-    holds them, since no coded copy does. A memory search ranks a shadow's memories in
-    the fact statement that ranks the namespace's, so memory's is `exact` where the
-    memory default is `exact`, which takes that statement to full precision, and the
-    base table's scan otherwise. The statement also reads at full precision while
-    `vector_search_quantized_codes` is off or the table holds patch parts
-    (`patch_parts.fact_codes_first`), which this does not read."""
+    """The scan of a derived shadow's rows. The documents' copy holds a shadow's chunks,
+    sorted by their label set, so a search reads a filled shadow's copy codes first by
+    the reader's label sets as key ranges: its scan is the class's (`class_scan`, the
+    copy's). Any other class's is that of its first base table, which holds them. A
+    memory search ranks a shadow's memories in the fact statement that ranks the
+    namespace's, so memory's is `exact` where the memory default is `exact`, which takes
+    that statement to full precision, and the base table's scan otherwise. The statement
+    also reads at full precision while `vector_search_quantized_codes` is off or the table
+    holds patch parts (`patch_parts.fact_codes_first`), which this does not read."""
+    if cls in WHOLE_COPY_CLASSES:
+        return class_scan(cls)
     if cls == "memory" and class_default(cls) == "exact":
         return "exact"
     return scan_method(CLASS_TABLES[cls][0].base)

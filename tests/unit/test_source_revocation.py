@@ -76,6 +76,24 @@ def test_the_status_says_revoked_after_a_day_of_revoked_refusals() -> None:
     assert source_revocation.status_of({}, T0 + timedelta(days=30)) == "credential_invalid"
 
 
+def test_a_rolling_source_reads_revoked_after_ten_minutes_or_a_quarter_of_the_bound() -> None:
+    """Fails when one refused exchange queues a rolling source's purge, or when the wait
+    leaves too little of the purge bound for the purge itself."""
+    keys = {"revoked_since": SINCE}
+    after = source_revocation.rolling_after(86_400)
+    assert after == timedelta(minutes=10)
+    nine = T0 + timedelta(minutes=9)
+    assert source_revocation.status_of(keys, nine, after=after) == "credential_invalid"
+    ten = T0 + timedelta(minutes=10)
+    assert source_revocation.status_of(keys, ten, after=after) == "credential_revoked"
+    # The chat source's day stands.
+    assert source_revocation.status_of(keys, ten) == "credential_invalid"
+    assert source_revocation.rolling_after(120) == timedelta(seconds=30)
+    # The folder store's refused token starts the clock as a chat source's revoked one.
+    refused = source_revocation.note_turn({}, refused_code=source_revocation.TOKEN_REFUSED, now=T0)
+    assert refused == {"revoked_since": SINCE}
+
+
 def test_the_purge_time_is_the_clock_plus_the_setting() -> None:
     assert domain.revoked_purge_at(SINCE, DAYS) == DUE
     assert domain.revoked_purge_at("", DAYS) is None
@@ -93,6 +111,20 @@ def test_the_shown_sync_state_derives_the_purge_time_from_the_setting(
     assert shown["revoked_since"] == SINCE
     assert shown["revoked_purge_at"] == (T0 + timedelta(days=3)).isoformat()
     assert "revoked_purge_at" not in domain.sync_shown(SRC, json.dumps({"status": "ok"}))
+
+
+def test_a_drive_source_shows_its_clock_and_no_chat_purge_time() -> None:
+    """Fails when a rolling Drive source's answer leaves out when its token was first
+    refused, mirrored or not, or shows the chat purge's deletion time, which its queued
+    purge does not keep."""
+    drive = dataclasses.replace(SRC, kind="gdrive")
+    mirrored = dataclasses.replace(drive, access=domain.MIRRORED_ACCESS)
+    detail = json.dumps({"status": "credential_revoked", "revoked_since": SINCE, "error": "x"})
+    for src in (drive, mirrored):
+        shown = domain.sync_shown(src, detail)
+        assert shown["revoked_since"] == SINCE and "revoked_purge_at" not in shown
+    # A mirrored source's answer stays times and a status, never its error text.
+    assert "error" not in domain.sync_shown(mirrored, detail)
 
 
 # ---- the purge -----------------------------------------------------------------------------

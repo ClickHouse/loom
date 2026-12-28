@@ -738,7 +738,7 @@ async def test_a_card_read_for_an_audience_lists_no_operation_where_the_audience
     a namespace the audience does not read, which the gate admits all the same, as it
     admits a bot's working namespace in its delegated or strict run: the live reach
     refuses that namespace, so every call of the card's operations would answer
-    `not_found`. For the caller alone the card lists them."""
+    `skipped: audience`. For the caller alone the card lists them."""
     # `row_reach` admits every namespace; the audience reads `team` alone.
     _world(monkeypatch, 1, namespaces=["work"])
     real_reach(monkeypatch)

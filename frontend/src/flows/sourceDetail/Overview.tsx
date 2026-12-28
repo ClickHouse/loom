@@ -25,6 +25,7 @@ import {
   rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  revalidatedLine,
   rollingAgeLine,
   rollingLine,
   rpsWords,
@@ -34,6 +35,7 @@ import {
   sourceItemText,
   syncBadge,
   takesUnfurl,
+  termsLine,
   trackerItemText,
   turnTimesLine,
   UNFURL_APPLIES,
@@ -119,6 +121,7 @@ export function Overview({
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
   const limit = hidden ? "" : rateLimitLine(detail.sync);
+  const revalidation = hidden ? "" : revalidatedLine(detail.sync.revalidated);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
@@ -127,6 +130,8 @@ export function Overview({
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // How long its terms let a derived copy be kept, which an org admin's attestation lifts.
+  const terms = hidden ? "" : termsLine(detail);
   // A page store source's bound on serving a page unshared from its integration.
   const unshare = hidden ? null : unshareLine(detail);
   const unfurl = takesUnfurl(detail) ? (detail.unfurl ?? null) : undefined;
@@ -282,6 +287,7 @@ export function Overview({
           ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {!!terms && <MetaRow label="Terms">{terms}</MetaRow>}
         {unshare && (
           <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
             {unshare.text}
@@ -316,6 +322,8 @@ export function Overview({
             </div>
           )}
         </MetaRow>
+        {/* A kind whose listing cannot report a removal or a move reads its copies again. */}
+        {revalidation && <MetaRow label="Revalidation">{revalidation}</MetaRow>}
         {/* Answered to the place's administrators alone, and by no older server. */}
         {!!detail.sync.last_hint_at && (
           <MetaRow label={LAST_HINT}>

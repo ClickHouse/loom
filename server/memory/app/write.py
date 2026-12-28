@@ -1121,11 +1121,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     }
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
-    if input._grounding:
-        # What the row rests on: the document an accepted curator's draft cites, or the
-        # checked references of a proposal's citations.
-        memory_row["grounding"] = input._grounding
-        memory_row["evidence"] = input._evidence
+    memory_row |= _stored_support(w)
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -1260,23 +1256,64 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     trace (`MemorySetInput._trace`) stands in for the caller's, and the class is the one
     the server decides from the op and the trace, which the body may only downgrade
     (`source_class_for`). A memory.pin that restates the live value
-    (`MemorySetInput._pin_op`) says nothing about where the text came from: for each of
-    the three its request names none of, the row keeps what the version the request is
-    served holds. The trace is kept as a new version of the row carries it
-    (`carried_trace`), one only the server writes included, and the class as it is
-    stored, so a row that stores none keeps none and reads as copied text
-    (`fenced_class`)."""
+    (`MemorySetInput._pin_op`) says nothing about where the text came from: the row keeps
+    each of the three its request does not change, as the version the request is served
+    holds them. A trace or a resource id sent back as that version holds it is kept, not
+    named: a caller that pins a row it read sends both back. The class is the stored one
+    unless the request names a class or another trace, which decide it as on any write,
+    so no version stores a trace beside the class of another one. The trace is kept, and
+    compared, as a new version of the row carries it (`carried_trace`), one only the
+    server writes included: a trace that a read serves and a request may carry
+    (`caller_trace`) is that one. The class is kept as it is stored, so a row that stores
+    none keeps none and reads as copied text (`fenced_class`)."""
     input = w.input
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
-    if w.existing is None or not (w.restated and getattr(input, "_pin_op", False)):
+    if not _restating_pin(w):
         return trace, decided, input.source_resource_id
+    held = carried_trace(w.existing.source_trace)
+    named = trace not in ("", held) or bool((requested or "").strip())
     return (
-        trace or carried_trace(w.existing.source_trace),
-        decided if (requested or "").strip() else w.existing.source_class,
+        trace or held,
+        decided if named else w.existing.source_class,
         input.source_resource_id or w.existing.source_resource_id,
     )
+
+
+def _stored_support(w: _SetWrite) -> dict[str, str]:
+    """The `grounding` and `evidence` columns the write sets. What the row rests on, when
+    the server set it for the write (`MemorySetInput._grounding`): the document an
+    accepted curator's draft cites, or the checked references of a proposal's citations.
+    Else, for a memory.pin that restates the live value and stores the trace and the
+    resource id of the version the request is served (`_stored_source`), the grade and
+    the evidence of that version: they are about that trace and that resource. A pin
+    that names another trace or another resource id sets neither, as any other write,
+    and a revision resets both (`REVISION_RESETS`)."""
+    input = w.input
+    if input._grounding:
+        return {"grounding": input._grounding, "evidence": input._evidence}
+    if not _restating_pin(w):
+        return {}
+    held = w.existing
+    trace, _, resource_id = _stored_source(w)
+    if (trace, resource_id) != (carried_trace(held.source_trace), held.source_resource_id):
+        return {}
+    return {"grounding": held.grounding, "evidence": held.evidence}
+
+
+def _restating_pin(w: _SetWrite) -> bool:
+    """Whether the write is a memory.pin (`MemorySetInput._pin_op`) of the value the
+    version the request is served holds: as it was written (`_SetWrite.restated`), or as
+    a read serves it (`served_sha256`), which is what a caller that pins a memory it read
+    sends back. On ClickHouse a read serves an object without its null members and empty
+    objects, and a whole float as an integer, so the two hashes of such a value differ.
+    This decides the source fields and the grade alone (`_stored_source`,
+    `_stored_support`): the rest of the write reads `_SetWrite.restated`, so a value sent
+    as a read serves it is a changed value there."""
+    if w.existing is None or not getattr(w.input, "_pin_op", False):
+        return False
+    return w.restated or w.new_sha == served_sha256(w.existing)
 
 
 async def _pin_maker(input: MemorySetInput) -> str:
