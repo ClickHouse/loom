@@ -129,7 +129,7 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.verify": ("memory.verify", {**_IDENT, "memory_id": _ID}),
     "memory.outcome": ("memory.outcome", {**_KEY, "outcome": "positive"}),
     # A publication request is Postgres's under its authority, as the kept row it names is:
-    # a request reads that row's head first, and a decline the request it names.
+    # asking for one reads that row's head first, and a decline reads the request it names.
     "memory.publish_request": (
         "memory.publish_request",
         {"org": "o", "memory_id": _ID, "target": "n2"},
