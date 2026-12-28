@@ -568,7 +568,8 @@ async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
     out) and raises: the commit stands. A job an erasure, a redaction or a demote took while
     the send ran is left to them: its fence waited the send out."""
     try:
-        with pg_lease.leased(job.deadline), rmt_carry.claim_writes(job.deadline) as unanswered:
+        pg_lease.check_lease(job.deadline)
+        with rmt_carry.claim_writes(job.deadline) as unanswered:
             await send()
     except Exception as e:  # released, then raised to the writer
         await _release(job, e)

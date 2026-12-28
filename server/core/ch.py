@@ -888,12 +888,18 @@ _cache_sql_scans()
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
 
 
+def _sent_once(resent: int) -> bool:
+    """Whether the driver sent a guarded batch once, having sent it again `resent` times
+    that it could count: a release no test covers may have sent it again unseen."""
+    return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
+
+
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
     only when ClickHouse refused it before the statement ran and the driver had not sent
     the batch again. After a resend, the answer says nothing of the sends before it."""
-    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+    if not _sent_once(resent):
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         _count_nothing_written()
@@ -2742,11 +2748,13 @@ class CHClient:
         stored: frozenset[str] | None,
         settings: dict[str, Any],
         deadline: float,
+        handed: list[_GuardedBatch],
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
-        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`). A batch
+        handed to the driver is added to `handed`, which counts the driver's resends of it."""
         try:
             ctx = await self.client.create_insert_context(
                 table, columns, column_type_names=type_names, settings=settings
@@ -2779,10 +2787,12 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        batch = cast(_GuardedBatch, ctx)
+        handed.append(batch)
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
-            _count_refusal(e, table, cast(_GuardedBatch, ctx).resent)
+            _count_refusal(e, table, batch.resent)
             raise
 
     async def _insert_rows(
@@ -2889,13 +2899,19 @@ class CHClient:
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
+                handed: list[_GuardedBatch] = []
                 try:
                     res = await self._fenced_insert(
-                        table, data, columns, type_names, stored, fenced, deadline
+                        table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(str(fenced["query_id"]))
+                    # A batch the driver sent again keeps its id noted: the send before
+                    # carries it too, and may still run on another replica.
+                    if all(_sent_once(b.resent) for b in handed):
+                        rmt_carry.note_ended(str(fenced["query_id"]))
                 except Exception as e:
-                    if error_code(e) not in (None, *_NOT_ENDED_CODES):
+                    if error_code(e) not in (None, *_NOT_ENDED_CODES) and all(
+                        _sent_once(b.resent) for b in handed
+                    ):
                         # The server's own error for this query: it is over.
                         rmt_carry.note_ended(str(fenced["query_id"]))
 

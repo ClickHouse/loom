@@ -975,7 +975,7 @@ class _Resent:
     before it, which got no answer. With `built` False the answer came before the thread
     that builds the body of that send asked for its blocks."""
 
-    def __init__(self, answer: BaseException, built: bool = True) -> None:
+    def __init__(self, answer: BaseException | None, built: bool = True) -> None:
         self.answer = answer
         self.built = built
 
@@ -1266,6 +1266,27 @@ async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land
         with pytest.raises(writes.FenceUnavailableError):
             async with write():
                 pytest.fail("a key whose send may still land was admitted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "unanswered"),
+    [
+        pytest.param([None], 0, id="written at the first send"),
+        pytest.param([_Resent(None)], 1, id="written at the driver's resend"),
+        pytest.param([_no_answer(), None], 1, id="written at the client's resend"),
+    ],
+)
+async def test_a_claim_holds_a_send_the_server_never_answered_though_a_resend_landed(
+    monkeypatch, no_cached_column_types, answers, unanswered
+) -> None:
+    """Fails when the answer to a batch sent again clears the send before it, which may
+    still run on another replica: a claim would then end as if nothing of it could land."""
+    client = _client(monkeypatch, _Answers(*answers))
+    rmt_carry = writes.rmt_carry
+    with rmt_carry.claim_writes(time.monotonic() + 60) as pending:
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert len(pending) == unanswered
 
 
 _ACKS = [writes.rmt_carry.ACK_TABLE] * 2  # a renewal publishes before and after it reads the lists
