@@ -33,8 +33,8 @@ async def test_the_fleet_gates_read_the_heartbeats_once_a_window(
         return await read_live(ch, **kw)
 
     async with stores() as ch:
-        # A live process at this build's schema that serves no traffic, so it takes no
-        # rate-limit share: no fleet that holds it runs past this build.
+        # A live process at this build's schema, serving no traffic so it takes no
+        # rate-limit share: the fleet's lowest version is then at most this build's.
         row = instances.row() | {"instance_id": own, "serving": 0}
         await ch.insert(instances.TABLE, [row])
         try:

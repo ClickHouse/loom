@@ -488,9 +488,10 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
     return None if lowest is None else lowest >= migration
 
 
-# How long a process keeps the fleet's lowest schema version (`fleet_schema_version`):
-# every gate answers its migration from it, so the gates of a process read the heartbeats
-# once per period between them.
+# How long a process keeps the fleet's lowest schema version (`fleet_schema_version`),
+# counted from the start of its read: every cached gate (`fleet_state_cached`) answers its
+# migration from it, so those gates of a process read the heartbeats once per period
+# between them.
 FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
 _fleet: TtlCache[str, int] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=1)
 
@@ -501,10 +502,13 @@ async def fleet_state_cached(migration: int) -> bool | None:
     read, is kept for no later call."""
     lowest = _fleet.get("lowest")
     if lowest is None:
+        started = time.monotonic()
         lowest = await fleet_schema_version(get_client())
         if lowest is None:
             return None
-        _fleet.put("lowest", lowest)
+        # from the read's start: no answer outlives the period, and an older read that
+        # lands after a newer one is kept only until its own period ends
+        _fleet.put("lowest", lowest, started=started)
     return lowest >= migration
 
 

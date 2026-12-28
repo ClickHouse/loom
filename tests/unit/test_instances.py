@@ -649,34 +649,62 @@ async def test_a_cached_gate_answers_from_the_fleet_schema_version(
     assert reads == [client]
 
 
-def _versions(*versions: int) -> list[dict[str, Any]]:
-    return [{"schema_version": v} for v in versions]
-
-
 async def test_every_migration_is_answered_from_one_read_a_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The gates of a process share one heartbeat read a `FLEET_CACHE_S`, whichever
-    migrations they ask; the first gate asked after the window reads the fleet again."""
+    migrations they ask; the first gate asked once the window is over reads the fleet
+    again."""
     reads = _fleet_read(monkeypatch, [10, 12], [12, 12])
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(instances, "time", clock)
     monkeypatch.setattr(instances, "get_client", lambda: None)
     answers = [await instances.fleet_state_cached(m) for m in (9, 10, 11, 12)]
     answers.append(await instances.fleet_at_cached(11))
     assert reads == [True]
     assert answers == [True, True, False, False, False]
-    clock.advance(instances.FLEET_CACHE_S + 1)
+    clock.advance(instances.FLEET_CACHE_S - 1)
+    assert await instances.fleet_state_cached(11) is False
+    assert reads == [True]
+    clock.advance(1)
     assert await instances.fleet_state_cached(11) is True
     assert reads == [True, True]
 
 
+async def test_a_slow_read_is_kept_from_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window counts from the start of the read, so no gate answers from a read begun
+    more than `FLEET_CACHE_S` ago."""
+    clock = ManualClock(t=100.0)
+    reads: list[float] = []
+
+    async def fleet_schema_version(_ch: Any) -> int:
+        reads.append(clock.t)
+        clock.advance(5)
+        return 10
+
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(instances, "time", clock)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert await instances.fleet_state_cached(10) is True
+    clock.advance(instances.FLEET_CACHE_S - 6)
+    assert await instances.fleet_state_cached(10) is True
+    assert reads == [100.0]
+    clock.advance(1)
+    assert await instances.fleet_state_cached(10) is True
+    assert reads == [100.0, 100.0 + instances.FLEET_CACHE_S]
+
+
 async def test_an_unread_fleet_is_kept_for_no_later_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fleet that cannot be read, or names no live process, answers None and is read again
-    by the next gate; the first answer read is then kept for every migration."""
+    """A fleet that cannot be read, or names no live process, answers None (False from
+    `fleet_at_cached`) and is read again by the next gate; the first answer read is then
+    kept for every migration."""
     reads = _fleet_read(monkeypatch, RuntimeError("store down"), [], [5])
     monkeypatch.setattr(instances, "get_client", lambda: None)
-    assert [await instances.fleet_state_cached(5) for _ in range(3)] == [None, None, True]
+    assert await instances.fleet_state_cached(5) is None
+    assert await instances.fleet_at_cached(5) is False  # no live process
+    assert await instances.fleet_state_cached(5) is True
     assert await instances.fleet_state_cached(6) is False
     assert len(reads) == 3
 
@@ -692,12 +720,13 @@ async def test_one_fleet_read_a_window_in_each_mode(
     that holds the heartbeats and to no other: the KeeperMap under ClickHouse alone,
     `pg_instances.live` under the Postgres authority."""
     monkeypatch.setattr(settings, "storage_authority", authority)
-    ch = _Ch(live=_versions(10, 12))
+    rows = [{"schema_version": 10}, {"schema_version": 12}]
+    ch = _Ch(live=rows)
     asked: list[bool] = []
 
     async def live(*, all_deployments: bool, **_: Any) -> list[dict[str, Any]]:
         asked.append(all_deployments)
-        return _versions(10, 12)
+        return rows
 
     monkeypatch.setattr(instances, "get_client", lambda: ch)
     monkeypatch.setattr(pg_instances, "live", live)
