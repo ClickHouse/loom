@@ -12,8 +12,9 @@ statement's; a slot written under the shadow's reserved name, or a build queued 
 scan, or none for clusters; a fallback set or shown for a shadow, which takes no graph; a
 shadow that reads the namespace-wide row or the class default, either of which can name a
 graph; a status that leaves out the scope of a class the shadow holds rows of, reads the
-shadow's tables in a statement of their own beside the namespace's, shows a viewer its
-rows or refusals, or leaves a memory count running once another has failed.
+shadow's tables in a statement of their own beside the namespace's, lists other refusals
+of a shadow than the set answers, shows a viewer its rows or refusals, or leaves a memory
+count running once another has failed.
 """
 
 from __future__ import annotations
@@ -26,9 +27,9 @@ from typing import Any
 import pytest
 
 from server.core import naming
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.vectors.index import budget, ivf, methods, thresholds
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import ivf, methods, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     DERIVED_SCOPE,
@@ -507,7 +508,9 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     world: World,
 ) -> None:
     """Memory lists it after its three scopes, another class after the whole namespace;
-    an admin reads its rows and the methods it refuses."""
+    an admin reads its rows and the methods the set refuses: a graph by the label
+    predicate, and clusters on conversations, which serve none. Memory's clusters are
+    refused as its read-only scope refuses every method, which its reason names."""
     world.shadowed = frozenset({"memory", "conversations"})
     world.memory_rows = 30
     world.memory_chunk_rows = 5
@@ -525,8 +528,41 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
     assert world.priced == [("private", False), ("shared", False)]
     assert memory.scopes[-1].reason == rules.REASON_MEMORY_SCAN
     assert conversations[DERIVED_SCOPE].rows == 12
-    for derived in (memory.scopes[-1], conversations[DERIVED_SCOPE]):
-        assert derived.refused == {vi.HNSW: rules.LABEL_PREDICATE}
+    assert memory.scopes[-1].refused == {vi.HNSW: rules.LABEL_PREDICATE}
+    assert conversations[DERIVED_SCOPE].refused == {
+        vi.HNSW: rules.LABEL_PREDICATE,
+        vi.IVF: rules.unavailable("conversations", vi.IVF),
+    }
+
+
+async def test_a_documents_shadows_refused_clusters_are_those_the_set_answers(
+    world: World,
+) -> None:
+    """A documents shadow's clusters are refused as on any other scope: at budget 0, which
+    switches every graph and router off, and while the budget cannot be read; its graph
+    by the label predicate whatever the deployment."""
+    world.shadowed = frozenset({"documents"})
+    world.shadow_chunks = 42
+    derived = _scopes(await _status(), "documents")[DERIVED_SCOPE]
+    assert derived.refused == {vi.HNSW: rules.LABEL_PREDICATE}
+
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    derived = _scopes(await _status(), "documents")[DERIVED_SCOPE]
+    assert derived.refused == {vi.HNSW: rules.LABEL_PREDICATE, vi.IVF: rules.SWITCHED_OFF}
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as off:
+            await _set(vi.IVF, dry_run=dry_run)
+        assert off.value.extra["reason"] == "budget_exceeded"
+        assert off.value.message == rules.SWITCHED_OFF
+
+    world.weight = RuntimeError("down")
+    derived = _scopes(await _status(), "documents")[DERIVED_SCOPE]
+    assert derived.refused == {vi.HNSW: rules.LABEL_PREDICATE, vi.IVF: rules.BUDGET_UNREAD}
+    with pytest.raises(PreconditionFailedError) as unread:
+        await _set(vi.IVF, dry_run=True)
+    assert unread.value.extra["reason"] == "not_eligible"
+    assert unread.value.message == rules.BUDGET_UNREAD
+    assert world.written == []
 
 
 def _derived_finding(cls: str, serving: str) -> list[watch_store.SlotRow]:

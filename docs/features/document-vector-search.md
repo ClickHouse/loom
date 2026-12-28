@@ -914,8 +914,10 @@ one `brute_force` reads as: the class's, `codes_first`, or `exact` on a table wh
 column carries no codec, and for a derived shadow its own, that of the table holding its
 rows. So a documents `derived` entry with no `method` row is measured on `exact` against
 the exact-scan threshold on an install whose `loom.chunks` column carries no codec, and
-is not told the copy's `codes_first`, which a shadow does not read, nor a graph or
-clusters, which the scope refuses. Memory's `derived` scope takes no set, so its entry
+is not told the copy's `codes_first`, which a shadow does not read, nor a graph, which
+the scope refuses. It is told `ivf` once one of the shadow's label sets holds the scan
+threshold, since each set clusters on its own rows alone, priced on those sets' clusters
+beside the sets read whole. Memory's `derived` scope takes no set, so its entry
 recommends nothing. A graph that is not helping and whose threshold is clear is told that
 scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
 class default serves the scan until that graph or those clusters are built, so it is

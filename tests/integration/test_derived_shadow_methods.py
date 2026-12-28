@@ -229,7 +229,7 @@ async def test_the_scope_refuses_what_a_shadow_cannot_serve_and_writes_a_scan_un
         "exact",
         "override",
     )
-    assert set(derived["refused"]) == {"hnsw"}
+    assert set(derived["refused"]) == {"hnsw", "ivf"}
     seen = (await s.scopes(s.token(s.c, role="viewer"), "conversations"))["conversations/derived"]
     assert (seen["configured"], seen["rows"], seen["refused"]) == ("exact", None, {})
 

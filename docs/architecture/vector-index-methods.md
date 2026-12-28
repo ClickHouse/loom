@@ -314,7 +314,10 @@ namespace's, each branch tagged with the namespace it read (`methods.classes_pre
 a call that names one class reads the shadow's tables of that class alone
 (`methods.shadow_classes`). The scope reads its own method
 ([derived shadows](#derived-shadows)), memory's with reason `memory_scan`, and for an
-admin the shadow's vectors of the class as `rows` and `refused` naming `hnsw` and `ivf`.
+admin the shadow's vectors of the class as `rows` and `refused` as the set answers it:
+`hnsw` on every class, `ivf` on conversations, which serve none, and on documents while
+the deployment or a memory budget of 0 refuses clusters, as on any other scope. Memory's
+names `hnsw` alone, since its read-only scope refuses every other method.
 Memory's `rows` sums the shadow's `private`, `shared` and `chunks` scopes, which its
 searches rank, while the threshold watch judges the shadow by the largest of them alone,
 whose rows its finding names (`threshold.scope_vectors`).

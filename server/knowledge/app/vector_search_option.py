@@ -1132,9 +1132,15 @@ async def _class(
         builds: _CopyBuilds = {}
         for scope in scopes:
             if scope == DERIVED_SCOPE:
-                threshold = watched.get(scope)
                 out.scopes.append(
-                    await _derived_scope(org, namespace, cls, admin=admin, threshold=threshold)
+                    await _derived_scope(
+                        org,
+                        namespace,
+                        cls,
+                        admin=admin,
+                        refused=refused.get(scope, {}),
+                        threshold=watched.get(scope),
+                    )
                 )
                 continue
             whole = docs if not scope else None
@@ -1186,17 +1192,22 @@ async def _mirror_scope(org: str, namespace: str, *, admin: bool) -> ScopeStatus
 
 
 async def _derived_scope(
-    org: str, namespace: str, cls: VectorClass, *, admin: bool, threshold: ScopeThreshold | None
+    org: str,
+    namespace: str,
+    cls: VectorClass,
+    *,
+    admin: bool,
+    refused: dict[str, str],
+    threshold: ScopeThreshold | None,
 ) -> ScopeStatus:
     """The scope `derived` of the class: the namespace's derived shadow, whose method
     row is the namespace's under that scope (`methods.state_address`); memory's has none
     and names its reason (`rules.READ_ONLY`). The documents scope configured or serving
     `ivf` also holds its clusters and its build's reason (`_derived_ivf_fields`). An
     admin's also holds the shadow's vectors of the class (`_shadow_rows`, null while
-    unread), the methods it refuses whatever its size, a graph, and what the threshold
-    watch found of it (`threshold`), which the watch reports under the scope `derived` of
-    the target."""
-    refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
+    unread), the methods the set refuses (`refused`, `_refused`'s), and what the
+    threshold watch found of it (`threshold`), which the watch reports under the scope
+    `derived` of the target."""
     status = await _scope(
         org,
         namespace,
@@ -1246,10 +1257,10 @@ async def _refused(
     reads `docs` place it in, then at budget 0 any graph or clusters a set queues
     (`_budget_refusal`): a set of `ivf` on a scope whose namespace's one `ivf` build
     another scope asks for queues none (`methods.Switch.namespace_copy`). A scope no set
-    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. Nor
-    does the derived shadow, whose refusals are `_derived_scope`'s
-    (`rules.DERIVED_REFUSALS`)."""
-    settable = [s for s in scopes if s != DERIVED_SCOPE and (cls, s) not in rules.READ_ONLY]
+    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. The
+    derived shadow's scope, memory's read-only one too, refuses a graph ahead of every
+    other refusal (`rules.DERIVED_REFUSALS`)."""
+    settable = [s for s in scopes if (cls, s) not in rules.READ_ONLY]
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
@@ -1272,7 +1283,11 @@ async def _refused(
                 out[m] = text
         return out
 
-    return {scope: of(scope) for scope in settable}
+    refused = {scope: of(scope) for scope in settable}
+    if DERIVED_SCOPE in scopes:
+        derived = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()}
+        refused[DERIVED_SCOPE] = refused.get(DERIVED_SCOPE, {}) | derived
+    return refused
 
 
 async def _shadow_set_rows(org: str, namespace: str) -> dict[int, int]:
