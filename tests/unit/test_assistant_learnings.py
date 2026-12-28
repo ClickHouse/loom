@@ -1582,9 +1582,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "tracker_leg", leg_down)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
-    )
+    monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: Lead())
     payload, _ = await fanout.search_sections(
         await search_plan(
             org="o",
