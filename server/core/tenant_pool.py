@@ -35,7 +35,7 @@ from typing import NamedTuple
 from server.core import retirement
 from server.settings import settings
 
-# The key of work outside any request.
+# The key of work outside any request, and of a request that holds no tenant slot.
 OUTSIDE = "-"
 # not a setting: the reserve holds eight light keys at the floor
 FLOOR_SHARE = 8
@@ -44,8 +44,9 @@ _KEY: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenant_key", de
 
 
 def current_key() -> str:
-    """The running request's tenant key; outside a request "-", or the org a task that
-    works for one org took (`set_key`)."""
+    """The running request's tenant key: the org of its tenant slot or the org its route
+    took (`set_key`), else "-"; outside a request "-", or the org a task that works for one
+    org took."""
     return _KEY.get()
 
 
