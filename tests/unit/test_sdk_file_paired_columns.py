@@ -234,3 +234,20 @@ def test_a_class_without_an_indexed_method_never_loads_the_checkout() -> None:
     lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
     assert lazy and not lazy.shortlist(_QUERY, expected_commit=_COMMIT)
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [" in another module", " and which helper adds it"])
+def test_a_named_context_cannot_answer_an_extended_request(extra: str) -> None:
+    question = _QUERY.replace("Number", "NumberField").replace("four?", f"four{extra}?")
+    sources = {
+        _PAIR[0]: _DATA.replace("self.names", "self.descriptions"),
+        _PAIR[1]: _CONTEXT.replace("Number", "NumberField"),
+    }
+    catalog = _catalog(_listing(sources))
+    assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    reader = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    assert deferred and not deferred.shortlist(question, expected_commit=_COMMIT)
+    reader.assert_not_called()

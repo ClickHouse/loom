@@ -66,12 +66,8 @@ def paths(
         columns = _GIVEN.fullmatch(report.lower())
     else:
         return None
-    head, _, tail = action.rpartition(" for ")
-    if (
-        not columns
-        or restricted_location(report[: columns.start(1)])
-        or not (item := _ITEM.fullmatch(tail))
-    ):
+    head, _, tail = action.partition(" for ")
+    if not columns or restricted_location(report[: columns.start(1)]):
         return None
     if role := _USE.fullmatch(head):
         name, field = role.groups()
@@ -79,6 +75,9 @@ def paths(
         field, name = result.groups()
     else:
         return None
+    # A name in the report cannot answer a different or extended request.
+    if not (item := _ITEM.fullmatch(tail)):
+        return ()
     left, primary, right, secondary = columns.groups()
     length, supplied = _count(left), _count(right)
     position = length if item[1] else _count(item[3])
