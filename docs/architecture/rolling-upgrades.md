@@ -25132,7 +25132,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
       not check this rule.
 
-1009. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+1010. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
       no setting, no wire field added or removed). N reads a shadow's method from the
       `method/<class>/derived` row under its target, which only a set of N writes, for
       documents and conversations alone, and ranks the shadow's rows by it, or with no row
