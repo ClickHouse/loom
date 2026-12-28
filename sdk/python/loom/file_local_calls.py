@@ -50,6 +50,18 @@ def _top_level(row: _Declaration) -> bool:
     )
 
 
+def _method(row: _Declaration, rows: Mapping[str, _Declaration]) -> bool:
+    owner = rows.get(row.qualified.rpartition("::")[0])
+    return bool(
+        owner
+        and owner.path == row.path
+        and owner.kind == "class"
+        and owner.qualified == owner.path[:-3].replace("/", ".") + "::" + owner.name
+        and row.qualified == owner.qualified + "::" + row.name
+        and owner.start < row.start <= row.end <= owner.end
+    )
+
+
 def probes(
     catalog: FileCatalog,
     *,
@@ -69,7 +81,7 @@ def probes(
         ):
             targets.setdefault(_package(item.path), []).append(item)
     for caller in rows.values():
-        if methods and caller.qualified.count("::") != 2:
+        if not ((not methods and _top_level(caller)) or _method(caller, rows)):
             continue
         if caller.kind in ("method", "function") and (not caller_name or caller_name(caller.name)):
             for target in targets.get(_package(caller.path), ()):
@@ -98,44 +110,77 @@ def _instances(tree: ast.Module) -> dict[ast.Name, str]:
     return owners
 
 
-def _writes(tree: ast.Module) -> set[str]:
-    """Check attribute writes even through aliases or in package initialization code."""
-    fields = set()
-    instances = _instances(tree)
+def _key(node: ast.expr) -> str:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "*"
+
+
+def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
     for node in ast.walk(tree):
         match node:
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
-                pass
+                yield receiver, name
             case ast.Call(
-                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
-                [receiver, ast.Constant(str() as name), *_],
+                ast.Name("setattr" | "delattr")
+                | ast.Attribute(_, "setattr" | "delattr")
+                | ast.Attribute(ast.Name("object" | "type"), "__setattr__" | "__delattr__"),
+                [receiver, key, *_],
             ):
-                pass
+                yield receiver, _key(key)
+            case ast.Call(ast.Attribute(receiver, "__setattr__" | "__delattr__"), [key, *_]):
+                yield receiver, _key(key)
+            case ast.Subscript(mapping, item, ast.Store() | ast.Del()):
+                yield from _mapping_writes(mapping, _key(item))
             case ast.Call(
-                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
-                [base, *_],
+                ast.Attribute(
+                    mapping,
+                    "update"
+                    | "setdefault"
+                    | "pop"
+                    | "clear"
+                    | "popitem"
+                    | "__setitem__"
+                    | "__delitem__"
+                    | "__ior__",
+                )
             ):
-                instance = base
-                while isinstance(instance, (ast.Subscript, ast.Attribute)):
-                    instance = instance.value
-                if isinstance(instance, ast.Name) and instance in instances:
-                    if base is instance:
-                        fields.add(instances[instance] + "::*")
-                else:
-                    fields.add("*")
-                continue
-            case ast.Subscript(
-                ast.Attribute(_, "__dict__" | "modules")
-                | ast.Call(ast.Name("vars" | "globals" | "locals")),
-                _,
-                ast.Store() | ast.Del(),
-            ):
-                fields.add("*")
-                continue
-            case _:
-                continue
+                yield from _mapping_writes(mapping, "*")
+
+
+def _mapping_writes(mapping: ast.expr, field: str) -> Iterator[tuple[ast.expr | None, str]]:
+    match mapping:
+        case ast.Attribute(obj, "__dict__") | ast.Call(ast.Name("vars"), [obj]):
+            yield obj, field
+        case ast.Call(ast.Name("vars" | "globals" | "locals")):
+            yield None, field
+        case ast.Attribute(_, "modules"):
+            yield None, "*"
+
+
+def _writes(tree: ast.Module) -> set[str]:
+    """Unknown writes through aliases affect the whole package, unless the receiver is local."""
+    fields = set()
+    instances = _instances(tree)
+    names = _bindings(tree)
+    classes = {
+        n.name
+        for n in tree.body
+        if isinstance(n, ast.ClassDef)
+        and not n.decorator_list
+        and not n.keywords
+        and names[n.name] == 1
+    }
+    for receiver, name in _mutations(tree):
         if isinstance(receiver, ast.Name) and receiver in instances:
             fields.add(instances[receiver] + "::" + name)
+        elif isinstance(receiver, ast.Name) and receiver.id in classes:
+            fields.add(receiver.id + "::" + name)
+        elif name == "*" and isinstance(receiver, (ast.Attribute, ast.Subscript)):
+            # Updating a field on a child object does not replace the receiver's methods.
+            base = receiver.value
+            while isinstance(base, (ast.Subscript, ast.Attribute)):
+                base = base.value
+            if not isinstance(base, ast.Name) or base not in instances:
+                fields.add("*")
         else:
             fields.add(name)
     return fields
@@ -152,11 +197,17 @@ def _functions(
         if not row or row.path != path or (row.start, row.end) != (node.lineno, node.end_lineno):
             continue
         if isinstance(node, ast.FunctionDef):
-            if row.kind == "function":
+            if row.kind == "function" and not node.decorator_list:
                 yield row, node
         elif row.kind == "class" and not node.decorator_list and not node.keywords:
             for method in node.body:
                 if isinstance(method, ast.FunctionDef):
+                    # Only the result checks for getters and static encoders handle decorators.
+                    match method.decorator_list:
+                        case [] | [ast.Name("property" | "staticmethod")]:
+                            pass
+                        case _:
+                            continue
                     child = rows.get(row.qualified + "::" + method.name)
                     if (
                         child
@@ -193,14 +244,12 @@ def candidates(
     paths = {r.path for r in rows.values()}
     roots = {_package(p) for p in paths}
     packages: dict[str, set[str]] = {root: set() for root in roots}
-    writes: dict[str, set[str]] = {}
     try:
         # An imported sibling can patch a helper without declaring any symbols.
         for path in sorted(p for p in sources if _package(p) in roots):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
-            writes[path] = _writes(trees[path])
-            packages[_package(path)].update(writes[path] - {"*"})
+            packages[_package(path)].update(_writes(trees[path]))
         for root in roots:
             packages[root].update(_scope(trees[root]).redirected)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
@@ -239,9 +288,7 @@ def candidates(
             }
             if caller.qualified.count("::") == 2:
                 protected.add(caller.qualified.split("::")[1] + "::*")
-            if not protected.isdisjoint(packages[root]) or any(
-                "*" in writes[path] for path in (root, caller.path, target.path)
-            ):
+            if not protected.isdisjoint(packages[root]):
                 continue
             if module:
                 if module_import(tree, link, sources) != module or {

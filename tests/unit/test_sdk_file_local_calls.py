@@ -50,6 +50,16 @@ def _catalog(files: dict[str, str], mode: str = "omitted") -> FileCatalog:
             rows[0]["links"] = []
         if mode == "invalid":
             rows[0]["links"] = "unavailable"
+        if mode == "nested":
+            outer = rows[0]["declarations"][0]
+            rows[0]["declarations"].append(
+                {
+                    **outer,
+                    "name": "inner",
+                    "qualified_name": outer["qualified_name"] + "::inner",
+                    "start_line": 2,
+                }
+            )
         if mode == "stale":
             rows[0]["declarations"][0]["start_line"] += 1
         return from_files(
@@ -70,6 +80,7 @@ def _catalog(files: dict[str, str], mode: str = "omitted") -> FileCatalog:
         (checks._INPUT, checks._BATCH, checks._PAIR),
         (checks._SETTINGS, checks._NAMED, checks._PAIR),
         (forms._FORM, forms._REPEAT, forms._PAIR),
+        (calls._CONFIG, calls._SETTING, calls._FILES[::-1]),
         (components._FILES, components._QUERY, components._EXPECT),
         (results._FILES, results._QUERY, results._PAIR),
         (generators._FILES, generators._QUERY, (generators._HELPER,)),
@@ -223,11 +234,21 @@ class Button:
     _declines({**files, results._RENDER: replaced}, results._QUERY)
 
 
-def test_a_sibling_without_declarations_can_overwrite_the_import() -> None:
+@pytest.mark.parametrize(
+    "write",
+    [
+        "rules.valid_sequence = lambda x: True",
+        "vars(rules)['valid_sequence'] = lambda x: True",
+        "rules.__dict__['valid_sequence'] = replacement",
+        "key='valid_sequence'\nsetattr(rules, key, replacement)",
+        "vars(rules).update(valid_sequence=replacement)",
+    ],
+)
+def test_a_sibling_without_declarations_can_overwrite_the_import(write: str) -> None:
     files = {
         **checks._INPUT,
         "src/parcels/__init__.py": "from . import patch\n",
-        "src/parcels/patch.py": "from . import rules\nrules.valid_sequence = lambda x: True\n",
+        "src/parcels/patch.py": f"from . import rules\n{write}\n",
     }
     _declines(files, checks._BATCH)
 
@@ -278,4 +299,49 @@ def test_an_impossible_result_never_needs_a_read(files: dict[str, str], query: s
     read = Mock(side_effect=AssertionError)
     lazy = catalog.defer_sources(read, expected_commit=_REV)
     assert lazy and not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "object.__setattr__(self, key, other)",
+        "self.__setattr__(key, other)",
+        "self.__dict__.update({key: other})",
+        "vars(self).update(show=other)",
+        "self.__dict__[key] = other",
+    ],
+)
+def test_constructor_writes_can_hide_the_invoked_operation(write: str) -> None:
+    files = _package(results._FILES)
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:",
+        f"class Thumbnail:\n    def __init__(self):\n        key = 'show'\n        {write}",
+    )
+    _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    ("path", "name"), [(calls._FILES[0], "deliver"), (calls._FILES[1], "read_trace")]
+)
+def test_a_decorator_can_replace_the_caller_or_helper(path: str, name: str) -> None:
+    files = _package(calls._CONFIG)
+    replacement = "def replace(fn): return lambda *a, **kw: 1\n@replace\n"
+    files[path] = files[path].replace(f"def {name}(", replacement + f"def {name}(")
+    _declines(files, calls._SETTING)
+
+
+def test_an_enclosing_function_cannot_stand_in_for_a_class() -> None:
+    files = _package(
+        {
+            "lib/a.py": "def outer():\n    def inner():\n        return 1\n",
+            "lib/b.py": "def total_items(): return 1\n",
+        }
+    )
+    catalog = _catalog(files, "nested")
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert lazy
+    for query in (roles._REPLACE, roles._TOTAL):
+        assert not lazy.shortlist(query, expected_commit=_REV)
     read.assert_not_called()
