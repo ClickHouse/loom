@@ -2781,7 +2781,10 @@ async def handle_conversation_search_saved_messages(
 async def handle_conversation_list_saved_messages(
     input: ConversationListSavedMessagesInput,
 ) -> ConversationListSavedMessagesOutput:
-    """List one user's saved messages, newest first, a page at a time."""
+    """List one user's saved messages, newest first, a page at a time: those inside the
+    caller's session reach, as `conversation.search_saved_messages` finds them. A
+    namespace directory that cannot be read refuses the call (`session_reach`), as it
+    refuses `conversation.list`."""
     from server.knowledge.store import conversations as conversation_repo
     from server.settings import settings
 
@@ -2793,6 +2796,7 @@ async def handle_conversation_list_saved_messages(
         ts, ids = _decode_cursor(input.cursor)
         thread_id, _, msg_id = ids.partition("\x1f")
         before = (ts, thread_id, msg_id)
+    reach = await session_reach(input.org, [input.namespace])
     with traced("ch.query.conversation_list_saved"):
         async with state_publish.conversation_reads(input.org, [input.namespace]):
             rows = await conversation_repo.list_saved_messages(
@@ -2807,6 +2811,7 @@ async def handle_conversation_list_saved_messages(
                 conversation_id=input.conversation_id,
                 before=before,
                 limit=input.limit + 1,  # +1 to detect "more"
+                reach=reach,
             )
     page = rows[: input.limit]
     # Listed without the text when it reads as high, as memory.list lists a
@@ -2836,10 +2841,14 @@ async def handle_conversation_list_saved_messages(
 async def handle_conversation_saved_status(
     input: ConversationSavedStatusInput,
 ) -> ConversationSavedStatusOutput:
-    """Report which of one conversation's messages this user has saved."""
+    """Report which of one conversation's messages this user has saved, among the turns
+    inside the caller's session reach: a saved turn outside it is not reported, as
+    `conversation.list_saved_messages` does not list it. A namespace directory that cannot
+    be read refuses the call (`session_reach`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     scope = _conversation_read_scope()
+    reach = await session_reach(input.org, [input.namespace])
     with traced("ch.query.conversation_saved_status", asked=len(input.message_ids)):
         async with state_publish.conversation_reads(input.org, [input.namespace]):
             saved = await conversation_repo.saved_message_ids(
@@ -2850,6 +2859,7 @@ async def handle_conversation_saved_status(
                 input.message_ids,
                 scope=scope,
                 user_id=input.user_id,
+                reach=reach,
             )
     return ConversationSavedStatusOutput(
         saved=[m for m in dict.fromkeys(input.message_ids) if m in saved]

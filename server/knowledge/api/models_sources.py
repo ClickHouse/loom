@@ -3980,12 +3980,13 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         None,
         description="Who reads the copies, fixed at add: `namespace`, every reader of the "
         "namespace; `mirrored`, each copy only the readers its upstream permission list "
-        "admits (with a shared credential, gdrive only); or `observed`, each copy only the "
-        "presenters whose own connected account's complete listing held it (with a shared "
-        "credential, on a kind whose conformance run proves person_listing). Left out: "
-        "`namespace`, but `mirrored` for a connected or crawl source or one whose kind "
-        "options keep copies for members (private channels or teams with member access, a "
-        "participants audience), which refuse `namespace`.",
+        "admits (with a shared credential, gdrive and recording only); or `observed`, each "
+        "copy only the presenters whose own connected account's complete listing held it "
+        "(with a shared credential, on a kind whose conformance run proves person_listing). "
+        "Left out: `namespace`, but `mirrored` for a connected or crawl source or one whose "
+        "kind options keep copies for members (private channels or teams with member "
+        "access), which refuse `namespace`. A recording source's access follows its "
+        "config.audience (`participants` is `mirrored`): send none or the matching one.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
@@ -4111,7 +4112,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description=_ACK_HASH + " Shared credential only: a connected or crawl add, which "
-        "is mirrored, is refused 422 nothing_to_acknowledge.",
+        "is mirrored, is refused 422 nothing_to_acknowledge. A shared `notion` add that "
+        "sends neither it nor `access: observed` is refused 422 permission_path_missing, "
+        "which lists the offered paths in `paths`.",
     )
     dry_run: bool = Field(
         False,

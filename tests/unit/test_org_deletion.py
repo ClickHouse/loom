@@ -11,7 +11,6 @@ import copy
 import json
 import logging
 import re
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -44,6 +43,7 @@ from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
@@ -1647,6 +1647,7 @@ class _Unread:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, chs: _Tables) -> None:
         self.fault = ""
         self.counts = 0
+        self.statement_s = 0.0  # of a count that hangs
 
         async def _with_logs() -> dict[str, str]:
             return {**await chs.org_tables(), org_scope.BATCH_LOGS: "MergeTree"}
@@ -1666,7 +1667,7 @@ class _Unread:
             raise RuntimeError("the replica did not sync")
         if self.fault == "hang":
             for _ in range(3):  # three statements, each shorter than the pass's time left
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(self.statement_s)
         return {}
 
 
@@ -1731,8 +1732,8 @@ async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fails when an org is charged for time other orgs took, or the count's statements,
-    each within the pass's time left, together run past it."""
+    """Fails when a pass with no time left starts the count, charges an org for it, or holds
+    an org that has no batch logs."""
     store, chs = job
     logs = _Unread(monkeypatch, chs)
     _at(store, "count", "acme", "beta")
@@ -1741,11 +1742,127 @@ async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
     assert logs.counts == 0 and "wait for the next pass: 'acme'" in caplog.text
     assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", 0)
     assert store.records["beta"].step == "done"  # it holds no batch logs to count
-    logs.fault = "hang"
-    started = time.monotonic()
-    await org_delete.run(0.2)
-    assert time.monotonic() - started < 0.4 and logs.counts == 1
-    assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", 0)
+
+
+@pytest.fixture
+async def clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
+    """The job and the running loop on one manual clock."""
+    manual = ManualClock(t=1000.0)
+    monkeypatch.setattr(org_delete, "time", manual)
+    with idle_time(asyncio.get_running_loop(), manual):
+        yield manual
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_a_batch_log_count_that_hangs_for_most_of_a_pass_costs_a_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clock: ManualClock,
+    step: str,
+) -> None:
+    """Fails when a sync whose own limit is past the pass keeps its org at the step for good, runs
+    past the pass, or charges an org with no batch logs."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 250.0
+    _at(store, step, "acme", "beta")
+    for done in range(1, org_delete.ROUNDS + 1):
+        started = clock.t
+        await org_delete.run(600)
+        assert clock.t - started == pytest.approx(600)
+        assert store.records["acme"].rounds == done
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert acme.step == "stuck" and acme.cursor is not None
+    assert acme.cursor["failed"] == f"the count of {org_scope.BATCH_LOGS} failed: TimeoutError"
+    assert "it did not end in the 600 s the pass had left" in caplog.text
+    assert "failing or hanging replica sync" in caplog.text
+    assert beta.rounds == 0 and beta.step != step
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_a_batch_log_count_other_work_left_little_time_costs_no_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    step: str,
+) -> None:
+    """Fails when an org is charged for time other work took, however many passes do it, or
+    the count's statements, each within the time left, together run past it."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 150.0
+
+    async def _slow(table: str, orgs: list[str]) -> dict[str, int]:
+        clock.advance(200)  # each of the two tables before the batch logs
+        return {}
+
+    monkeypatch.setattr(org_scope, "count_orgs", _slow)
+    _at(store, step, "acme")
+    for passes in range(1, org_delete.ROUNDS + 2):
+        await org_delete.run(600)
+        assert logs.counts == passes
+        assert (store.records["acme"].step, store.records["acme"].rounds) == (step, 0)
+
+
+@pytest.mark.parametrize(("left_s", "rounds"), [(299, 0), (300, 0), (301, 1)])
+async def test_a_cut_batch_log_count_costs_a_round_past_half_the_passs_budget(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    left_s: int,
+    rounds: int,
+) -> None:
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 250.0
+
+    async def _slow(table: str, orgs: list[str]) -> dict[str, int]:
+        if table == "loom.memory":
+            clock.advance(600 - left_s)
+        return {}
+
+    monkeypatch.setattr(org_scope, "count_orgs", _slow)
+    _at(store, "count", "acme")
+    await org_delete.run(600)
+    assert logs.counts == 1
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", rounds)
+
+
+@pytest.mark.parametrize("refusal", [RuntimeError("Code: 497"), TimeoutError()])
+async def test_a_batch_log_delete_clickhouse_refuses_holds_and_names_its_orgs_alone(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusal: Exception,
+) -> None:
+    """Fails when a DELETE that is refused, or not answered in time, ends the pass, holds an
+    org with no batch logs, or leaves the stuck org's advice without the delete."""
+    store, chs = job
+    _Unread(monkeypatch, chs)
+    sent: list[str] = []
+
+    async def _held(_ids: dict[int, str]) -> dict[str, int]:
+        return {"acme": 2}
+
+    async def _refused(table: str, **_kw: Any) -> None:
+        sent.append(table)
+        raise refusal
+
+    monkeypatch.setattr(org_scope, "count_batch_logs", _held)
+    monkeypatch.setattr(org_scope, "delete_orgs", _DELETE_ORGS)
+    monkeypatch.setattr(org_scope, "_default_client", lambda: None)
+    monkeypatch.setattr(org_scope, "run_lightweight_delete", _refused)
+    _at(store, "delete", "acme", "beta")
+    store.records["acme"].rounds = org_delete.ROUNDS - 1
+    await org_delete.run(600)
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert sent == [org_scope.BATCH_LOGS]
+    assert acme.step == "stuck" and acme.cursor is not None
+    why = f"the delete of {org_scope.BATCH_LOGS} failed: {type(refusal).__name__}"
+    assert acme.cursor["failed"] == why
+    assert f"count or delete of {org_scope.BATCH_LOGS}" in caplog.text
+    assert (beta.step, beta.rounds) == ("count", 0)
 
 
 async def test_a_stuck_org_names_the_failed_delete_and_the_unread_batch_logs(
@@ -1765,7 +1882,7 @@ async def test_a_stuck_org_names_the_failed_delete_and_the_unread_batch_logs(
     why = acme.cursor["failed"]
     assert "the delete on loom.memory failed" in why
     assert "the count of loom.content_batch_logs failed" in why
-    assert "fix the failing replica sync" in caplog.text
+    assert "fix the failing or hanging replica sync" in caplog.text
     assert "clear that delete first" in caplog.text
 
 

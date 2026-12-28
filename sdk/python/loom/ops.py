@@ -5579,6 +5579,7 @@ OPS: dict[str, OpSpec] = {
         800,
         True,
         False,
+        replays=False,
     ),
     "memory.change_requests": OpSpec(
         "memory.change_requests",
@@ -8407,6 +8408,7 @@ OPS: dict[str, OpSpec] = {
         600,
         False,
         False,
+        replays=False,
     ),
     "skill.save": OpSpec(
         "skill.save",

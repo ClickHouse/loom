@@ -491,6 +491,37 @@ def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
     assert listed.json()["sources"] == []
 
 
+@pytest.mark.parametrize(
+    ("audience", "access"),
+    [("participants", "namespace"), ("namespace", "mirrored")],
+    ids=["participants-namespace", "namespace-mirrored"],
+)
+def test_a_recording_add_whose_access_differs_from_its_audience_is_refused(
+    control_plane_url: str, audience: str, access: str
+) -> None:
+    """A recording source's readers follow its config.audience: an add, or its dry run,
+    whose access names other readers is refused before the store is asked and stores
+    nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "ids": ["85746065432"], "audience": audience},
+        "access": access,
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(control_plane_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "access_audience_mismatch")
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 
