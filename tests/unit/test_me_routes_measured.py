@@ -9,7 +9,8 @@ under `/v1/me/` that no route answers gets the request id and the timing
 header, and no row.
 
 The header's store parts (`ch`, `pg`) are sent when the route recorded a caller whose
-token reads the whole namespace, or ran with no token on a server that verifies none.
+token reads the whole namespace, or ran with no token on a server that verifies none, and
+its request is not marked.
 """
 
 from __future__ import annotations
@@ -312,8 +313,8 @@ def test_a_marked_me_route_leaves_the_store_figures_out_for_a_whole_namespace_to
     app: FastAPI, events: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A route that marked its request gets `app` alone, for a token that reads the whole
-    namespace too: the layer stamps the header from the bag its route marked. The row of
-    the marked request, which its tail writes, keeps the figure."""
+    namespace too: the layer stamps the header from the bag its route marked. The event
+    the tail hands the row's writer keeps the figure."""
     written: list = []
 
     async def write(event: Any) -> None:
