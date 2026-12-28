@@ -343,10 +343,11 @@ applies only to that question. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. Named declarations take precedence. In a Python-only catalog,
-a question about a default path built from a root and a field still
-requires checking the operands when a filename matches. Otherwise, if
-the catalog abstains, the source index can suggest files for a question
+above. Named declarations usually take precedence. In a Python-only catalog,
+the source index checks the operands for a default path built from a root
+and a field even when a filename matches. It also verifies supported pairs
+of constructor questions even when both class names identify files. If the
+catalog abstains, the source index can suggest files for a question
 of up to 256 ASCII characters. It compares whole files, 48-term passages
 and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
