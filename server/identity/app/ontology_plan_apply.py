@@ -177,6 +177,11 @@ _TEXT: Final = {
         "Not applied: {name} is a decision relation, which links read whatever {namespace} "
         "stores, so it is never hidden."
     ),
+    "org_hidden_copy": (
+        "Not applied: {name} is hidden at org {org}, and {namespace}'s copy is the only way "
+        "it applies here; keep {name} in the file with the copy's relation fields, or as "
+        "hide: seed to leave it off. An org admin shows it with org.set_inherited_ontology."
+    ),
     "code_refs_max": "Not applied: {name} would hold {n} code refs{hidden}; the limit is {max}.",
     "entries_max_row": (
         "Not applied: {namespace} would hold more than {limit} live terms, the limit; retire "
@@ -1234,24 +1239,32 @@ def _check_seed_move(
     working: PlanView,
 ) -> None:
     """What a set_inherited action refuses of a seed relation's move: a decision relation
-    is never hidden, and a show or a follow must not bring back a spelling another term
-    took meanwhile."""
+    is never hidden, the copy of a relation the org hides is not dropped while the row
+    leaves the relation shown, and a show or a follow must not bring back a spelling
+    another term took meanwhile."""
     kind, name = p.key
     if not onto.seed_name(kind, name):
         return
+    scope = onto.scope_words(input.org, input.namespace)
     was_hidden = stored is not None and is_hidden(str(stored["status"]))
     if is_hidden(str(row["status"])) and not was_hidden and relations.is_reserved(name):
-        scope = onto.scope_words(input.org, input.namespace)
         text = _TEXT["relation_reserved"].format(name=name, namespace=scope)
         raise ValidationError(text, reason="relation_reserved", field="hide")
     before = working.terms.get(kind, name)
+    if before is None:
+        return
     after = term_of(row)
+    if ontology_layers.drops_org_hidden_copy(before, after):
+        # a `follow: seed` row, or a prune that leaves the copy out: as `transition`
+        # refuses the follow
+        text = _TEXT["org_hidden_copy"].format(name=name, org=input.org, namespace=scope)
+        raise ValidationError(text, reason="not_inherited", field="name")
     action = None
-    if before is not None and before.hidden and not after.hidden:
+    if before.hidden and not after.hidden:
         action = "show"
-    elif before is not None and before.copy_of and not after.copy_of:
+    elif before.copy_of and not after.copy_of:
         action = "follow"
-    if action is None or before is None:
+    if action is None:
         return
     moved = NamespaceSetInheritedOntologyInput.model_validate(
         {
@@ -1273,7 +1286,10 @@ def _check_seed_move(
 
 async def _counts(input: OntologyFileInput, rows: Sequence[Planned]) -> dict[str, int] | None:
     """{stored form: stored facts} of the spellings the plan's rows start reading as their
-    relation, one read; None when it fails, noted on the answer."""
+    relation, one read; None when it fails, noted on the answer, and for the org layer,
+    which holds no facts: they are each namespace's."""
+    if input.namespace == ORG_LAYER:
+        return None
     forms = sorted(
         {
             f

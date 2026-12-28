@@ -434,7 +434,11 @@ class MiningOptions:
 
     @classmethod
     def parse(cls, raw: str) -> MiningOptions:
-        stored = mining_options(raw)
+        return cls.of(mining_options(raw))
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any]) -> MiningOptions:
+        """The options a source's decoded mining options (`mining_options`) hold."""
         budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
         return cls(
             float(budget) if _non_negative(budget) else None,
@@ -495,15 +499,21 @@ def merge_mining(
     dropped, so it reads as the deployment's default (a budget, a quiet period) or as none
     (a selection mines every container, and nothing is excluded). Every other stored key,
     the switch and any a later build wrote included, is kept. A field both sent and reset
-    is refused (422 `mining_reset_conflict`)."""
+    is refused (`require_unconflicted`)."""
+    require_unconflicted(sent, reset)
     dropped = set(reset)
-    if both := sorted(dropped & set(sent)):
+    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
+
+
+def require_unconflicted(sent: Mapping[str, Any], reset: Iterable[str]) -> None:
+    """Refuse mining options that name a field both in `sent` and in `reset` (422
+    `mining_reset_conflict`): whether to set it or go back to the default is unsaid."""
+    if both := sorted(set(reset) & set(sent)):
         raise ValidationError(
             f"mining: {', '.join(both)} is both sent and named in reset; send a value to "
             "set it, or name it in reset to go back to the default",
             reason="mining_reset_conflict",
         )
-    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

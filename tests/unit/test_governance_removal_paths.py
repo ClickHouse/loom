@@ -157,6 +157,8 @@ DELETE_SITES: dict[str, str] = {
     "server.core.vectors.index.vector_centroids:delete_generation": "knowledge.vector_upkeep",
     "server.core.vectors.index.vector_centroids:delete_generations_below": "vector_index.ivf_build",
     "server.core.vectors.index.vector_centroids:delete_other_generations": "knowledge.vector_upkeep",
+    "server.knowledge.store.access_sets:_delete_orphans": "knowledge.mirror_access_sets",
+    "server.knowledge.store.access_sets:restamp": "knowledge.mirror_access_sets",
     "server.knowledge.store.vector_copy:delete_copies": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_moved": "knowledge.vector_upkeep",
     "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",

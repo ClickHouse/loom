@@ -216,6 +216,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def no_records(*args, **kwargs):
         return 0, 0
 
+    async def no_relabel(*args, **kwargs):
+        return False
+
     monkeypatch.setattr(repo_registry, "read_registry", readable)
     monkeypatch.setattr(mode_steps, "run_once", zero)
     monkeypatch.setattr(mode_steps, "open_steps", empty)
@@ -235,6 +238,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(memory_restore, "covers", readable)
     monkeypatch.setattr(memory_restore, "republish", republish)
     monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
+    monkeypatch.setattr(records_boot, "relabel_after_restore", no_relabel)
     monkeypatch.setattr(knowledge_restore, "hold", zero)
     monkeypatch.setattr(knowledge_restore, "hold_documents_behind", behind)
     monkeypatch.setattr(knowledge_restore, "past_horizon", empty)

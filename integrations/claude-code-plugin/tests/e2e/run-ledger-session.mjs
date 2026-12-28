@@ -11,7 +11,7 @@
 //     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] [--end <reason>]
 //     [--toolset <listing>] [--toolresult <file>] [--peritem <value>] [--prompt <text>]
 //     [--lineage on] [--surfaces on] [--work <names>] [--pr <number>] [--flush on]
-//     [--origin <url>] [--root <dir>] --report <file>
+//     [--review on] [--origin <url>] [--root <dir>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1),
 // its origin is `--origin` (default ORIGIN), and Claude Code's MCP entry mounts
@@ -76,6 +76,9 @@
 // runs `mypy src` and then `mypy --pretty src`, a command convention the
 // session counts, and the session ends, so its flusher writes the
 // repository's conventions row, the row a bug-report prompt reads.
+// With `--review on`, the hooks run with LOOM_CAPTURE_REVIEW on, so in a
+// namespace that is the token's own the session start counts what waits for
+// the person's review with a count-only `memory.proposals`.
 // With `--lineage on` (Claude Code only), the
 // session's shell file is CLAUDE_ENV_FILE, and the sessions that descend from
 // it follow, each played as Claude Code starts it: a subagent the agent starts
@@ -145,7 +148,8 @@ const USAGE =
   "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +
   "[--readns <ns> --readkey <key>] [--said <text>] [--end <reason>] [--toolset <listing>] " +
   "[--toolresult <file>] [--peritem <value>] [--prompt <text>] [--lineage on] [--surfaces on] " +
-  "[--work <names>] [--pr <number>] [--flush on] [--origin <url>] [--root <dir>] --report <file>";
+  "[--work <names>] [--pr <number>] [--flush on] [--review on] [--origin <url>] [--root <dir>] " +
+  "--report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -176,6 +180,7 @@ function parseArgs(argv) {
     step(out.lineage, cc && out.flush === undefined) &&
     step(out.flush, cc) &&
     step(out.surfaces) &&
+    step(out.review) &&
     (out.work === undefined || out.surfaces === "on") &&
     (out.pr === undefined || (out.surfaces === "on" && /^[1-9]\d*$/.test(out.pr)));
   if (!known || !read || !steps || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
@@ -308,6 +313,7 @@ async function main() {
     LOOM_HOOK_TIMEOUT_MS: "5000",
     LOOM_CONV_SETTLE_MS: "0",
     ...(opts.peritem ? { LOOM_AUTOMATIC_PER_ITEM: opts.peritem } : {}),
+    ...(opts.review ? { LOOM_CAPTURE_REVIEW: "on" } : {}),
     ...(opts.lineage ? { CLAUDE_ENV_FILE: path.join(box.dir, "session-env.sh") } : {}),
     ...(cx
       ? {}

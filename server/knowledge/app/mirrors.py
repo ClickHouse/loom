@@ -4,7 +4,7 @@ and the sync writes a mirrored source's documents into one
 
 import asyncio
 import dataclasses
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
@@ -86,6 +86,21 @@ async def live_mirrors(org: str, namespaces: Sequence[str]) -> dict[str, str]:
     for mirror, ns in live.items():  # in name order
         homes.setdefault(ns, mirror)
     return homes
+
+
+async def single_live_mirrors(org: str, namespaces: Iterable[str]) -> dict[str, str]:
+    """Each of `namespaces` that has exactly one live mirror -> that mirror, the one a read
+    of its per-item copies binds (none while it has several); one read, none for no
+    namespace."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    with sequential_reads():
+        live = await mirrors_of(org, names, live_only=True)
+    found: dict[str, list[str]] = {}
+    for mirror, ns in live.items():
+        found.setdefault(ns, []).append(mirror)
+    return {ns: mirrors[0] for ns, mirrors in found.items() if len(mirrors) == 1}
 
 
 async def home_of(org: str, namespace: str) -> str:

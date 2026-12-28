@@ -61,6 +61,7 @@ from server.memory.domain.search_types import (
     RowKey,
     RowLabel,
     hit_row_key,
+    is_shared_row,
 )
 from server.memory.store.sql import read_your_writes_enabled
 from server.observability import degradations
@@ -189,9 +190,10 @@ def parked_row(hit: Any) -> dict[str, Any]:
     # page, so a later page's head read drops the document of a commit the authority lost.
     served = hit._guidance_content_sha256
     # A folded chunk with a known parent keeps the hash of the whole
-    # value, even when the optional head read returned no row.
+    # value, even when the optional head read returned no row. A passage
+    # can also have raised a shared fact's score without changing its hash.
     if not served and (
-        (hit._row_chunk is None and not hit._chunk_typed)
+        (not hit._chunk_typed and (hit._row_chunk is None or is_shared_row(hit)))
         or (hit._chunk_typed and hit._row_fact is not None)
     ):
         served = hit._row_content_sha256

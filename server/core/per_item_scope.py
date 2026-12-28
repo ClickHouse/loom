@@ -31,15 +31,20 @@ own, else the deployment default) is `any`, `people` or `off`, and a read the li
 refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
 answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
-An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
-reads as a person carries that person's kept rows of the caller's writer actor
-(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
-so a framework store that reads under another user, or under none, would not read its own
-save back. A kept row's label carries the items it was drawn from, so a read that checks
-none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
-those rows of the namespace's derived shadow whatever user they name, and so do the reads
-built on them (`procedure.list`, a procedure's value); every other read leaves the field
-unread.
+An automatic read that serves the caller's own per-item rows (`Rows.OWN`, as `"own"`
+does, or `Rows.ADMITTED`, as `true` does) by a caller that reads as a person carries that
+person's kept rows of the caller's writer actor (`PerItemScope.own_kept`): a write kept
+for its person is filed under the person's user, so a framework store that reads under
+another user, or under none, would not read its own save back. A `memory.get`,
+`memory.list` or `memory.bulk_get` that sends no field over HTTP from no build at or
+above its client's entry carries them too (`client_build.EARLIER_STORE_READS`): an
+earlier release's stores send such reads, and mark none. A dashboard session's read
+never carries them that way, as no store reads through one. A kept row's label carries
+the items it was drawn from, so a read that serves no per-item row could serve no such
+row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
+derived shadow whatever user they name, and so do the reads built on them
+(`procedure.list`, a procedure's value) under an automatic request; every other read
+leaves the field unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
@@ -52,7 +57,10 @@ the answer of a read that counts those rows (`counting_rows`) or of any other re
 request that counts; a listing that serves no document counts the rows it leaves out
 themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile
 sections that carry per-item entries and that the request served (`note_own_sections`):
-serving one is a per-item read, whose items the caller's later writes carry.
+serving one is a per-item read, whose items the caller's later writes carry. The
+transport binds whether the op's answer carries the entry
+(`server.operations.content.PER_ITEM_ENTRY`, `answers_entry`): only then does a label
+scope check items just to count them.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -177,12 +185,14 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
-    # The caller's own kept rows, carried by every automatic read that checks items
-    # (`Items.ADMITTED`); None for any other read.
+    # The caller's own kept rows, carried by every automatic read, and every earlier store
+    # read that sends no field (`_reads_back_own_saves`), that serves the caller's own
+    # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`), or while a request that serves its own rows alone checks the
-    # items of the sets holding them (`namespace_labels._readable_item_sets`):
+    # (`checking_rows`), or while a request that serves its own per-item rows alone
+    # (`Rows.OWN`) checks the items of the label sets it reads
+    # (`namespace_labels._readable_item_sets`):
     # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
     # only the sets that carry no items; the read notes what it serves.
     checks_rows: bool = False
@@ -202,6 +212,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
     def scope(
         items: Items, rows: Rows, *, counts: bool, clamp: frozenset[str] = frozenset()
     ) -> PerItemScope:
+        reads_back = rows is not Rows.NONE and _reads_back_own_saves(sent, facts)
         return PerItemScope(
             items=items,
             rows=rows,
@@ -210,7 +221,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
-            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
+            own_kept=facts.own_kept if reads_back else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -246,10 +257,24 @@ def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
 def _earlier_client(facts: RequestFacts) -> bool:
     """An HTTP read an earlier release's client makes on its own, by its op and build.
     An MCP tool call is a deliberate read, never one of them."""
-    return (
-        facts.transport == "http"
-        and facts.op in client_build.EARLIER_AUTOMATIC_READS
-        and not client_build.at_least(facts.build)
+    return facts.op in client_build.EARLIER_AUTOMATIC_READS and _earlier_build(facts)
+
+
+def _earlier_build(facts: RequestFacts) -> bool:
+    """An HTTP request that names no build at or above its client's entry."""
+    return facts.transport == "http" and not client_build.at_least(facts.build)
+
+
+def _reads_back_own_saves(sent: Sent, facts: RequestFacts) -> bool:
+    """An automatic read, or an earlier store's read: one of
+    `client_build.EARLIER_STORE_READS` sent over HTTP with no field from no build at or
+    above its client's entry, by a caller other than a dashboard session, through which no
+    store reads."""
+    return facts.automatic or (
+        sent is None
+        and facts.caller_kind != "dashboard"
+        and facts.op in client_build.EARLIER_STORE_READS
+        and _earlier_build(facts)
     )
 
 
@@ -313,17 +338,24 @@ class _Bound:
     # The sets of documents label scopes left out that `left_out` holds already
     # (`note_rows_left_out`).
     noted: set[frozenset[Hashable]] = field(default_factory=set)
+    # The running op's answer carries the entry (`bind`'s `answers`).
+    answers: bool = True
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
 # Inside a read whose answer counts the per-item rows its label scopes leave out
 # (`counting_rows`).
 _rows_counted: ContextVar[bool] = ContextVar("loom_per_item_rows_counted", default=False)
+# Inside a listing that counts the per-item rows it leaves out themselves
+# (`counting_listed_rows`).
+_rows_listed: ContextVar[bool] = ContextVar("loom_per_item_rows_listed", default=False)
 
 
-def bind(scope: PerItemScope) -> None:
-    """Bind `scope` for the rest of the request, with nothing left out yet."""
-    _bound.set(_Bound(scope))
+def bind(scope: PerItemScope, *, answers: bool = True) -> None:
+    """Bind `scope` for the rest of the request, with nothing left out yet. `answers`
+    false for an op whose answer carries no entry: no label scope of the request then
+    checks items only to count them (`answers_entry`)."""
+    _bound.set(_Bound(scope, answers=answers))
 
 
 def clear() -> None:
@@ -338,9 +370,15 @@ def bound(scope: PerItemScope) -> Iterator[None]:
     it named and a count of it that failed carry to the binding around it, as that binding
     counts: a read a request makes under a scope of its own (a profile's sections, a
     snapshot) counts for the request's answer. The block reads the collection limits the
-    binding around it read, and keeps what it reads there, so a request reads each once."""
+    binding around it read, and keeps what it reads there, so a request reads each once,
+    and answers the entry where that binding does (`answers_entry`); with none around it,
+    as for the MCP primer's profile, the block answers it."""
     outer = _bound.get()
-    held = _Bound(scope) if outer is None else _Bound(scope, limits=outer.limits)
+    held = (
+        _Bound(scope)
+        if outer is None
+        else _Bound(scope, limits=outer.limits, answers=outer.answers)
+    )
     token = _bound.set(held)
     try:
         yield
@@ -359,6 +397,15 @@ def current() -> PerItemScope:
     """The request's scope; `UNBOUND` outside one."""
     held = _bound.get()
     return held.scope if held is not None else UNBOUND
+
+
+def answers_entry() -> bool:
+    """Whether the running op's answer carries the scope's entry (`bind`'s `answers`): a
+    check of items that only counts what the request leaves out runs for no other
+    (`namespace_labels._counts_items`). False outside a bound request, which counts
+    nothing."""
+    held = _bound.get()
+    return held is not None and held.answers
 
 
 @contextmanager
@@ -436,12 +483,32 @@ def note_rows_left_out(items: frozenset[Hashable]) -> None:
 def counting_rows() -> Iterator[None]:
     """Around a read whose answer counts the per-item rows its label scopes leave out
     (`note_rows_left_out`), or names no count when one left rows out unchecked
-    (`note_uncounted`): `memory.list` and `context.pack`."""
+    (`note_uncounted`): `memory.get`, `memory.search`, `memory.list`, `memory.keys`,
+    `memory.bulk_get`, `memory.export_evidence` and `context.pack`."""
     token = _rows_counted.set(True)
     try:
         yield
     finally:
         _rows_counted.reset(token)
+
+
+@contextmanager
+def counting_listed_rows() -> Iterator[None]:
+    """Around a listing whose answer counts the per-item rows it leaves out under `own` and
+    `none` themselves (`note_left_out`'s `rows`): `memory.list`. A label scope it loads
+    does not check items only to count the documents of the rows it leaves out
+    (`lists_rows`), so no left-out row is counted twice."""
+    token = _rows_listed.set(True)
+    try:
+        yield
+    finally:
+        _rows_listed.reset(token)
+
+
+def lists_rows() -> bool:
+    """Whether the running read is a listing that counts the per-item rows it leaves out
+    themselves (`counting_listed_rows`)."""
+    return _rows_listed.get()
 
 
 def left_out_key(mirror: str, source_uri: str) -> tuple[str, str]:

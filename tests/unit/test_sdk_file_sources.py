@@ -28,7 +28,7 @@ _SOURCES = {
 
 
 def _row(path: str, source: str) -> dict[str, Any]:
-    name = source.split("(", 1)[0].removeprefix("def ")
+    name = source.split("(", 1)[0].removeprefix("def ").removeprefix("function ")
     loc = source.count("\n") + 1
     return {
         "path": path,
@@ -50,17 +50,22 @@ def _row(path: str, source: str) -> dict[str, Any]:
     }
 
 
-def _catalog(sources: dict[str, str], **first: Any) -> FileCatalog:
+def _catalog(sources: dict[str, str], *, nested: int | None = None, **first: Any) -> FileCatalog:
     rows = [_row(p, s) for p, s in sources.items()]
     rows[0].update(first)
+    if nested is not None:
+        rows[-1]["local_functions"] = {"total": nested, "spans": [[0, "csv", 2, 2]]}
     rows.extend([_row("src/tests/test_orders.py", ""), _row("src/notes.md", "")])
+    if "links" in first:
+        for row in rows[1:]:
+            row["links"] = []
     reply = {
         "files": rows,
         "total": len(rows),
         "truncated": False,
         "as_of": {"commit": _COMMIT, "status": "fresh"},
     }
-    catalog = from_files("org", "code-a", reply, path_prefix="src/")
+    catalog = from_files("org", "code-a", reply, path_prefix="src/", include_links="links" in first)
     assert catalog is not None
     return catalog
 
@@ -1303,7 +1308,10 @@ def test_source_planning_stops_when_the_question_cannot_supply_the_terms(query: 
     assert not _catalog(_QUEUE).source_paths_for(query, expected_commit=_COMMIT)
 
 
-def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
+def _preview(
+    paths: tuple[str, ...] = _PAIR, *, sources: dict[str, str] | None = None
+) -> dict[str, Any]:
+    sources = _QUEUE if sources is None else sources
     return {
         "as_of": {"status": "fresh", "commit": _COMMIT},
         "retrieval_risk": "low",
@@ -1311,9 +1319,9 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             {
                 "namespace": "code-a",
                 "path": path,
-                "symbol": _row(path, _QUEUE[path])["declarations"][0]["qualified_name"],
+                "symbol": _row(path, sources[path])["declarations"][0]["qualified_name"],
                 "via": "both",
-                "body": "1\t" + _QUEUE[path].splitlines()[0] + "\n",
+                "body": "1\t" + sources[path].splitlines()[0] + "\n",
                 "granularity": "preview",
                 "elided": False,
                 "next": "code.read expected_commit=" + _COMMIT,
@@ -1324,6 +1332,182 @@ def _preview(paths: tuple[str, ...] = _PAIR) -> dict[str, Any]:
             for path in paths
         ],
     }
+
+
+_FILENAME_TRACE = (
+    "Trace a shipment filename ending in v2.v3-east-weekly.csv from the code that "
+    "writes the invoice total to the code that sends a notification to the delivery queue."
+)
+_SHIPMENT = {
+    _PAIR[0]: (
+        "def write_invoice(shipment):\n"
+        "    from .worker import send_notification\n"
+        "    total = shipment.invoice_total()\n"
+        "    return send_notification(total)\n"
+    ),
+    _PAIR[1]: "def send_notification(total):\n    return delivery_queue.notify(total)\n",
+    "src/empty.py": "def cache(): pass\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "links", "other", "expected"),
+    [
+        (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", ""), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("a shipment ", " "), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE.replace("ending in", "like"), [[0, 1, 0, "calls"]], "", _PAIR),
+        (_FILENAME_TRACE, [], "", ()),
+        (_FILENAME_TRACE.replace("filename ending in", "value"), [[0, 1, 0, "calls"]], "", ()),
+        (
+            _FILENAME_TRACE.replace("v2.v3-east-weekly.csv", "service.emit"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("total to", "total in weekly.csv to"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("writes the invoice", "computes the shipment"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace("sends a notification", "adds an item"),
+            [[0, 1, 0, "calls"]],
+            "",
+            (),
+        ),
+        (
+            _FILENAME_TRACE.replace(".csv", ".py"),
+            [[0, 1, 0, "calls"]],
+            "src/v2.v3-east-weekly.py",
+            (),
+        ),
+        (_FILENAME_TRACE, [[0, 1, 0, "calls"]], "src/weekly.py", ()),
+        (
+            _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales"),
+            [[0, 1, 0, "calls"]],
+            "src/daily-sales.py",
+            (),
+        ),
+    ],
+)
+async def test_a_filename_example_needs_an_independent_call(query, links, other, expected):
+    from unittest.mock import Mock
+
+    sources = dict(_SHIPMENT)
+    if other:
+        sources[other] = "def csv(): pass\n"
+    catalog = _catalog(sources, links=links)
+    read = Mock(return_value=sources)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local and lazy
+    preview = _preview(sources=sources)
+    assert not local._check_preview(query, "org", "code-b", preview)
+    stale = dict(preview, as_of={"status": "fresh", "commit": "f" * 40})
+    assert not await lazy._check_preview(query, "org", "code-a", stale)
+    read.assert_not_called()
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await lazy._check_preview(query, "org", "code-a", preview) == expected
+    assert read.call_count == int(bool(expected))
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_a_filename_example_cannot_hide_a_nested_function_or_an_incomplete_scope(count):
+    sources = {**_SHIPMENT, "src/tool.js": "function sales() {\n function csv() {}\n}\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]], nested=count)
+    if count == 1:
+        assert catalog.shortlist("sales.csv", expected_commit=_COMMIT) == ("src/tool.js",)
+    else:
+        assert catalog._locals is None
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("v2.v3-east-weekly", "daily-sales")
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+@pytest.mark.parametrize("label", ["FileName", "metadata.filename"])
+def test_a_filename_label_cannot_hide_a_named_declaration(label):
+    name = label.split(".")[-1]
+    sources = {**_SHIPMENT, "src/metadata.py": f"def {name}(): pass\n"}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert not local._check_preview(question, "org", "code-a", _preview(sources=sources))
+
+
+@pytest.mark.parametrize("label", ["filename", "file name"])
+@pytest.mark.parametrize(("caller", "expected"), [("write_name", ()), ("write_filename", _PAIR)])
+def test_a_filename_has_the_same_meaning_with_or_without_a_space(label, caller, expected):
+    sources = {**_SHIPMENT, _PAIR[0]: _SHIPMENT[_PAIR[0]].replace("write_invoice", caller)}
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    question = _FILENAME_TRACE.replace("filename", label)
+    assert local._check_preview(question, "org", "code-a", _preview(sources=sources)) == expected
+
+
+async def test_a_filename_on_the_target_side_cannot_name_the_caller():
+    from unittest.mock import Mock
+
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def write_filename(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment.filename)\n"
+        ),
+    }
+    question = (
+        "Trace a shipment from the code that writes the invoice amount to the code "
+        "that sends a notification for a filename ending in daily-sales.csv."
+    )
+    read = Mock(return_value=sources)
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local and lazy
+    preview = _preview(sources=sources)
+    assert not local._check_preview(question, "org", "code-a", preview)
+    assert not await lazy._check_preview(question, "org", "code-a", preview)
+    read.assert_not_called()
+
+
+def test_a_filename_label_cannot_name_the_caller():
+    sources = {
+        **_SHIPMENT,
+        _PAIR[0]: (
+            "def filename_ending(shipment):\n"
+            "    from .worker import send_notification\n"
+            "    return send_notification(shipment)\n"
+        ),
+    }
+    catalog = _catalog(sources, links=[[0, 1, 0, "calls"]])
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
+    assert local is not None
+    assert not local._check_preview(_FILENAME_TRACE, "org", "code-a", _preview(sources=sources))
+
+
+def test_a_filename_example_cannot_choose_between_calls_or_reverse_them():
+    sources = dict(_SHIPMENT, **{"src/other.py": "def send_alert(total): pass\n"})
+    preview = _preview(sources=sources)
+    for files, links in [
+        (sources, [[0, 1, 0, "calls"], [0, 3, 0, "calls"]]),
+        (dict(reversed(list(sources.items()))), [[0, 3, 0, "calls"]]),
+        ({_PAIR[1]: sources[_PAIR[1]], **sources}, [[0, 1, 0, "calls"]]),
+    ]:
+        catalog = _catalog(files, links=links)
+        local = catalog.with_sources(files, expected_commit=_COMMIT)
+        assert local is not None
+        assert not local._check_preview(_FILENAME_TRACE, "org", "code-a", preview)
 
 
 @pytest.mark.parametrize(

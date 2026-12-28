@@ -52,7 +52,12 @@ from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, table
 from tests.integration._curator import _asks, _Model, _opinion_counts, _Org, _propose
 from tests.integration._eventually import eventually, wait_until
-from tests.integration._resources import ch_client_from_env, from_outside, unique_org
+from tests.integration._resources import (
+    SYNCHRONOUS_INSERTS,
+    ch_client_from_env,
+    from_outside,
+    unique_org,
+)
 from tests.integration.test_graded_runs_proposals import _a_later_second
 
 SET: dict[str, Any] = json.loads(
@@ -82,8 +87,6 @@ _RECORD_CONFLICT = """
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
 """
-# The settings of the `ch_client` fixture: an insert is stored before the next read.
-_SYNCHRONOUS = {"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
 _STORED = """
     SELECT count() FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
@@ -460,7 +463,7 @@ def routes(control_plane_url: str) -> dict[str, _Route]:
     )
     # Synchronous inserts, as the `ch_client` fixture makes them: the conflict is stored
     # before the listing is read.
-    store = ch_client_from_env(settings=_SYNCHRONOUS) if records else None
+    store = ch_client_from_env(settings=SYNCHRONOUS_INSERTS) if records else None
     try:
         with httpx.Client(base_url=control_plane_url, timeout=120) as http:
             return {

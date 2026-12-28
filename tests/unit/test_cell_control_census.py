@@ -311,6 +311,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/vectors/index/state.py": {
         ("sql", "INSERT INTO", "{t}"): 7,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+        ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of a graph table or its staging table (the documents'
     # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
@@ -501,9 +502,15 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
-    # The decision mining worker's own rows of removed documents (`TABLE`,
-    # loom.decision_mining), by namespace and address.
-    "server/knowledge/store/decision_mining.py": {("forget", "DELETE FROM", "{TABLE}"): 1},
+    # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
+    # removed documents deleted by namespace and address, and a source's rows written again
+    # whole, queued for a spent or paused budget or pending again once its options change,
+    # by org and source.
+    "server/knowledge/store/decision_mining.py": {
+        ("forget", "DELETE FROM", "{TABLE}"): 1,
+        ("queue_ripe", "INSERT INTO", "{TABLE}"): 1,
+        ("reopen", "INSERT INTO", "{TABLE}"): 1,
+    },
     # A namespace's or an org's erasure of the link target check worker's cursor and fence
     # rows (`_CURSORS`, loom.code_index_state).
     "server/erasure/store/steps_item_links.py": {("", "DELETE FROM", "{_CURSORS}"): 1},

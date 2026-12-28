@@ -72,6 +72,7 @@ READS: dict[str, frozenset[str]] = {
             "admitted_at",
             "admitted_heads",
             "committed_lists",
+            "committed_lists_with_parts",
             "copies_owed",
             "copies_owed_at",
             "copies_under",
@@ -101,6 +102,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "mining_heads",
             "ordinary_live_source_uris",
             "own_document_counts",
             "owner_rows_at",
@@ -118,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "set_members",
             "shared_document_count",
             "shared_document_exists",
+            "shared_items",
             "tags_of",
             "uris_at_address_sha256",
             "written_outside",
@@ -131,6 +134,7 @@ READS: dict[str, frozenset[str]] = {
             "erasure_evidence_age",
             "head_hashes",
             "head_lists",
+            "head_lists_with_metadata",
             "head_page",
             "head_revisions",
             "heads",
@@ -440,6 +444,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # the decision mining worker's pass, which serves no caller: its discovery pages the
+    # addresses written since its cursor, and it reads its sources' document heads to keep
+    # each document's mining row at its head's revision and to choose what it mines; the
+    # text it mines is read through the bound (`document_reads.ordinary_read`)
+    "knowledge.app.decision_mining._discover": "writer",
+    "knowledge.app.decision_mining._heads": "writer",
+    "knowledge.app.decision_mining._pend": "writer",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
@@ -581,6 +592,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move.handle_knowledge_move": "writer",
     # a declassify's move of a document whose label emptied, read by its head
     "knowledge.app.move.relabel": "writer",
+    # the items a source and another registration of its tenant both hold, after a turn
+    "knowledge.app.overlap._counted": "count",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",

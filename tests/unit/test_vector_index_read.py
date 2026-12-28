@@ -221,7 +221,7 @@ def _chunk(namespace: str, uri: str, idx: int = 0, version: int = 1) -> dict[str
         "context": "",
         "tags": [],
         "chunk_metadata": "{}",
-        "ingested_at": None,
+        "ingested_at": datetime(2026, 1, 1),
         "agent": "writer",
         "session_id": "-",
         "source_class": "asserted",
@@ -360,7 +360,7 @@ def _hold(
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(below_age_ms, default_ms, None))
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, default_ms, now - read_ago_s
+        {(s.namespace, s.scope): s for s in states}, below_age_ms, default_ms, now - read_ago_s
     )
 
 
@@ -693,6 +693,7 @@ _NOT_A_FILTER = {
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
+    "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`

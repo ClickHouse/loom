@@ -5,9 +5,10 @@ alone `reviewed`, over the record version it read, and leaves a `stated` field a
 its repeat finishes a restamp it left, where a new confirm would be offered; a writer
 accepts a pending proposed revision (its version written as the current one, then a
 `correct` record, then the proposal `accepted`) or declines it (the proposal `declined`,
-no record), a revision proposed over another version only declines, and a caller below
-writer is refused both in every state, a decision marked wrong included. No proposal stores
-who decided it."""
+no record), an accept whose note per-item reads attribute is refused with nothing written,
+a revision proposed over another version only declines, and a caller below writer is
+refused both in every state, a decision marked wrong included. No proposal stores who
+decided it."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import pytest
 
 from server.core.errors import (
     AuthInsufficientError,
+    DerivedFromMirrorError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -28,7 +30,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
-from server.memory.app import person_identity
+from server.memory.app import labels, person_identity
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.decision_people import people_tags, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
@@ -173,9 +175,9 @@ def people(op: _Op, monkeypatch: pytest.MonkeyPatch) -> _People:
     return _People(_Marks(op, monkeypatch), monkeypatch)
 
 
-async def _decide(actor: str, action: str, pid: str = "p1", *, sha: str = SHA) -> Any:
+async def _decide(actor: str, action: str, pid: str = "p1", *, sha: str = SHA, **kw: Any) -> Any:
     hashed = {"if_match_sha256": sha} if action == "accept" else {}
-    return await _review(actor, action, proposed_revision_id=pid, **hashed)
+    return await _review(actor, action, proposed_revision_id=pid, **hashed, **kw)
 
 
 # correct: the people fields
@@ -425,6 +427,29 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     again = await _decide(BEN, "accept", sha=served_content_sha256(people.m.op.head.value))
     assert not again.changed and again.review_id == record.review_id
     assert len(people.rewrites) == 1
+
+
+async def test_an_accept_with_a_note_drawn_from_items_is_refused(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept keeps a note per-item reads attribute on the review record it
+    writes, served to the namespace's writers, or when a bare accept, which writes only
+    the proposed revision, is refused."""
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", drawn)
+    people.propose()
+    with pytest.raises(DerivedFromMirrorError):
+        await _decide(BEN, "accept", note="Matches the thread")
+    assert asked == ["decision.review"]
+    assert people.m.op.world.records == [] and people.rewrites == [] and people.states == []
+    await _decide(BEN, "accept")
+    assert asked == ["decision.review"] and people.states == ["accepted"]
+    assert [r.action for r in people.m.op.world.records] == ["correct"]
 
 
 async def test_an_accept_sends_the_decisions_lineage_links(

@@ -1,8 +1,10 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
-reads of field-class masking, the one-column card reads, and the decision mining worker's
-reads and budget."""
+reads of field-class masking, the one-column card reads, the decision mining worker's
+reads and budget, and the reads of an upstream tenant's registrations: the org's sources
+of a kind that hold their own credential, and the count of the items two sources' copies
+share."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
@@ -290,6 +293,11 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
     await decision_mining.counts(ORG, [_SOURCE], ch=ch)
     await decision_mining.held_counts([(ORG, _SOURCE)], ch=ch)
+    # A namespace's uploads as a source: the namespaces that mine them, a page of their
+    # backfill, and the namespaces of the uploads ids a spend summary names.
+    await namespaces_repo.mining_uploads(ch=ch)
+    await sources.upload_addresses(ORG, NS, _PUBLIC_URI, 1000, ch=ch)
+    await decision_mining.namespaces_of(ORG, [_SOURCE], ch=ch)
 
 
 async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -302,10 +310,22 @@ async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
 
 
+async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await sources.shared_sources_of(ORG, ("notion", "linear"), ch=ch)
+    # A mirrored source's copies, addressed past the item, against a namespace source's.
+    await documents.shared_items(
+        ORG,
+        documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE),
+        documents.CopySet(NS, "source:handbook", ""),
+        ch=ch,
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
         Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
+        Case("source_overlap_count", documents.__name__, _overlap, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(

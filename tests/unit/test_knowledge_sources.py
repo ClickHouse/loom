@@ -49,7 +49,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     SourceRetirements,
 )
-from server.knowledge.app import source_gates, source_probes
+from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as domain
@@ -232,6 +232,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return source_probes.Probe(documents=3, sample=["Deck"], items=items or [])
 
     monkeypatch.setattr(source_probes, "probe", _probe)
+
+    async def _no_tenant(kind: str, credential: str, config: dict[str, Any]) -> str:
+        return ""  # the faked upstream reports no tenant
+
+    monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -5368,14 +5373,16 @@ ZOOM = {"provider": "zoom", "ids": ["84512345678"]}
 
 @pytest.fixture
 def links(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A recording source named `weekly`, its controls row as the store holds it, every
-    controls write with whether the sources lease was held, and the fleet's gate."""
+    """A recording source named `weekly`, added with mining on, its controls row as the
+    store holds it, every controls write with whether the sources lease was held, and the
+    fleet's gate."""
     from server.auth import machines
     from server.knowledge.app import source_controls
     from server.knowledge.store import discussion_turns
     from server.knowledge.store import source_controls as controls_store
 
-    asyncio.run(app.handle_knowledge_source_add(_add(name="weekly", kind="recording", config=ZOOM)))
+    added = _add(name="weekly", kind="recording", config=ZOOM, mine_decisions=True)
+    asyncio.run(app.handle_knowledge_source_add(added))
     state: dict[str, Any] = {"row": None, "writes": [], "ready": True, "counted": []}
     held: list[bool] = []
 

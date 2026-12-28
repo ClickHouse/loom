@@ -5,10 +5,11 @@ decided as it lands."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -434,14 +435,11 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
     src = _MailSource(world, monkeypatch, A, B).src
     checked = {A: {**_entry(MailboxEvidence(type="user")), "rule": "user_mailbox"}}
     states = {src.name: {"detail": json.dumps({mail_guard.STATE_KEY: checked})}}
-    entry = SimpleNamespace(mailboxes=None)
-    await source_ops._fill_mailboxes(
-        [src],
-        [entry],
-        states,
-        _Viewer(admin),
-        op="knowledge.source.list",  # type: ignore[list-item, arg-type]
-    )
+    entry: Any = SimpleNamespace(mailboxes=None)
+    viewer: Any = _Viewer(admin)
+    # Shown the source's sync block, a reader's page reads the cards for its mining view.
+    cards = await source_ops._mail_cards([src], viewer, {src.name}, op="knowledge.source.list")
+    await source_ops._fill_mailboxes([src], [entry], states, viewer, cards)
     if not admin:
         assert entry.mailboxes is None
         return
@@ -494,17 +492,46 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
         (A, "mailbox_refused:person_address")
     ]
     assert library.copies(src.source_id) == [uri]
-    entry = SimpleNamespace(mailboxes=None)
+    entry: Any = SimpleNamespace(mailboxes=None)
     states = {src.name: world.states[src.name]}
-    asyncio.run(
-        source_ops._fill_mailboxes(
-            [src],
-            [entry],
-            states,
-            _Viewer(True),
-            op="knowledge.source.list",  # type: ignore[list-item, arg-type]
-        )
-    )
+    viewer: Any = _Viewer(True)
+    cards = asyncio.run(source_ops._mail_cards([src], viewer, set(), op="knowledge.source.list"))
+    asyncio.run(source_ops._fill_mailboxes([src], [entry], states, viewer, cards))
     assert [(m.verdict, m.rule, m.text) for m in entry.mailboxes or []] == [
         ("refused", "person_address", rules.CARD_TEXT["person_address"])
     ]
+
+
+async def test_the_cards_are_read_once_for_the_mailboxes_and_the_mining_view(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mail source's card, which its mining view needs for a caller shown its
+    sync block, is not read in one read, when a reader who is no admin is shown its
+    mailboxes, when a caller shown neither, or a namespace with no assigned source, costs
+    a read, or when a failed read fails the sources' answer instead of being noted as what
+    the caller loses."""
+    source = _MailSource(world, monkeypatch, A)
+    src, reader, admin = source.src, cast(Any, _Viewer(False)), cast(Any, _Viewer(True))
+    cards = await source_ops._mail_cards([src], reader, {src.name}, op="knowledge.source.list")
+    assert cards is not None and set(cards) == {(src.name, src.source_id)}
+    assert len(source.reads) == 1
+    entry: Any = SimpleNamespace(mailboxes=None)
+    await source_ops._fill_mailboxes([src], [entry], {}, reader, cards)
+    assert entry.mailboxes is None
+    assert await source_ops._mail_cards([src], reader, set(), op="knowledge.source.list") == {}
+    native = dataclasses.replace(src, worker_subject="")
+    assert await source_ops._mail_cards([native], admin, set(), op="knowledge.source.list") == {}
+    assert len(source.reads) == 1
+
+    async def unread(*_: Any, **__: Any) -> dict[Any, str]:
+        raise RuntimeError("the replica did not answer")
+
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(catalog_store, "read_mail", unread)
+    monkeypatch.setattr(
+        source_ops.degradations, "partial", lambda op, reason, *_: noted.append((op, reason))
+    )
+    op = "knowledge.source.inspect"
+    assert await source_ops._mail_cards([src], admin, set(), op=op) is None
+    assert await source_ops._mail_cards([src], reader, {src.name}, op=op) is None
+    assert noted == [(op, "mailboxes_unread"), (op, "mining_unread")]

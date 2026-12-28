@@ -14,8 +14,8 @@ few hundred rows.
 The fill reads the `ready` copies from a Postgres database of the test's own (skips
 without LOOM_PG_DSN), called while this thread's event loop runs, as boot calls the
 runner: it copies the chunk vectors of the test's namespace that has none, once, and
-leaves a namespace with a `ready` copy and one of stub rows alone. Its listing is cut to
-the test's org, since the integration ClickHouse holds every test's chunks.
+leaves a namespace with a `ready` copy and one of stub rows alone. Its listing reads
+every test's chunks, of which only the test's own are of the model its `ready` row names.
 
 A defect these fail on: a clear of a mirror's or a shadow's vector, of a width, of a
 partition twice or of two at once, a mutation sent with nothing left, a cleared column
@@ -44,7 +44,7 @@ from server.core.ch import get_client
 from server.core.naming import shadow_of
 from server.core.schema import prechecks
 from server.core.vectors.index import pg_state
-from server.core.vectors.index.domain import COPY_NAMESPACES, READY
+from server.core.vectors.index.domain import READY
 from server.knowledge.store import chunk_vector_clear as store
 from server.knowledge.workers import chunk_vector_clear as worker
 from server.settings import settings
@@ -227,7 +227,6 @@ async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_ther
     postgres: str,
     ch: Any,
     ch_client: Any,
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The fill before migration 441 copies the chunk vectors of a namespace Postgres holds
@@ -256,9 +255,6 @@ async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_ther
     )
     await pg_state.write_slot(
         org, "held", "copy/documents", READY, detail=json.dumps({"model": model}), actor="test"
-    )
-    monkeypatch.setattr(
-        prechecks, "COPY_NAMESPACES", f"SELECT * FROM ({COPY_NAMESPACES}) WHERE org = '{org}'"
     )
     runner: Any = ch_names.NamedClient(ch_client)  # as the migration runner names its database
 

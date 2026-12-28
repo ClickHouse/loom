@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from loom.file_intent import sentences
 from loom.file_lookups import _body, _params
 from loom.file_selection import _OTHER_INTENT
 from loom.file_validators import _attr, _bindings, _member, _name
@@ -30,23 +31,45 @@ _SIDES = {
     **dict.fromkeys(("low", "min", "lower", "minimum"), "lower"),
     **dict.fromkeys(("high", "max", "upper", "maximum"), "upper"),
 }
-_ENDPOINT = r"(upper|lower) (?:bound|boundary|limit|endpoint)"
-_BOUNDARY = re.compile(
-    r"(?i:(?:show (?:me )?the|find the|locate the|point me to the|which|what) "
-    r"(?:check|comparison|condition|guard) (?:in|inside)) ([A-Za-z_]\w*) (?:that )?"
-    r"(rules out|rejects|excludes|accepts|allows|includes) (?:(?:an?|the) [a-z]+|values?|inputs?) "
-    rf"(?:(?:right |exactly )?(?:on|at)|equal to) the {_ENDPOINT} "
-    r"(?:when|if|with) ([a-z]+_(?:in|ex)clusive)"
-    r"(?: (?:is |is set to |set to )| *= *)([Tt]rue|[Ff]alse)[?.]?"
+_LIMIT = r"(?:bound|boundary|limit|endpoint)"
+_ENDPOINT = rf"(?:(?:upper|lower) {_LIMIT}|maximum|minimum)"
+_CHECK = r"(?:check|comparison|condition|guard)"
+_ASK = (
+    r"(?i:(?:show (?:me )?the|find the|locate the|point me to the|where is the|which|what) "
+    rf"{_CHECK})"
 )
+_NAME = r"(?P<name>[A-Za-z_]\w*)"
+_OUTCOME = r"(?P<outcome>rules out|rejects|excludes|accepts|allows|includes)"
+_ACCEPTS = {"accepts", "allows", "includes", "passes"}
+_VALUE = r"(?P<value>(?i:an?|the) [a-z]+|values?|inputs?)"
+_AT = r"(?:(?:right |exactly )?(?:on|at)|equal to)"
+_BOUND = rf"{_VALUE} {_AT} the (?P<endpoint>{_ENDPOINT})"
+_SETTING = (
+    r"(?:when|if|with) (?P<setter>(?:I|we) set )?(?P<option>[a-z]+_(?:in|ex)clusive)"
+    r"(?(setter) to |(?: (?:is |is set to |set to )| *= *))(?P<setting>[Tt]rue|[Ff]alse)"
+)
+_BOUNDARY = re.compile(rf"{_ASK} (?i:in|inside) {_NAME} (?:that )?{_OUTCOME} {_BOUND} {_SETTING}")
+_ACTION = re.compile(rf"{_NAME} {_OUTCOME} {_BOUND} {_SETTING}")
+_RESULT = re.compile(
+    rf"{_BOUND} (?P<outcome>fails|passes) (?:an?|the) {_NAME} "
+    rf"(?:check|validator|validation) {_SETTING}"
+)
+_REFERENCE = re.compile(rf"{_ASK} (?:that )?{_OUTCOME} (?:equality|{_VALUE} {_AT} that {_LIMIT})")
 
 
 def names_boundary(query: str) -> bool:
     """A flag and a boundary in prose cannot prove which side rejects equality."""
+    if "_inclusive" not in query and "_exclusive" not in query:
+        return False
+    if re.search(rf"\b(?:upper|lower) {_LIMIT}\b", query) and re.search(
+        rf"\b{_CHECK} (?:in|inside) ", query, re.I
+    ):
+        return True
+    # An identifier ending in "exclusive" need not be a validator option.
     return (
-        ("_inclusive" in query or "_exclusive" in query)
-        and bool(re.search(rf"\b{_ENDPOINT}\b", query))
-        and bool(re.search(r"\b(?:check|comparison|condition|guard) (?:in|inside) ", query, re.I))
+        bool(re.search(rf"\b{_ENDPOINT}\b", query))
+        and bool(re.search(rf"\b{_ASK}\b", query, re.I))
+        and bool(re.search(rf"\b{_SETTING}\b", query, re.I))
     )
 
 
@@ -83,26 +106,38 @@ def _boundary_key(owner: str, option: str) -> bytes:
     return sha256(f"{owner}\0{option}".encode()).digest()
 
 
-def _boundary_request(catalog: FileCatalog, query: str) -> bytes | None:
-    # An initial condition qualifies the same single comparison.
-    if query.startswith(("With ", "When ", "If ")):
-        condition, comma, question = query.partition(", ")
-        if not comma or not question:
-            return None
-        query = (
-            question.removesuffix("?").removesuffix(".")
-            + " "
-            + condition[:1].lower()
-            + condition[1:]
-        )
-    if not query.isascii() or not (m := _BOUNDARY.fullmatch(query)) or _OTHER_INTENT.search(query):
+def _comparison(query: str) -> re.Match[str] | None:
+    parts = sentences(query)
+    if not parts or len(parts) > 2 or not query.isascii() or _OTHER_INTENT.search(query):
         return None
-    name, outcome, side, option, setting = m.groups()
+    claim = parts[0].text
+    # An initial condition qualifies the same single comparison.
+    if claim.startswith(("With ", "When ", "If ")):
+        condition, comma, claim = claim.partition(", ")
+        if not comma or not claim:
+            return None
+        claim += " " + condition[:1].lower() + condition[1:]
+    if len(parts) == 1:
+        return _BOUNDARY.fullmatch(claim)
+    if parts[0].asked or not (ask := _REFERENCE.fullmatch(parts[1].action)):
+        return None
+    report = _ACTION.fullmatch(claim) or _RESULT.fullmatch(claim)
+    if not report or (report["outcome"] in _ACCEPTS) != (ask["outcome"] in _ACCEPTS):
+        return None
+    if ask["value"] and ask["value"].split()[-1] != report["value"].split()[-1]:
+        return None
+    return report
+
+
+def _boundary_request(catalog: FileCatalog, query: str) -> bytes | None:
+    if not (m := _comparison(query)):
+        return None
+    name, option = m["name"], m["option"]
     bound, _, mode = option.rpartition("_")
-    accepts = (setting.lower() == "true") == (mode == "inclusive")
+    accepts = (m["setting"].lower() == "true") == (mode == "inclusive")
     if (
-        _SIDES.get(bound) != side
-        or accepts != (outcome in ("accepts", "allows", "includes"))
+        _SIDES.get(bound) != _SIDES[m["endpoint"].split()[0]]
+        or accepts != (m["outcome"] in _ACCEPTS)
         or option in catalog._owners
         or not _members(catalog, name)
     ):

@@ -3,24 +3,30 @@
 item set loads whole and every item's list admits the request, a set of items alone with
 no gate asked; the check runs once per distinct item per request, also by tasks that
 build scopes at once, a read with no request memo keeps none past itself, and the check
-never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
-a set whose lists admit the request and an item of which a collection limit refuses it is
-read on the reader's own rows alone, bound to the request's writer, and a read that takes
-such a scope counts the items the limit refuses and names it; a read that serves its own
-rows alone checks only the sets that hold one, or every set when it cannot tell which do,
-under a scope that marks no mirror read; an unverified answer (marked the server's), a failed check,
-no check and a set past the request's item bound admit nothing, and a set past the bound
-is not loaded. The bound counts the item rows a request loaded, once a load succeeds, and
-a set that does not fit refuses itself alone; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
-form field, or as bigints from Postgres, and the statement that finds the caller's own
-sets sends its ids in such parts too, and asks once per request and writer of a set,
-also from scopes built at once."""
+never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling,
+whose scope the request keeps apart from that of a read that counts; a set whose lists
+admit the request and an item of which a collection limit refuses it is read on the
+reader's own rows alone, bound to the request's writer, and a read that takes such a scope
+counts the items the limit refuses and names it; a read that serves its own rows alone
+checks only the sets that hold one to serve them, or every set when it cannot tell which
+do, under a scope that marks no mirror read, as an earlier client's read that serves items
+and its own rows alone checks them, and a copy such a read then serves still marks it; a
+read that serves no item and counts checks every set's items for its count apart, letting
+none in, and names no count when its label sets cannot be read or a set that carries items
+is refused for a grant the gate could not verify; an unverified answer (marked the
+server's), a failed check, no check and a set past the request's item bound admit nothing,
+and a set past the bound is not loaded. The bound counts the item rows a request loaded,
+once a load succeeds, a count's loads within a bound of their own, and a set that does not
+fit refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
+items, the item sets load in parts that each fit a form field, or as bigints from
+Postgres, and the statement that finds the caller's own sets sends its ids in such parts
+too, and asks once per request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,7 +35,16 @@ import pytest
 from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
-from server.core import ch, ch_params, label_scope, per_item_scope, pg, request_work, set_ids
+from server.core import (
+    ch,
+    ch_params,
+    label_scope,
+    naming,
+    per_item_scope,
+    pg,
+    request_work,
+    set_ids,
+)
 from server.core.label_scope import (
     RETIRED_ITEM,
     ItemRef,
@@ -45,6 +60,7 @@ ORG = "acme"
 SHADOW = "c~derived"
 M = "acl-" + "a" * 24
 A, B, C, D = (ItemRef(M, f"https://docs.example.com/{n}") for n in "abcd")
+E, F, G, H = (ItemRef(M, f"https://docs.example.com/{n}") for n in "efgh")
 # 21 and 22 carry items and share B, 23 carries items its entries refuse, 24 none.
 SETS = (
     ShadowSet(21, ("r1#0",), 101, 2),
@@ -224,7 +240,8 @@ async def test_the_tasks_of_one_request_share_its_memo(
     assert namespace_labels.items_memo.get() is None
 
 
-# A profile render's request under `own`: it serves no document.
+# A request under `own`, a bulk read's default or a profile render's: it serves no
+# document.
 OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor="process:sa:w", counts=True)
 
 
@@ -311,8 +328,12 @@ async def test_a_read_that_serves_its_own_rows_reads_every_admitted_set_on_them_
     assert items == [(Items.ADMITTED, True)] and world.check.asked == [[A, B, C]]
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
     assert scope.own_only == {SHADOW: frozenset({21, 22})} and scope.own_actor == "human:x"
-    # It leaves out no other writer's row of a set it serves items of: it counts none.
-    assert scope.clamped == frozenset() and scope.left_out == frozenset()
+    # It leaves out the other writers' rows of those sets, and counts their documents by
+    # what that check verified: no other check runs for the count.
+    assert world.check.counting == [False] and scope.clamped == frozenset()
+    assert scope.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
     # One statement asks which of the shadow's sets that carry items hold a row it wrote.
     assert [(a["actor"], a["shadows"], a["ids"]) for a in world.own_asked] == [
         ("human:x", [SHADOW], [21, 22])
@@ -325,18 +346,29 @@ def _own(own_actor: str) -> PerItemScope:
     return per_item_scope.resolve(per_item_scope.CensusClass.READ, "own", facts)
 
 
-@pytest.mark.parametrize(("held", "asked", "loads"), [({21}, [[A, B]], [[101]]), (set(), [], [])])
+@pytest.mark.parametrize(
+    ("held", "served", "counted", "loads"),
+    [({21}, [[A, B]], [[C]], [[101], [102]]), (set(), [], [[A, B, C]], [[101, 102]])],
+)
 async def test_a_read_that_serves_its_own_rows_checks_only_the_sets_that_hold_one(
-    world: Any, held: set[int], asked: list[list[ItemRef]], loads: list[list[int]]
+    world: Any,
+    held: set[int],
+    served: list[list[ItemRef]],
+    counted: list[list[ItemRef]],
+    loads: list[list[int]],
 ) -> None:
-    """Fails when a request that serves its own per-item rows alone loads and checks the
-    items of a set that holds no row its writer wrote, which it serves no row of: the
-    check reads the items' mirrors and lists, and may confirm a permission upstream, on
-    every automatic recall at the client's default."""
+    """Fails when a request that serves its own per-item rows alone loads and checks, to
+    serve them, the items of a set that holds no row its writer wrote, which it serves no
+    row of: that check reads the items' mirrors and lists, and may confirm a permission
+    upstream, on every automatic recall at the client's default. The request counts what
+    it leaves out, so the items of the other sets are checked after it for the count alone
+    (`label_scope.counts_items`), which confirms nothing upstream and lets no set in."""
     world.own_sets = {(SHADOW, i) for i in held}
     with per_item_scope.bound(_own("human:x")):
         scope = await _read()
-    assert world.check.asked == asked and world.loads == loads
+    checks = list(zip(world.check.asked, world.check.counting, strict=True))
+    assert [a for a, count in checks if not count] == served
+    assert [a for a, count in checks if count] == counted and world.loads == loads
     assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
     assert scope.own_only == ({SHADOW: frozenset(held)} if held else {})
 
@@ -408,6 +440,62 @@ async def test_a_count_of_what_a_request_leaves_out_reads_every_admitted_set_unm
     assert scope.shadows == {SHADOW: (21, 22, 24)}
     assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
     assert world.own_asked == []
+
+
+async def test_an_earlier_client_s_read_checks_the_items_of_its_own_rows_unmarked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an earlier release's read, which serves items as the check admits and only
+    its caller's own rows, checks the items of the sets those rows carry as a read of a
+    mirror: the mark stops its session's automatic reads and saves though it served rows
+    its own writer stored. Each set the check admits is read as before, and the other
+    writers' rows of it are left out and counted."""
+    marks: list[bool] = []
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        marks.append(not per_item_scope.current().checks_rows)
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.get", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    assert (request.items, request.rows) == (Items.ADMITTED, Rows.OWN)
+    with per_item_scope.bound(request):
+        scope = await _read()
+        assert per_item_scope.current() == request
+    assert marks == [False] and world.check.asked == [[A, B, C]]
+    assert scope.shadows == {SHADOW: (21, 22, 24)}
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
+    assert scope.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
+
+
+async def test_a_copy_an_earlier_client_s_search_serves_after_its_label_sets_marks_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the unmarked check of the items of an earlier search's label sets answers
+    the later check of a copy the search serves: the copy goes out unmarked, and the
+    session's automatic reads and saves go on after it read a mirror. The check marks the
+    request as a read plan that serves copies does (`source_access.prepare`)."""
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        if not per_item_scope.current().checks_rows:
+            request_work.mark_mirrored()
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.search", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    assert (request.items, request.rows) == (Items.ADMITTED, Rows.OWN)
+    with request_work.bind(request_work.RequestWork()), per_item_scope.bound(request):
+        await _read()
+        assert not request_work.mirror_marked()
+        assert await namespace_labels.items_admitted(ORG, [A]) == {A}
+        assert request_work.mirror_marked()
+    assert world.check.asked == [[A, B, C], [A]]
 
 
 @pytest.mark.parametrize(("own_read_by", "asked"), [("human:x", 1), ("human:y", 2)])
@@ -631,6 +719,62 @@ async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bou
     assert world.capped == [1] and world.loads == [[101]] and world.check.asked == [[A, B]]
 
 
+@pytest.mark.parametrize("bound", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX"])
+@pytest.mark.parametrize(("sent", "capped"), [(False, []), ("own", [1])])
+async def test_a_counts_check_past_a_bound_reports_no_set_as_refused(
+    world: Any, monkeypatch: pytest.MonkeyPatch, bound: str, sent: object, capped: list[int]
+) -> None:
+    """Fails when the check that only counts what a request leaves out reports a set past
+    a bound in the metric of the sets a read refused unchecked, though it refuses nothing
+    of it, or under `own` reports again the set the check of the caller's own sets
+    reported; or when a count past a bound names a number."""
+    monkeypatch.setattr(label_scope, bound, 1 if bound == "SHADOW_IDS_BOUND_MAX" else 2)
+    world.own_sets = {(SHADOW, 21), (SHADOW, 22)}
+    with per_item_scope.bound(REFUSED if sent is False else _own("human:x")):
+        scope = await _read()
+        assert per_item_scope.uncounted()
+    # Under `own` the count takes what the own check verified of 21's items, and loads
+    # 22's, which the own check could not, within an item rows bound of its own.
+    own = [False, True] if bound == "LABEL_ITEM_ROWS_LOADED_MAX" else [False]
+    assert world.check.counting == ([True] if sent is False else own)
+    assert world.capped == capped
+    assert scope.per_item == {} and scope.shadows == {SHADOW: (24,)}
+    assert scope.own_only == ({} if sent is False else {SHADOW: frozenset({21})})
+
+
+async def test_a_count_takes_none_of_the_item_rows_a_read_of_own_rows_loads(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the item sets one scope of a request loads only to count what it leaves
+    out (a pack section's, a search leg's) use up the item rows the request's reads that
+    serve rows may load, so a later scope of the request (another section, another
+    namespace's leg) refuses the caller's own rows of a set the check admits; or when a
+    count past its own bound names a number, or reports the set it did not load as one a
+    read refused."""
+    other = naming.shadow_of("o")
+    big = ShadowSet(31, ("r1#0",), 201, 4)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        held = {SHADOW: SETS, other: (big,)}
+        return {s: ShadowSets(held.get(s, ())) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 4)
+    world.items[201] = (E, F, G, H)
+    world.own_sets = {(SHADOW, 21)}
+    with per_item_scope.bound(_own("human:x")):
+        counted = await namespace_labels._with_shadows(ORG, LabelScope(targets=("o",)))
+        assert not per_item_scope.uncounted()
+        scope = await _read()
+        assert per_item_scope.uncounted()
+    # The first scope's count loads its set whole, and serves none of it.
+    assert counted.own_only == {} and counted.shadows == {}
+    # The caller's own rows of 21 are served as with no count before them; 22's set,
+    # past the count's own bound, is not loaded, and no read refused it.
+    assert scope.own_only == {SHADOW: frozenset({21})} and scope.own_actor == "human:x"
+    assert world.loads == [[201], [101]] and world.capped == []
+
+
 async def test_a_scope_with_no_set_that_carries_items_waits_on_no_other_check(
     world: Any,
 ) -> None:
@@ -660,6 +804,158 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     scope = await namespace_labels.request_scope(ORG, ("c",))
     assert scope.per_item == {SHADOW: frozenset({21, 22})}
     assert world.check.asked == [[A, B, C]]
+
+
+# A request that sends `false`: it serves no item and no row that carries one, and counts.
+REFUSED = PerItemScope(Items.NONE, Rows.NONE, own_actor="sa:x", counts=True)
+
+
+@pytest.mark.parametrize("ceiling_first", [True, False], ids=["ceiling first", "ceiling last"])
+async def test_a_none_ceiling_and_a_counting_read_of_one_request_build_scopes_apart(
+    world: Any, monkeypatch: pytest.MonkeyPatch, ceiling_first: bool
+) -> None:
+    """Fails when the request's memo answers a read under a `none` ceiling and a read that
+    counts with one scope, though both render under `none`: either the count misses the
+    documents of the rows its scope leaves out, or the ceiling's read counts documents of
+    sets it never checked."""
+
+    async def no_removals(*_: Any) -> tuple[()]:
+        return ()
+
+    async def ceiling() -> LabelScope:
+        with label_scope.per_item_ceiling(Rows.NONE):
+            return await namespace_labels.request_scope(ORG, ("c",))
+
+    monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
+    namespace_labels.scope_memo.set(None)
+    with per_item_scope.bound(REFUSED):
+        if ceiling_first:
+            capped = await ceiling()
+        counted = await namespace_labels.request_scope(ORG, ("c",))
+        if not ceiling_first:
+            capped = await ceiling()
+    assert capped.left_out == frozenset() and capped.per_item == {}
+    assert counted.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
+    # Under `none` neither serves a row of a set that carries items.
+    assert capped.shadows == counted.shadows == {SHADOW: (24,)} and counted.per_item == {}
+    assert world.check.asked == [[A, B, C]] and world.check.counting == [True]
+
+
+@pytest.mark.parametrize(
+    ("op", "counts"),
+    [
+        ("memory.for_file", False),
+        ("session.brief_get", False),
+        ("memory.backlinks", False),
+        ("knowledge.get", False),
+        ("memory.search", True),
+        ("context.pack", True),
+        ("memory.bulk_get", True),
+    ],
+)
+async def test_only_an_op_whose_answer_carries_the_count_checks_items_for_it(
+    world: Any, op: str, counts: bool
+) -> None:
+    """Fails when a request sent `false` to an op whose answer carries no
+    `include_per_item` entry loads and checks its label sets' items to count what it
+    leaves out: one whose output has no `applied` (a coding plugin's per-hook read), or
+    has one and counts nothing (`knowledge.get`). Or when an op whose answer carries the
+    count no longer counts. Neither lets a set that carries items in."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    sent = SimpleNamespace(include_per_item=False)
+    gates.per_item(OPERATIONS_BY_NAME[op], None, sent, transport="mcp")
+    try:
+        scope = await _read()
+    finally:
+        per_item_scope.clear()
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {} and scope.own_only == {}
+    assert world.check.counting == ([True] if counts else [])
+    assert world.loads == ([[101, 102]] if counts else [])
+    left_out = {per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)}
+    assert scope.left_out == (left_out if counts else frozenset())
+
+
+async def _entry_of_a_get(sent: object, *, ceiling: Rows | None = None) -> Any:
+    """The scope a `memory.get` sent `sent` takes, read as the op reads it, and the
+    `include_per_item` entry of its answer."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    op = OPERATIONS_BY_NAME["memory.get"]
+    gates.per_item(op, None, SimpleNamespace(include_per_item=sent), transport="mcp")
+    try:
+        with (
+            per_item_scope.counting_rows(),
+            per_item_scope.counting(),
+            label_scope.per_item_ceiling(ceiling) if ceiling else nullcontext(),
+        ):
+            scope = await _read()
+        return scope, per_item_scope.applied_entry()
+    finally:
+        per_item_scope.clear()
+
+
+@pytest.mark.parametrize(
+    ("sent", "ceiling", "left_out"),
+    [(False, None, None), ("own", None, None), (False, Rows.NONE, 0)],
+    ids=["false", "own", "under a none ceiling"],
+)
+async def test_unread_label_sets_name_no_count(
+    world: Any, monkeypatch: pytest.MonkeyPatch, sent: object, ceiling: Rows | None, left_out: Any
+) -> None:
+    """Fails when a read that counts what it leaves out answers a number though its label
+    sets could not be read: they may carry items whose rows it leaves out unchecked, so
+    its entry names no count, as for a set past a bound. Under a `none` ceiling, where no
+    item is checked, the count stands."""
+
+    async def unread(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", unread)
+    scope, entry = await _entry_of_a_get(sent, ceiling=ceiling)
+    assert scope.shadows_unread and scope.shadows == {} and scope.left_out == frozenset()
+    assert entry is not None and entry.left_out == left_out
+    assert world.loads == [] and world.check.asked == []
+
+
+@pytest.mark.parametrize("sent", [False, "own"])
+async def test_a_set_refused_for_an_unverified_grant_names_no_count(
+    world: Any, monkeypatch: pytest.MonkeyPatch, sent: object
+) -> None:
+    """Fails when a read that counts what it leaves out answers a number though the gate
+    could not verify a grant a set that carries items names: the set is refused, and its
+    rows are left out with no check of their items, so its entry names no count."""
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        return None if name == "r1" else False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    scope, entry = await _entry_of_a_get(sent)
+    assert scope.shadows_unread and scope.shadows == {} and scope.left_out == frozenset()
+    assert entry is not None and entry.left_out is None
+    assert world.unverified == 1 and world.check.asked == []
+
+
+async def test_an_op_whose_answer_drops_the_count_still_serves_the_callers_own_rows(
+    world: Any,
+) -> None:
+    """Fails when a request sent `own` to an op whose answer carries no count
+    (`memory.for_file`) stops serving the caller's own rows of a set the check admits, or
+    checks the other sets' items for a count its answer drops."""
+    world.own_sets = {(SHADOW, 21)}
+    per_item_scope.bind(_own("human:x"), answers=False)
+    try:
+        scope = await _read()
+    finally:
+        per_item_scope.clear()
+    assert scope.own_only == {SHADOW: frozenset({21})} and scope.own_actor == "human:x"
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert world.check.asked == [[A, B]] and world.check.counting == [False]
+    assert world.loads == [[101]] and scope.left_out == frozenset()
 
 
 _FACTS = per_item_scope.RequestFacts(op="memory.instructions_plan", transport="http")
@@ -828,6 +1124,75 @@ async def test_a_writes_check_of_its_items_counts_as_no_read(world: Any) -> None
     # A read later in the request takes the write's verified answer.
     assert await namespace_labels.items_admitted(ORG, [A, B]) == frozenset({A, B})
     assert world.check.asked == [[A], [A, B]]
+
+
+async def test_a_scope_serving_no_item_checks_its_label_sets_items_apart(world: Any) -> None:
+    """Fails when a request that serves no item and counts checks no label set's items for
+    its count, so it counts none of the rows it leaves out, or lets a set in by that
+    check, or when its checks answer the request's other checks of items (a task line's),
+    which under such a scope admit none."""
+    world.own_sets = {(SHADOW, 21)}
+    with per_item_scope.bound(OWN):
+        scope = await _read()
+        # The caller's own rows of 21 are served, by the check of the sets holding them.
+        assert scope.per_item == {} and scope.own_only == {SHADOW: frozenset({21})}
+        assert scope.shadows == {SHADOW: (24,)} and scope.own_actor == "process:sa:w"
+        # Every other row of 21 and 22 is left out, and counted by its items.
+        assert scope.left_out == {
+            per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+        }
+        await namespace_labels.items_admitted(ORG, [A])
+    # A scope that serves items checks a label set's items as any other check.
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        await _read()
+        await namespace_labels.items_admitted(ORG, [A])
+    # The count takes what the own check verified of A and B, and checks C alone.
+    assert world.check.asked == [[A, B], [C], [A], [A, B, C]]
+    assert world.check.counting == [False, True, False, False]
+
+
+async def test_a_listing_that_counts_its_rows_checks_no_item_for_a_count(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a scope that a listing counting the rows it leaves out themselves loads
+    (`memory.list` sent `false`) counts the documents of those rows too, so its entry
+    counts each left-out row twice, or when the request's memo answers another read of the
+    request, which counts those documents, with that scope."""
+
+    async def no_removals(*_: Any) -> tuple[()]:
+        return ()
+
+    monkeypatch.setattr(namespace_labels.grant_cache, "org_value", no_removals)
+    namespace_labels.scope_memo.set(None)
+    with per_item_scope.bound(REFUSED):
+        with per_item_scope.counting_listed_rows():
+            listed = await namespace_labels.request_scope(ORG, ("c",))
+        counted = await namespace_labels.request_scope(ORG, ("c",))
+    assert listed.left_out == frozenset() and listed.shadows == {SHADOW: (24,)}
+    assert counted.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
+    assert world.check.asked == [[A, B, C]] and world.check.counting == [True]
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["verified", "unverified"])
+async def test_a_count_of_label_sets_items_takes_what_a_served_check_verified(
+    world: Any, verified: bool
+) -> None:
+    """Fails when a request that serves no item reads a label set's items again for its
+    count after a read under `checking_rows` (a pack's profile section) verified their
+    lists, or takes an answer that read could not verify, which would count none of the
+    rows it leaves out."""
+    world.check.admits = {A, B} if verified else None
+    with per_item_scope.bound(OWN):
+        with per_item_scope.checking_rows():
+            await _read()
+        world.check.admits = {A, B}
+        scope = await _read()
+    # C's list refuses the request either way: only 21's rows count, and none is read.
+    assert scope.per_item == {} and scope.shadows == {SHADOW: (24,)}
+    assert scope.left_out == {per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B)}
+    assert world.check.counting == ([False] if verified else [False, True])
 
 
 async def test_the_item_sets_load_once_per_request(world: Any) -> None:

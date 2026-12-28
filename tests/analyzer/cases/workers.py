@@ -108,6 +108,8 @@ async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
         thread_id="s1" if c["user_id"] else None,
+        # The class memory.ask's dated-turn recall leaves out under its hold.
+        exclude_class="external" if c["filters"] else None,
     )
     relevance = c["order"] == "relevance"
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
@@ -809,9 +811,9 @@ def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
-    if "LIMIT 1 BY subject, relation, object, memory_key" in sql:
+    if "ORDER BY subject, relation, object, memory_key" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
-    if "LIMIT 1 BY entity_a, entity_b, memory_key" in sql:
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
         return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
@@ -853,8 +855,8 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.link_page(ch, tables, **scope, after="", limit=10)
-        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
         await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
         await store.written_rows_linking_another_value(
             ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
@@ -1267,6 +1269,21 @@ async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await steps_ledgers._end_ledger_transfers(["t"], ch)
 
 
+async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
+    key, the stored states of a page, a page of the stored gone sets after a key, a shadow's
+    gone sets, and the heads that carry them."""
+    from server.memory.store import label_item_upkeep as store
+
+    shadow = f"{NS}~derived"
+    await store.orgs(refused=[ORG])
+    await store.carried_sets(ORG, (shadow, 7), store.PAGE)
+    await store.states(ORG, [(shadow, 7), (shadow, 9)])
+    await store.stored_gone(ORG, (shadow, 7), store.STORED_MAX)
+    await store.gone_in(ORG, shadow)
+    await store.rows_carrying(ORG, shadow, [7, 9])
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1423,6 +1440,12 @@ def cases() -> list[Case]:
         Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
         Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
         Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
+        Case(
+            "workers.label_item_upkeep",
+            "server.memory.store.label_item_upkeep",
+            _label_item_upkeep,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

@@ -19,6 +19,7 @@ import { HeldCases } from "../../components/SuiteHoldNotice";
 import { SectionHeading } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
 import { SourceProfileSection } from "../SourceProfileSection";
+import { DecisionMining } from "./DecisionMining";
 
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
@@ -28,14 +29,14 @@ export const CONTENT_EMPTY = "No file of this source waits for a regression suit
 export const EXTRACTORS_SINCE = "Since this version first ran";
 
 /**
- * The place's administrator's view of what the source's copies hold: the files a required
- * regression suite holds back, then, for a source this server syncs, the reference
- * extractors its profile runs, and its link profile, which a source assigned to a worker
- * subject takes too. The extractors and the defaults the editor offers are the
- * namespace's list answer's, which inspect does not hold: the page's (`listed`) when it
- * has read one, which an apply that changed the profile has the page read again
- * (`onChanged`), else one read here, and again after each such apply. The field classes a
- * facet rule may name are the grant list's.
+ * The place's administrator's view of what the source's copies hold: its decision mining
+ * (`DecisionMining`), the files a required regression suite holds back, then, for a source
+ * this server syncs, the reference extractors its profile runs, and its link profile, which
+ * a source assigned to a worker subject takes too. The extractors and the defaults the
+ * editor offers are the namespace's list answer's, which inspect does not hold: the page's
+ * (`listed`) when it has read one, which an apply that changed the profile has the page
+ * read again (`onChanged`), else one read here, and again after each such apply. The field
+ * classes a facet rule may name are the grant list's.
  */
 export function Content({
   org,
@@ -43,6 +44,8 @@ export function Content({
   detail,
   listed,
   onChanged,
+  onMiningChanged,
+  onShowWaiting,
 }: {
   org: string;
   namespace: string;
@@ -51,6 +54,10 @@ export function Content({
   listed?: ExtractorListing;
   /** The server stored a change of the source's profile. */
   onChanged?: () => void;
+  /** The server stored a change of the source's decision mining. */
+  onMiningChanged: () => void;
+  /** Shows the channels waiting for the mining notice in the details' waiting list. */
+  onShowWaiting?: () => void;
 }) {
   // A source worker's own registration takes no profile: its items are its worker's. An
   // assigned source's copies take its profile at their next upload, and the list counts
@@ -92,6 +99,13 @@ export function Content({
   );
   return (
     <div className="space-y-6">
+      <DecisionMining
+        org={org}
+        namespace={namespace}
+        detail={detail}
+        onChanged={onMiningChanged}
+        onShowWaiting={onShowWaiting}
+      />
       <HeldFiles org={org} namespace={namespace} detail={detail} />
       {synced && (
         <Extractors listed={shown} error={listed ? null : listError} source={detail.name} namespace={namespace} />

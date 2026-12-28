@@ -1454,6 +1454,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "private_candidates_visible_in",
                     "reach",
                     "reviews_for",
+                    "writes_target",
                 }:
                     continue  # fmt: skip
                 for kw in call.keywords:
@@ -1517,8 +1518,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         # A label set that names a namespace whose grant cannot be read hides the derived
-        # shadow rows that carry the set, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_admission", cond),
+        # shadow rows that carry the set; the check's one caller, `_admission`, marks the
+        # request the server's.
+        ("server/auth/namespace_labels.py", "_gate_check", never),
         # (the targets a lapse dry run lists and its confirm hashes, which Loom finds itself:
         # one whose grant cannot be read leaves no trace in the reply and marks the request
         # the server's)
@@ -1566,6 +1568,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "_verdicts", cond),
+        # (a row read by id that only an open publication request may let the caller read:
+        # an unverified verdict with no request admitting the row answers as for a missing
+        # row and marks)
+        ("server/memory/app/id_namespace.py", "requested_only", cond),
         # (the namespaces of rows a person erasure's requester added: an unverified verdict
         # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
         ("server/erasure/app/speaker_added.py", "_reads", cond),
@@ -1589,6 +1595,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of a live operation draft's approval, which answers as for a
         # missing draft: an unverified verdict marks.
         ("server/live/app/proven.py", "approve_draft", cond),
+        # The admin check of a delete of a row that reads for nobody, which answers as for a
+        # missing row: an unverified verdict marks.
+        ("server/memory/app/items_gone.py", "_may_delete", cond),
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
@@ -1654,6 +1663,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's label view lists the lapsed removals Loom finds itself: one whose
         # namespace's reach cannot be read is left out, and the row is served whole.
         ("server/memory/app/labels.py", "view_of", never),
+        # A read's label view is served either way; the writer check of a row's target picks
+        # whether it offers Publish and Share, which a check that cannot be read leaves off.
+        ("server/memory/app/disclosure.py", "row_facts", never),
         # A declassify's role checks, a dropped namespace, the readers of a target's
         # Declared complete writes and the namespaces a list names: a refusal or a hidden
         # name an unread grant decided marks the request the server's.

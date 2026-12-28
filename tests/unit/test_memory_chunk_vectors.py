@@ -4,15 +4,16 @@ memory worker runs, and how a search's chunk leg reads a namespace's chunk graph
 state, the graph read and ClickHouse.
 
 A defect these fail on: the spec's migration that is not the file creating both tables;
-a chunk index that reads or writes the memory index's `build` or purge rows, or a
-memory index that reads the chunk index's; a `build` row of the chunk index whose kept
+a chunk index that reads or writes the memory index's `build` or purge rows, that
+follows one memory scope's method alone or a scope's reset, or a memory index that reads
+the chunk index's; a `build` row of the chunk index whose kept
 graph is not seen, or one of the memory index's that counts a namespace as the chunk
 index's; a copied row that is tombstoned, of another model or width, or that carries
 the text; a relabelled chunk's second row left out of `worn`; a pass that does not
 build both indexes in one budget, that always runs one index first, or that names the
 chunk plane's outcomes as the memory plane's; a chunk write whose index rows are sent
-after its chunks; a chunk graph that serves a namespace whose memory method is not
-`hnsw`, whose chunk build is not ready or vouched for, a request whose terms keep few
+after its chunks; a chunk graph that serves a namespace where neither memory scope's
+method is `hnsw`, whose chunk build is not ready or vouched for, a request whose terms keep few
 of a chunk's parents, label removals, a page past the ceiling, a read that failed, or
 identity bounds that keep a small share of the index; a chunk's revised text proposed
 at the distance of the text it replaced; a stage 1 over the graph's chunks that reads
@@ -35,6 +36,7 @@ from server.core import label_scope
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.erasure.app import saga_steps
 from server.memory.app import vector_index_build
 from server.memory.app.retrieval import chunks
@@ -80,8 +82,9 @@ def test_the_chunk_index_migration_is_the_file_that_creates_both_tables() -> Non
     assert "PARTITION BY (org, namespace, embedding_model)" in create
 
 
-def test_the_chunk_index_owns_its_build_and_purge_rows_and_follows_the_method() -> None:
+def test_the_chunk_index_owns_its_build_and_purge_rows_and_follows_the_scopes() -> None:
     assert [MEMORY_CHUNK_INDEX.slot(k) for k in (vi.METHOD, vi.RESET)] == ["method", "reset"]
+    assert MEMORY_CHUNK_INDEX.follows == MEMORY_INDEX.scopes == ("private", "shared")
     assert MEMORY_CHUNK_INDEX.slot(vi.BUILD) == CHUNK_BUILD
     assert MEMORY_CHUNK_INDEX.slot(vi.PURGE) == "purge/memory/chunks"
     assert MEMORY_INDEX.slot(vi.BUILD) == vi.BUILD and MEMORY_INDEX.slot(vi.PURGE) == vi.PURGE
@@ -89,7 +92,13 @@ def test_the_chunk_index_owns_its_build_and_purge_rows_and_follows_the_method() 
     memory_sql = index_state.sql(MEMORY_INDEX)
     assert f"slot = '{CHUNK_BUILD}'" in chunk_sql.build_states
     assert "slot = 'purge/memory/chunks'" in chunk_sql.build_states
-    assert f"slot = '{vi.METHOD}'" in chunk_sql.build_states  # the shared method row
+    # The namespace's method row and each memory scope's own; the namespace's reset row
+    # and its own, never a scope's, whose set may leave the chunk graph serving.
+    for slot in (vi.METHOD, "method/memory/private", "method/memory/shared"):
+        assert f"'{slot}'" in chunk_sql.build_states, slot
+    assert MEMORY_CHUNK_INDEX.own_reset == "reset/memory/chunks"
+    assert f"slot IN ('reset', '{MEMORY_CHUNK_INDEX.own_reset}')" in chunk_sql.build_states
+    assert "reset/memory/private" not in chunk_sql.build_states
     assert "'purge/memory/chunks'" in chunk_sql.write_purge
     assert "'purge_due/memory/chunks'" in chunk_sql.write_purge_due
     assert "memory/chunks" not in memory_sql.build_states + memory_sql.write_purge
@@ -99,7 +108,7 @@ def test_the_chunk_scope_serving_hnsw_names_the_chunk_graph_table() -> None:
     values = index_state.SlotValues(
         {(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY, (NS, CHUNK_BUILD): vi.READY}
     )
-    chunk = methods.method_from(values, NS, "memory", leg.CHUNK_SCOPE)
+    chunk = methods.method_from(values, NS, "memory", CHUNKS_SCOPE)
     assert (chunk.serving, chunk.table) == (vi.HNSW, MEMORY_CHUNK_INDEX.index_table)
     assert methods.method_from(values, NS, "memory").table == MEMORY_INDEX.index_table
 
@@ -109,21 +118,31 @@ def _state_row(slot: str, value: str, **detail: Any) -> dict[str, Any]:
 
 
 def test_a_write_takes_the_targets_of_its_own_build_row() -> None:
+    """The chunk index's targets are its own `build` row's, while either memory scope's
+    method, its own row or with none the namespace's, is `hnsw`."""
     rows = [
         _state_row(vi.METHOD, vi.HNSW),
-        _state_row(vi.BUILD, vi.READY, model="m", width=8),
+        _state_row("build/memory/private", vi.READY, model="m", width=8),
         _state_row(CHUNK_BUILD, "filling", model="m", width=4),
     ]
-    assert vi.build_targets(rows) == {NS: ("m", 8)}
-    assert vi.build_targets(rows, MEMORY_CHUNK_INDEX.slot(vi.BUILD)) == {NS: ("m", 4)}
-    assert vi.build_targets(rows[1:], CHUNK_BUILD) == {}  # no `hnsw` method row
+    assert vi.build_targets(rows, MEMORY_INDEX) == {(NS, "private"): ("m", 8)}
+    assert vi.build_targets(rows, MEMORY_CHUNK_INDEX) == {(NS, ""): ("m", 4)}
+    assert vi.build_targets(rows[1:], MEMORY_CHUNK_INDEX) == {}  # no `hnsw` method row
+    shared = [_state_row("method/memory/shared", vi.HNSW), rows[2]]
+    assert vi.build_targets(shared, MEMORY_CHUNK_INDEX) == {(NS, ""): ("m", 4)}
+    scans = [_state_row(f"method/memory/{s}", vi.EXACT) for s in ("private", "shared")]
+    assert vi.build_targets([*rows, *scans], MEMORY_CHUNK_INDEX) == {}
 
 
 def test_a_chunk_build_that_keeps_its_old_graph_is_seen_by_the_chunk_index_alone() -> None:
     kept = {"namespace": NS, "slot": CHUNK_BUILD, "value": "filling", "keeps_old_graph": 1}
-    assert vi.keeps_old_graph(kept, CHUNK_BUILD) and not vi.keeps_old_graph(kept)
-    assert not vi.keeps_old_graph({**kept, "value": vi.READY}, CHUNK_BUILD)
-    assert index_state.SlotValues.of_rows([kept], CHUNK_BUILD).serving_graphs == {(NS, CHUNK_BUILD)}
+    builds = index_state.unit_slots(MEMORY_CHUNK_INDEX, vi.BUILD)
+    assert builds == (CHUNK_BUILD,)
+    assert vi.keeps_old_graph(kept, builds) and not vi.keeps_old_graph(kept)
+    assert not vi.keeps_old_graph({**kept, "value": vi.READY}, builds)
+    assert index_state.SlotValues.of_rows([kept], MEMORY_CHUNK_INDEX).serving_graphs == {
+        (NS, CHUNK_BUILD)
+    }
     assert index_state.SlotValues.of_rows([kept]).serving_graphs == frozenset()
 
 
@@ -138,8 +157,8 @@ async def test_each_index_counts_a_namespace_indexed_by_its_own_build_row(
         {"namespace": "memory-kept", "slot": vi.BUILD, "value": "filling", "keeps_old_graph": 1},
         {"namespace": "chunks-kept", "slot": CHUNK_BUILD, "value": "filling", "keeps_old_graph": 1},
     ]
-    assert vi.indexed_namespaces(rows) == {"memory-kept"}
-    assert vi.indexed_namespaces(rows, CHUNK_BUILD) == {"chunks-kept"}
+    assert vi.indexed_namespaces(rows, MEMORY_INDEX) == {"memory-kept"}
+    assert vi.indexed_namespaces(rows, MEMORY_CHUNK_INDEX) == {"chunks-kept"}
 
     async def read_state(spec: Any, org: str) -> list[dict[str, Any]]:
         return rows
@@ -298,7 +317,7 @@ async def test_a_pass_builds_both_indexes_in_one_budget_each_first_in_turn(
         orders.append(tuple(plane for plane, _ in ran))
     assert set(orders[:2]) == {(memory, chunks_plane), (chunks_plane, memory)}
     assert orders[2] == orders[0]
-    assert chunks_plane.spec is MEMORY_CHUNK_INDEX and chunks_plane.store is chunk_repo
+    assert chunks_plane.spec is MEMORY_CHUNK_INDEX and chunks_plane.store_of("") is chunk_repo
     assert chunks_plane.indexes == INDEX_SPECS
 
 
@@ -321,9 +340,9 @@ def _q(**over: Any) -> SearchQuery:
 class _Verified:
     def __init__(self, why: str = "", rescored: int = 100) -> None:
         self.why, self.rescored = why, rescored
-        self.states = {NS: self}
+        self.states = {(NS, ""): self}
 
-    def refusal(self, namespace: str, *, model: str, width: int) -> str:
+    def refusal(self, namespace: str, scope: str = "", *, model: str, width: int) -> str:
         return self.why
 
     def rescored_rows(self) -> int:

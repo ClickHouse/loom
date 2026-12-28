@@ -106,9 +106,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `facet_person_grouping`, a default answer set or label settings sends no setting that
     # server knows, so it refuses it with a 422 (`supply at least one collection setting`)
     # and stores nothing. So does a call that sends only the per-item limits, which a
-    # current server echoes. A server that does not keep decision categories treats
-    # `decision_categories` alike: it names the field in `ignored_args` beside another
-    # setting it writes, and refuses a call that sends only the list with that 422.
+    # current server echoes. A server that does not keep decision categories or upload
+    # mining treats `decision_categories` and `mine_uploads` alike: it names the field in
+    # `ignored_args` beside another setting it writes, and refuses a call that sends only
+    # that field with that 422.
     "collection.settings_set": {
         "assistant_default_namespaces": "",
         "attribution_opt_out_add": "",
@@ -121,9 +122,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "mine_uploads": "",
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    # A server a release behind stores a turn for every reader of its thread and names
+    # `per_item_outcome` in `ignored_args`.
+    "conversation.append": {**_PER_ITEM_FIELDS},
+    "conversation.import": {**_PER_ITEM_FIELDS},
+    "conversation.save_message": {**_PER_ITEM_FIELDS},
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
     "conversation.search": {"page": ""},
@@ -180,8 +187,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
     # grouping names it. A server that stores `label_person_writes` echoes it; one a release
-    # behind names the other label settings in `ignored_args`, a default answer set and
-    # `decision_categories` likewise.
+    # behind names the other label settings in `ignored_args`, a default answer set,
+    # `decision_categories` and `mine_uploads` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -202,6 +209,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "mine_uploads": "",
         "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -582,7 +590,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].entity_types": "types_resolved",
     },
     # The answer echoes no class: `ignored_args` alone tells.
-    "memory.set_from_messages": {"source_class": ""},
+    "memory.set_from_messages": {"source_class": "", **_PER_ITEM_FIELDS},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
     # A server a release behind lists the first ops again for a continuation's `cursor`,

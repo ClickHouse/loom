@@ -50,6 +50,7 @@ from server.knowledge.domain.sealed_documents import (
     source_key_ref,
 )
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -458,6 +459,37 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         sorted(set(uris)),
     )
     return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
+
+
+async def head_lists_with_metadata(
+    org: str, namespace: str, uris: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """`head_lists`, each list with the head's `metadata` (a JSON object as text) where it
+    may name the embedded parts its text holds (`PARTS_INLINE_KEY`), '' elsewhere, from
+    the same read: a list refresh reads every copy of a source, and a copy that names none
+    ships only its list. Text Postgres cannot store is kept encoded (`pg.keep_text`), so
+    such metadata is read whole."""
+    uris = [u for u in uris if not pg.unstorable(u)]
+    if not uris or pg.unstorable([org, namespace]):
+        return {}
+    got = await pg.fetch(
+        "SELECT source_uri, row->'access_json' AS access_json, "
+        "CASE WHEN jsonb_typeof(row->'metadata') = 'object' "
+        "OR strpos(row->>'metadata', $4) > 0 THEN row->'metadata' END AS metadata "
+        "FROM loom.knowledge_heads "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) AND NOT deleted",
+        org,
+        namespace,
+        sorted(set(uris)),
+        PARTS_INLINE_KEY,
+    )
+    return {
+        str(r["source_uri"]): (
+            str(pg.restore_text(r["access_json"]) or ""),
+            str(pg.restore_text(r["metadata"]) or ""),
+        )
+        for r in got
+    }
 
 
 class HeadRevision(NamedTuple):

@@ -93,7 +93,10 @@ def test_every_audit_reader_scopes_a_naming_row_and_the_default_withholds(
     event: str, stored: str, names: set[str], count: str
 ) -> None:
     assert OPERATIONS_BY_NAME[event].audit
-    assert caller_audit_subject(event, stored, listed_namespaces=frozenset(names)) == stored
-    assert json.loads(caller_audit_subject(event, stored))[count] == len(names)
+    assert (
+        caller_audit_subject(event, stored, org="acme", listed_namespaces=frozenset(names))
+        == stored
+    )
+    assert json.loads(caller_audit_subject(event, stored, org="acme"))[count] == len(names)
     # Another event naming the same fields is answered as stored.
-    assert caller_audit_subject("memory.set", stored) == stored
+    assert caller_audit_subject("memory.set", stored, org="acme") == stored

@@ -205,7 +205,7 @@ EXTRACTED_CONFIDENCE = 0.5
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
 # What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
-# holds it (`slack_sources.copy_mining_hold`).
+# holds it (`mining_notice.copy_mining_hold`).
 _NOTICE_HELD: Final[dict[MiningHold, str]] = {
     "notice": "post the source's notice that names decision mining in the channel and "
     "confirm it first",
@@ -277,6 +277,9 @@ class RecordReport:
     # lease was busy, or the target or this document's edge on it moved since the read):
     # reported as a transient refusal too, so the mining worker mines the document again.
     retry: str = ""
+    # The decision its placement found is being stated again after a privacy removal
+    # (`placing.Placed.rederiving`): the run reports it as its re-derivation wait.
+    rederiving: bool = False
     # The reason of the 503 the label of the decisions its placement found answered
     # (`placing.Placed.label_wait`), or that of the decisions of another scope it was
     # compared with (`placing.scope_match`): the run reports it as its label wait.
@@ -381,6 +384,11 @@ class ExtractReport:
     # removal, or a candidate waits. One that carries none waits with every document of
     # its namespace.
     label_wait_own: bool = False
+    # A candidate was left because the decision its placement found is being stated again
+    # after a privacy removal (`RecordReport.rederiving`), which may last until the
+    # removal's deadline: the run wrote its other candidates, and a caller that retries
+    # waits for it, counting no try, until a run places the candidate.
+    rederive_wait: bool = False
     # What the placement's model calls spent (`_lineage_call`), part of the run's spend:
     # the mining worker books it to the source apart from the extraction's.
     lineage_usd: float = 0.0
@@ -711,14 +719,14 @@ async def extract_document(
     source (`document_reads.rolling_window`) is refused before any chunk read or model
     call, a dry run too: a decision would outlive the copy's window, and the model's
     answer cache would keep text derived from it. So is a Slack copy whose channel's
-    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
+    members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
     `notice_checked`: the sync worker's leg left such copies out already. A document of an
     access mirror is refused before any read, and one whose decisions cannot take the
     label derived from it (`_label`) before any chunk read. One written again while the run
     read it waits (`_moved`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
     from server.knowledge.app.document_reads import document_chunks, ordinary_read, rolling_window
-    from server.knowledge.app.slack_sources import copy_mining_hold
+    from server.knowledge.app.mining_notice import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
     if is_mirror_name(namespace):
@@ -838,6 +846,8 @@ class _Unlabelled(NamedTuple):
 
 # The label wait for every live build to keep removals: it lasts until the fleet mark.
 _FLEET_WAIT: Final = "rollout_incomplete"
+# The note of a candidate left while its decision is being stated again.
+_REDERIVING: Final = "its remaining sources are stating it again after a privacy removal"
 # What a label that cannot be stored or read yet waits for, by the reason its 503 names,
 # and what a document written again while the run read it waits for (`_moved`).
 _LABEL_WAITS: Final[dict[str, str]] = {
@@ -1475,7 +1485,9 @@ async def _write_kept(
 
 
 def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: str) -> None:
-    """Note on the run's report what the candidate of `rec` left for a later run."""
+    """Note on the run's report what the candidate of `rec` left for a later run, which
+    the mining worker mines the document again for: a label it waits for, a transient
+    refusal, or a decision its remaining sources are stating again."""
     if rec.label_wait:
         # A wait, as for the document's own label, which the mining worker counts no try
         # for until it has waited out its passes. A wait for the fleet mark stays the
@@ -1488,6 +1500,10 @@ def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: st
         # A transient refusal: the mining worker mines the document again for it.
         reason = f"{rec.memory_key}: deferred: {rec.retry}"
         report.dropped.append(Dropped(section, reason, quote, refused=True))
+    if rec.rederiving:
+        # A wait, never a failed try: the mining worker mines the document again until the
+        # re-derivation ended and a run places the candidate.
+        report.rederive_wait = True
 
 
 def _handled(rec: RecordReport, state: _Kept, written: set[str]) -> None:
@@ -3099,8 +3115,11 @@ def _placed_report(rec: RecordReport, placed: placing.Placed) -> RecordReport:
     rec.action = placed.kind
     rec.retry = placed.retry
     rec.label_wait = placed.label_wait
+    rec.rederiving = placed.rederiving
     if wait := placed.label_wait:
         rec.note = f"could not label it yet ({wait}): {_LABEL_WAITS.get(wait, wait)}"
+    elif placed.rederiving:
+        rec.note = f"under {placed.key}: {_REDERIVING}, so a run after that places it"
     elif placed.key and placed.key != rec.memory_key:
         rec.note = f"under {placed.key}"
     rec.memory_key = placed.key or rec.memory_key
@@ -3395,7 +3414,10 @@ async def _a_source(
     )
     rec.action = placed.kind
     rec.retry = placed.retry
-    if placed.kind == "deferred":
+    rec.rederiving = placed.rederiving
+    if placed.rederiving:
+        rec.note += f"; {_REDERIVING}, so its edge stands until a run after that places it"
+    elif placed.kind == "deferred":
         rec.note += "; its placement was deferred, so its edge stands until a run places it"
     else:
         state.placed_onto.add(key)

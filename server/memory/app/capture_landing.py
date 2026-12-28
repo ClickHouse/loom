@@ -16,7 +16,7 @@ import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import batched, zip_longest
-from typing import Any
+from typing import Any, Final
 
 from server.core import instances, pg
 from server.core.ch_errors import retry_may_pass
@@ -33,6 +33,8 @@ from server.observability import metrics
 
 log = logging.getLogger(__name__)
 
+# The stage of `loom.memory.drops` a capture refused for good is counted at.
+DROP_STAGE: Final = "capture_landing"
 _SESSION_ENTRIES = 2000  # not a setting: the entries one read of `land_session` lands
 # A landing left for later meets every capture while the store refuses; one line a minute.
 _LEFT = LogEvery(60.0)
@@ -138,7 +140,7 @@ async def _refuse(entry: Entry, e: Exception, ch: _CHClient) -> None:
     )
     await capture_inbox.delete([entry.key], ch=ch)
     reason = "blacklisted" if isinstance(e, _Blacklisted) else "refused"
-    metrics.record_memory_drop(stage="capture_landing", reason=reason)
+    metrics.record_memory_drop(stage=DROP_STAGE, reason=reason)
     if isinstance(e, _Blacklisted):
         await blacklist_guard.note_hit(e.pattern_id)
 

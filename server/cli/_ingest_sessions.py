@@ -26,6 +26,7 @@ from server.cli._client import (
     agent_mode,
     connect,
     given_token_org,
+    json_headers,
     jwt_claims,
     loom_config,
     not_signed_in,
@@ -375,12 +376,9 @@ def _token_org(token: str) -> str:
 
 
 def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTarget:
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
     return ImportTarget(
         base=str(args.server_url).rstrip("/"),
-        headers=headers,
+        headers=json_headers(token, may_declare=False),
         # The token's org: authz checks the body's org against it.
         org=str(_arg(args, "org") or "") or _token_org(token),
         namespace=str(_arg(args, "namespace") or ""),

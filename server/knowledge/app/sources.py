@@ -180,9 +180,13 @@ from server.knowledge.app import (
     legal_holds,
     link_checks,
     mail_guard,
+    mining_view,
+    mirror_readiness,
     mode_advice,
+    overlap,
     screening,
     source_access,
+    source_covering,
     source_draw,
     source_gates,
     source_items_view,
@@ -212,11 +216,11 @@ from server.knowledge.domain import (
     failures,
     kinds,
     mining,
+    mining_defaults,
     modes,
     rate_budget,
     recording_scope,
     reference_rules,
-    rolling,
 )
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import slack as slack_domain
@@ -302,11 +306,56 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+# A connected or crawl source's mode keeps its copies in the mirror, read per item.
+_ACCESS_BY_MODE = (
+    "access: a connected or crawl source is always mirrored, each copy read by the readers "
+    "its upstream list admits; send access mirrored or leave it out"
+)
+# A shared add's `access: namespace` where its kind options keep the copies for members.
+_ACCESS_BY_OPTIONS = (
+    "access: namespace, but the kind options keep the private channels' or teams' copies, "
+    "or a participants audience's meetings, for their members; leave access out or send "
+    "mirrored"
+)
+# A per-item Drive add whose account the store does not tell who a file is shared with.
+_PERMISSIONS_UNREAD = (
+    "access: mirrored reads each file's permission list, and the store refuses the "
+    "credential's account the list of the newest file it listed; give the account a role "
+    "that may share the files, such as Editor, or leave access out"
+)
+# A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
+# item's permission list, and the kind's own per-member path where it has one: a private
+# container's members, or a meeting's attendees.
+_CAPABILITY_MISSING = (
+    "access: mirrored needs a kind whose conformance run proves document_permissions, and "
+    "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
+)
+_MEMBERS_INSTEAD = (
+    "set kind_options.{option}.access to members, which keeps each private copy for its "
+    "members, or "
+)
+_ATTENDEES_INSTEAD = (
+    "set config.audience to participants, which keeps each meeting for its attendees, or "
+)
+# A shared Drive source read per item: its turns keep their own sync state under the
+# namespace's mirror, which check, rotate, sync_now and a change of what it reads do not
+# read or clear, so its credential and what it reads change only by a new add. A removed
+# mirrored source keeps its name (`_require_free`), so that add takes another.
+_PER_ITEM_FIXED = (
+    "source {name!r} is read per item: check, rotate, sync_now and a change of its items, "
+    "file kinds, kind options or config do not serve it, and its sync passes keep it "
+    "current; to give it another credential or change what it reads, remove it with its "
+    "documents and add a new source under another name"
+)
 _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
     "knowledge.source.update once the source is added"
 )
 _NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes them"
+_DUPLICATE_SHARED = (
+    "duplicate_reason: only a source holding its own credential that Loom syncs records why "
+    "it is kept beside another registration of its upstream"
+)
 _RATE_ADMIN = "rate_budget is set by a namespace administrator"
 _RATE_CRAWL = (
     "rate_budget applies to a source Loom reads with its own client; a crawl source's "
@@ -626,13 +675,16 @@ async def _probe_new(
     backfill_days: int,
     *,
     private: bool = False,
+    mining: bool,
+    per_item: bool = False,
 ) -> tuple[
     KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any], source_probes.Probe
 ]:
     """A new source's probe, its items and config as stored, the sync state it starts
-    with (a slack source's channels stamped and its workspace in its config), and what
-    the probe found as it found it. A slack source of private channels (`private`) is
-    probed as one."""
+    with (a slack source's channels stamped, whether it mines (`mining`) and its workspace
+    in its config), and what the probe found as it found it. A slack source of private
+    channels (`private`) is probed as one, and a source read per item (`per_item`) reads a
+    permission list, refused `permissions_unread` when the store refuses it."""
     if kind != "slack":
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
@@ -640,8 +692,10 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         rules = bool(input.kind_options and input.kind_options.board_rules)
-        probed = _probe_options(kind, probed, attested, projects_read=rules)
+        probed = _probe_options(kind, probed, attested, projects_read=rules, permissions=per_item)
         found, checked, items = await _probed(kind, items, probed, input.credential)
+        if found.permissions_unread:
+            raise BadConfigError(_PERMISSIONS_UNREAD, reason="permissions_unread")
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
 
@@ -649,9 +703,7 @@ async def _probe_new(
         items, backfill_days, input.credential, private=private
     )
     items = slack_sources.stamp(items, utc_now())
-    state = slack_sources.initial_state(
-        items, found, config, mining=slack_sources.add_mining(input)
-    )
+    state = slack_sources.initial_state(items, found, config, mining=mining)
     return probe, items, config, state, found
 
 
@@ -770,12 +822,16 @@ def _probe_options(
     attested: bool | Collection[int],
     *,
     projects_read: bool = False,
+    permissions: bool = False,
 ) -> dict[str, Any]:
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
     whether it needs the projects read for board rules or for boards on items the probe
-    does not read (`source_probes.GITHUB_PROJECTS_READ`)."""
+    does not read (`source_probes.GITHUB_PROJECTS_READ`); a gdrive source's whether it
+    reads a file's permission list (`source_probes.GDRIVE_PERMISSIONS`)."""
+    if kind == "gdrive" and permissions:
+        return {**config, source_probes.GDRIVE_PERMISSIONS: True}
     if kind != "github":
         return config
     return {
@@ -981,19 +1037,23 @@ async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
 def _require_served(src: KnowledgeSource) -> None:
     """This build's ops serve sources shown to every reader of the namespace, a slack or
     tracker source of private channels or teams kept for their members, and a recording
-    source whose meetings are kept for their attendees; its sync worker writes a mirrored
-    `gdrive` one into the mirror (`mirror_synced`), and a later build serves it."""
-    if not (
+    source whose meetings are kept for their attendees. A shared `gdrive` source read per
+    item is synced into the mirror (`mirror_synced`) and changed only by a new add
+    (`_PER_ITEM_FIXED`); any other `access` is a later build's."""
+    if (
         domain.served(src)
         or domain.slack_mirrored(src)
         or domain.linear_mirrored(src)
         or domain.recording_mirrored(src)
     ):
-        raise ValidationError(
-            f"source {src.name!r} is not served by this server yet (access "
-            f"{src.access!r}); retry once the deployment's upgrade completes",
-            code="SOURCE_NOT_SERVED",
-        )
+        return
+    if src.kind == "gdrive" and domain.mirror_synced(src):
+        raise ValidationError(_PER_ITEM_FIXED.format(name=src.name), code="SOURCE_NOT_SERVED")
+    raise ValidationError(
+        f"source {src.name!r} is not served by this server yet (access "
+        f"{src.access!r}); retry once the deployment's upgrade completes",
+        code="SOURCE_NOT_SERVED",
+    )
 
 
 async def require_source_admin(
@@ -1056,18 +1116,20 @@ def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | 
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
     its namespace's mirror, or None where it takes it: with mirrored sources off it is
     refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
-    the reason, since a mirror's copies are read only by a reader who signed in. A kept
-    source's copies are read while sign-in is on, whatever the setting says. Each add,
-    update and assignment that needs a mirror reads it, and so do the list's
-    `linear_private_team_members` and `slack_private_channel_members`."""
+    the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
+    sources are off while the switch is off or mirror readiness is not green
+    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
+    whatever the setting says. Each add, update and assignment that needs a mirror reads
+    it, and so do the list's `linear_private_team_members` and
+    `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
         return BadConfigError(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not settings.knowledge_mirrored_sources_enabled:
+    if not mirror_readiness.serving_now():
         return BadConfigError(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
-            "deployment (knowledge_mirrored_sources_enabled)",
+            f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
         )
     return None
@@ -1250,7 +1312,7 @@ def _access_rule(
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
-        mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+        mirrors_on=mirror_readiness.serving_now(),
         team_reads_on=bool(settings.knowledge_source_worker_team_reads_enabled),
         copies_on=bool(settings.knowledge_source_worker_copies_enabled),
     )
@@ -2106,7 +2168,8 @@ async def handle_knowledge_source_list(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
     await _count_held(input.org, input.namespace, found, entries)
-    await _fill_mailboxes(found, entries, states, viewer, op="knowledge.source.list")
+    mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
+    await _fill_mailboxes(found, entries, states, viewer, mail)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_tiers(found, entries, viewer)
@@ -2122,7 +2185,10 @@ async def handle_knowledge_source_list(
         mirror_figures_shown=mirror_figures_shown(),
         sync_block_shown=synced,
     )
-    await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
+    counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
+    await _fill_mining_views(
+        input.org, found, entries, views, synced, counts, mail, op="knowledge.source.list"
+    )
     applied = await _fill_unresolved(input, found, entries)
     # The sources whose sync counts the caller is shown.
     counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
@@ -2254,26 +2320,40 @@ async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | 
     ]
 
 
+async def _mail_cards(
+    found: Sequence[KnowledgeSource], viewer: _WorkerViewer, shown: Collection[str], *, op: str
+) -> Mapping[tuple[str, str], str] | None:
+    """{(name, source_id): its card's mail fields} of the mail sources among `found`: one
+    read, for the mailboxes a namespace admin is shown and the origin of the mining view of
+    each assigned source whose sync block the caller is shown (`shown`, by name); none
+    when the caller is shown neither. None when the read fails, noted as what the caller
+    loses: `mailboxes_unread` to an admin, else `mining_unread`."""
+    assigned = [s for s in found if domain.is_assigned(s)]
+    if not assigned:
+        return {}
+    admin = await viewer.admin(assigned[0])
+    if not admin and not any(s.name in shown for s in assigned):
+        return {}
+    try:
+        return await catalog_store.read_mail(
+            assigned[0].org, assigned[0].namespace, [(s.name, s.source_id) for s in assigned]
+        )
+    except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
+        degradations.partial(op, "mailboxes_unread" if admin else "mining_unread", e)
+        return None
+
+
 async def _fill_mailboxes(
     found: Sequence[KnowledgeSource],
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
     states: Mapping[str, Mapping[str, str]],
     viewer: _WorkerViewer,
-    *,
-    op: str,
+    cards: Mapping[tuple[str, str], str] | None,
 ) -> None:
-    """Each mail source's mailboxes, to a namespace admin: the card's mailboxes decided on
-    the evidence and the facts of the last check, with the card's attestations as they are
-    now. One read of the sources' cards, none for a namespace with no assigned source."""
-    assigned = [s for s in found if domain.is_assigned(s)]
-    if not assigned or not await viewer.admin(assigned[0]):
-        return
-    try:
-        cards = await catalog_store.read_mail(
-            assigned[0].org, assigned[0].namespace, [(s.name, s.source_id) for s in assigned]
-        )
-    except Exception as e:  # noqa: BLE001 — the mailboxes must not fail the sources' answer
-        degradations.partial(op, "mailboxes_unread", e)
+    """Each mail source's mailboxes, to a namespace admin: the card's mailboxes (`cards`,
+    `_mail_cards`; None when unread) decided on the evidence and the facts of the last
+    check, with the card's attestations as they are now."""
+    if not cards or not await viewer.admin(found[0]):
         return
     for src, entry in zip(found, entries, strict=True):
         try:
@@ -2378,10 +2458,10 @@ async def _fill_coverage(
     mirror_figures_shown: bool,
     sync_block_shown: Container[str],
     include_samples: bool = False,
-) -> None:
-    """Read the mirror once for progress, last good passes and unread items.
-    Only sources in `sync_block_shown` show their last good pass. Only inspect asks
-    for sampled items. The viewer must administer the namespace to see unread counts."""
+) -> source_passes.MirrorSide:
+    """Read the mirror once for progress, last good passes and unread items, and answer
+    that read. Only sources in `sync_block_shown` show their last good pass. Only inspect
+    asks for sampled items. The viewer must administer the namespace to see unread counts."""
     side = await source_passes.mirror_side(
         org, namespace, found, mirror_figures_shown=mirror_figures_shown
     )
@@ -2409,6 +2489,7 @@ async def _fill_coverage(
         entry.unread = unread.get(src.name)
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+    return side
 
 
 async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
@@ -2717,9 +2798,16 @@ async def handle_knowledge_source_inspect(
             viewer,
             "knowledge.source.inspect",
         )
-        await _fill_mailboxes([src], [output], states, viewer, op="knowledge.source.inspect")
-        if _sync_block_shown(src, details):
-            await _fill_mining(src.org, [src], [output], {src.name}, op="knowledge.source.inspect")
+        synced = {src.name} if _sync_block_shown(src, details) else set()
+        mail = await _mail_cards([src], viewer, synced, op="knowledge.source.inspect")
+        await _fill_mailboxes([src], [output], states, viewer, mail)
+        if synced:
+            counts = await _fill_mining(
+                src.org, [src], [output], synced, op="knowledge.source.inspect"
+            )
+            await _fill_mining_views(
+                src.org, [src], [output], views, synced, counts, mail, op="knowledge.source.inspect"
+            )
         await _fill_access_counts(
             src.org,
             src.namespace,
@@ -2747,8 +2835,63 @@ async def handle_knowledge_source_inspect(
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        side = await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_overlaps(src, output, detail, side, details=details)
         return output
+
+
+async def _fill_overlaps(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: Mapping[str, Any],
+    side: source_passes.MirrorSide,
+    *,
+    details: bool,
+) -> None:
+    """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
+    its details: the items a connected source of a kind that covers left to a central copy
+    at its last complete turn, None before such a turn counted them, and the items each
+    other registration of its upstream also holds (`overlap.shown`), from the sync state
+    its turns write them to: the namespace row's `detail`, or a mirrored source's own row
+    under its namespace's mirror. A count describes copies of both registrations, so a
+    shared source whose copies are read per item answers its overlaps only to a caller
+    shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds, the
+    request's one read of the mirror (`_fill_inspected_coverage`). A connected source's
+    owner, who reads every copy of it, reads its row as that read does. A state that does
+    not read leaves them out and is noted."""
+    if not details:
+        return
+    output.duplicate_reason = src.duplicate_reason
+    if src.kind not in source_covering.TENANT_KINDS:
+        return
+    figures = mirror_figures_shown()
+    connected = src.credential_mode == "connected"
+    if not (connected or (source_covering.central(src) and (figures or counts_shown(src)))):
+        return
+    try:
+        if src.access == domain.MIRRORED_ACCESS:
+            if not figures:
+                side = await _owner_mirror_side(src)
+            if side.failed:
+                return  # `mirror_side` noted it
+            detail = side.states.get(src.source_id, {})
+        if connected:
+            covered = detail.get(source_covering.COVERED_KEY)
+            output.covered = covered if type(covered) is int else None
+        output.overlaps = await overlap.shown(src, detail, figures=figures)
+    except Exception as e:  # noqa: BLE001 — the overlap counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "overlaps_unread", e)
+
+
+async def _owner_mirror_side(src: KnowledgeSource) -> source_passes.MirrorSide:
+    """The mirror side of `src`, a connected source, for its owner, who is shown its own
+    copies' figures: marked and private as `source_passes.mirror_side` reads it, and
+    sequential as the handler's own state read; empty while the namespace has no live
+    mirror and for a request that cannot be marked."""
+    with sequential_reads():
+        return await source_passes.mirror_side(
+            src.org, src.namespace, [src], mirror_figures_shown=True
+        )
 
 
 async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any]:
@@ -2916,7 +3059,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
-) -> None:
+) -> source_passes.MirrorSide:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
     sequential consistency as that read: inspect right after a turn shows the pass it
@@ -2924,7 +3067,7 @@ async def _fill_inspected_coverage(
     not read is read here once, only for a caller shown the source's counts or one whose
     unread record that row holds (an administrator of the namespace, of a source not every
     item of which is private). The mirror is read once for both, for a caller shown its
-    figures."""
+    figures, and that read is answered."""
     figures_shown = mirror_figures_shown()
     reread = not _inspect_reads_state(src, details) and (
         figures_shown
@@ -2935,7 +3078,7 @@ async def _fill_inspected_coverage(
         if reread:
             states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             detail = _state_detail(states.get(src.name))
-        await _fill_coverage(
+        return await _fill_coverage(
             src.org,
             src.namespace,
             [src],
@@ -3175,10 +3318,14 @@ async def _add_admitted(
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
     _require_boards_within(kind, items)
+    if input.credential_mode != "shared" and input.access not in (None, domain.MIRRORED_ACCESS):
+        raise BadConfigError(_ACCESS_BY_MODE, reason="access")
     if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
+    if input.credential_mode != "shared" and input.duplicate_reason is not None:
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
@@ -3192,6 +3339,9 @@ async def _add_admitted(
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
+    if input.credential_mode != "shared":
+        # A connected or crawl source is kept in the namespace's mirror, so never mined.
+        _require_add_mining(input, _added_source(input, kind, options, mirrored=True))
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -3289,16 +3439,23 @@ async def _add_shared(
     from server.knowledge.app import slack_sources  # it imports this module
 
     await require_source_admin(input.org, input.namespace)
-    mine = _mined_on_add(input, kind, options)
+    private = domain.private_access(kind, options)
+    attendees = _recording_attendees(input, kind)
+    members = private == "members" or attendees
+    per_item = _per_item_add(input, kind, members=members)
+    # Per-item access keeps each copy in the namespace's mirror for the readers its
+    # upstream list admits, member access for the channel's or the team's current
+    # members, and a participants audience each meeting's for its attendees.
+    mirrored = per_item or members
+    choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
         _require_private_teams(items, options)
     # Before any store request: the notice is what the person must give first.
     await slack_sources.require_attested(
-        input, kind, backfill, items, retention_days=_retention_days(controls)
+        input, kind, backfill, items, mining=choice.on, retention_days=_retention_days(controls)
     )
-    attendees = _recording_attendees(input, kind)
     notice = await _recording_add_notice(input, kind)
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
@@ -3318,7 +3475,13 @@ async def _add_shared(
         stored = {**config, "backfill_days": backfill} if kind == "slack" else config
         await source_gates.require_fleet(
             max(
-                source_gates.gate_of(kind, items, options, stored),
+                source_gates.gate_of(
+                    kind,
+                    items,
+                    options,
+                    stored,
+                    access=domain.MIRRORED_ACCESS if per_item else None,
+                ),
                 source_gates.credential_gate(kind, input.credential),
             )
         )
@@ -3331,9 +3494,15 @@ async def _add_shared(
         if card_sent
         else None
     )
-    private = domain.private_access(kind, options)
     probe, items, config, initial, found = await _probe_new(
-        input, kind, items, config, backfill, private=bool(private)
+        input,
+        kind,
+        items,
+        config,
+        backfill,
+        private=bool(private),
+        mining=choice.on,
+        per_item=per_item,
     )
     if attendees:
         _require_participants_readable(probe)
@@ -3341,6 +3510,7 @@ async def _add_shared(
         await slack_sources.require_one_audience(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
+    tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -3349,23 +3519,19 @@ async def _add_shared(
         source_id=source_id,
         config=config,
         items=items,
-        mine_decisions=mine,
+        mine_decisions=choice.on,
         repo=repo,
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
-        # Member access keeps each copy in the namespace's mirror, for the channel's or
-        # the team's current members, and a participants audience each meeting's for its
-        # attendees.
-        access=(
-            domain.MIRRORED_ACCESS if private == "members" or attendees else domain.NAMESPACE_ACCESS
-        ),
+        access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
         tier=tier,
         tier_override=tier_override,
+        tenant_key=tenant,
+        duplicate_reason=input.duplicate_reason or "",
     )
     src = _with_credential(src, input.credential)
-    _require_add_mining(src, input.mining)
     _require_governable_add(src, controls, rules)
     if kind == "github":
         mode = _mode_check(src, CardContract())
@@ -3387,6 +3553,9 @@ async def _add_shared(
         **options_shown(src),
         recording_links=input.recording_links,
         card=card,
+        applied=mining_defaults.applied(choice),
+        mining_origin="" if not_mined else mining_defaults.source_origin(kind),
+        warnings=[w] if (w := await source_covering.warning_for(input.org, tenant)) else [],
         **shown,
     )
     if input.dry_run:
@@ -3398,9 +3567,57 @@ async def _add_shared(
             src, input.credential, found, governance
         )
         return out
+    controls = _with_mining(src, controls, await _added_mining_json(input, choice, not_mined))
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
     return out
+
+
+def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -> bool:
+    """Whether a shared add's copies are read per item because it sent `access: mirrored`,
+    checked before any store request. Where its kind options already keep its copies for
+    their members (`members`), `access` may only agree: `namespace` is refused (`reason:
+    access`) and `mirrored` adds nothing. Otherwise `mirrored` is refused with
+    `capability_missing` for a kind whose release does not prove it keeps each item's
+    permission list (`domain.mirror_capable`), and as `mirror_refusal` says while mirrored
+    sources are off or sign-in is not required. An add stored mirrored either way refuses
+    `repo`: a mirrored source's documents take no repository tag."""
+    if members:
+        if input.access == domain.NAMESPACE_ACCESS:
+            raise BadConfigError(_ACCESS_BY_OPTIONS, reason="access")
+    elif input.access != domain.MIRRORED_ACCESS:
+        return False
+    elif not domain.mirror_capable(kind):
+        instead = ""
+        if option := domain.PRIVATE_OPTION.get(kind):
+            instead = _MEMBERS_INSTEAD.format(option=option)
+        elif kind == "recording":
+            instead = _ATTENDEES_INSTEAD
+        raise BadConfigError(
+            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
+        )
+    elif refused := mirror_refusal(
+        "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+    ):
+        raise refused
+    if input.repo.strip():
+        raise BadConfigError(_MIRRORED_REPO)
+    return not members
+
+
+async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
+    """The tenant key a source added or rotated with `credential` keeps
+    (`source_covering`): '' for a kind that reports none and when the upstream does not
+    answer, which `op` notes (`tenant_unread`): an add then checks no other registration,
+    and the source's next turn that ends ok learns it."""
+    if kind not in source_covering.TENANT_KINDS:
+        return ""
+    try:
+        tenant = await source_covering.tenant_id(kind, credential, config)
+    except Exception as e:  # noqa: BLE001 — an unanswered tenant must not refuse the add
+        degradations.partial(op, "tenant_unread", e)
+        return ""
+    return source_covering.key_of(kind, tenant)
 
 
 async def _land_add(
@@ -3450,7 +3667,7 @@ async def _land_add(
             state_value="",
             detail={} if mirror else initial,
         )
-        await _insert_add_controls(src, controls)
+        await insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
@@ -3601,16 +3818,12 @@ async def _require_governance_fleet(
     kind: str, controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    its kind's retention when it sets one and mining options when it sets them (an older
-    build mines without them, and its controls write drops them), and one that sets rules
-    for every live replica to read exclusion rules, and their field kinds when it sets
-    one."""
+    and its kind's retention when it sets one, and one that sets rules for every live
+    replica to read exclusion rules, and their field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet(kind, controls[0].retention_days)
-        if controls[0].mining_json:
-            await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
     if rules:
         await source_rules.require_rules_fleet(rules)
 
@@ -3636,7 +3849,7 @@ async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None
     )
 
 
-async def _insert_add_controls(
+async def insert_add_controls(
     src: KnowledgeSource, asked: tuple[controls_domain.Controls, str] | None
 ) -> None:
     """The controls an add sets, in force before the source's first sync pass: written
@@ -3659,20 +3872,18 @@ def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
     """The controls an add sets, its `retention` (follow-the-store included: a new source
-    stores nothing to check, so it is on at once), `recording_links` and `mining`
-    options, validated before any probe (a dry run validates and writes nothing), with the
-    scope it sent; None when it sets nothing. A crawl or connected source keeps its
-    copies elsewhere and takes none, and is never mined."""
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
+    any probe (a dry run validates and writes nothing), with the scope it sent; None when
+    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
+    none. Its mining options join them once the add has chosen its switch
+    (`_added_mining_json`)."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
     retention = asked is not None and bool(
         asked.retention_days or asked.retention_scope or asked.follow_store
     )
-    if input.mining is not None and input.credential_mode in ("crawl", "connected"):
-        raise BadConfigError(mining.NOT_SHOWN_TO_ALL, reason="mining")
-    mining_json = _added_mining(input.mining)
-    if not retention and not input.recording_links and not mining_json:
+    if not retention and not input.recording_links:
         return None
     if input.credential_mode in ("crawl", "connected"):
         raise controls_domain.not_governable(name)
@@ -3686,27 +3897,7 @@ def _add_controls(
         raw_scope = asked.retention_scope or ""
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
-    added = dataclasses.replace(
-        controls, recording_links=input.recording_links, mining_json=mining_json
-    )
-    return added, raw_scope
-
-
-def _added_mining(sent: KnowledgeSourceMiningOptions | None) -> str:
-    """The mining options an add stores (`mining_json`), merged over none as an update
-    merges them over the stored ones; '' for none."""
-    if sent is None:
-        return ""
-    options = controls_domain.merge_mining({}, sent.sent(), sent.reset)
-    return json.dumps(options, sort_keys=True) if options else ""
-
-
-def _require_add_mining(src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None) -> None:
-    """An add's mining options: refused for a source whose documents are never mined, and
-    a selection of a field its documents do not carry, as an update refuses them."""
-    if sent is not None:
-        _require_mined(src, True, None, reason="mining")
-        _require_select_fields(src, sent)
+    return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
 
 
 def _sources_lease_name(org: str, namespace: str) -> str:
@@ -4137,6 +4328,14 @@ async def _rotate(
         # A credential that reads no participants would write each later copy for its
         # host and groups alone.
         _require_participants_readable(probe)
+    # A shared source's tenant is its credential's: a token of another workspace may pass
+    # the probe.
+    shared = src.credential_mode == "shared"
+    tenant = (
+        await _added_tenant(src.kind, input.credential, config, op="knowledge.source.rotate")
+        if shared
+        else ""
+    )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -4157,10 +4356,12 @@ async def _rotate(
         from server.knowledge.app.source_push import retire
 
         await retire(fresh)
-        # Only the credential changes; every other column is carried forward, and a
-        # slack source's config is written back, which an older build's rewrite lost.
+        # Only the credential and the tenant it reads change; every other column is
+        # carried forward, and a slack source's config is written back, which an older
+        # build's rewrite lost.
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
+        fresh = dataclasses.replace(fresh, tenant_key=tenant)
         await store.insert_source(_with_credential(fresh, input.credential))
         await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
@@ -4473,10 +4674,12 @@ async def _set_alone(
 ) -> KnowledgeSourceUpdateOutput | None:
     """The answer of a change set in a call of its own, beside only its dry run and its
     confirm: the `reads_as` mapping, the discovery switch, the recheck age, the group
-    evidence, a source's mining options or an assigned source's mining switch. None when
-    the call sends none of them."""
+    evidence, a source's mining options, an assigned source's mining switch or the
+    duplicate reason. None when the call sends none of them."""
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
+    if input.duplicate_reason is not None:
+        return await _set_duplicate_reason(src, input, input.duplicate_reason)
     if input.discover_org_wide is not None:
         return await _set_discovery(src, input, input.discover_org_wide)
     if input.recheck_after_s is not None:
@@ -5061,6 +5264,24 @@ async def _set_recheck_age(
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
+async def _set_duplicate_reason(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, reason: str
+) -> KnowledgeSourceUpdateOutput:
+    """Set why the source is kept beside another registration of its upstream ('' clears
+    it), sent with no other change, for a namespace administrator, under the sources
+    lease; a value the source holds writes nothing. Only a source holding its own
+    credential that Loom syncs takes one."""
+    domain.changed_alone(input, ("duplicate_reason",), reason="duplicate_reason_alone")
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
+    await require_source_admin(input.org, input.namespace)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if fresh.duplicate_reason != reason:
+            await store.insert_source(dataclasses.replace(fresh, duplicate_reason=reason))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
 async def _set_assigned_rate_budget(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, budget: dict[str, Any]
 ) -> KnowledgeSourceUpdateOutput:
@@ -5442,14 +5663,93 @@ def _registered(
         raise
 
 
-def _mined_on_add(input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any]) -> bool:
-    """Whether a source added with `options` is mined, as the add stores it and its audit
-    row records it: as sent, and off for a rolling source, which refuses it sent on."""
-    if rolling.window_of(kind, options) is None:
-        return input.mine_decisions
-    if input.mine_decisions and "mine_decisions" in input.model_fields_set:
-        raise BadConfigError(mining.ROLLING_NOT_MINED, reason="mine_decisions")
-    return False
+async def _add_mining(
+    input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
+) -> tuple[mining_defaults.Choice, str]:
+    """The switch a new shared source of `kind` with its parsed kind `options` stores
+    (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
+    records, and why its documents are never mined ('' when they may be,
+    `mining.refusal`): the switch as sent, else the default for its origin, and off with no
+    default for a source never mined. Before any probe, the mining sent is checked
+    (`_require_add_mining`) and options sent wait for every live process to mine within
+    them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
+    why = _require_add_mining(input, _added_source(input, kind, options, mirrored=mirrored))
+    if input.mining is not None and not input.dry_run:
+        await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
+    choice = mining_defaults.choose(
+        mining_defaults.source_origin(kind),
+        input.mine_decisions,
+        refused=bool(why),
+        listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
+    )
+    return choice, why
+
+
+def _added_source(
+    input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
+) -> KnowledgeSource:
+    """The source an add makes, as far as its mining is judged before its probe: its kind,
+    credential mode, parsed kind `options` and access, kept in the namespace's mirror
+    (`mirrored`) or not."""
+    return KnowledgeSource(
+        org=input.org,
+        namespace=input.namespace,
+        name="",
+        kind=kind,
+        source_id="",
+        kind_options=dict(options),
+        credential_mode=input.credential_mode,
+        access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
+    )
+
+
+def _require_add_mining(input: KnowledgeSourceAddInput, held: KnowledgeSource) -> str:
+    """Why the source an add makes (`held`, `_added_source`) is never mined ('' when it
+    may be, `mining.refusal`), once the mining the add sends is checked before any probe,
+    a dry run's included: mining on or mining options refused for a source never mined
+    (`mining.refuse`), as an update and an assignment are; an option both sent and reset
+    (422 `mining_reset_conflict`); a selection naming a field its documents do not carry
+    (422 `mining_select_field`)."""
+    sent = input.mining
+    why = mining.refusal(held)
+    mining.refuse(why, input.mine_decisions, sent is not None)
+    if sent is not None:
+        controls_domain.require_unconflicted(sent.sent(), sent.reset)
+        _require_select_fields(held, sent)
+    return why
+
+
+async def _added_mining_json(
+    input: KnowledgeSourceAddInput, choice: mining_defaults.Choice, not_mined: str
+) -> str:
+    """The mining options a new source stores with its controls: the reason its switch
+    holds (`choice`) and the options the add sent, which `_add_mining` waited for every
+    live process to mine within; '' for a source whose documents are never mined
+    (`not_mined`). Without options the reason alone, which only the source card and
+    `inspect` read, is stored once this process last saw every live one keep it
+    (`fleet_at_cached`), since an older build's controls write drops it."""
+    if not_mined:
+        return ""
+    sent = input.mining
+    if sent is None and not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
+        return ""
+    stored = mining_defaults.reason_options(choice)
+    if sent is not None:
+        stored = controls_domain.merge_mining(stored, sent.sent(), sent.reset)
+    return json.dumps(stored, sort_keys=True)
+
+
+def _with_mining(
+    src: KnowledgeSource,
+    controls: tuple[controls_domain.Controls, str] | None,
+    mining_json: str,
+) -> tuple[controls_domain.Controls, str] | None:
+    """The controls an add writes, holding the mining options `mining_json` when it has
+    any: the source's defaults when the add sets no other control."""
+    if not mining_json:
+        return controls
+    asked, raw_scope = controls or (controls_domain.defaults(src.kind, src.source_id), "")
+    return dataclasses.replace(asked, mining_json=mining_json), raw_scope
 
 
 def _require_mined(
@@ -5457,18 +5757,17 @@ def _require_mined(
     mine_decisions: bool | None,
     kind_options: KnowledgeSourceKindOptions | None,
     *,
-    reason: str = "mine_decisions",
+    options: KnowledgeSourceMiningOptions | None = None,
 ) -> None:
-    """Refuse turning mining on, or setting mining options, for a source whose documents
-    are never mined (`mining.refusal`), a native source judged with the `kind_options` the
-    call sends; `reason` names the field sent."""
-    if not mine_decisions:
+    """Refuse turning mining on, or setting mining `options`, for a source whose documents
+    are never mined (`mining.refuse`), a native source judged with the `kind_options` the
+    call sends."""
+    if not mine_decisions and options is None:
         return
     if domain.served(src):
         merged = {**src.kind_options, **sent_options(kind_options)}
         src = dataclasses.replace(src, kind_options=merged)
-    if why := mining.refusal(src):
-        raise BadConfigError(why, reason=reason)
+    mining.refuse(mining.refusal(src), mine_decisions, options is not None)
 
 
 # What a mining update may send: an assigned source's switch lives beside its options.
@@ -5481,20 +5780,21 @@ async def _set_mining(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     """Set a source's mining options (`mining`, merged into the stored ones by
-    `merge_mining`) and, for a source assigned to a worker subject, turn its mining on or
-    off, sent with no other change, for a namespace administrator. Both live in the
-    source's controls row (`mining_json`), since every assignment rewrites its
-    registration row's options: written under the sources lease with its other controls
-    and every stored mining key it does not change carried, once every live process runs
-    DECISION_MINING_MIGRATION, and for options MINING_SPEND_MIGRATION (503
-    `rollout_incomplete` before: an older build mines without them, and its controls write
-    drops them); what the source holds writes nothing. Turning mining on, or setting
-    options, is refused for a source whose documents are never mined (`mining.refusal`),
-    once the caller is known to administer the namespace, so the refusal tells no one else
-    whether the source may mine. A selection or exclusion sent or reset makes the
-    documents skipped for the stored ones pending again, so their next choice judges them
-    by the new ones: also when the source held it already, so a retry after a reopen that
-    failed reopens them."""
+    `merge_mining`) and, for a source assigned to a worker subject, turn its mining on
+    or off with the reason that an admin set it (a switch it holds already keeps its
+    reason, `mining_defaults.set_switch`), sent with no other change, for a namespace
+    administrator. Both live in the source's controls row (`mining_json`), since every
+    assignment rewrites its registration row's options: written under the sources lease
+    with its other controls and every stored mining key it does not change carried, once
+    every live process runs DECISION_MINING_MIGRATION, and for options
+    MINING_SPEND_MIGRATION (503 `rollout_incomplete` before: an older build mines without
+    them, and its controls write drops them); what the source holds writes nothing.
+    Turning mining on, or setting options, is refused for a source whose documents are
+    never mined (`mining.refusal`), once the caller is known to administer the namespace,
+    so the refusal tells no one else whether the source may mine. A selection or
+    exclusion sent or reset makes the documents skipped for the stored ones pending
+    again, so their next choice judges them by the new ones: also when the source held it
+    already, so a retry after a reopen that failed reopens them."""
     from server.knowledge.app import source_controls  # it imports this module
 
     domain.changed_alone(
@@ -5502,12 +5802,7 @@ async def _set_mining(
     )
     sent = input.mining
     await require_source_admin(input.org, input.namespace)
-    _require_mined(
-        src,
-        bool(input.mine_decisions) or sent is not None,
-        None,
-        reason="mine_decisions" if input.mine_decisions else "mining",
-    )
+    _require_mined(src, input.mine_decisions, None, options=sent)
     if sent is not None:
         _require_select_fields(src, sent)
     await source_controls.require_controls_fleet(assigned=domain.is_assigned(src))
@@ -5516,20 +5811,7 @@ async def _set_mining(
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
-        before = controls_domain.mining_options(stored.controls.mining_json)
-        after = before
-        if sent is not None:
-            after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
-        if input.mine_decisions is not None:
-            after = {**after, "mine_decisions": input.mine_decisions}
-        if after != before:
-            await source_controls.write_controls(
-                fresh,
-                dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
-                actor=writer_actor(),
-                raw_scope=stored.raw_scope,
-            )
+        await write_mining(fresh, sent, input.mine_decisions)
         if sent is not None and _REJUDGED & {*sent.sent(), *sent.reset}:
             # Read with sequential consistency: a skip the worker wrote just before is
             # reopened too (the worker checks the options again after its skips).
@@ -5541,6 +5823,45 @@ async def _set_mining(
                     time.time_ns(),
                 )
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def merged_mining(
+    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+    """`src`'s stored controls and its mining options with the options `sent` merged over
+    them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
+    either None for none; None when they hold both already."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    stored = await source_controls.stored_controls(src)
+    before = controls_domain.mining_options(stored.controls.mining_json)
+    after = before
+    if sent is not None:
+        after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
+    if switch is not None:
+        after = mining_defaults.set_switch(after, switch)
+    return None if after == before else (stored, after)
+
+
+async def write_mining(
+    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+) -> bool:
+    """Write `merged_mining`'s options to `src`'s controls row with its other controls
+    kept, under the sources lease the caller holds, and whether that wrote: a row that
+    holds them already writes nothing."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    merged = await merged_mining(src, sent, switch)
+    if merged is None:
+        return False
+    stored, after = merged
+    await source_controls.write_controls(
+        src,
+        dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
+        actor=writer_actor(),
+        raw_scope=stored.raw_scope,
+    )
+    return True
 
 
 def _require_select_fields(src: KnowledgeSource, sent: KnowledgeSourceMiningOptions) -> None:
@@ -5573,12 +5894,13 @@ async def _fill_mining(
     shown: Collection[str],
     *,
     op: str,
-) -> None:
+) -> Mapping[str, mining_store.Counts] | None:
     """The mining counts of each entry that mines and whose sync block the caller is shown
     (`shown`, by name): as the mining worker's last pass over the org kept them, one point
-    read for the page, once every live process runs DECISION_MINING_MIGRATION. Before then
-    an older process mines in its sync pass, and the counts its sync state holds stand, as
-    they do when the read fails."""
+    read for the page, once every live process runs DECISION_MINING_MIGRATION, which its
+    sync block takes and its `mining` view reads (`_fill_mining_views`). None with no such
+    entry, and before then: an older process mines in its sync pass, and the counts its
+    sync state holds stand, as they do when the read fails ({})."""
     from server.knowledge.app import decision_mining  # it imports the sync
 
     mined = [
@@ -5587,12 +5909,12 @@ async def _fill_mining(
         if e.mine_decisions and e.sync is not None and s.name in shown
     ]
     if not mined or not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
-        return
+        return None
     try:
         counts = await decision_mining.kept_counts(org, [s for s, _ in mined])
     except Exception as exc:  # noqa: BLE001 — the counts must not fail the source read
         degradations.partial(op, "mining_counts_unread", exc)
-        return
+        return {}
     for s, e in mined:
         c = counts.get(s.source_id) or mining_store.Counts()
         e.sync.pending_extract = c.pending
@@ -5602,6 +5924,45 @@ async def _fill_mining(
         e.sync.unextracted = c.failed
         e.sync.last_extracted_at = _iso(c.last_mined_at)
         e.sync.flagged_pinned = 0
+    return counts
+
+
+async def _fill_mining_views(
+    org: str,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
+    views: Mapping[str, GovernanceView],
+    shown: Collection[str],
+    counts: Mapping[str, mining_store.Counts] | None,
+    mail: Mapping[tuple[str, str], str] | None,
+    *,
+    op: str,
+) -> None:
+    """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
+    name): its mining options from the page's governance views, the page's mining `counts`
+    (`_fill_mining`), each selected channel's name and each channel waiting for the notice
+    that names mining as the entry shows them, and the mail sources among them by the
+    page's cards (`mail`, `_mail_cards`, None when unread; `mining_view.views`). A failed
+    read is noted for `op`."""
+    picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
+    if not picked:
+        return
+    waiting = {
+        s.name: held
+        for s, e in picked
+        if (held := mining_view.pending_notice(e.channels, e.notice)) is not None
+    }
+    mined = await mining_view.views(
+        org,
+        [(s, view.mining_json if (view := views.get(s.name)) else "") for s, _ in picked],
+        {s.name: {c.id: c.name for c in e.channels if c.name} for s, e in picked},
+        counts,
+        None if mail is None else {sid for _, sid in mail},
+        waiting,
+        op=op,
+    )
+    for s, e in picked:
+        e.mining = mined.get(s.name)
 
 
 # How an update removes a held project or team the tracker no longer resolves.
@@ -7102,6 +7463,17 @@ def _option_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -
     return found
 
 
+def _access_audit(response: Mapping[str, Any]) -> dict[str, str]:
+    """Who reads a shared add's copies, as stored, from the rule its answer states: every
+    reader of the namespace, or the readers each item's list or a private container's
+    members admit (mirrored); {} for an answer that states none."""
+    rule = response.get("access_rule")
+    if not rule:
+        return {}
+    wide = rule["reader_policy"] == domain.POLICY_COLLECTION_WIDE
+    return {"access": domain.NAMESPACE_ACCESS if wide else domain.MIRRORED_ACCESS}
+
+
 def _override_audit() -> dict[str, Any]:
     """The tier override the call granted (`environment_tier.override_audit`: its reason
     as a digest, never the text); {} for none."""
@@ -7120,6 +7492,15 @@ def _update_tier_audit(input: KnowledgeSourceUpdateInput, response: Any) -> dict
         "tier_check": (response.get("tier_check") or {}).get("state"),
         **_override_audit(),
     }
+
+
+def _added_switch(input: KnowledgeSourceAddInput, response: Mapping[str, Any]) -> bool:
+    """The switch an add stored, as its audit row records it: as sent, else the default its
+    answer's `applied` reports, else off (a source whose documents are never mined)."""
+    if input.mine_decisions is not None:
+        return input.mine_decisions
+    applied: list[Mapping[str, Any]] = response.get("applied") or []
+    return any(a.get("served") is True for a in applied if a.get("field") == "mine_decisions")
 
 
 def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> dict[str, Any]:
@@ -7157,9 +7538,9 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "items": response["items"],
         "include": response["include"],
         "config": response["config"],
-        # As stored: the add passed `_mined_on_add`'s check.
-        "mine_decisions": _mined_on_add(input, response["kind"], sent_options(input.kind_options)),
+        "mine_decisions": _added_switch(input, response),
         "dry_run": input.dry_run,
+        **_access_audit(response),
         **_card_audit(input),
         **_option_audit(input),
         **tier,

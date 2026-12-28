@@ -382,7 +382,7 @@ def test_an_erasure_takes_the_credits_of_its_scope_and_leaves_the_others(
 
     receipt = kb.erased("user_id", ada)
     assert receipt["census"][store.TABLE] == 0, receipt["census"]
-    assert actors() == [(kb.ns, f"human:{bo}"), (kb.other, f"human:{bo}")]
+    assert actors() == sorted((ns, f"human:{bo}") for ns in (kb.ns, kb.other))
     receipt = kb.erased("namespace", kb.other)
     assert receipt["census"][store.TABLE] == 0, receipt["census"]
     assert actors() == [(kb.ns, f"human:{bo}")]

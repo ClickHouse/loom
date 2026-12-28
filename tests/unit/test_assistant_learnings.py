@@ -953,6 +953,7 @@ def test_the_transport_keeps_an_ops_own_ignored_args() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_write_step_files_rules_and_never_writes_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1582,9 +1583,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "tracker_leg", leg_down)
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
-    monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
-    )
+    monkeypatch.setattr(fanout, "answer_first", lambda *_a, **_k: Lead())
     payload, _ = await fanout.search_sections(
         await search_plan(
             org="o",

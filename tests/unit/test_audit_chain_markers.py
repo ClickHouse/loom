@@ -614,6 +614,8 @@ def _kept(path: Path, applied: datetime = APPLIED) -> KeptCH:
         ddl("read_receipts_private"),
         ddl("audit_removal_markers"),
         ddl("audit_checkpoints"),
+        # The person step deletes the person's citation credits after their receipts.
+        ddl("citation_credits"),
         *migration("000_migrations.sql"),
     )
     _applied(path, applied)

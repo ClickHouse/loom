@@ -266,7 +266,7 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
         parent_memory_key="k1",
         identity=("a", "u", "memory.set:k1"),
     )
-    await read(ch, _q(), [chunk])
+    await read(ch, _q(scope=c["scope"]), [chunk])
 
 
 # A scope whose graph serves: the filter counts keep every row, and the graph
@@ -285,15 +285,17 @@ _GRAPH_ROWS = rows_by_substring(
 
 
 async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The fact leg of a scope whose method is `hnsw` and whose graph is ready and
+    """The fact leg of a scope whose method is `hnsw` and whose own build is ready and
     vouched for: the filter counts, the graph's candidates and the keyed statement."""
     from server.core.vectors.index import state as index_state
     from server.memory.app.retrieval import memory_vector_leg
 
-    class _Verified:
-        states = {NS: None}
+    unit = (NS, c["scope"])
 
-        def refusal(self, namespace: str, *, model: str, width: int) -> str:
+    class _Verified:
+        states = {unit: None}
+
+        def refusal(self, namespace: str, scope: str, *, model: str, width: int) -> str:
             return ""
 
     class _State:
@@ -301,10 +303,11 @@ async def _graph_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
             return 100
 
     verified = _Verified()
-    verified.states = {NS: _State()}  # type: ignore[dict-item]
+    verified.states = {unit: _State()}  # type: ignore[dict-item]
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues({(NS, "method"): "hnsw", (NS, "build"): "ready"})
+        build = f"build/memory/{c['scope']}"
+        return index_state.SlotValues({(NS, "method"): "hnsw", (NS, build): "ready"})
 
     async def verified_states(spec: Any, org: str) -> Any:
         return verified
@@ -353,7 +356,7 @@ def cases() -> list[Case]:
             "pool.set_chunk_rows",
             "server.memory.app.retrieval.pool",
             _set_chunk_rows,
-            {},
+            {"scope": ("private", "shared")},
             # a served row of the key, so the value read runs too
             rows=rows_by_substring(
                 {

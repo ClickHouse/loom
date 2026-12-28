@@ -1842,6 +1842,13 @@ reader, and main's check, which reads its group evidence on every call, refuses 
 mirrored row whose group membership was revoked, so nothing is admitted ([content
 shards](content-shards.md#access-groups)).
 
+The daily recount's case runs the same way
+(`scripts/gates/testsupport/fault_gate/recount_cases.py`): a namespace whose `term_df`
+counts a delta twice is marked, and a recount pass killed after it inserts its corrections
+and before it clears the mark leaves the namespace marked; the next pass inserts nothing,
+clears the mark, and leaves `term_df` equal to the recount from live postings ([the daily
+recount](content-shards.md#the-daily-recount)).
+
 The full timelines run each night and on dispatch, from about one hour on Lite and an hour
 and a half on content shards to about three under the Postgres authority. A pull request
 that changes the gate runs `--self-check` on each profile, which plants a violation of each

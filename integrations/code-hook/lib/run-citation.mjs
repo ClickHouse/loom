@@ -2,14 +2,17 @@
 // to a write says of it.
 //
 // A hook write (the working-memory note and scratchpad, a brief, an observation, a chat
-// turn, a memory window) cites, as `derived_from_run`, the run Claude Code's MCP
-// connection reads under, so the server labels it from the reads recorded there. The
-// headers helper notes that run under the session it opens the connection for
-// (`noteConnectionRun`), and SessionStart hands the note to a session that keeps the
-// connection (`startConnectionRun`). Into a namespace whose label_person_writes setting
-// is on, a personal agent's write that cites no run is refused: that op sends the
-// namespace nothing more while the session cites none for the same cause, and the person
-// is told once on this machine (`derivationNotice`).
+// turn) cites, as `derived_from_run`, the run Claude Code's MCP connection reads under, so
+// the server labels it from the reads recorded there. The headers helper notes that run
+// under the session it opens the connection for (`noteConnectionRun`), and SessionStart
+// hands the note to a session that keeps the connection (`startConnectionRun`). A memory
+// window carries the same citation, which memory.set_from_messages does not read: the
+// server takes the per-item reads that attribute its facts from the run the window names
+// as X-Loom-Run-Id, the one the hooks' reads go under (readRunId, runHeader).
+// Into a namespace whose label_person_writes setting is on, a personal agent's write that
+// cites no run is refused: that op sends the namespace nothing more while the session
+// cites none for the same cause, and the person is told once on this machine
+// (`derivationNotice`).
 //
 // The session's `derivation` file holds one JSON line per refusal or unknown run, each
 // appended whole: the writers and flushers that note them run in separate processes, and
@@ -124,12 +127,16 @@ export function readRunId(sessionId, opts = {}) {
   return runCitation(sessionId, opts).run || sessionRunId(sessionId, opts);
 }
 
+/** The header that names `runId` as the request's run; {} for none. */
+export function runHeader(runId) {
+  return runId ? { "x-loom-run-id": runId } : {};
+}
+
 /** The header that files a hook read's receipts under readRunId's run (the ledger's run
  *  label, never a read filter); {} without a session. */
 export function runLabelHeaders(sessionId, opts = {}) {
   if (!String(sessionId || "").trim()) return {};
-  const runId = readRunId(sessionId, opts);
-  return runId ? { "x-loom-run-id": runId } : {};
+  return runHeader(readRunId(sessionId, opts));
 }
 
 /** The 422 VALIDATION_FAILED `reason` of `res`, "" for any other answer. */
@@ -158,6 +165,17 @@ export function derivationUnknown(res) {
  *  `derivation_required` naming no setting. */
 function declarationRefused(res) {
   return refusalReason(res) === "derivation_required" && !res.body.detail.setting;
+}
+
+const CAPTURE_OP = "memory.set_from_messages";
+
+/** Whether `res` refuses a session capture sent with `proposed` (capture review) because
+ *  the per-item reads of its session attribute it: 403 `review_required`. Its facts are
+ *  stored apart from the namespace's other readers, and nothing stored apart is held for
+ *  review. */
+function reviewRefused(res) {
+  const detail = res?.body?.detail;
+  return res?.status === 403 && detail?.code === "AUTH_INSUFFICIENT" && detail.reason === "review_required";
 }
 
 const derivationPath = (sessionId, tmp) => sessionStatePath("derivation", sessionId, { ext: ".jsonl", tmp });
@@ -239,8 +257,12 @@ const RUN_UNKNOWN = { cause: "run_unknown" };
  * runs, say) is cited no more this session (runCitation's `run_unknown`), and the write
  * goes once more without it. A `labels: []` the bot rules refuse because the writer's runs
  * read another namespace goes once more without `labels`, so the server labels the write
- * from those reads. A refusal for want of a run is noted (noteDerivationRefused). `noRun`
- * ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
+ * from those reads. A session capture sent with `proposed` that the server refuses because
+ * those reads attribute it (reviewRefused) goes once more without `proposed` and with
+ * `per_item_outcome: "kept"`, so what the person asked to review is kept in their own scope
+ * and labelled for no other reader, however the run's reads (a concurrent hook can add to
+ * them) settle by the resend. A refusal for want of a run is noted (noteDerivationRefused).
+ * `noRun` ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
  * {res, refused}.
  */
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
@@ -255,6 +277,10 @@ export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmp
   }
   if (sent?.labels?.length === 0 && declarationRefused(res)) {
     sent = without(sent, "labels");
+    res = await post(op, sent);
+  }
+  if (op === CAPTURE_OP && sent?.proposed === true && reviewRefused(res)) {
+    sent = { ...without(sent, "proposed"), per_item_outcome: "kept" };
     res = await post(op, sent);
   }
   const refused = derivationRefused(res);

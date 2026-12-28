@@ -4,7 +4,7 @@ output carries a credential."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -92,6 +92,7 @@ from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.source_worker_schedule import FAILED_REASONS
 from server.knowledge.domain.sources import (
+    DUPLICATE_REASON_CHARS,
     IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
     LINEAR_DEFAULT_INCLUDE,
@@ -2170,6 +2171,13 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    parts_left_out: int = Field(
+        default=0,
+        description="A mirrored source: the embedded parts with their own access the last "
+        "sync pass's writes left out of their items' copies, each in place of a line that "
+        "names no content: a Drive file's comments (`kind_options.include_comments`) where "
+        "some readers of the file cannot open them. 0 otherwise.",
+    )
     skipped_blocks: dict[str, int] = Field(
         default_factory=dict,
         description="notion only: the blocks the pages the last sync pass wrote left out, "
@@ -2408,12 +2416,13 @@ class KnowledgeSourceSync(BaseModel):
     # documents wait: not_searchable (their chunks are not searchable yet),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
-    # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held or
+    # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
     # state can be read, label:document_revised for a document written again while the run
-    # read it); or why documents are queued: budget (the source's daily mining budget is
-    # spent) or paused (it is 0). '' when none.
+    # read it) or rederiving (a decision a candidate would be placed onto is being stated
+    # again after a privacy removal); or why documents are queued: budget (the source's
+    # daily mining budget is spent) or paused (it is 0). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,
@@ -2442,8 +2451,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     reader_policy: str
     # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
     # sign-in, so no reader can be checked), `mirrored_sources_off`
-    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
-    # registration, `worker_copies_off` (it keeps a copy and
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off, or on while mirror readiness is not
+    # green on the answering replica, as during a rolling upgrade), or, for a source
+    # worker's registration, `worker_copies_off` (it keeps a copy and
     # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
     # paused); '' for another policy.
     reason: str = ""
@@ -2959,6 +2969,90 @@ class KnowledgeSourceMailbox(BaseModel):
     owner: str = ""
 
 
+class KnowledgeSourceMiningValue(BaseModel):
+    """One container a source's mining selection names."""
+
+    # The container as the selection stores it: a channel's id, a project's or a label's
+    # name.
+    id: str
+    # The name the source's items show the caller for it; '' when none does.
+    name: str = ""
+
+
+class KnowledgeSourceMiningSelected(BaseModel):
+    """The containers of one field a source mines."""
+
+    # channels, projects or labels.
+    field: str
+    values: list[KnowledgeSourceMiningValue]
+
+
+class KnowledgeSourceMiningExcluded(BaseModel):
+    """A facet rule that keeps a source's documents from being mined."""
+
+    facet: str
+    values: list[str]
+
+
+class KnowledgeSourceMiningNotice(BaseModel):
+    """A chat source's read channels whose members were not told that a language model
+    reads them: each is read, and none of its documents is mined, until a namespace admin
+    confirms that the source's notice, which says so, was posted in it (`confirm_channels`)."""
+
+    # How many channels wait.
+    count: int = 0
+    # Their ids, each in the source's `channels` with status mining_pending_notice.
+    channels: list[str] = Field(default_factory=list)
+    # The SHA-256 hex of the source's `notice`, the one to post, which a confirmation sends
+    # as expected_notice_sha256; '' when the answer holds no notice.
+    notice_sha256: str = ""
+
+
+class KnowledgeSourceMiningView(BaseModel):
+    """A source's decision mining: its switch and why it holds, what it mines, its budget
+    and how far its documents are; the one view the source card and `loom knowledge source
+    inspect` print."""
+
+    # The source's switch.
+    mine_decisions: bool = False
+    # What its documents are mined as (meeting, chat, email, issue or document); '' when unknown.
+    origin: str = ""
+    # Why the switch holds: origin_listed (on by default for its origin), origin_not_listed
+    # (off by default), set_by_admin, or '' for a source added before the reason was kept.
+    default_reason: str = ""
+    # The containers mined, by field; [] mines every one.
+    select: list[KnowledgeSourceMiningSelected] = Field(default_factory=list)
+    # The facet rules that keep documents out; [] keeps none out.
+    exclude: list[KnowledgeSourceMiningExcluded] = Field(default_factory=list)
+    # USD the source may spend mining in a UTC day; 0 pauses it.
+    daily_budget_usd: float = 0.0
+    # Whether the budget is the deployment's (knowledge_source_mining_daily_budget_usd).
+    daily_budget_default: bool = True
+    # USD its mining spent in the current UTC day; 0 while its switch is off.
+    spent_today_usd: float = 0.0
+    # Documents waiting for the next UTC day's budget.
+    queued: int = 0
+    # Documents waiting to be mined, a thread's quiet period included.
+    pending: int = 0
+    # Whether mining is on and the source's stored documents are still being found.
+    discovering: bool = False
+    # Seconds a thread waits after its last message before it is mined.
+    quiet_period_s: int = 0
+    # Whether the quiet period is the deployment's (knowledge_mining_quiet_period_seconds).
+    quiet_period_default: bool = True
+    pending_notice: KnowledgeSourceMiningNotice | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The read channels waiting for a notice that says a language model reads "
+        "them, none of whose documents is mined until it is confirmed; left out when none waits.",
+    )
+    not_mined: str = Field(
+        default="",
+        exclude_if=lambda value: not value,
+        description="Why the source's documents are never mined; left out when they may be.",
+    )
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -3036,6 +3130,11 @@ class KnowledgeSourceEntry(BaseModel):
     # sources included), with mining turned on. A connected or crawl source is mirrored
     # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
+    mining: KnowledgeSourceMiningView | None = Field(
+        default=None,
+        description="The source's decision mining state, as its card shows it, to a caller "
+        "shown its sync block; null otherwise.",
+    )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -3250,11 +3349,13 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
     # Whether a slack source of private channels may keep them for each channel's members
-    # here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise.
+    # here (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green);
+    # False otherwise.
     slack_private_channel_members: bool = False
     # Whether this deployment lets a linear source keep private teams for their members
-    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
-    # here; False otherwise. The kind option is private_teams access members.
+    # (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green) and the
+    # caller may add sources here; False otherwise. The kind option is private_teams access
+    # members.
     linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
@@ -3474,6 +3575,17 @@ class KnowledgeSourceMiningOptions(ClosedModel):
         return self.model_dump(exclude={"reset"}, exclude_none=True)
 
 
+_DUPLICATE_REASON = (
+    "Why the source is kept beside another registration of the same upstream (a second "
+    f"permission path, a segment of its readers), at most {DUPLICATE_REASON_CHARS} "
+    "characters, shown by inspect"
+)
+# A reason as sent, stripped before its length is checked, so blanks are never stored.
+_Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=DUPLICATE_REASON_CHARS)
+]
+
+
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
@@ -3550,6 +3662,15 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
+    access: Literal["namespace", "mirrored"] | None = Field(
+        None,
+        description="Who reads the copies, fixed at add: `namespace`, every reader of the "
+        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
+        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
+        "for members (private channels or teams with member access, a participants "
+        "audience), which refuse `namespace`.",
+    )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
     # but not the selectors.
@@ -3560,7 +3681,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     credential: str = Field(
         "",
         description="The source's read-only credential (gdrive: a service account's JSON key, "
-        "with the folders shared to the account read-only; github: a GitHub App's "
+        "with the folders shared to the account read-only, or as Editor for `access: "
+        "mirrored`, which reads who each file is shared with; github: a GitHub App's "
         "{app_id, installation_id, private_key}, its installation reading issues and "
         "metadata and nothing more; linear: a read-only API key of an account that sees "
         "the projects, or an app's {client_id, client_secret}, whose token Loom mints with "
@@ -3572,13 +3694,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         'other scope, bare or as {"bot_token": "xoxb-…"}); stored encrypted, never returned.',
         json_schema_extra=CREDENTIAL,
     )
-    mine_decisions: bool = Field(
-        True,
+    mine_decisions: bool | None = Field(
+        None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; false writes the documents and mines none. Default true, and false for a "
-        "gdrive source, whose copies are derived again within its rolling_days window: true "
-        "is refused (BAD_CONFIG) for one. A connected or crawl source is mirrored and never "
-        "mined.",
+        "documents; null takes the default for the source's origin, reported in `applied`.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -3591,9 +3710,10 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     repo: RepoReference = Field(
         "",
         max_length=256,
-        description="Shared credential only: the repository the source's documents describe "
-        "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
-        "with it, so the names it writes as code become anchors there. Default none.",
+        description="A shared source read by the namespace only, never a mirrored one: the "
+        "repository the source's documents describe (a repository id, `owner/name` or a "
+        "remote URL you read); each document is tagged with it, so the names it writes as "
+        "code become anchors there. Default none.",
     )
     kind_options: KnowledgeSourceKindOptions | None = Field(
         default=None,
@@ -3666,7 +3786,58 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
     )
+    duplicate_reason: _Reason | None = Field(
+        None,
+        min_length=1,
+        description=_DUPLICATE_REASON + ". Shared credential only; default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
+
+
+# The code of the warning an add answers when an active registration of its source's
+# upstream tenant exists anywhere in the org.
+ALREADY_REGISTERED: Final = "already_registered"
+
+
+class KnowledgeSourceRegistration(BaseModel):
+    """Another active registration of a source's upstream tenant, in a namespace the
+    caller reads."""
+
+    namespace: str
+    name: str
+
+
+class KnowledgeSourceWarning(BaseModel):
+    """Something the add stored the source despite."""
+
+    code: Literal["already_registered"] = Field(
+        description="already_registered: an active registration of the same upstream "
+        "tenant exists in the org, under this credential or another."
+    )
+    message: str = Field(
+        description="What the warning says, naming no namespace the caller does not read."
+    )
+    registrations: list[KnowledgeSourceRegistration] = Field(
+        default_factory=list,
+        description="The other registrations in namespaces the caller reads.",
+    )
+    hidden: int = Field(
+        0,
+        description="The other registrations in namespaces the caller does not read, "
+        "counted and never named.",
+    )
+
+
+class KnowledgeSourceOverlap(BaseModel):
+    """The items a source and another registration of its upstream tenant both hold, as
+    the source's last pass counted them."""
+
+    # The other registration's namespace and name; both '' for one in a namespace the
+    # caller does not read, shown as "another registration (an org admin can see where)".
+    namespace: str = ""
+    name: str = ""
+    # The item addresses both hold copies of.
+    items: int = 0
 
 
 class KnowledgeSourceAddOutput(AudienceEcho):
@@ -3728,6 +3899,22 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         default=None,
         description="The source's tier against this deployment's: unchecked, inherited, "
         "match or override.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="The defaults the add took: a `mine_decisions` entry with the switch "
+        "stored (`served`) and the setting that chose it.",
+    )
+    mining_origin: str = Field(
+        default="",
+        description="What the source's documents are mined as (meeting, chat, email, issue or "
+        "document); '' for a source whose documents are never mined.",
+    )
+    warnings: list[KnowledgeSourceWarning] = Field(
+        default_factory=list,
+        description="What the add stored the source despite, a dry run's included: "
+        "already_registered when an active registration of the same upstream tenant "
+        "exists in the org. [] for none.",
     )
 
 
@@ -4160,6 +4347,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "list was read past which it is rechecked live before it is served, and withheld "
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
+    )
+    duplicate_reason: _Reason | None = Field(
+        None,
+        description="Namespace admins only, sent with no other change, on a source holding "
+        f"its own credential: {_DUPLICATE_REASON[0].lower()}{_DUPLICATE_REASON[1:]}. '' clears "
+        "it; null leaves it as stored.",
     )
     mailboxes: list[str] | None = Field(
         None,
@@ -4670,6 +4863,21 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # Of a connected page store or tracker source, to its owner whose standing holds: the
+    # items its last complete pass did not store because a central copy of the same
+    # upstream holds them and admits the owner, who reads them there. None before such a
+    # pass counted them, to anyone else and for any other source.
+    covered: int | None = None
+    # To a caller shown the source's details: the items it and each other registration of
+    # its upstream tenant both hold, as its last pass counted them, the most first; a
+    # registration in a namespace the caller does not read is shown unnamed. A count of
+    # copies read per item, a shared source's own or the other registration's, goes only
+    # to a platform admin. None before a pass counted them, to anyone else, and for a
+    # source whose tenant is unknown.
+    overlaps: list[KnowledgeSourceOverlap] | None = None
+    # To a caller shown the source's details: why an administrator keeps it beside another
+    # registration of its upstream; '' none.
+    duplicate_reason: str = ""
     # Whether the read check holds a current listing of the provider's permissions
     # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
     # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds
@@ -4704,6 +4912,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # sources included), with mining turned on. A connected or crawl source is mirrored
     # and never mined, nor is a rolling Drive source.
     mine_decisions: bool = False
+    mining: KnowledgeSourceMiningView | None = Field(
+        default=None,
+        description="The source's decision mining state, as its card shows it, to a caller "
+        "shown its sync block; null otherwise.",
+    )
     # Whether search and listing show the source's org-wide and link-shared copies to
     # every reader their access list admits (`discover_org_wide`); false while they show
     # them only to a reader the list names.
@@ -5378,6 +5591,12 @@ class WorkerAssignFields(BaseModel):
         None, max_length=MAILBOXES_MAX, description=_ATTESTATIONS, fail_fast=True
     )
     mailbox_credential_ack: bool | None = Field(None, description=_CREDENTIAL_ACK)
+    mine_decisions: bool | None = Field(
+        None,
+        description="Whether decisions are mined from the copies; null on the first "
+        "assignment takes the default for the source's origin, reported in `applied`, and on "
+        "a later change keeps the stored value.",
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -5442,8 +5661,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote the source's registry row or its card, false when the
-    # assignment was already as sent; a contract change shows in `contract`.
+    # Whether this call wrote the source's registry row, its card or its mining switch,
+    # false when the assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
@@ -5462,6 +5681,16 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
         default=None,
         description="The source's contract after the call; null when the call set no "
         "contract field and approved no revision of the source's spec.",
+    )
+    applied: list[Applied] = Field(
+        default_factory=list,
+        description="The defaults the call that made the source took: a `mine_decisions` "
+        "entry with the switch stored (`served`) and the setting that chose it.",
+    )
+    mining_origin: str = Field(
+        default="",
+        description="What the documents of the source this call made are mined as (email or "
+        "document); '' on a later call and for a source whose documents are never mined.",
     )
 
 

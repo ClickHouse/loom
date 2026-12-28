@@ -890,6 +890,23 @@ names code, files or Loom's tools, or is about the assistant.
 | Deferred             | `defer=true`                                 | `deferred=true`, `queue_id`, empty `written` | The agent's hot path. Stored in `loom.memory_extraction_queue` (`loom.jobs` under Postgres).                                                  |
 | Deferred by operator | `LOOM_EXTRACTION_DEFER_AGENTS`               | as deferred, `deferred_by="allowlist"`       | Force named agents (or `*` = every service account) that do not send `defer` onto the queue; an explicit `defer=false` still extracts inline. |
 
+A call drawn from restricted items, one whose run, session or token read items through
+their per-item check ([per-item reads](../../architecture/labels.md#per-item-reads-and-attribution)),
+is extracted inline whatever `defer` and `LOOM_EXTRACTION_DEFER_AGENTS` say, and answers
+`deferred=false`: the queue's replay runs without the request's token, so it could not tie
+the facts to those reads. The op reads no `derived_from_run`: its run is the one its
+`X-Loom-Run-Id` header names when that run is the caller's, and over MCP the session's, so
+a client sends in that header the run whose reads the turns draw on. Each fact it writes
+is kept in the person's own scope, labelled for the readers the items' lists admit, or
+withheld for its writer, and its `written[]` row says which
+([drawn from restricted items](#drawn-from-restricted-items)). Such a call sent to the
+queue, while an earlier window its caller queued for the session (the same agent, user and
+session) still waits there, answers 503 `OVERLOADED` with `reason: "windows_queued"` and
+`retry_after_s` the queue's cadence (`LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS`) before
+anything is stored: a later window's facts are compared against the earlier ones', so they
+land after them, as a queued window's would. Windows another principal queued are not
+counted, so the answer does not say whether they exist.
+
 A deferred call is answered 503 `EXTRACTION_QUEUE_UNAVAILABLE` when the queue could not
 confirm the request stored, and 422 when the queue refuses it (content the refusal policy
 refuses, or a name the store cannot hold), which a resend does not change.
@@ -981,6 +998,70 @@ whether another principal's batch exists:
   refused: these ops take no `user_id` or `session_id` to complete it.
 - **Auth off.** A call carries no principal and sees the batches queued without one.
 
+### Drawn from restricted items
+
+A capture stores its facts with no label from the namespaces its writer read. The items
+its caller read through their per-item check settle each fact as they settle a
+`memory.set` ([outcomes](../../architecture/labels.md#outcomes)), under the request's
+`per_item_outcome` (`auto`, `labelled` or `kept`):
+
+- **Kept.** Stored in the target's derived namespace under the person's `user_id`, served
+  to that person alone. Its `written[]` row carries `withheld` with `kept_in`.
+- **Labelled.** Stored in the target's derived namespace for the readers every item's list
+  admits.
+- **Withheld.** For a writer with no person, past `write_label_max_items` items: served to
+  that writer alone.
+- **Refused.** Listed in `refused[]` under the reason, such as
+  `per_item_label_over_limit` once the items of the stored memory it revises are added,
+  and not written.
+
+Every fact of the call draws on the same reads, so every one is stored in the derived
+namespace or refused. Each is written on its own, as a `memory.set` with its own
+embedding, conflict check and inserts, four keys at once, so a capture with many facts
+takes longer than one stored for every reader. Such a fact keeps no `temporal_anchor`,
+`temporal_confidence`, `concepts`, `topics`, `question_topic` or `derived` numeric facts
+(`loom.derived_facts`), runs no value-update detection, and states no entity types or
+ontology notes; its `written[]` row's `next` names each of those fields it set to a value
+other than its default, and `detect_updates` when value-update detection is on.
+
+Such a fact adopts no stored memory, since the revision would serve it to every reader of
+that memory. It is linked to its evidence turns by its memory id, under the derived
+namespace it is stored in, where a user's erasure and the search's evidence count read its
+links; a link that fails is retried by the projection repair, by that id. It is neither
+the parent of a raw-turn chunk nor a source of the session digest, both of which every
+reader of the session reads. A typed record stored in the derived namespace gets no
+`memory_records` row, since that table has no user or label to keep it from other readers;
+the call names `records: projection_skipped` in `degraded`. The turns themselves are
+stored as for any capture, with no label and for every reader of the namespace: their
+evidence rows and raw-turn chunks, the user corrections they hold and the assistant rules
+filed from them. Only the extracted facts and their evidence links are kept apart.
+
+A later capture of the same key that no restricted read draws on is stored over the fact
+in the derived namespace, not beside it, so the key keeps one current version: with auth
+on, a fact over a key that holds a version there, or one its writer is not served, is
+written on its own, as above, and the call's other facts are stored together. A queued
+capture is replayed with no token, which is served no version in the derived namespace:
+such a fact is stored on its own in the namespace, for every reader of it, and replaces
+that version without being compared against it. A capture held for review is stored
+together whatever its keys hold, since its facts wait beside them.
+
+The call settles its caller's per-item reads before it queues, asks the model or stores
+anything, and refuses there where every fact would be refused. Reads not yet all recorded
+answer 503 `derivation_pending`, and an item read before every live server records them
+answers 503 `rollout_incomplete`. Both say `retryable: true`: nothing is stored yet, so the
+call can be sent again, except a `derivation_pending` held for good by reads a run lost,
+which says `retryable: false`. A call those reads draw on also reads the namespace's review
+rule there and, sent to the queue, its session's queued windows; a 503 from either read
+says `retryable: true` too. More reads than one read holds answer 422 `label_too_wide`
+(cause `reads`), more items than `kept_label_max_items` answer 422
+`per_item_label_over_limit`, and facts kept for a person whom the request's `user_id` does
+not name answer 422 `person_entry_user`. A capture sent with `proposed` answers 403
+`AUTH_INSUFFICIENT` with `reason: "review_required"`, since nothing stored in the derived
+namespace is held for review: send it without `proposed`. So does one whose facts the
+namespace's review rule would hold ([under the review rule](#under-the-review-rule)), a
+restatement of a fact its key already holds included, since the whole capture is refused
+before the model is asked. In every case nothing is stored.
+
 ### Under the review rule
 
 In a namespace whose `review_policy` is `independent`
@@ -1000,6 +1081,13 @@ namespace-wide scope by a writer who is not a person finishes and serves nothing
 - **A job delivered twice** leaves one proposal a key: the second delivery restates it.
 - **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
   a proposal or skipped as above, and the record is written whenever the row is.
+- **Drawn from restricted items.** A capture whose facts the caller's per-item reads
+  store in the derived namespace, and not under their person, answers 403
+  `AUTH_INSUFFICIENT` with `reason: "review_required"` before it asks the model or
+  stores anything ([drawn from restricted items](#drawn-from-restricted-items)). No
+  reviewer of the namespace may read what such a fact was drawn from, so none is held
+  as a proposal. Send it under a user or a session, or into a namespace whose rule does
+  not hold it.
 
 ### Held for the writer's review
 
@@ -1010,7 +1098,9 @@ as a proposal, listed in `proposed[]`, and served by no read until its writer ke
 with `memory.proposal_decide`. Whether the namespace is the caller's own is read for the
 calling token when the request arrives, also for a deferred one, whose replay writes what
 was settled then. Elsewhere `proposed` is named in `ignored_args` and the facts are served
-as before.
+as before. A capture that the caller's per-item reads attribute is refused 403
+`review_required` before anything is stored
+([drawn from restricted items](#drawn-from-restricted-items)).
 
 - **A fact over a key that holds an accepted fact**, at the key or at a sibling key of
   it, waits beside it under its own sibling key, `<key>_r` and six hex characters of its
@@ -1369,7 +1459,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                                                                                                                                                                                                                                                                                    |
 | `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist. Under `LOOM_LLM_PROVIDER=none` the turns are kept as evidence and no record is written.                                                                                                                                                                                                                               |
 | `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                                                                                                                                                                                                                                                                                 |
-| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                                                                                                                                                                                                                                                                                       |
+| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`. A call drawn from restricted items is extracted inline either way.                                                                                                                                                                                                                                    |
+| `per_item_outcome`             | `auto` (the default), `labelled` or `kept`: how a fact drawn from restricted items is stored ([drawn from restricted items](#drawn-from-restricted-items)).                                                                                                                                                                                                                                                                    |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                                                                                                                                                                                                                                                                    |
 | `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).                                                                                                                                                                                                                                                         |
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)).                                                                                                                                                                                                                                                     |
@@ -1379,7 +1470,10 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 
 ### Response fields
 
-- `written[]`: key, version, `conflict_verdict`, `peers`.
+- `written[]`: key, version, `conflict_verdict`, `peers`, and for a fact drawn from
+  restricted items `withheld` or `withheld_from_readers`
+  ([drawn from restricted items](#drawn-from-restricted-items)).
+- `applied`: set when `kept` was asked by a writer with no person.
 - `proposed[]`: the keys among `written[]` stored as a proposal
   ([under the review rule](#under-the-review-rule),
   [held for the writer's review](#held-for-the-writers-review)).
@@ -1389,7 +1483,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
   ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), `review_required`
   for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)),
   or `rejected_before` for a text its writer dropped in review before
-  ([held for the writer's review](#held-for-the-writers-review)).
+  ([held for the writer's review](#held-for-the-writers-review)), or the reason its label
+  refused it ([drawn from restricted items](#drawn-from-restricted-items)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.

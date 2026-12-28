@@ -59,6 +59,17 @@ describe("inheritedActions", () => {
       [],
     ],
     ["a seed term of no memory-facts use", { kind: "entity_type" as const, memory_facts: null }, ["hide"]],
+    // It keeps applying under the org's hide: a follow would leave the relation off here.
+    [
+      "a copy of a relation the org hides",
+      { copy_of: "seed" as const, org_hidden: true },
+      ["use_for_memory_facts", "hide"],
+    ],
+    [
+      "a hidden copy of a relation the org hides",
+      { status: "tombstoned" as const, hidden: true, copy_of: "seed" as const, org_hidden: true },
+      ["show"],
+    ],
   ])("offers %s its changes in order", (_, extra, actions) => {
     expect(inheritedActions(entry(extra))).toEqual(actions);
   });

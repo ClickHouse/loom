@@ -581,6 +581,32 @@ block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refu
 of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
 that judges one item and trial twice, or rows of a `--record-confidence` run.
 
+`gate --by cohort` then gates each cohort the judgments lines name, under the same judge
+and trust snapshot. A cohort of 30 items or more (`min_units` in `bench/goal_report.py`)
+prints its own verdict block, under the [few-cluster rule](./methodology.md#few-clusters);
+a smaller one prints its interval as `reported` and no verdict. Only the pooled verdict
+sets the exit code, and a judgments line without a cohort refuses.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. The trials that broke before an answer are left out and printed with their
+reasons: the gate withholds a comparison in which one arm lacks an item and trial the
+other answered ([run health](./methodology.md#run-health)). The command exits 2 with
+nothing written when the plan or `trials.jsonl` cannot be read, or a transcript is missing
+or its answer does not hash to the trial's `answer_sha256`. It does not read
+`proofs.json`: gate only arms whose proof passed. The items file the run read
+(`read_surface.py run --items`) is the `--items` file.
+
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the
 scoring file holds the thresholds below which a tier abstains and the risk level they were
@@ -1052,6 +1078,42 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --classes identifier_only,identifier_with_meaning --identifier-gate \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
 ```
+
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a first write of it cuts;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
 
 ### Windows per content class
 
@@ -2530,6 +2592,9 @@ It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints eac
 line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
+
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

@@ -220,6 +220,7 @@ def test_a_fact_keeps_the_types_of_its_own_entities() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_write_step_gives_each_entry_its_accepted_types(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -260,6 +261,7 @@ async def test_the_write_step_gives_each_entry_its_accepted_types(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_ingest_offers_the_accepted_types_and_writes_the_ones_the_model_gave(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
