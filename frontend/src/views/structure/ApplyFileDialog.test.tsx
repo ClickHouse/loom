@@ -4,7 +4,7 @@
  * above the table and its confirm before the apply.
  */
 import { useState } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -463,7 +463,7 @@ describe("ApplyFileDialog", () => {
     expect(await screen.findByText(/1 term changed in Loom after this preview/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "Create only: never change a term Loom holds" }));
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
-    expect(screen.queryByText(/changed in Loom after this preview/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/changed in Loom after this preview/)).not.toBeInTheDocument());
     // refused again, then an apply that fails another way says nothing of moved terms
     await userEvent.click(screen.getByRole("radio", { name: "Create and update" }));
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
@@ -477,6 +477,27 @@ describe("ApplyFileDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Apply 1 change" }));
     await waitFor(() => expect(applyOntology).toHaveBeenCalledTimes(3));
     expect(screen.queryByText(/changed in Loom after this preview/)).not.toBeInTheDocument();
+  });
+
+  // Fails when a re-plan that fails drops the moved terms' sentence though the table, and the
+  // `expect` Apply sends, still hold the plan with those terms.
+  it("keeps the moved terms' sentence when the plan that would replace the refused one fails", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([CHANGE]))
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }));
+    const moved = { ...CHANGE, action: "conflict" as const, cause: "changed_since_preview" };
+    vi.mocked(applyOntology).mockRejectedValue(
+      new ApiError({ status: 422, detail: { reason: "plan_refused", rows: [moved] } }),
+    );
+    show();
+    await upload();
+    await userEvent.click(await screen.findByRole("button", { name: "Apply 1 change" }));
+    await screen.findByText(/1 term changed in Loom after this preview/);
+    await userEvent.click(screen.getByRole("radio", { name: "Create only: never change a term Loom holds" }));
+    await screen.findByRole("button", { name: "Retry" });
+    const summary = screen.getByRole("status", { name: "" }).textContent;
+    expect(summary).toContain("The options are back to those of this preview.");
+    expect(summary).toContain("1 term changed in Loom after this preview");
   });
 
   it("keeps every row through a refusal and applies a moved term as chosen, with Loom's digest of it now", async () => {
@@ -796,6 +817,30 @@ describe("ApplyFileDialog", () => {
     expect(confirm.mock.calls.map(([c]) => c.title)).toEqual(["Retire 1 term not in the file?"]);
     expect(vi.mocked(planOntology).mock.calls[3][1]).toMatchObject({ prune: false, base: DOCUMENT });
     expect(prune).not.toBeChecked();
+  });
+
+  // Fails when the prune confirm of an earlier plan, which the later plan's confirm answers
+  // as it opens, takes the later plan's Retire rows from behind its question.
+  it("lists the latest plan's Retire rows behind its prune confirm when it replaces an earlier one", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire"), row("old", "retire")]));
+    show();
+    await upload();
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Also retire terms not in the file" }));
+    await screen.findByRole("dialog", { name: "Retire 1 term not in the file?" });
+    // A file picker opened before that plan answered picks under its confirm.
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    fireEvent.change(input, { target: { files: [new File([DOCUMENT], "base.yaml")] } });
+    await screen.findByRole("dialog", { name: "Retire 2 terms not in the file?" });
+    await act(async () => {});
+    const listed = screen
+      .getAllByRole("row", { hidden: true })
+      .slice(1)
+      .map((r) => r.getAttribute("data-row"));
+    expect(listed).toEqual(["entity_type/deal", "entity_type/old"]);
   });
 
   // Fails when an earlier plan's answer that lands last replaces the table and the request
@@ -1318,6 +1363,7 @@ describe("ApplyFileDialog", () => {
       await userEvent.click(await screen.findByRole("checkbox", { name: "Also retire terms not in the file" }));
       await userEvent.click(await screen.findByRole("checkbox", { name: "Apply to org acme anyway" }));
       await screen.findByRole("button", { name: "Retry" });
+      expect(screen.getByRole("checkbox", { name: "Apply to org acme anyway" })).not.toBeChecked();
       await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
       await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
       for (const name of ["ontology.yaml", "Compare with an earlier version of the file", "Retry"])

@@ -165,7 +165,9 @@ export function ApplyFileDialog({
   // While the latest plan runs or its prune count is asked. Apply and Skip refused wait for
   // it: its answer replaces the table they send.
   const [planning, setPlanning] = useState(false);
-  const [changedSince, setChangedSince] = useState(0);
+  // The terms an apply refused as changed since the preview, and the plan that lists them: the
+  // status line counts them while that plan is in the table, after a failed re-plan too.
+  const [changedSince, setChangedSince] = useState<{ plan: OntologyPlan; n: number } | null>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and the controls follow the change made last.
   const latestPlan = useRef(0);
@@ -198,8 +200,6 @@ export function ApplyFileDialog({
     setPlanning(true);
     setPlanError(null);
     setPickError(null);
-    // The moved terms' sentence describes the plan this one replaces.
-    setChangedSince(0);
     setStatus(docsText("ui.structure.review.checking", { file: c.file.name }));
     try {
       const answer = await planOntology(scope, planRequest(c));
@@ -251,8 +251,9 @@ export function ApplyFileDialog({
       danger: true,
       signal: gone.current,
     });
-    // A yes shows this plan; a no puts back the one the table showed.
-    setAsking(null);
+    // A yes shows this plan; a no puts back the one the table showed. A later plan's confirm
+    // answers this one at once as it opens: that plan's rows stay behind its own question.
+    setAsking((a) => (a?.plan === answer ? null : a));
     return yes;
   };
 
@@ -324,7 +325,7 @@ export function ApplyFileDialog({
       }
       sent = true;
       setApplyError(null);
-      setChangedSince(0);
+      setChangedSince(null);
       const answer = await applyRetried(scope, r, plan.expect);
       if (gone.current?.aborted) return;
       onApplied(appliedWords(answer, where));
@@ -341,7 +342,7 @@ export function ApplyFileDialog({
         const moved = rows.filter((row) => row.cause === "changed_since_preview");
         setChoices((c) => new Map([...c].filter(([key]) => !named.has(key))));
         setPlan(now);
-        setChangedSince(moved.length);
+        setChangedSince({ plan: now, n: moved.length });
         setFilter(null);
         if (moved.length > 0) focusFirstRow(moved);
         return;
@@ -459,7 +460,9 @@ export function ApplyFileDialog({
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
           {checking ? docsText("ui.structure.review.reach_checking") : status || (table && planSentence(table))}
           {reverted && ` ${docsText("ui.structure.review.plan_kept")}`}
-          {changedSince > 0 && ` ${docsCount("ui.structure.review.changed_since", changedSince)}`}
+          {changedSince?.plan === table &&
+            changedSince.n > 0 &&
+            ` ${docsCount("ui.structure.review.changed_since", changedSince.n)}`}
         </p>
         {pickError !== null && <Alert role="alert" state="danger" text={pickError} />}
         {planError !== null &&

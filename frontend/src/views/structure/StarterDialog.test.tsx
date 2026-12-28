@@ -697,19 +697,25 @@ describe("StarterDialog", () => {
       expect(applyOntology).not.toHaveBeenCalled();
     });
 
-    // Fails when Add asks to add terms over a plan of the ticked terms that adds none now, or
-    // leaves the table offering terms Loom holds since.
+    // Fails when Add asks to add terms over a plan of the ticked terms that adds none now,
+    // stays pressable over that plan while the next one runs, or leaves the table offering
+    // terms Loom holds since.
     it("plans again and asks nothing when the ticked terms add none now", async () => {
       vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
       const held = plan([row("service", "same")]);
+      let replanned: (p: OntologyPlan) => void = () => {};
       vi.mocked(planOntology)
         .mockResolvedValueOnce(plan([row("service", "add")], { reach: REACH }))
         .mockResolvedValueOnce(held)
-        .mockResolvedValueOnce(held);
+        .mockReturnValueOnce(new Promise((resolve) => (replanned = resolve)));
       const confirm = vi.spyOn(ConfirmDialog, "confirmAction");
       show(null, [], ORG);
       await pick(/^Engineering/);
       await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
+      expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull();
+      expect(screen.queryByRole("table")).toBeNull();
+      await act(async () => replanned(held));
       const summary = await screen.findByText("Nothing to add: org acme holds every term of engineering@1.");
       await waitFor(() => expect(summary).toHaveFocus());
       expect(vi.mocked(planOntology).mock.calls[2][1]).toEqual({ starter: "engineering@1", status: "accepted" });

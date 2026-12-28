@@ -121,8 +121,8 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, wh
  * once more after the server's wait. Above the picker, a starter whose newer version adds
  * terms the namespace neither stores nor inherits from its org says so, from the listed
  * terms' sources, with no call. At the org scope Add first confirms where the ticked terms
- * reach, or plans again when they add nothing now; sent terms hold the dialog open until
- * Add answers.
+ * reach, or, when they add nothing now, plans again with the table and Add hidden until it
+ * answers; sent terms hold the dialog open until Add answers.
  * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
@@ -243,8 +243,13 @@ export function StarterDialog({
       if (reach !== "confirmed") {
         setBusy(false);
         // The ticked terms add nothing now: Loom has held them since this plan. Plan again, so
-        // the table shows them as Loom holds them; the summary takes the focus, as Add may go.
-        if (reach === "unchanged") void replan(picked, addAs, true);
+        // the table shows them as Loom holds them. As for Add as, the table and Add go until
+        // that plan answers, so no Add is sent over the plan it replaces; the summary then takes
+        // the focus Add had.
+        if (reach === "unchanged") {
+          setPlan(null);
+          void replan(picked, addAs, true);
+        }
         return;
       }
       sent = true;
