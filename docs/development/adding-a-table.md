@@ -64,7 +64,10 @@ For a `_CENSUS` table:
 - `user_pred` is `user_id = {uid:String}` when the table has a user axis, `None` for a
   namespace-only table (then it is counted only in namespace-scope erasures).
 - `ns_pred` is the namespace-scope predicate for a table the `namespace` column alone does
-  not scope or whose count is bounded in time; `"1"` counts it org-wide.
+  not scope or whose count is bounded in time; `"1"` counts it org-wide. A table whose
+  `ns_pred` only adds that bound is also listed in `_BOUNDED_BY_TIME`, so the check that a
+  new name is unused still reads it, unless `_NOT_INHERITED` or `_BESIDE_OTHER_ROWS` leaves
+  it out.
 - `ns_also` ORs into the namespace-scope predicate the rows of the scope that its
   `namespace` column does not name, while that column still holds the namespace's own
   rows: a derived shadow's clusters, which its target holds (`SHADOW_CLUSTERS_EQ`). The

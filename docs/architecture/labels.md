@@ -4128,7 +4128,13 @@ which its handler alone checks, so a call sent again with its idempotency key is
 again. A request sent again answers the request its first call opened, with
 `requested: false`, while that request is open and names the same holders; once it is closed
 or its holders changed the call opens a request, and once the row is gone it answers
-`found: false`. A decline sent again answers `declined: false`, as for any closed request.
+`found: false`. A decline sent again answers `declined: false`, as for any closed request. A
+`memory.set` or `memory.update_by_id` that names `disclosure` keeps no stored answer either,
+a preview or a confirm (`Operation.keeps_answer`): its handler alone checks the person's
+dashboard session and their rights over each item and the target, so a call sent again with
+its idempotency key is checked again on the row as it is then, and the two ops' other calls
+keep their answer. A confirm sent again after it landed runs as the same call sent with no
+key does and writes what that call writes.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder

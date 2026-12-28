@@ -1,8 +1,9 @@
 """An in-memory page store for the workspace source tests, answered over
 `httpx.MockTransport` as the store's API answers: pages and their blocks, databases, data
 sources and their rows, and the search, with a ledger of every request. The registry,
-sync state and documents a turn reads and writes live here too (`Workspace.install`).
-Every object is invented here; none is a recording of real content."""
+sync state and documents a turn reads and writes live here too (`Workspace.install`), and
+the kind's committed verdict on person listing a test pins (`pin_person_listing`). Every
+object is invented here; none is a recording of real content."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 import httpx
@@ -21,6 +23,7 @@ from server.core import leases
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
     catalog_tags,
+    conformance,
     document_removals,
     source_sync,
     source_sync_notion,
@@ -28,6 +31,8 @@ from server.knowledge.app import (
     source_sync_notion_workspace,
     writes,
 )
+from server.knowledge.domain import native_proof
+from server.knowledge.domain.native_proof import NativePersonListing
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import discussion_turns, documents
 from server.memory.domain.provenance import pipeline_actor_var
@@ -64,6 +69,17 @@ def under_block(block_id: str) -> dict[str, Any]:
 def paragraph(text: str) -> dict[str, Any]:
     rich = [{"type": "text", "plain_text": text, "annotations": {}, "href": None}]
     return {"type": "paragraph", "paragraph": {"rich_text": rich}, "has_children": False}
+
+
+def pin_person_listing(
+    monkeypatch: pytest.MonkeyPatch, listing: NativePersonListing | None
+) -> None:
+    """The page store's committed live verdict on `person_listing`, as a release ships it,
+    None for none: the offers read it from the proof module, the observed add from
+    conformance."""
+    held = MappingProxyType({} if listing is None else {"notion": listing})
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", held)
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", held)
 
 
 def _title(text: str) -> dict[str, Any]:
@@ -536,6 +552,7 @@ __all__ = [
     "at_workspace",
     "oid",
     "paragraph",
+    "pin_person_listing",
     "under_block",
     "under_page",
 ]
