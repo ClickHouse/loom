@@ -244,10 +244,11 @@ async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("knowledge_sources"))
     drive, crawl = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f", "6a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
     await ch.execute(
-        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind) VALUES "
-        f"('{ORG}', 'pub', 'drive', '{drive}', 'gdrive'), "
-        f"('{ORG}', 'pub', 'site', '{crawl}', 'crawl'), "
-        f"('other', 'pub', 'drive', '{crawl}', 'slack')"
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind, "
+        f"source_kind) VALUES ('{ORG}', 'pub', 'drive', '{drive}', 'gdrive', 'gdrive'), "
+        # `kind` is '' for a source a build without `source_kind` cannot run.
+        f"('{ORG}', 'pub', 'site', '{crawl}', '', 'crawl'), "
+        f"('other', 'pub', 'drive', '{crawl}', '', 'slack')"
     )
 
     got = await sources.source_kinds(ORG, [("pub", "drive")], [crawl], ch=ch)
