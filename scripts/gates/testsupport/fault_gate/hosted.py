@@ -961,8 +961,9 @@ _FINAL_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
 
 
 async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
-    """The answer to a request that places an org, sent up to 60 times while it is a 429 or
-    a 503: a placement rate answers either. The codes of `_FINAL_503` are final."""
+    """The answer to a request that places an org, sent up to 60 times while it is a 503,
+    such as the router's at its placement rate, or a 429, the cell's own request limits. The
+    codes of `_FINAL_503` are final."""
     for _ in range(60):
         a = await send()
         if a.status not in (429, 503) or a.code in _FINAL_503:
