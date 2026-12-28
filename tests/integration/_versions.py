@@ -1,9 +1,9 @@
-"""In-process steps of the decision version tests: the fleet gates opened, a design
-document of one section whose outcome each test words, written with an item time, the
-key's decision records, memory row and lineage links as ClickHouse holds them, a
-document resting on the decision and the state a decision-link pass gives its link, and
-a model that finds chosen stored decisions no longer stated and gives each decision it
-reads from a conversation the fields a test chose.
+"""In-process steps of the decision version tests: the fleet gates opened, a namespace
+granted to everyone, a design document of one section whose outcome each test words,
+written with an item time, the key's decision records, memory row and lineage links as
+ClickHouse holds them, a document resting on the decision and the state a decision-link
+pass gives its link, and a model that finds chosen stored decisions no longer stated and
+gives each decision it reads from a conversation the fields a test chose.
 
 The fake model mines one decision from the section, named by its heading path
 (`Storage > Retries`), and the placement call reads a recorded decision `same` when its

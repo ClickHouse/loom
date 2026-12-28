@@ -2626,9 +2626,10 @@ def _mined_decisions(monkeypatch: pytest.MonkeyPatch, linked: tuple[str, ...] = 
 async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the_other_nor_the_link(
     mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two namespaces, each in the other's default answer set and A granted to everyone, as
-    B's decision is shown A's only where each of its readers reads A, mine the same decision
-    from their own documents in this process; B's, said later, owns a `restates` link to A's.
+    """Two namespaces, each in the other's default answer set, mine the same decision from
+    their own documents in this process; B's, said later, owns a `restates` link to A's. A is
+    granted to everyone: a decision is compared with another namespace's only where each of
+    its readers reads that namespace.
     `knowledge.get` of B's document with `links` at depth 2: a viewer of B is shown B's
     decision and neither A's decision nor the link, for any authority, and a token of B
     bounded to one user, which reads no mined decision, is shown no decision at all. A
@@ -2726,12 +2727,12 @@ async def test_answer_decision_link_leakage(
     mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A team revises a company decision, which everyone reads, under the same key, both
-    mined in this process.
-    An answer of a reader of both namespaces follows `memory.chain` from the company's
-    decision to the team's revision, reads it where its node names and cites it there. An
-    answer of a reader of the company namespace alone is sent no node, edge or count of the
-    revision, and nothing it shows or its model was sent holds the revision's words, its
-    namespace or its version; its citation is the company's decision."""
+    mined in this process. An answer of a reader of both namespaces follows `memory.chain`
+    from the company's decision to the team's revision, reads it where its node names and
+    cites it there. An answer of a reader of the company namespace alone is sent no node,
+    edge or count of the revision, and nothing it shows or its model was sent holds the
+    revision's words, its namespace or its version; its citation is the company's
+    decision."""
     from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
     from tests.integration import _scripted_answer_asgi as scripted
     from tests.integration import _versions as v
@@ -22893,7 +22894,9 @@ def test_a_continuation_replayed_by_another_tenant_answers_only_its_own_call(
     following = own.json()["cut"]["next"]["arguments"]
     assert following["cursor"] and following["memory_key"] == key, following
     rest = _post(control_plane_url, tokens["a_writer"], "memory.history", following)
-    assert rest.status_code == 200 and rest.json()["rows"], rest.text[:300]  # the control
+    assert rest.status_code == 200, rest.text[:300]
+    first, others = ({r["version"] for r in a.json()["rows"]} for a in (own, rest))
+    assert others and not first & others, (first, others)  # the control: it reads on
     for who in ("b_writer", "b_viewer", "other_org"):
         replayed = _post(control_plane_url, tokens[who], "memory.history", following)
         fresh = _post(control_plane_url, tokens[who], "memory.history", history)
@@ -26475,8 +26478,11 @@ class _Guarded:
         self.labels = ["elsewhere"]
         other = {"namespace": "elsewhere", "memory_key": "read"}
         self.ask("memory.set", **other, value="The bank moved to Cork")
+        self.agents_read(other)
+
+    def agents_read(self, memory: dict[str, Any]) -> None:
         for who in ("writer", "admin"):
-            r = self.send(who, "memory.get", other)
+            r = self.send(who, "memory.get", memory)
             assert r.status_code == 200 and r.json()["found"], r.text[:400]
 
 
@@ -26564,9 +26570,7 @@ def _reflected(row: _Row) -> dict[str, Any]:
     """The close of the person's run with a lesson. Each agent reads the memory first: a bot
     that read nothing may write no lesson on a run another principal began, whatever the
     lesson's key holds."""
-    for who in ("writer", "admin"):
-        r = row.space.send(who, "memory.get", {"memory_key": row.key})
-        assert r.status_code == 200 and r.json()["found"], r.text[:400]
+    row.space.agents_read({"memory_key": row.key})
     return _closed(row, reflection={"what_worked": [_REWORDED]})
 
 
