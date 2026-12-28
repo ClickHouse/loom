@@ -146,6 +146,13 @@ _KIND_HEAD = re.compile(
     r", settled by .*"
 )
 
+# The kinds the namespaces page gives in the worklist's order, between the sentence's colon
+# and the reason for the order.
+_KIND_ORDER = re.compile(
+    r"The order of kinds is fixed and\s+every answer keeps it:\s+(.*?),\s+so what is served",
+    re.DOTALL,
+)
+
 # The command families with no dashboard view, each with the reason.
 _NO_VIEW = {
     "instructions": "renders a checkout's instruction file; it calls no operation",
@@ -489,6 +496,15 @@ def test_every_console_line_of_an_sdk_command_parses(page: Path) -> None:
 
 def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
+
+
+def test_the_namespaces_page_orders_as_many_kinds_as_the_worklist_has() -> None:
+    """The page's sentence on the order of kinds holds one item a kind, so a kind added
+    to `KINDS` with no item there fails here."""
+    listed = _KIND_ORDER.search((ROOT / "docs/features/namespaces-and-sharing.md").read_text())
+    assert listed, "the sentence on the order of kinds is gone"
+    items = re.split(r", (?:then )?", " ".join(listed[1].split()))
+    assert len(items) == len(KINDS), items
 
 
 @pytest.mark.parametrize(("page", "commands"), VIEW_COMMANDS.items(), ids=VIEW_COMMANDS)
