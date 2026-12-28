@@ -16,9 +16,9 @@ namespace's, whose one build clusters both memory scopes' rows, and a derived sh
 its target's of the scope `derived`, whose method rows hold a memory shadow's method for
 both its memory scopes. A documents or memory shadow's clusters are trained within its
 label sets, so the pass reads its copy rows by label set once it reaches the scan
-threshold (a memory shadow's, those its build copies): a set below it, set 0 among them,
-trains none and every read takes it whole, and a read routes its probes within each set
-the generation row's runs cluster.
+threshold (a memory shadow's, those its build copies until it serves them): a set below
+it, set 0 among them, trains none and every read takes it whole, and a read routes its
+probes within each set the generation row's runs cluster.
 
 A recommendation names the scope's scan as it reads (`methods.scope_scan`): the class's,
 `codes_first` where the base column carries a codec, else `exact`, and a derived shadow's
@@ -505,32 +505,34 @@ def _method_at(s: Scope) -> tuple[str, str]:
     return (s.at.namespace, DERIVED_SCOPE) if s.at.kind == "derived" else (s.namespace, s.scope)
 
 
-async def _set_rows(cls: VectorClass, org: str, shadow: str, *, model: str) -> dict[int, int]:
-    """A shadow's copy rows of `model` by label set: a documents shadow's in its copy,
-    a memory shadow's those its build copies, a value row and a key row of each live
-    memory (`memory_shadow_clusters.source_set_rows`)."""
-    if cls == "memory":
-        target = naming.target_of(shadow)
-        return await memory_shadow_clusters.source_set_rows(org, target, model=model)
-    return await copy_repo.set_rows(org, shadow, model=model)
+async def _set_rows(v: _Served, *, model: str) -> dict[int, int]:
+    """A shadow's copy rows of `model` by label set: a documents shadow's in its copy; a
+    memory shadow's in its copy once it serves `ivf`, whose build filled it and whose
+    writers keep it (`memory_shadow_clusters.copy_set_rows`), else those its build
+    copies, a value row and a key row of each live memory
+    (`memory_shadow_clusters.source_set_rows`), since no copy holds them yet."""
+    s = v.scope
+    if s.cls != "memory":
+        return await copy_repo.set_rows(s.org, s.namespace, model=model)
+    if v.serving == "ivf":
+        return await memory_shadow_clusters.copy_set_rows(s.org, s.namespace, model=model)
+    target = naming.target_of(s.namespace)
+    return await memory_shadow_clusters.source_set_rows(s.org, target, model=model)
 
 
 async def _shadow_sets(
-    scopes: Iterable[Scope], t: report.Thresholds, *, model: str
+    served: Iterable[_Served], t: report.Thresholds, *, model: str
 ) -> dict[ShadowKey, dict[int, int]]:
     """The copy rows of `model` by label set of each documents or memory shadow at or
     past the scan threshold, by (class, org, shadow), read `_STATE_READS` at a time: a
     smaller one's sets train no clusters."""
-    keys = sorted(
-        {
-            (s.cls, s.org, s.namespace)
-            for s in scopes
-            if _clustered_shadow(s) and s.rows >= t.scan_rows[s.cls]
-        }
-    )
-    found = await bounded_gather(
-        _STATE_READS, [_set_rows(cls, org, shadow, model=model) for cls, org, shadow in keys]
-    )
+    shadows = {
+        (v.scope.cls, v.scope.org, v.scope.namespace): v
+        for v in served
+        if _clustered_shadow(v.scope) and v.scope.rows >= t.scan_rows[v.scope.cls]
+    }
+    keys = sorted(shadows)
+    found = await bounded_gather(_STATE_READS, [_set_rows(shadows[k], model=model) for k in keys])
     return dict(zip(keys, found, strict=True))
 
 
@@ -751,7 +753,7 @@ async def _pass() -> dict[str, int]:
     graphed = {(v.scope.org, v.scope.spec) for v in served if v.graph is not None}
     loaded = await _loaded_by(graphed)
     routes = await _routes(served)
-    shadow_sets = await _shadow_sets((v.scope for v in served), t, model=model)
+    shadow_sets = await _shadow_sets(served, t, model=model)
     shadows_settable = await _shadows_settable(served)
     copies, chunk_rows = _memory_rows(scopes)
     rebuilt = await _chunk_graph_rebuilt(served, values)

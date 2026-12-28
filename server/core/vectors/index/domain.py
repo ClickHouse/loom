@@ -218,7 +218,7 @@ class IndexSpec:
         (`methods.Switch.followers`)."""
         return f"{RESET}/{self.own_slots}"
 
-    @property
+    @functools.cached_property
     def shadow_unit(self) -> IndexSpec:
         """The build unit of a derived shadow under its target (`shadow_slots`): the
         index's state table, read as one unit per target, with the target's `method` and

@@ -15,16 +15,18 @@ its refusal or writes a row; a dry run of clusters that writes a row; clusters t
 serve before their check, hold rows of two label sets, or read below the recall floor
 against the exact neighbours the label predicate admits, or a routed read that serves a
 reader missing an input any row of that input's set, of documents or of memories; a
-scan's row written anywhere but under the target; a status that leaves out the
-scope of a class the shadow holds rows of, lists it for one it holds none of, counts no
-rows of a shadow that holds them, shows a viewer its rows or refusals, or names the
-shadow; and a document search that serves none of a shadow's chunks to a reader of every
-namespace they came from once the shadow's method differs from its target's, or serves
-them to a reader of the target alone; a shadow's copy row outside its chunk's label set,
-a filled shadow read other than by the key ranges of set 0 and the reader's label sets,
-a row an older writer left in set 0 that is not served before the re-stamp, or not
-moved into its label set by it; and a move out of a shadow whose copy lacks a chunk
-that leaves the target with no copy row of it.
+memory written once a shadow's clusters serve that its writer copies outside its label
+set's fresh tier, or that a reader of its input misses; a scan's row written anywhere
+but under the target; a status that leaves out the scope of a class the shadow holds
+rows of, lists it for one it holds none of, counts no rows of a shadow that holds them,
+shows a viewer its rows or refusals, or names the shadow; and a document search that
+serves none of a shadow's chunks to a reader of every namespace they came from once the
+shadow's method differs from its target's, or serves them to a reader of the target
+alone; a shadow's copy row outside its chunk's label set, a filled shadow read other
+than by the key ranges of set 0 and the reader's label sets, a row an older writer left
+in set 0 that is not served before the re-stamp, or not moved into its label set by it;
+and a move out of a shadow whose copy lacks a chunk that leaves the target with no copy
+row of it.
 
 Skips without LOOM_CH_HOST.
 """
@@ -735,18 +737,21 @@ async def _memory_slot(org: str, target: str, slot: str) -> dict[str, Any]:
     return rows[0] if rows else {}
 
 
-ShadowRead = tuple[list[tuple[str, int]], list[tuple[str, int, int]]]
+ShadowRead = tuple[list[tuple[str, int]], list[tuple[str, int, int]], set[str]]
 
 
 def memory_shadow_reads(monkeypatch: pytest.MonkeyPatch) -> list[ShadowRead]:
-    """The key ranges each search's read of a shadow's memory copy takes: the (shadow,
-    set) pairs it reads whole and the (shadow, set, cluster) ranges it routes to."""
+    """The key ranges each search's read of a shadow's memory copy takes, the (shadow,
+    set) pairs it reads whole and the (shadow, set, cluster) ranges it routes to, and the
+    memory keys it proposes."""
     read: list[ShadowRead] = []
     real = memory_copy_repo.shadow_candidates
 
     async def recorded(org: str, **kw: Any) -> list[dict[str, Any]]:
-        read.append((list(kw.get("pairs", ())), list(kw.get("clusters", ()))))
-        return await real(org, **kw)
+        found = await real(org, **kw)
+        keys = {str(r["memory_key"]) for r in found}
+        read.append((list(kw.get("pairs", ())), list(kw.get("clusters", ())), keys))
+        return found
 
     monkeypatch.setattr(memory_copy_repo, "shadow_candidates", recorded)
     return read
@@ -760,7 +765,9 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
     clusters each set within itself and serves once its recall check passes. Beside the
     target's own clusters a search reads the shadow's copy within set 0 and the sets the
     reader holds, each clustered set by its clusters; a reader missing one input is served
-    no memory of that input's set, and a reader of the target alone none of the shadow."""
+    no memory of that input's set, and a reader of the target alone none of the shadow. A
+    memory written after the serve is copied by its writer into its label set's fresh
+    tier, which the clustered read of a reader of that input probes."""
     s = served
     monkeypatch.setattr(settings, "vector_ivf_probes", 1)
     # The test is the namespaces' only writer and no search holds an older state.
@@ -829,16 +836,51 @@ async def test_clusters_on_a_memory_shadow_serve_its_label_sets_once_their_recal
         return bool(await keys(every, memory_text(s.r1, 0)) & {*first, *second})
 
     await eventually(every_served, max_wait=30.0, description="the shadow's memories")
-    assert any(probed for _pairs, probed in reads), reads
+    assert any(probed for _pairs, probed, _keys in reads), reads
 
     reads.clear()
     seen = await keys(one, memory_text(s.r1, 0))
     assert seen & set(first) and not seen & set(second), seen
     assert reads, "the search read no shadow's copy"
-    for pairs, probed in reads:
+    for pairs, probed, _keys in reads:
         assert set(pairs) <= {(shadow, 0), (shadow, set_1)}, reads
         assert {(ns, k) for ns, k, _c in probed} <= {(shadow, set_1)}, reads
         assert (shadow, set_2) not in pairs
     reads.clear()
     assert not await keys(alone, memory_text(s.r1, 0)) & {*first, *second}
     assert reads == []
+
+    # A memory written once the clusters serve: its writer copies it into the fresh tier
+    # of its own label set, which a reader of that input's clustered read probes.
+    late, text = f"{s.r1}-late", memory_text(s.r1, MEMORIES)
+    body = {"namespace": s.c, "agent": "x", "memory_key": late, "value": text}
+    out = await s.ok(bot, "memory.set", {**body, "labels": [s.r1]})
+    assert out["input_namespaces"] == [s.r1], out
+
+    async def late_rows(table: str, columns: str) -> list[dict[str, Any]]:
+        return await ch.get_client().query_all(
+            f"SELECT DISTINCT {columns} FROM {table} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND memory_key = {key:String}",
+            {"org": s.org, "ns": shadow, "key": late},
+        )
+
+    async def embedded() -> bool:
+        # Its copy rows go in right before its embedding row.
+        return bool(await late_rows("loom.memory_embeddings", "label_set_id"))
+
+    await eventually(embedded, max_wait=30.0, description="the late memory's rows")
+    labelled_as = await late_rows("loom.memory_embeddings", "label_set_id")
+    assert len(labelled_as) == 1 and labelled_as[0]["label_set_id"], labelled_as
+    set_id = vi.copy_set_id(shadow, label_set_id=int(labelled_as[0]["label_set_id"]))
+    assert set_id == set_1, (set_id, set_1)
+    copied = await late_rows("loom.memory_ivf", "set_id, cid")
+    assert [(int(r["set_id"]), int(r["cid"])) for r in copied] == [(set_1, 0)], copied
+
+    async def late_served() -> bool:
+        reads.clear()
+        return late in await keys(one, text)
+
+    await eventually(late_served, max_wait=30.0, description="the late memory")
+    assert any(
+        late in proposed and (shadow, set_1, 0) in probed for _pairs, probed, proposed in reads
+    ), reads

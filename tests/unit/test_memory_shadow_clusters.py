@@ -589,6 +589,28 @@ async def test_a_shadow_without_clusters_to_route_by_is_read_whole_or_scanned(
     assert app.serving(SHADOW, None) is None
 
 
+async def test_a_shadow_s_rows_by_set_are_its_copy_s_once_filled_else_its_memories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A filled copy's rows of each set count every cluster of the set, its fresh tier
+    among them; before a fill they are those the build copies from the shadow's live
+    memories, read under the target's name."""
+
+    async def set_sizes(org: str, shadow: str, *, model: str) -> dict[int, dict[int, int]]:
+        assert (org, shadow, model) == (ORG, SHADOW, MODEL)
+        return {0: {0: 4}, 3: {0: 2, 11: 5, 12: 6}}
+
+    async def set_source_rows(org: str, shadow: str, *, model: str) -> dict[int, int]:
+        assert (org, shadow, model) == (ORG, SHADOW, MODEL)
+        return {0: 4, 3: 12}
+
+    monkeypatch.setattr(store, "set_sizes", set_sizes)
+    monkeypatch.setattr(store, "set_source_rows", set_source_rows)
+
+    assert await app.copy_set_rows(ORG, SHADOW, model=MODEL) == {0: 4, 3: 13}
+    assert await app.source_set_rows(ORG, TARGET, model=MODEL) == {0: 4, 3: 12}
+
+
 class _Purges:
     """The purge statements a request writes; a read of the build unit's state finds no
     row."""

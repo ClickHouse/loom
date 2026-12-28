@@ -356,6 +356,20 @@ async def test_a_documents_shadow_waiting_on_its_deletes_says_how_many(world: Wo
     assert derived.generation == 0 and not derived.recentre_due
 
 
+async def test_a_clustering_documents_shadow_reports_its_progress(world: World) -> None:
+    """While its build clusters, the scope reports the share of the copy's rows its
+    rewrite moved; no build under way reports none."""
+    built = {"phase": vi.PHASE_REWRITE, "rows": 400, "rewritten": 100}
+    _shadow_built(world, vi.CLUSTERING, built)
+
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+    assert derived.progress == 25
+
+    _shadow_built(world, vi.READY, built)
+    derived = _scopes(await _status(vector_class="documents"), "documents")[DERIVED_SCOPE]
+    assert derived.progress is None
+
+
 async def test_a_documents_shadow_too_small_to_cluster_says_so(world: World) -> None:
     """A shadow with no label set to cluster says that each set clusters on its own once
     it holds the scan threshold, not the shadow as a whole."""
@@ -487,6 +501,37 @@ async def test_a_memory_shadow_serving_clusters_reports_them(world: World) -> No
     assert (derived.generation, derived.clusters, derived.recall) == (4, 4, 0.96)
     assert derived.fresh_rows == 5 and not derived.recentre_due
     assert derived.ivf is not None and derived.ivf.probes == max(3, settings.vector_ivf_probes)
+
+
+async def test_a_clustering_memory_shadow_reports_its_progress_from_one_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While its build clusters, the scope reports the share of the copy's rows its
+    rewrite moved, from one read of its target's `build` and `generation` rows."""
+    world.shadowed = frozenset({"memory"})
+    slots = world.slots_of("memory")
+    slots[(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = vi.IVF
+    slots[(NS, methods.MEMORY_SHADOW_BUILD_SLOT)] = vi.CLUSTERING
+    built = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 400, "rewritten": 100}
+    world.generation = [
+        {"slot": methods.MEMORY_SHADOW_BUILD_SLOT, "value": vi.CLUSTERING, "detail": built},
+        {"slot": methods.MEMORY_SHADOW_GENERATION_SLOT, "value": "", "detail": {}},
+    ]
+    real = index_state.read_slots
+    read: list[list[str]] = []
+
+    async def recorded(spec: vi.IndexSpec, wanted: Any, **kw: Any) -> list[dict[str, Any]]:
+        read.append(list(wanted))
+        return await real(spec, wanted, **kw)
+
+    monkeypatch.setattr(index_state, "read_slots", recorded)
+
+    derived = _scopes(await _status(vector_class="memory"), "memory")[DERIVED_SCOPE]
+
+    assert (derived.configured, derived.phase, derived.progress) == (vi.IVF, "clustering", 25)
+    assert [s for s in read if methods.MEMORY_SHADOW_BUILD_SLOT in s] == [
+        [methods.MEMORY_SHADOW_BUILD_SLOT, methods.MEMORY_SHADOW_GENERATION_SLOT]
+    ]
 
 
 async def test_a_shadow_follows_its_scan_whatever_the_class_default_and_namespace_row(

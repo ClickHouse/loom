@@ -1023,3 +1023,11 @@ async def source_set_rows(org: str, target: str, *, model: str) -> dict[int, int
     """The copy rows each label set of the target's derived shadow takes once its build
     fills it (`copy_repo.set_source_rows`): what a dry run plans its clusters over."""
     return await copy_repo.set_source_rows(org, naming.shadow_of(target), model=model)
+
+
+async def copy_set_rows(org: str, shadow: str, *, model: str) -> dict[int, int]:
+    """The copy rows of `model` each label set of the shadow holds (`_Turn.set_sizes`):
+    what its build plans by once it filled the copy, which every writer keeps while the
+    method row says `ivf`, read from the copy's key prefix in place of the shadow's
+    memories (`source_set_rows`)."""
+    return domain.rows_by_set(await copy_repo.set_sizes(org, shadow, model=model))

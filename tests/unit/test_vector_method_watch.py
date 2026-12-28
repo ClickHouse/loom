@@ -98,9 +98,11 @@ class World:
         self.part_limit: str | None = ""
         self.placed: list[str] = []
         # Each (org, shadow)'s copy rows by label set, of documents or the rows memory's
-        # build copies, and the shadows read.
+        # build copies, the shadows whose copy was read, and the memory shadows whose
+        # memories were.
         self.set_rows: dict[tuple[str, str], dict[int, int]] = {}
         self.set_rows_read: list[tuple[str, str]] = []
+        self.source_rows_read: list[tuple[str, str]] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -208,8 +210,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.set_rows_read.append((org, shadow))
         return w.set_rows.get((org, shadow), {})
 
-    async def memory_set_rows(org: str, target: str, *, model: str) -> dict[int, int]:
-        return await set_rows(org, naming.shadow_of(target), model=model)
+    async def source_set_rows(org: str, target: str, *, model: str) -> dict[int, int]:
+        shadow = naming.shadow_of(target)
+        w.source_rows_read.append((org, shadow))
+        return w.set_rows.get((org, shadow), {})
 
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
@@ -240,7 +244,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.memory_vector_index_build, "graph_rows", memory_graph_rows)
     monkeypatch.setattr(watch.class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(watch.copy_repo, "set_rows", set_rows)
-    monkeypatch.setattr(watch.memory_shadow_clusters, "source_set_rows", memory_set_rows)
+    monkeypatch.setattr(watch.memory_shadow_clusters, "copy_set_rows", set_rows)
+    monkeypatch.setattr(watch.memory_shadow_clusters, "source_set_rows", source_set_rows)
     monkeypatch.setattr(index_state, "graph_bytes_held", graph_bytes_held)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
@@ -1566,9 +1571,10 @@ def test_a_memory_shadow_past_its_scan_threshold_is_told_ivf_by_its_label_sets(
     world: World,
 ) -> None:
     """A memory shadow past its scan threshold is told `ivf` by the rows each label set
-    of it takes once its build copies them: 150 clusters of set 1's 1,500,000 rows, read
-    at the settings' probes beside set 0 read whole, bring a read under the report share.
-    Its method is its target's scope `derived`, which no row sets: its scan."""
+    of it takes once its build copies them, read from its memories, which no copy holds
+    yet: 150 clusters of set 1's 1,500,000 rows, read at the settings' probes beside set
+    0 read whole, bring a read under the report share. Its method is its target's scope
+    `derived`, which no row sets: its scan."""
     _memory_shadow(world, MEMORY_SHADOW_SETS)
 
     run(world)
@@ -1578,7 +1584,8 @@ def test_a_memory_shadow_past_its_scan_threshold_is_told_ivf_by_its_label_sets(
     assert row.detail["recommended"] == ["ivf"]
     # 150 clusters of 1,024 float32 dimensions.
     assert row.detail["cost"]["memory_bytes"] == 150 * 1024 * 4
-    assert world.generations_read == [] and world.set_rows_read == [SHADOW]
+    assert world.generations_read == [] and world.set_rows_read == []
+    assert world.source_rows_read == [SHADOW]
 
 
 def test_a_memory_shadow_is_not_told_ivf_while_a_process_copies_no_shadow_memories(
@@ -1605,7 +1612,8 @@ def test_a_memory_shadow_is_not_told_ivf_while_a_process_copies_no_shadow_memori
 
 def test_a_clustered_memory_shadow_is_judged_by_its_targets_derived_rows(world: World) -> None:
     """A memory shadow serving `ivf` is read as its target's scope `derived`: its method,
-    build and generation rows, whose runs of clusters and probes judge it. 150 clusters
+    build and generation rows, whose runs of clusters and probes judge it, and its label
+    sets' rows read from the copy its build filled, not from its memories. 150 clusters
     of set 1's 1,500,000 rows read at 80 probes take 800,000 rows, and set 0, which no
     cluster takes, 1,000,000 more: over the scan threshold."""
     gen = methods.generation_value(3, "a1b2c3d4")
@@ -1632,6 +1640,7 @@ def test_a_clustered_memory_shadow_is_judged_by_its_targets_derived_rows(world: 
     run(world)
 
     assert world.generations_read == [[methods.MEMORY_SHADOW_GENERATION_SLOT]]
+    assert (world.set_rows_read, world.source_rows_read) == ([SHADOW], [])
     row = written(world)["support", "threshold/memory/derived"]
     assert (row.value, row.detail["serving"], row.detail["share"]) == ("over", "ivf", 1.6822)
     assert row.detail["recommended"] == []

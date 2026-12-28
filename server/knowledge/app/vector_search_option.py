@@ -926,7 +926,8 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
     clusters, probes and recall its check settled on and its label sets' fresh tiers as
     last counted (`shadow_domain.fresh_rows`), whether a delete outside the lease left
     documents clusters to re-centre, and its build's reason (why it failed or what it
-    waits for) and recall. A build row of another method's build is no state of it."""
+    waits for), recall and progress while it clusters, the share of the copy's rows its
+    rewrite moved. A build row of another method's build is no state of it."""
     derived = _DERIVED_IVF[cls]
     rows = {
         str(r["slot"]): r
@@ -942,14 +943,16 @@ async def _derived_ivf_fields(org: str, namespace: str, cls: VectorClass) -> dic
     served = row["detail"] if generation else {}
     held = rows.get(derived.build) or {}
     built = held["detail"] if held and held["detail"].get("method") == vi.IVF else {}
+    build = str(held["value"]) if built else ""
     reason, checked, facts = _ivf_build(
-        str(held["value"]) if built else "",
-        built,
-        served,
-        read=rules.ivf_read(generation, label_sets=True),
+        build, built, served, read=rules.ivf_read(generation, label_sets=True)
     )
+    progress = None
+    if build == vi.CLUSTERING:
+        progress = rules.progress(int(built.get("rewritten") or 0), int(built.get("rows") or 0))
     out: dict[str, Any] = {
         "detail_facts": facts,
+        "progress": progress,
         "recall": _recall(checked.get("recall")),
         "clusters": int(served["clusters"]) if served.get("clusters") else None,
         "generation": generation,
@@ -1004,9 +1007,11 @@ async def _scope(
 ) -> ScopeStatus:
     """One scope's status, with what the threshold watch found of it (`threshold`). The
     documents whole-namespace scope (`docs` given) also reads what its index holds, and
-    for an admin (`reads`) the part figures; a memory scope whose `ivf` serves or
-    clusters, its copy build's clusters and progress, from that build's rows `builds`
-    holds once a scope of the class read them (`_memory_clusters`). With every index
+    for an admin (`reads`) the part figures; a documents or memory scope `derived`
+    configured or serving `ivf`, its target's rows of the scope, read once
+    (`_derived_ivf_fields`); any other memory scope whose `ivf` serves or clusters, its
+    copy build's clusters and progress, from that build's rows `builds` holds once a
+    scope of the class read them (`_memory_clusters`). With every index
     switched off, any scope on a graph or clusters is served by its scan
     (`methods.served_scan`), reason `disabled`, in the phase its rows hold."""
     state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
@@ -1054,7 +1059,7 @@ async def _scope(
     ):
         fields.update(await _derived_ivf_fields(org, namespace, cls))
         facts = fields.pop("detail_facts", {})
-    if cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
+    elif cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
         fields.update(await _memory_clusters(org, namespace, scope, state, builds))
     if budget.switched_off() and (state.configured in _INDEXED or state.serving in _INDEXED):
         # With every index turned off no search reads a graph or clusters, and no build

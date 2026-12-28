@@ -765,9 +765,9 @@ probes double while they widen the read of some set, short of the clamp, and onl
 samples of those sets are read again; it fails once they widen none, or once it has
 waited an hour for ClickHouse to apply the deletes of its rewrite, counted for
 `LoomVectorBuildFailed` under the copy, and begins again a day later. The admin status
-of the scope shows its clusters, probes, recall and the reason a build failed, or, with
-no set to cluster, that each label set is read whole until it holds the scan threshold
-(`one_cluster`). The threshold watch judges a shadow serving clusters by the runs of
+of the scope shows its clusters, probes, recall, its progress while it clusters and the
+reason a build failed, or, with no set to cluster, that each label set is read whole
+until it holds the scan threshold (`one_cluster`). The threshold watch judges a shadow serving clusters by the runs of
 clusters and the probes its target's `generation/documents/derived` row records, priced
 for a reader of every label set: the probes routed within each clustered set, each
 set's read cut at the scan threshold, beside every set no cluster takes, read whole. It
@@ -857,8 +857,12 @@ generation. A target whose
 derived method moves off `ivf` names no generation, then, once no write and no read takes
 the row it replaced, has the shadow's copy rows and every centroid of the scope deleted
 and its build row emptied. The admin status of the scope shows its clusters, probes,
-recall and fresh tier, the reason a build failed or waits, and, with no set to cluster,
-that each label set is read whole (`one_cluster`).
+recall and fresh tier, its progress while it clusters, the reason a build failed or
+waits, and, with no set to cluster, that each label set is read whole (`one_cluster`),
+from one read of the target's `build/memory/derived` and `generation/memory/derived`
+rows. The threshold watch prices it as a documents shadow's, by the rows each label set
+gives the copy until the shadow serves its clusters, then by the rows the copy holds,
+which costs less than a read of the shadow's memories.
 
 A memory search reads a readable shadow's clusters beside its namespace's own graph or
 clusters: where the request's scope is served by its graph or its copy and the shadow
