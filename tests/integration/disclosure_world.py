@@ -83,10 +83,12 @@ class Disclosing:
         sent = {"Authorization": f"Bearer {self.w.tokens[who]}"}
         return await self.w.http.post(f"/v1/{op}", json={"org": self.w.org, **body}, headers=sent)
 
-    async def kept(self, key: str, *items: Any) -> str:
-        """x's row of `key` kept after reading `items`; its memory id."""
+    async def kept(self, key: str, *items: Any, value: str = TEXT) -> str:
+        """x's row of `key`, holding `value`, kept after reading `items`; its memory id. A
+        second kept row takes a text of its own: a write that restates a live row of its
+        writer is merged into that row and answers its id."""
         await self.writes.read(*items)
-        out = await self.writes.ok(key, TEXT)
+        out = await self.writes.ok(key, value)
         assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
         return str(out["memory_id"])
 
