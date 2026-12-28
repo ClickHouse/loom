@@ -116,6 +116,34 @@ def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "$defs": stripped}
 
 
+def without_keywords(schema: Any, keywords: frozenset[str], *, _in_properties: bool = False) -> Any:
+    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
+    a field NAME, so a model with a field called ``title`` (``task.create``) or
+    ``required`` keeps it — only the keyword goes."""
+    if isinstance(schema, dict):
+        return {
+            k: without_keywords(v, keywords, _in_properties=(k == "properties"))
+            for k, v in schema.items()
+            if _in_properties or k not in keywords
+        }
+    if isinstance(schema, list):
+        return [without_keywords(v, keywords) for v in schema]
+    return schema
+
+
+_TITLE = frozenset({"title"})
+
+
+def strip_titles(schema: Any) -> Any:
+    """Drop pydantic's auto-generated per-field `title` keys everywhere.
+
+    694 of them across the roster ("Top K", "User Id", …) — pure token
+    noise for an LLM that already sees the property name. Field semantics
+    live in `description`; titles carry nothing. The MCP listing, the action
+    manifest and the assistant's tool descriptors all drop them."""
+    return without_keywords(schema, _TITLE)
+
+
 # An input field that carries an upstream credential: a password, token or secret. No op
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
 # the `args` of a call's ledger row are built without the field, and the hash of a body

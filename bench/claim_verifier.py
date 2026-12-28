@@ -41,7 +41,9 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run --spec SPEC \\
         --items ITEMS --answers ANSWERS --max-spend-usd USD --out DIR
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec SPEC \\
-        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM
+        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM [--by cohort]
+    PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers --from-run RUN \\
+        --out ANSWERS
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \\
         --judgments DIR/judgments.jsonl --suite NAME --revision N --content-sha256 HEX \\
         (--memory-key KEY | --source-uri URI) --model MODEL --out results.json
@@ -53,7 +55,10 @@ outside the scoring file's held-out half and records each tier's decision and co
 the input of `judge_calibration.py --mode thresholds`; `--held-out` judges only the answers
 of that half, which the trust snapshot reads. Each answer is judged in one of the two.
 `suite-body` writes a release-tier `knowledge.suites.submit_results` body that names the
-judge, for `loom suites submit`.
+judge, for `loom suites submit`. `gate --by cohort` adds each cohort's gate after the
+pooled one; a cohort of fewer than goal_report's `min_units` items is reported, never
+gated, and only the pooled verdict sets the exit code. `answers` writes the answers of a
+`read_surface.py run` folder as `--answers` lines, from its trials and transcripts.
 """
 
 from __future__ import annotations
@@ -78,10 +83,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from bench._gate import (
+    FEW_CLUSTERS,
     GATE_EXIT,
     GATE_REPEATS,
+    GateResult,
     GoldProvenance,
     GoldProvenanceError,
+    JudgeContext,
+    WithheldResult,
     add_gate_arguments,
     gate_from_args,
     judge_context,
@@ -110,9 +119,18 @@ from bench.agent_loop import (
     SpendLedger,
     ToolCall,
     ToolOutcome,
+    _text_of,
     observed_cost_usd,
     run_loop,
 )
+from bench.goal_records import (
+    JUDGE_FAILURE,
+    RUN_FILES,
+    TrialRecord,
+    load_plan,
+    read_jsonl,
+)
+from bench.goal_report import RULES
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
 from server.core.hashing import sha256_text
@@ -486,6 +504,53 @@ def read_answers(path: Path) -> list[AnswerRow]:
         except ValueError as e:
             raise ValueError(f"{path.name}:{n}: {e}") from e
     return out
+
+
+def run_answers(folder: Path) -> tuple[list[AnswerRow], list[TrialRecord]]:
+    """A read-surface run folder's answers as `--answers` rows, and apart the trials that
+    broke before an answer. A trial only the run's label judge could not grade answered,
+    so it is a row. Its models are the plan's model, the one every request of the run is
+    sent to. ValueError names the file or the trial it cannot read."""
+    model = load_plan(folder / RUN_FILES["plan"]).model
+    rows, broken = [], []
+    for t in read_jsonl(folder / RUN_FILES["trials"], TrialRecord):
+        if t.broken and t.broken != JUDGE_FAILURE:
+            broken.append(t)
+            continue
+        path = folder / RUN_FILES["transcripts"] / f"{t.prompt_id}.json"
+        answer = _transcript_answer(path)
+        if sha256_text(answer) != t.answer_sha256:
+            raise ValueError(
+                f"{path.name}: its answer does not hash to the answer_sha256 of trial {t.prompt_id}"
+            )
+        try:
+            rows.append(
+                AnswerRow(
+                    answer_id=t.prompt_id,
+                    item_id=t.case_id,
+                    arm=t.arm,
+                    trial=t.trial,
+                    answer=answer,
+                    answer_usd=t.model_cost_usd,
+                    models=(model,),
+                )
+            )
+        except ValidationError as e:
+            raise ValueError(f"trial {t.prompt_id}: {e}") from e
+    return rows, broken
+
+
+def _transcript_answer(path: Path) -> str:
+    """The text of a transcript's last assistant turn: the answer its trial's loop ended
+    at."""
+    try:
+        messages = json.loads(path.read_text(encoding="utf-8"))["messages"]
+        turns = [m["content"] for m in messages if m["role"] == "assistant"]
+        return _text_of(turns[-1]) if turns else ""
+    except OSError as e:
+        raise ValueError(f"{path.name}: {e.strerror or e}") from e
+    except (ValueError, LookupError, TypeError, AttributeError) as e:
+        raise ValueError(f"{path.name}: not a transcript of a trial's messages") from e
 
 
 # ---------------------------------------------------------------- extraction
@@ -1901,7 +1966,8 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
     snapshot. ERROR answers are broken runs of their arm, never WRONG. Rows of other arms
-    are not compared."""
+    are not compared. `--by cohort` adds each cohort's gate after the pooled one, whose
+    verdict alone sets the exit code."""
     try:
         rows = [row for _, row in _jsonl(Path(args.judgments))]
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}
@@ -1914,6 +1980,8 @@ def gate(args: argparse.Namespace) -> int:
                 f"{args.judgments} is a --record-confidence run: its rows choose thresholds "
                 "and carry no verdict; gate a run without that flag"
             )
+        if args.by and any(not r.get("cohort") for r in compared):
+            raise ValueError(f"{args.judgments}: a judgment has no cohort, which --by reads")
         judged = require_one_fingerprint(
             *(
                 {"judge": rows_fingerprint(g, source=f"arm {arm}"), "source": f"arm {arm}"}
@@ -1937,23 +2005,75 @@ def gate(args: argparse.Namespace) -> int:
         )
     except (OSError, ValueError) as e:
         return _refused([str(e)])
+    result = _paired(args, rows_of, ctx)
+    lines = [*result.lines(), *_arm_lines(rows_of, scoring.alpha)]
+    if args.by:
+        lines += _cohort_lines(args, rows_of, ctx)
+    print("\n".join(lines))
+    return GATE_EXIT[result.verdict]
+
+
+def _paired(
+    args: argparse.Namespace,
+    rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge: JudgeContext,
+    *,
+    confirm_few_clusters: int = 0,
+) -> GateResult | WithheldResult:
+    """Arm B against arm A over `rows_of`, an answer keyed by its item and trial and
+    clustered by its item. ERROR answers are broken runs of their arm."""
     a, b = (rows_of[arm] for arm in (args.a, args.b))
     labels = [{(r["item_id"], r["trial"]): list(r["repeat_labels"]) for r in g} for g in (a, b)]
     broken = [
         {(r["item_id"], r["trial"]): r["reason"] for r in g if r["label"] == "ERROR"}
         for g in (a, b)
     ]
-    result = gate_from_args(
+    return gate_from_args(
         args,
         labels[0],
         labels[1],
-        judge=ctx,
-        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in compared},
+        judge=judge,
+        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in (*a, *b)},
         broken_a=broken[0],
         broken_b=broken[1],
+        confirm_few_clusters=confirm_few_clusters,
     )
-    print("\n".join([*result.lines(), *_arm_lines(rows_of, scoring.alpha)]))
-    return GATE_EXIT[result.verdict]
+
+
+def _cohort_lines(
+    args: argparse.Namespace,
+    rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge: JudgeContext,
+) -> list[str]:
+    """`--by cohort`: the gate of each cohort of the judgments, under the pooled gate's
+    judge and the few-cluster rule. A cohort of fewer than `RULES.min_units` items is
+    reported, never gated: it prints its interval and no verdict. No cohort changes the
+    exit code, which the pooled verdict sets."""
+    lines = ["by cohort, beside the pooled verdict, which alone sets the exit code:"]
+    for cohort in sorted({str(r["cohort"]) for g in rows_of.values() for r in g}):
+        of = {arm: [r for r in g if str(r["cohort"]) == cohort] for arm, g in rows_of.items()}
+        items = len({r["item_id"] for g in of.values() for r in g})
+        result = _paired(args, of, judge, confirm_few_clusters=FEW_CLUSTERS)
+        if items >= RULES.min_units:
+            lines += [f"cohort {cohort}: {items} items, gated"]
+            lines += [f"  {line}" for line in result.lines()]
+        else:
+            lines += [
+                f"cohort {cohort}: {items} items, below {RULES.min_units}: reported, not gated",
+                f"  {_reported(result)}",
+            ]
+    return lines
+
+
+def _reported(result: GateResult | WithheldResult) -> str:
+    """A reported cohort's interval, or why it has none."""
+    if isinstance(result, WithheldResult):
+        return f"reported: no interval, withheld — {result.reason}"
+    return (
+        f"reported: n={result.n} accuracy A {100 * result.accuracy_a:.2f}  "
+        f"B {100 * result.accuracy_b:.2f}  delta {result.delta_pp:+.2f} pp  "
+        f"95% CI [{result.lb_pp:+.2f}, {result.ub_pp:+.2f}]"
+    )
 
 
 def _trial_rule(answers_per_item: Collection[int]) -> str:
@@ -2017,6 +2137,23 @@ def suite_body(args: argparse.Namespace) -> int:
         f"{counts['unavailable']} unavailable; judge {judge}. Record it with "
         f"`loom suites submit {args.out} --namespace <namespace> --apply`"
     )
+    return 0
+
+
+def answers(args: argparse.Namespace) -> int:
+    """`answers`: a read-surface run folder's answers as an `--answers` file, with the
+    trials that broke before an answer listed apart. Nothing is written when a file of the
+    folder cannot be read or a transcript does not hold its trial's answer."""
+    try:
+        rows, broken = run_answers(Path(args.from_run))
+    except ValueError as e:
+        return _refused([f"{args.from_run}: {e}"])
+    Path(args.out).write_text(
+        "".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8"
+    )
+    lines = [f"wrote {args.out}: {len(rows)} answers; broken trials left out: {len(broken)}"]
+    lines += [f"  arm {t.arm} item {t.case_id} trial {t.trial}: {t.broken}" for t in broken]
+    print("\n".join(lines))
     return 0
 
 
@@ -2136,8 +2273,19 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--judgments", required=True, help="a run's judgments.jsonl")
     g.add_argument("--a", required=True, help="the base arm")
     g.add_argument("--b", required=True, help="the arm compared against it")
+    g.add_argument(
+        "--by",
+        choices=("cohort",),
+        default="",
+        help="also gate each cohort of the judgments; a cohort of fewer than "
+        f"{RULES.min_units} items prints its interval as reported, and only the pooled "
+        "verdict sets the exit code",
+    )
     add_gate_arguments(g, repeats=False, credit=False, verdict=False)  # it prints the verdict
     _suite_body_parser(sub)
+    a = sub.add_parser("answers", help="write a read_surface.py run's answers as --answers")
+    a.add_argument("--from-run", required=True, help="the read_surface.py run folder")
+    a.add_argument("--out", required=True, help="the JSONL file the answers are written to")
     return ap
 
 
@@ -2149,6 +2297,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run(args))
     if args.command == "suite-body":
         return suite_body(args)
+    if args.command == "answers":
+        return answers(args)
     return gate(args)
 
 

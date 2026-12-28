@@ -1,20 +1,24 @@
 """Reads of a shadow row whose label carries items, in this process over HTTP on a server
 that requires a token (`per_item_world`).
 
-Two rows of `eng~derived` carry the copy `P`, whose list names x and l. `memory.get`,
-`memory.list` and its count with `include_per_item` serve them. `memory.search` finds them among its
-candidates, for x and l, and for none of r, whom the list leaves out, bot b and an admin
-of every namespace, both of whom the label's entries admit; under the id bound and past
-it, once two label sets without items join the shadow. Once l is taken off `P`'s list,
-l's next read serves nothing; once `P`'s document is superseded, nobody's does; and with
-`Q`, whose list names x alone, beside `P`, the rows read for x alone. A request loads the
-item set in one statement and checks each item once, whatever the number of rows that
-carry it, and binds the label set to its statements only for a reader every item admits.
+Two rows of `eng~derived`, which bot w wrote, carry the copy `P`, whose list names x and
+l. Asked with `include_per_item: true`, `memory.get`, `memory.list` and its count serve
+them, and `memory.search` finds them among its candidates, for x and l, and for none of r,
+whom the list leaves out, bot b and an admin of every namespace, both of whom the label's
+entries admit; under the id bound and past it, once two label sets without items join the
+shadow. Once l is taken off `P`'s list, l's next read serves nothing; once `P`'s document
+is superseded, nobody's does; and with `Q`, whose list names x alone, beside `P`, the rows
+read for x alone. A request loads the item set in one statement and checks each item once,
+whatever the number of rows that carry it, and binds the label set to its statements only
+for a reader every item admits. A read that does not send the field serves x neither row:
+a bulk read, and `memory.get` from a request that names no build, serve the caller's own
+rows alone, and that request's `memory.search` ranks no row that carries items, while this
+release's SDK is served both.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 import pytest
@@ -22,6 +26,7 @@ import pytest
 from server.core import label_scope
 from server.knowledge.domain.access_list import AccessList
 from tests.integration import _mirrored_copy
+from tests.integration.fixtures.access import release_build
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -37,45 +42,52 @@ pytestmark = pytest.mark.asyncio
 
 ALL = set(ROWS)
 REFUSED = ("r", "b", "admin")
+# What each read sends besides its own fields: every row the caller's check admits, so the
+# rows are judged by the item's list alone, whatever the read's default.
+ASKED: Mapping[str, Any] = {"include_per_item": True}
 
 
-async def _got(w: PerItemWorld, who: str) -> set[str]:
+async def _got(
+    w: PerItemWorld, who: str, asked: Mapping[str, Any] = ASKED, **headers: str
+) -> set[str]:
     """The rows `memory.get` serves `who`, by key."""
     found = set()
     for key in ROWS:
-        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "include_per_item": True}
-        got = await w.ok(who, "memory.get", body)
-        if got["found"]:
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **asked}
+        if (await w.ok(who, "memory.get", body, **headers))["found"]:
             found.add(key)
     return found
 
 
-async def _listed(w: PerItemWorld, who: str) -> set[str]:
-    body = {"namespace": ENG, "agent": AGENT, "include_per_item": True}
-    listed = await w.ok(who, "memory.list", body)
+async def _listed(w: PerItemWorld, who: str, asked: Mapping[str, Any] = ASKED) -> set[str]:
+    listed = await w.ok(who, "memory.list", {"namespace": ENG, "agent": AGENT, **asked})
     return {e["memory_key"] for e in listed["entries"]}
 
 
-async def _counted(w: PerItemWorld, who: str) -> int:
-    body = {"namespace": ENG, "agent": AGENT, "include_per_item": True, "count_only": True}
+async def _counted(w: PerItemWorld, who: str, asked: Mapping[str, Any] = ASKED) -> int:
+    body = {"namespace": ENG, "agent": AGENT, "count_only": True, **asked}
     return int((await w.ok(who, "memory.list", body))["total"])
 
 
-async def _found(w: PerItemWorld, who: str) -> int:
+async def _found(
+    w: PerItemWorld, who: str, asked: Mapping[str, Any] = ASKED, **headers: str
+) -> int:
     """How many rows `memory.search` finds for `who`: its candidates, the rows its
     statements let in, which the served hits are taken from."""
-    query = {
-        "namespace": ENG,
-        "query": ROWS["pricing"],
-        "read_scope": "namespace",
-        "include_per_item": True,
-    }
-    return int((await w.ok(who, "memory.search", query))["candidates_total"])
+    query = {"namespace": ENG, "query": ROWS["pricing"], "read_scope": "namespace", **asked}
+    return int((await w.ok(who, "memory.search", query, **headers))["candidates_total"])
 
 
-async def _reads(w: PerItemWorld, who: str) -> tuple[set[str], set[str], int, int]:
+async def _reads(
+    w: PerItemWorld, who: str, asked: Mapping[str, Any] = ASKED
+) -> tuple[set[str], set[str], int, int]:
     """What each read serves `who`: get, list, count and search."""
-    return (await _got(w, who), await _listed(w, who), await _counted(w, who), await _found(w, who))
+    return (
+        await _got(w, who, asked),
+        await _listed(w, who, asked),
+        await _counted(w, who, asked),
+        await _found(w, who, asked),
+    )
 
 
 async def _bounds(w: PerItemWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
@@ -116,6 +128,21 @@ async def test_listing_by_default_keeps_other_writers_items_out(
     assert counted["total"] == 0
     assert await _listed(per_item, "x") == ALL
     assert await _counted(per_item, "x") == len(ALL)
+
+
+async def test_a_read_that_does_not_ask_serves_another_writers_rows_to_this_release_alone(
+    per_item: PerItemWorld,  # noqa: F811
+) -> None:
+    """Fails when a read that does not send `include_per_item` serves x w's rows from
+    `memory.list` and its count, or from `memory.get` of a request that names no build,
+    which serve the caller's own rows alone, or that request's `memory.search`, which ranks
+    no row that carries items; or when this release's SDK's `memory.get` and
+    `memory.search` are not served them."""
+    w = per_item
+    assert await _reads(w, "x", {}) == NONE
+    sent = {"X-Loom-SDK": release_build("loom-py")}
+    assert await _got(w, "x", {}, **sent) == ALL
+    assert await _found(w, "x", {}, **sent) == len(ALL)
 
 
 async def test_a_reader_taken_off_the_list_reads_nothing_next(

@@ -365,6 +365,18 @@ def test_a_move_keeps_a_graph_a_search_may_read_with_when_it_was_vouched_for() -
     assert vi.kept_graph(vi.index_state(old)) == {}
 
 
+def test_a_build_row_written_again_with_the_same_value_and_detail_is_another_row() -> None:
+    """A pass that read a `build` row leaves one written since (`vi.same_row`), even with
+    the same value and detail: its write time tells it apart."""
+    written = datetime(2031, 3, 4, 6, 0, 0)
+    row: dict[str, Any] = {"org": "o", "namespace": "a", "method": vi.HNSW, "build": vi.READY}
+    row |= {"build_detail": json.dumps({"reset": 2}), "build_written_at": written}
+    read = vi.index_state(row)
+    assert vi.same_row(read, vi.index_state(row))
+    later = {**row, "build_written_at": written + timedelta(seconds=1)}
+    assert not vi.same_row(read, vi.index_state(later))
+
+
 def test_a_time_is_written_as_the_state_store_stamps_one() -> None:
     assert vi.stamp_text(datetime(2031, 3, 4, 6, 0, 0, 9000)) == "2031-03-04 06:00:00.009"
     aware = datetime(2031, 3, 4, 7, 0, 0, tzinfo=timezone(timedelta(hours=1)))

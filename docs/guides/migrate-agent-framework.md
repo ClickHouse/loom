@@ -109,8 +109,9 @@ bot that imports gives each row `labels: []`, content from outside Loom. Then:
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
-2. Then `loom memory import` sends the rows in batches of at most 200, each with an
-   idempotency key, and records each answered batch in a checkpoint. A stopped import
+2. Then `loom memory import` sends the rows in batches of at most 200 rows and 240,000
+   characters of text, each with an idempotency key, and records each answered batch in
+   a checkpoint. A stopped import
    goes on with `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
 3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of

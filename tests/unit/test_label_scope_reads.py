@@ -900,6 +900,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "title only for a row its own scope admits"
         ),
     ),
+    # The rows that read for nobody, as an item of their label left Loom or as they are
+    # kept for a person who left: their listers name them only to who may delete them.
+    **dict.fromkeys(
+        (
+            "server.memory.store.label_item_upkeep:rows_carrying",
+            "server.memory.store.label_item_upkeep_pg:rows_carrying",
+        ),
+        (
+            "the ids, writer agents and times of a shadow's live rows that carry the given "
+            "label sets, no content: the worklist names them only to the people who may "
+            "delete them, as nobody reads them"
+        ),
+    ),
     "server.memory.store.declassify:write_heads": (
         "the rows a declared list's writes stored, read by the ids their audit rows name: "
         "the caller gives a title only for a row its own scope admits"

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final, NamedTuple
 
+from server.core import ch_params
 from server.core.ch import decision_reads, query_tag, sequential_reads
 from server.core.field_classes import Declaration, facet_origin
 from server.core.repo_base import _CHClient, _default_client
@@ -28,15 +29,13 @@ _DECLARATIONS: Final = (
     "LIMIT {lim:UInt32}"
 )
 # Every value an item held under a hidden field at any revision, so a read of an older
-# revision masks it too.
+# revision masks it too. `item_values` adds the terms of its two lists and the limit.
 _ITEM_VALUES: Final = (
     "SELECT DISTINCT namespace, source_uri, field, value, toString(value_type) AS value_type "
     f"FROM {FACET_ITEMS_TABLE} "
     "WHERE org = {org:String} "
-    "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} "
-    "AND (namespace, field) IN {pairs:Array(Tuple(String, String))} "
-    "LIMIT {lim:UInt32}"
 )
+_PAIR: Final = "Tuple(String, String)"
 
 
 class DeclarationsCapped(Exception):
@@ -83,11 +82,15 @@ async def item_values(
 ) -> list[ItemValue]:
     """The distinct values `items` (storage namespace, address) hold under the hidden
     (storage namespace, field) `pairs`, removed ones too, at most `limit`: one read keyed
-    by item."""
+    by item. One statement, so one limit bounds every row: each list is bound in as many
+    parameters as it needs, each within one form field (`ch_params.one_of`), and a list
+    that fits one field in one."""
+    held, bound = ch_params.one_of("(namespace, source_uri)", list(items), "items", of=_PAIR)
+    hidden, more = ch_params.one_of("(namespace, field)", list(pairs), "pairs", of=_PAIR)
     with query_tag("knowledge.field_classes.item_values"), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            _ITEM_VALUES,
-            params={"org": org, "items": list(items), "pairs": list(pairs), "lim": limit},
+            f"{_ITEM_VALUES}AND {held} AND {hidden} LIMIT {{lim:UInt32}}",
+            params={"org": org, **bound, **more, "lim": limit},
         )
     return [
         ItemValue(

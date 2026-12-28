@@ -7,21 +7,29 @@ import re
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
+from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import paired_locations
 from loom.file_links import Link
 from loom.file_selection import _OTHER_INTENT, _locations
-from loom.file_validators import _bindings, _member
+from loom.file_validators import _attr, _bindings, _member, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
-_STEP = re.compile(r"(?i:where) (does )?([A-Z][A-Za-z]+) ([a-z ]+)")
+_STEP = re.compile(
+    r"(?i:where) (does )?(?:the ([A-Z][A-Za-z]+) ([a-z]+)|([A-Z][A-Za-z]+)) ([a-z ]+)"
+)
+_TYPES = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
+_COLLECTIONS = frozenset({"dict", "list", "tuple", "str", "set"})
 _GRAMMAR = frozenset(
     "a an the and for from in at on of with its own those these one both into".split()
+)
+_GUARD_SYNTAX = _GRAMMAR.union(
+    "intact together under when while before after by collecting combining".split()
 )
 _OTHER = re.compile(
     r"\b(?:not|never|cannot|no|neither|nor|unless|or|only|also|but|then|instead|without|"
@@ -32,20 +40,79 @@ _OTHER = re.compile(
 )
 
 
+class _Guard(NamedTuple):
+    operation: str
+    value: bytes
+    operand: bytes
+
+
+def _operand(name: str) -> bytes:
+    # Stemming can make the key and value indistinguishable or drop a digit.
+    return sha256(name.replace(" ", "_").encode()).digest()
+
+
 class _Action(NamedTuple):
     name: str
-    verb: bytes
+    verb: bytes | _Guard
     words: _Words
     filters: _Words
+    base: bytes = b""
+
+
+def _guarded(name: str, base: str, verb: str, rest: str, terms: _Terms) -> _Action | None:
+    # Bind each operand separately. Swapping a key and its value changes the request.
+    if verb == "decide":
+        wrap = re.fullmatch(
+            r"whether to wrap ([a-z]+(?: [a-z]+)?) under (?:an? |the )?([a-z]+(?: [a-z]+)?)",
+            rest,
+        )
+        if not wrap or base:
+            return None
+        action = "wrap"
+        value, operand = wrap.groups()
+        if value == operand:
+            return None
+    else:
+        keep = re.fullmatch(
+            r"(?:a|an|the) ([a-z]+) of ([a-z]+)( together| intact)?"
+            r"( (?:when|while) (?:collecting|combining) (?:exceptions|failures|errors))?",
+            rest,
+        )
+        if not keep or not (keep[3] or keep[4]):
+            return None
+        action = "collect" if keep[4] else "keep"
+        value, operand = _TYPES.get(keep[1], keep[1]), keep[2]
+        if value not in _COLLECTIONS:
+            return None
+    # An optional article or modifier can otherwise fill a missing operand.
+    if _OTHER.search(f"{base} {value} {operand}") or any(
+        _GUARD_SYNTAX.issuperset(part.split()) for part in (value, operand)
+    ):
+        return None
+    guard = _Guard(action, _operand(value), _operand(operand))
+    words = frozenset(terms(value + " " + operand)).difference(terms(name + " " + base))
+    if len(words) < 2:
+        return None
+    return _Action(name, guard, words, frozenset(), sha256(base.encode()).digest() if base else b"")
 
 
 def _action(step: str, terms: _Terms) -> _Action | None:
     match = _STEP.fullmatch(step)
-    if not match or "  " in step or _OTHER_INTENT.search(step) or _OTHER.search(match[3]):
+    if not match or "  " in step or _OTHER_INTENT.search(step):
         return None
-    auxiliary, name, operation = match.groups()
+    auxiliary, qualified, base, bare, operation = match.groups()
+    name = qualified or bare
     first, _, rest = operation.partition(" ")
     if not rest or first in ("is", "was", "gets", "has") or not (auxiliary or first.endswith("s")):
+        return None
+    # A rejected guard must not turn "intact" or "together" into an operand.
+    root = first.removesuffix("s")
+    if (root == "decide" and rest.startswith("whether ")) or (
+        root in ("keep", "retain", "preserve")
+        and re.search(r"\b(?:together|intact|(?:when|while) (?:collecting|combining))\b", rest)
+    ):
+        return _guarded(name, base or "", root, rest, terms)
+    if base or _OTHER.search(operation):
         return None
     # An extra action needs a separate search. A filter can be checked
     # locally when the method compares every named operand.
@@ -61,8 +128,7 @@ def _action(step: str, terms: _Terms) -> _Action | None:
     if re.search(r"\b(?:before|after|when|while|by)\b", rest):
         return None
     # Spell out Python's short type names only once per concept.
-    types = {"dictionary": "dict", "integer": "int", "boolean": "bool", "string": "str"}
-    rest = " ".join(types.get(word, word) for word in rest.split())
+    rest = " ".join(_TYPES.get(word, word) for word in rest.split())
     objects: _Words = frozenset()
     if re.search(r"\band\b", rest):
         # Two final objects can share the operation. Both need evidence.
@@ -167,6 +233,11 @@ def _actions(query: str, terms: _Terms) -> tuple[_Action, _Action] | None:
     left, right = _action(pair.first, terms), _action(pair.second, terms)
     if not left or not right or not (left.words - right.words and right.words - left.words):
         return None
+    # Only the caller collects. Only the constructed class can wrap a value.
+    if isinstance(left.verb, _Guard) and left.verb.operation == "wrap":
+        return None
+    if isinstance(right.verb, _Guard) and right.verb.operation != "wrap":
+        return None
     return left, right
 
 
@@ -183,7 +254,7 @@ def can_locate(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
 
 
 class _Method(NamedTuple):
-    operations: _Words
+    operations: frozenset[bytes | _Guard]
     identifiers: _Words
     compared: _Words
     named: _Words
@@ -193,6 +264,7 @@ class Site(NamedTuple):
     source: _Construction
     caller: _Method
     methods: tuple[_Method, ...]
+    base: bytes
 
 
 class _Scope(NamedTuple):
@@ -212,8 +284,193 @@ def _scope(tree: ast.Module) -> _Scope:
     return _Scope(frozenset(guards), frozenset(redirected))
 
 
+def _after_setup(fn: ast.FunctionDef) -> tuple[set[str], list[ast.stmt]]:
+    """Only simple local initialization can precede the guarded decision."""
+    lists: set[str] = set()
+    for i, stmt in enumerate(fn.body):
+        match stmt:
+            case ast.Expr(ast.Constant(str())) | ast.Pass():
+                continue
+            case ast.Assign([ast.Name(name)], value) | ast.AnnAssign(ast.Name(name), _, value) if (
+                name != "self"
+            ):
+                match value:
+                    case ast.List([]):
+                        lists.add(name)
+                        continue
+                    case ast.Dict([], []) | ast.Constant() | ast.Name():
+                        continue
+        return lists, fn.body[i:]
+    return lists, []
+
+
+def _type_parameters(cls: ast.ClassDef, fn: ast.FunctionDef) -> set[str]:
+    if sys.version_info >= (3, 12):
+        return {getattr(p, "name", "") for p in (*cls.type_params, *fn.type_params)}
+    return set()
+
+
+def _tested_field(term: ast.expr, hidden: frozenset[str]) -> str:
+    # A field inside a tuple or generator need not affect its truth value.
+    match term:
+        case ast.Compare(
+            value, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], [ast.Constant() | ast.Name()]
+        ):
+            return _attr(value)
+        case ast.Call(ast.Name("isinstance"), [value, ast.Name(kind)], []) if (
+            kind in _COLLECTIONS and hidden.isdisjoint(("isinstance", kind))
+        ):
+            return _attr(value)
+        case ast.UnaryOp(ast.Not(), value):
+            return _attr(value)
+    return _attr(term)
+
+
+def _wrapped(
+    member: tuple[ast.ClassDef, ast.FunctionDef], module: frozenset[str]
+) -> tuple[_Guard, ...]:
+    cls, fn = member
+    _, steps = _after_setup(fn)
+    match steps:
+        case [ast.If(test, [yes], [no])] | [ast.If(test, [yes], []), no]:
+            checks = test.values if isinstance(test, ast.BoolOp) else [test]
+            local = _bindings(fn)
+            hidden = module.union(local, _type_parameters(cls, fn))
+            tested = {_tested_field(term, hidden) for term in checks}
+            if not all(tested) or len(tested) != len(checks) or local["self"] != 1:
+                return ()
+            for plain, wrapped in ((yes, no), (no, yes)):
+                match plain, wrapped:
+                    case ast.Return(v), ast.Return(ast.Dict([key], [value])) if v and key:
+                        item, field = _attr(v), _attr(key)
+                        if (
+                            item
+                            and field
+                            and item != field
+                            and _attr(value) == item
+                            and tested <= {item, field}
+                        ):
+                            return (_Guard("wrap", _operand(item), _operand(field)),)
+    return ()
+
+
+def _collection(node: ast.If) -> tuple[str, str, str] | None:
+    # The condition and both branches must all use the same value.
+    match node:
+        case ast.If(
+            ast.Call(
+                ast.Name("isinstance"), [ast.Attribute(ast.Name(obj), attr), ast.Name(kind)], []
+            ),
+            [ast.Expr(ast.Call(ast.Attribute(ast.Name(dest), "append"), [single], []))],
+            [ast.Expr(ast.Call(ast.Attribute(ast.Name(other), "extend"), [many], []))],
+        ) if dest == other and obj != dest and kind in _COLLECTIONS:
+            if all(
+                isinstance(v, ast.Attribute) and _name(v.value) == obj and v.attr == attr
+                for v in (single, many)
+            ):
+                return kind, dest, obj
+    return None
+
+
+def _consumer(stmt: ast.stmt, target: str, dest: str) -> set[ast.Name]:
+    # The constructor can be unconditional or require a nonempty list.
+    reads: set[ast.Name] = set()
+    match stmt:
+        case ast.If(ast.Name() as test, [then], []) if test.id == dest:
+            reads.add(test)
+            stmt = then
+    match stmt:
+        case ast.Return(call) | ast.Raise(call) | ast.Assign(_, call) | ast.AnnAssign(_, _, call):
+            if (
+                isinstance(call, ast.Call)
+                and _name(call.func) == target
+                and not any(isinstance(arg, ast.Starred) for arg in call.args)
+                and len({k.arg for k in call.keywords}) == len(call.keywords)
+            ):
+                for arg in (*call.args, *(k.value for k in call.keywords if k.arg is not None)):
+                    if isinstance(arg, ast.Name) and arg.id == dest:
+                        return reads | {arg}
+    return set()
+
+
+def _kept(
+    fn: ast.FunctionDef, target: str, bound: Mapping[str, int], shadowed: set[str]
+) -> Iterator[_Guard]:
+    lists, steps = _after_setup(fn)
+    if not lists or len(steps) < 2 or bound["self"] != 1 or "isinstance" in shadowed:
+        return
+    step, following = steps[:2]
+    match step:
+        case ast.For(_, ast.Attribute(ast.Name("self")), [only], []):
+            step = only
+        case ast.For(_, ast.Name(source), [only], []):
+            # A local initializer can leave the loop with nothing to visit.
+            if bound[source] != 1 or not any(
+                isinstance(a, ast.arg) and a.arg == source for a in ast.iter_child_nodes(fn.args)
+            ):
+                return
+            step = only
+    caught = ""
+    if isinstance(step, ast.Try):
+        # An earlier handler could catch the exception before this decision.
+        if not step.handlers or step.orelse or step.finalbody:
+            return
+        handler = step.handlers[0]
+        if (
+            _name(handler.type) != target
+            or not handler.name
+            or bound[handler.name] != 1
+            or not all(
+                isinstance(s, (ast.Expr, ast.Assign, ast.AnnAssign))
+                and isinstance(s.value, ast.Call)
+                for s in (*step.body, *handler.body[:-1])
+            )
+        ):
+            return
+        caught = handler.name
+        step = handler.body[-1]
+    if not isinstance(step, ast.If) or not (proof := _collection(step)):
+        return
+    kind, dest, obj = proof
+    if kind in shadowed or dest not in lists or bound[dest] != 1:
+        return
+    consumer = _consumer(following, target, dest)
+    if not consumer:
+        return
+    # Every other use can alias or mutate the list, including a slice write.
+    permitted = set(ast.walk(step)) | consumer
+    for node in ast.walk(fn):
+        if isinstance(node, (ast.Global, ast.Nonlocal)) and dest in node.names:
+            return
+        if (
+            isinstance(node, ast.Name)
+            and node.id == dest
+            and isinstance(node.ctx, ast.Load)
+            and node not in permitted
+        ):
+            return
+    guard = _Guard("keep", _operand(kind), _operand(dest))
+    yield guard
+    if caught == obj:
+        yield guard._replace(operation="collect")
+
+
+def _base(cls: ast.ClassDef, catalog: FileCatalog) -> bytes:
+    if len(cls.bases) != 1 or not isinstance(cls.bases[0], ast.Name):
+        return b""
+    base = cls.bases[0].id.lower()
+    compound = {cls.name.lower() + base, base + cls.name.lower()}
+    if any(name.replace("_", "").lower() in compound for name in catalog._owners):
+        return b""
+    return sha256(base.encode()).digest()
+
+
 def _method(
-    fn: ast.FunctionDef, terms: _Terms, guards: frozenset[str], target: str = ""
+    fn: ast.FunctionDef,
+    terms: _Terms,
+    guards: frozenset[str],
+    target: str = "",
+    facts: tuple[_Guard, ...] = (),
 ) -> _Method | None:
     """Match the verb separately so opposite operations on the same objects cannot agree."""
     pending: list[ast.AST] = list(fn.body)
@@ -262,9 +519,10 @@ def _method(
         pending.extend(ast.iter_child_nodes(node))
     if (target and not called) or not guards.isdisjoint(identifiers):
         return None
-    verbs = {word for name in operations if (word := next(terms(name), b""))}
+    verbs: set[bytes | _Guard] = {word for name in operations if (word := next(terms(name), b""))}
     if any(name.lstrip("_").partition("_")[0] == "merge" for name in operations):
         verbs.update(terms("combine"))
+    verbs.update(facts)
     return _Method(
         frozenset(verbs),
         frozenset(term for word in identifiers for term in terms(word)),
@@ -337,24 +595,27 @@ def sites(
         ):
             continue
         cls, fn = member
-        if sys.version_info >= (3, 12) and any(
-            getattr(p, "name", None) == target.name for p in (*cls.type_params, *fn.type_params)
-        ):
+        hidden = bindings(fn).keys() | origin.redirected | _type_parameters(cls, fn)
+        if target.name in hidden:
             continue
-        if bindings(fn)[target.name]:
-            continue
-        caller = _method(fn, terms, origin.guards, target.name)
+        kept = tuple(_kept(fn, target.name, bindings(fn), hidden | here.keys()))
+        caller = _method(fn, terms, origin.guards, target.name, kept)
         if not caller:
             continue
         if target not in methods:
+            module = (frozenset(there) | destination.redirected) & (_COLLECTIONS | {"isinstance"})
             methods[target] = tuple(
                 method
                 for row in rows
                 if row.name not in destination.redirected
                 and (body := _member(trees[target.path], target, row, bindings=bindings))
-                and (method := _method(body[1], terms, destination.guards))
+                and (
+                    method := _method(
+                        body[1], terms, destination.guards, facts=_wrapped(body, module)
+                    )
+                )
             )
-        found.append(Site(site, caller, methods[target]))
+        found.append(Site(site, caller, methods[target], _base(cls, catalog) if kept else b""))
     return tuple(found)
 
 
@@ -378,6 +639,7 @@ def paths(query: str, evidence: tuple[Site, ...], terms: _Terms) -> tuple[str, .
         if (
             owner.name == left.name
             and link.target.name == right.name
+            and (not left.base or left.base == site.base)
             and supports(left, right, site.caller)
             and any(supports(right, left, code) for code in site.methods)
         ):

@@ -1270,7 +1270,8 @@ class _Derived:
     named: bool = False
     quotes: dict[str, set[str]] = field(default_factory=dict)
     judged: Judged | None = None
-    # A decision found by its people fields alone: its row's outcome and `copied_class`.
+    # A decision found by its people fields alone: its row's outcome and the class it is
+    # read by (`served_outcomes`).
     outcome_text: str = ""
     source_class: str = ""
 
@@ -1474,6 +1475,7 @@ async def _page(
             person_turn_ids=facts.turn_ids,
             needles=ctx.needles,
             person_keys=ctx.person_keys,
+            with_class=True,
         )
         _keep_decisions(ctx, block, found)
     # `_take` keeps runs, maybe none, for every document it lists.

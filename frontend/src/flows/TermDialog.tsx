@@ -277,6 +277,15 @@ function heldBy(text: string, other: Pick<OntologyEntry, "name" | "aliases">): "
   return (other.aliases ?? []).some((a) => lower(a) === lower(text)) ? "alias" : "fold";
 }
 
+/** A term that holds a new term's name, said in `words`. `by` is the check that found it:
+ *  the exact name in the kind, another relation's spelling, or a folded name or alias, and
+ *  it decides what frees the name. */
+interface Taken {
+  other: OntologyEntry;
+  words: string;
+  by: "exact" | "spelling" | "fold";
+}
+
 /** The words of a name already used by `other`, with its status. */
 function takenWords(name: string, other: OntologyEntry): string {
   const words = { name, kind: kindWord(other.kind), other: other.name, status: statusWord(other) };
@@ -565,7 +574,7 @@ export function TermDialog({
     folded?.name === name
       ? (folded.found.find((e) => notOwn(e) && !e.hidden && !e.off_at_org && !pendingAtOrg(e)) ?? null)
       : null;
-  const taken = !creating
+  const taken: Taken | null = !creating
     ? null
     : exact
       ? {
@@ -575,10 +584,11 @@ export function TermDialog({
             kind: t(`ui.structure.kind_article.${kind}`),
             status: statusWord(exact),
           }),
+          by: "exact",
         }
       : spelledBy
-        ? { other: spelledBy, words: spelledWords(name, spelledBy) }
-        : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther) };
+        ? { other: spelledBy, words: spelledWords(name, spelledBy), by: "spelling" }
+        : foldedOther && { other: foldedOther, words: takenWords(name, foldedOther), by: "fold" };
 
   // A stored description longer than the bound (written before it) is sent back unchanged.
   const descriptionLong = form.description.length > DESCRIPTION_MAX && form.description !== loaded.description;
@@ -592,10 +602,10 @@ export function TermDialog({
             // A decision relation is never hidden, so only another name frees it. A hide here
             // frees a folded name or alias, but no relation's spelling, which the register
             // counts at any status: only an edit of that relation frees one.
-            taken.other.origin === "seed" && taken.other !== exact
+            taken.other.origin === "seed" && taken.by !== "exact"
               ? taken.other.reserved
                 ? "ui.structure.taken_reason_reserved"
-                : taken.other === foldedOther
+                : taken.by === "fold"
                   ? "ui.structure.taken_reason_inherited"
                   : "ui.structure.taken_reason"
               : "ui.structure.taken_reason",
@@ -723,7 +733,7 @@ export function TermDialog({
   };
 
   // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
-  // field is placed as a save's would be; one that names no field is the line's own failure.
+  // field is placed as a save's would be; one that names no field is said in its place.
   // A taken name is not asked of: the server would render the term that holds it.
   // The line agents read is a namespace's: the org scope previews none.
   const ask: PreviewAsk | null =
@@ -741,7 +751,8 @@ export function TermDialog({
         return {};
       }
       const r = refusalOf(e, a.entry, a.refKeys);
-      // One on no field fails the line: a dropped copy in the dialog's words, else the server's.
+      // One on no field: a dropped copy is said as the refusal it is, in the dialog's words;
+      // any other fails the line, in the server's.
       return r.line === undefined ? r : copyDropped(e);
     },
     typing,
@@ -855,17 +866,13 @@ export function TermDialog({
     void save(sent);
   };
   // At the org scope the follow reaches every namespace that follows the term: its reach is
-  // the confirm, after its dry run.
+  // the confirm, after its dry run, below what the follow clears, as in a namespace.
   const followLayer = async () => {
+    const cleared = fromOrg
+      ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
+      : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name });
     const confirmed =
-      orgScope ||
-      (await confirmAction({
-        title: `${t(followKey)}?`,
-        message: fromOrg
-          ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
-          : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
-        confirmLabel: t(followKey),
-      }));
+      orgScope || (await confirmAction({ title: `${t(followKey)}?`, message: cleared, confirmLabel: t(followKey) }));
     if (!confirmed || !entry) return;
     setBusy(true);
     setRefused({});
@@ -873,7 +880,8 @@ export function TermDialog({
     const term = { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current };
     try {
       const preview = () => setInherited(scope, term, "follow", { dryRun: true });
-      if (!(await reachConfirmed(scope, entry.name, "follow", preview, setChecking)) || !mounted.current) return;
+      const asked = await reachConfirmed(scope, entry.name, "follow", preview, setChecking, { lead: cleared });
+      if (!asked || !mounted.current) return;
       const answer = await setInherited(scope, term, "follow");
       if (!mounted.current) return;
       toast(
