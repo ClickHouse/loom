@@ -130,13 +130,17 @@ def test_the_caller_kind_is_the_tokens() -> None:
         ("memory.for_file", False),
         ("session.brief_get", False),
         ("memory.backlinks", False),
+        ("knowledge.get", False),
+        ("entity.decide", False),
     ],
 )
 def test_the_gate_binds_whether_the_ops_answer_carries_the_entry(name: str, answers: bool) -> None:
-    """Fails when a call to an op whose output has no `applied`, which drops the entry,
-    binds a scope whose label scopes check items only to count for it, or a call to one
-    whose output has it binds one that does not; a block bound inside the call answers as
-    the call does, and one bound outside any call (the MCP primer's profile) answers it."""
+    """Fails when a call to an op whose answer carries no entry binds a scope whose label
+    scopes check items only to count for it: one whose output has no `applied`, which
+    drops the entry, or has one and counts nothing (`knowledge.get`, and `entity.decide`,
+    whose `applied` is a flag). Or when a call to one that carries it binds one that does
+    not; a block bound inside the call answers as the call does, and one bound outside any
+    call (the MCP primer's profile) answers it."""
     op = OPERATIONS_BY_NAME[name]
     gates.per_item(op, None, SimpleNamespace(include_per_item="own"), transport="http")
     assert per_item_scope.current().counts

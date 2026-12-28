@@ -1906,7 +1906,10 @@ no subquery is built: the term binds the ids read, so a capped shadow serves onl
 read. A read of the sets that fails serves no shadow row, keeps the removal part of the
 scope and marks the scope `shadows_unread`, as a set naming a namespace whose gate answer
 could not be verified does: a read serves the rows the scope holds, while an erasure's
-plan refuses ([Erasure](#erasure)).
+plan refuses ([Erasure](#erasure)). Where the request checks items, to serve or to count
+them ([per-item entries](#per-item-entries)), either names no per-item count
+(`left_out: null`): the sets left unread, or a set that carries items refused for want of
+a verified answer, may hold rows no check judged.
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
@@ -2229,51 +2232,54 @@ authority, and when that statement fails, every set is checked. A set the reques
 asked of for that writer is answered from what it found. That check runs under a scope
 that checks rows' items alone (`PerItemScope.checks_rows`), so it marks no mirror read. A
 request that serves no item and counts what it leaves out (`include_per_item: "own"` or
-`false`, the bulk and recall defaults), to an op whose answer has an `applied` to carry
-the count (`per_item_scope.answers_entry`, which the transport binds from the op's
-output), also checks the items of every set, as a count reads the copies it leaves out
+`false`, the bulk and recall defaults), to an op whose answer carries the count
+(`content.PER_ITEM_ENTRY`, which the transport binds as `per_item_scope.answers_entry`),
+also checks the items of every set, as a count reads the copies it leaves out
 (`ReadPlan.check_left_out`), serving and marking no copy, except in `memory.list`, which
 counts the rows it leaves out themselves (`per_item_scope.counting_listed_rows`, [access
 lists](access-lists.md)); a copy past its source's recheck age, which only a live recheck
-admits, is not admitted. An op whose answer has no `applied`, such as `memory.for_file`,
-`session.brief_get` or `memory.backlinks`, would drop the count, so it runs no such
-check. That check only counts: the documents of each set it admits join the scope's
-`left_out`, since the request's rows leave out that set's other writers' rows, or every
-row, and it lets no set in. A set it does not load or check within the bounds below names
-no count, and is not counted in `loom.labels.per_item_check_capped`, since the check
-refuses nothing. Its answer is kept apart from the request's other checks of items (a
-task line's, a write's), and it takes what a check of the same request that serves items
-already found of an item instead of reading the list again. A read that counts what its
-request leaves out binds a scope that serves every item and row
-(`per_item_scope.checking_rows`), so its sets are read, and their items checked, as for a
-request that serves them; under a request that serves no document, that scope notes none
-of its sets that carry items on the run's read record, and the read notes each row it
-serves with its own set. A set is readable when every item is admitted: it joins the
-shadow's readable sets, and `LabelScope.per_item` names it. A set whose items are all
-admitted, but some only past a
-collection limit that refuses the caller (`item_check.check` answers those apart,
-[collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
-alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the
+admits, is not admitted. An op whose answer carries no count runs no such check: one whose
+output has no `applied`, such as `memory.for_file`, `session.brief_get` or
+`memory.backlinks`, and one that counts nothing, such as `knowledge.get`. That check only
+counts: the documents of each set it admits join the scope's `left_out`, since the
+request's rows leave out that set's other writers' rows, or every row, and it lets no set
+in. A set it does not load or check within the bounds below names no count, and is not
+counted in `loom.labels.per_item_check_capped`, since the check refuses nothing. Its loads
+charge an item rows bound of their own (below). Its answer is kept apart from the
+request's other checks of items (a task line's, a write's), and it takes what a check of
+the same request that serves items already found of an item instead of reading the list
+again. A read that counts what its request leaves out binds a scope that serves every item
+and row (`per_item_scope.checking_rows`), so its sets are read, and their items checked,
+as for a request that serves them; under a request that serves no document, that scope
+notes none of its sets that carry items on the run's read record, and the read notes each
+row it serves with its own set. A set is readable when every item is admitted: it joins
+the shadow's readable sets, and `LabelScope.per_item` names it. A set whose items are all
+admitted, but some only past a collection limit that refuses the caller
+(`item_check.check` answers those apart, [collection
+limits](access-lists.md#collection-limits)), is read on the reader's own rows alone:
+`LabelScope.own_only` names it, and it renders through the own term, bound to the
 request's writer (`LabelScope.own_actor`), on a read that names the memory table
 (`table="loom.memory"`), or one of a memory row's search documents
-(`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory
-row a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row
-in either spelling of an anonymous user or session, and a key's point-write chunk, stored
+(`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory row
+a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
+either spelling of an anonymous user or session, and a key's point-write chunk, stored
 under the key's own session, matches by its agent, user and key alone. Every other read
 leaves its rows out. An answer that could not be verified, a check that fails and a
 process with no check installed admit nothing, and an unverified answer marks the reply
-the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows,
-and checks only the items it loaded: in order, a set it has not loaded counts its
-`item_count` once its load succeeds and one it loaded counts nothing, and a set that
-does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets,
-and the reply's per-item count names no number (`left_out: null`), since the rows it
-left out were checked by no one. The tasks of one request share that bound and the
-memo, which is bound with the principal
-(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
-load and check each item once, and a principal bound another way, as a probe binds its
-viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
-`none` ceiling, so it never loads items again. The check runs before any statement, so no
-page, count or cut sees a refused row.
+the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and
+checks only the items it loaded: in order, a set it has not loaded counts its `item_count`
+once its load succeeds and one it loaded counts nothing, and a set that does not fit is
+refused and `loom.labels.per_item_check_capped` counts its label sets, and the reply's
+per-item count names no number (`left_out: null`), since the rows it left out were checked
+by no one. A check for a count alone loads within a bound of its own of that size, and a
+set either kind of load loaded costs the other nothing, so a count in one scope of a
+request (a pack's section, a search's leg) never refuses the caller's own rows in another.
+The tasks of one request share those bounds and the memo, which is bound with the
+principal (`context.set_current_auth`): one loads and checks at a time, so two scopes
+built at once load and check each item once, and a principal bound another way, as a probe
+binds its viewer, gets a new memo on each call that is kept nowhere. The check itself
+reads under a `none` ceiling, so it never loads items again. The check runs before any
+statement, so no page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader

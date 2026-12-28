@@ -1005,7 +1005,9 @@ def counts_items() -> bool:
 
 # The item rows one request loads, and so the items it checks: a set counts its
 # `item_count` once. Past it the request's remaining per-item label sets are refused, and
-# a refused set marks the request's per-item count incomplete (`left_out: null`).
+# a refused set marks the request's per-item count incomplete (`left_out: null`). Its
+# checks of items for a count alone load within a bound of their own of this size
+# (`namespace_labels.ItemMemo.counted`), so a count never refuses a read's own rows.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).

@@ -292,24 +292,24 @@ it admits no item, so the call serves no row that carries one, but a call whose 
 the check admits on the caller's own rows alone (`LabelScope.own_only`). It checks only
 the sets that hold a row the caller wrote, so a call whose caller wrote none checks no
 item to serve a row. A call under `none` items that counts what it leaves out also reads
-each item's list as a count does, serving no copy, and only counts what it admits
-(below), when its op's answer has an `applied` to carry the count. A collection limit leaves out more of them ([collection
-limits](#collection-limits)). The resolved `rows` bound every label scope render of the
-request (`per_item_scope.rows_served`): under `admitted` a read serves each row the check
-admits, under `own` only those the caller wrote, and under `none` none, where the loader
-checks no item to serve a row. So a bulk read that does not ask serves the caller's own
-rows, and an earlier release's client, whose keyed read resolves to every item and its
-own rows, is served no row another writer labelled with an item. Under `own`, a read of a
-table that names its writer binds the caller's writer to that column: the reads of
-`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`, `memory.for_file`,
-`memory.proposals` (its counts, listing and previews), the pinned and recent sections of
-the memory stack, and the two key reads an evidence export and `memory.backlinks` judge
-links and chunks by name it. The ranked legs of `memory.search` and an evidence export's
-chunk page, which read embeddings and chunks that name no writer, let in a document whose
-memory row of such a set the caller wrote, by the row's key
-(`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user or
-session, and a key's point-write chunk by its agent, user and key alone. An export keeps
-each chunk by the row it was cut from, judged by those key reads
+each item's list as a count does, serving no copy, and only counts what it admits (below),
+when its op's answer carries the count (`content.PER_ITEM_ENTRY`). A collection limit
+leaves out more of them ([collection limits](#collection-limits)). The resolved `rows`
+bound every label scope render of the request (`per_item_scope.rows_served`): under
+`admitted` a read serves each row the check admits, under `own` only those the caller
+wrote, and under `none` none, where the loader checks no item to serve a row. So a bulk
+read that does not ask serves the caller's own rows, and an earlier release's client,
+whose keyed read resolves to every item and its own rows, is served no row another writer
+labelled with an item. Under `own`, a read of a table that names its writer binds the
+caller's writer to that column: the reads of `memory.get`, `memory.bulk_get`,
+`memory.list`, `memory.keys`, `memory.for_file`, `memory.proposals` (its counts, listing
+and previews), the pinned and recent sections of the memory stack, and the two key reads
+an evidence export and `memory.backlinks` judge links and chunks by name it. The ranked
+legs of `memory.search` and an evidence export's chunk page, which read embeddings and
+chunks that name no writer, let in a document whose memory row of such a set the caller
+wrote, by the row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an
+anonymous user or session, and a key's point-write chunk by its agent, user and key alone.
+An export keeps each chunk by the row it was cut from, judged by those key reads
 ([labels](labels.md#reading-labelled-rows)). A read whose statement names neither serves
 none of the caller's own labelled rows: a read by key and a search at another time are
 among them, and their vector leg lets none in either
@@ -328,13 +328,13 @@ total holds beyond its own. A list at another time leaves out, of the rows it re
 those its rows do not serve, so it lists the caller's own under `own`, counts those of
 the keys its page covers, and counts no gap of a key it leaves out in its coverage. The
 list counts the rows it leaves out instead of their documents: its label scopes check no
-item for a count (`per_item_scope.counting_listed_rows`), so no left-out row counts
-twice, where the profile and a snapshot count the documents of theirs. A list of a namespace whose
-label scope under that scope reads no set that carries items counts no row, and a count
-that fails names no number while the list still answers. Under `false`, `memory.list`,
-`memory.bulk_get`, `memory.keys` and `memory.export_evidence` serve no row that carries
-items, the caller's own included. A person's export (`erasure.export`) reads no shadow
-for a `user_id` scope, and for a `speaker` scope serves the per-item rows of
+item for a count (`per_item_scope.counting_listed_rows`), so no left-out row counts twice,
+where the profile and a snapshot count the documents of theirs. A list of a namespace
+whose label scope under that scope reads no set that carries items counts no row, and a
+count that fails names no number while the list still answers. Under `false`,
+`memory.list`, `memory.bulk_get`, `memory.keys` and `memory.export_evidence` serve no row
+that carries items, the caller's own included. A person's export (`erasure.export`) reads
+no shadow for a `user_id` scope, and for a `speaker` scope serves the per-item rows of
 `derived_rows`, `decisions` and `added_rows` only when its `rows` are `admitted`.
 
 A request that serves the caller's own rows of the items its check admits, the keyed read
@@ -356,10 +356,13 @@ not a row matched. A profile render, a snapshot and `memory.list` check the item
 rows they read apart (above and below), and the request's count takes what such a check,
 or the check of the sets that hold the caller's rows, verified of an item instead of
 reading its list again. A set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in
-its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose
-sets one read could not load whole), a failed check and a failed read of a set's items
-leave rows out that no count holds, so the answer names no count. A request that counts
-nothing and serves no such row checks no item.
+its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow
+whose sets one read could not load whole), a failed check and a failed read of a set's
+items leave rows out that no count holds, so the answer names no count, and so do label
+sets that cannot be read and a set that carries items refused for a grant the gate could
+not verify. The count's loads take an item rows bound of their own of that size, so a
+count in one scope of a call never refuses the caller's own rows in another. A request
+that counts nothing and serves no such row checks no item.
 
 A label scope counts toward the answer of a read that counts the rows it leaves out,
 `memory.get`, `memory.search`, `memory.list`, `memory.keys`, `memory.bulk_get`,
@@ -719,11 +722,12 @@ memory row, by the row's key (`label_scope.OWN_ACTOR_KEYS`): the ranked legs of 
 `memory.search` of the present and an evidence export's chunk page. So a search finds the
 caller's own memories of such a set, and an export keeps their links and chunks. The reads
 among them that serve rows select each row's label columns, so the run's record holds the
-set of each row they serve
-([recording the labelled rows a run read](labels.md#recording-the-labelled-rows-a-run-read)),
-and a write drawn from them carries those rows' items. The profile render and `namespace.snapshot` load their label scope with no limit, read every
-writer's rows of such a set and leave out another writer's themselves, by the sets whose
-items the limit refuses (`profile._refused_sets`, `snapshot_rows.read_namespace`).
+set of each row they serve ([recording the labelled rows a run
+read](labels.md#recording-the-labelled-rows-a-run-read)), and a write drawn from them
+carries those rows' items. The profile render and `namespace.snapshot` load their label
+scope with no limit, read every writer's rows of such a set and leave out another writer's
+themselves, by the sets whose items the limit refuses (`profile._refused_sets`,
+`snapshot_rows.read_namespace`).
 
 Each read that takes a scope holding such a set counts what the limit took out of it
 (`namespace_labels._note_taken`): the items of those sets that the limit refuses

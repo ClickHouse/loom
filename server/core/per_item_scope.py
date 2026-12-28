@@ -58,8 +58,9 @@ request that counts; a listing that serves no document counts the rows it leaves
 themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile
 sections that carry per-item entries and that the request served (`note_own_sections`):
 serving one is a per-item read, whose items the caller's later writes carry. The
-transport binds whether the op's output has an `applied` to carry the entry
-(`answers_entry`): only then does a label scope check items just to count them.
+transport binds whether the op's answer carries the entry
+(`server.operations.content.PER_ITEM_ENTRY`, `answers_entry`): only then does a label
+scope check items just to count them.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -337,7 +338,7 @@ class _Bound:
     # The sets of documents label scopes left out that `left_out` holds already
     # (`note_rows_left_out`).
     noted: set[frozenset[Hashable]] = field(default_factory=set)
-    # The running op's answer has an `applied` the entry joins (`bind`'s `answers`).
+    # The running op's answer carries the entry (`bind`'s `answers`).
     answers: bool = True
 
 
@@ -352,8 +353,8 @@ _rows_listed: ContextVar[bool] = ContextVar("loom_per_item_rows_listed", default
 
 def bind(scope: PerItemScope, *, answers: bool = True) -> None:
     """Bind `scope` for the rest of the request, with nothing left out yet. `answers`
-    false for an op whose output has no `applied`, which drops the entry: no label scope
-    of the request then checks items only to count them (`answers_entry`)."""
+    false for an op whose answer carries no entry: no label scope of the request then
+    checks items only to count them (`answers_entry`)."""
     _bound.set(_Bound(scope, answers=answers))
 
 

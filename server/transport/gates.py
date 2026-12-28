@@ -1209,9 +1209,13 @@ def per_item(
 
 
 def answers_per_item_entry(op: Operation) -> bool:
-    """Whether `op`'s answer carries the per-item scope's entry: its output has `applied`,
-    which `_with_per_item_entry` adds the entry to."""
-    return "applied" in op.output_model.model_fields
+    """Whether `op`'s answer carries the per-item scope's entry, which
+    `_with_per_item_entry` adds to its `applied`: it is one of the ops whose reads count
+    what the request leaves out (`content.PER_ITEM_ENTRY`). An answer that has an `applied`
+    and counts nothing (`knowledge.get`) carries none."""
+    from server.operations.content import PER_ITEM_ENTRY
+
+    return op.name in PER_ITEM_ENTRY
 
 
 def scope_completes(op_name: str) -> bool:
