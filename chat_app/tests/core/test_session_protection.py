@@ -1,7 +1,7 @@
-"""Every answer request declares session protection, on an agent of its own closed when
-its stream ends; the app's own calls declare nothing. A capsule that cannot record a
-mirrored item withholds the answer, and the asker is told; a response the SDK could not
-read, such as a proxy's page or a stream torn inside a frame, is asked again."""
+"""Every answer request declares session protection; the app's own calls declare nothing.
+A capsule that cannot record a mirrored item withholds the answer, the asker is told, and
+a fresh capsule serves the answers after it; a response the SDK could not read, such as a
+proxy's page or a stream torn inside a frame, is asked again."""
 
 from __future__ import annotations
 
@@ -183,11 +183,13 @@ async def test_a_capsule_that_cannot_record_a_mirrored_item_withholds_the_answer
     )
     assert [p.payload.entry for p in platform.posts] == ["unavailable"]
     assert errors(capsys) == [REFUSED_ONCE]
-    # The worker goes on: an answer that holds no mirrored item goes out.
-    nxt = await put(store, platform, "m2", text="Who runs the release?", thread_key="m2")
+    # The worker goes on, and a fresh capsule records the next mirrored answer.
+    nxt = await put(store, platform, "m2", thread_key="m2")
     await both_passes(store, runner)
     assert (await turn(store, nxt)).state == "posted"
     assert len(answers_asked(fake_loom)) == 2
+    [fresh] = (tmp_path / "session-protection").glob("*/state")
+    assert fresh != state_file and fresh.read_bytes() == b"0\n1\n"
 
 
 async def test_a_proxy_page_on_a_declared_answer_is_asked_again_until_the_turn_is_dead(

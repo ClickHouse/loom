@@ -39,11 +39,14 @@ uncoded 404, while `feedback_served` is False.
 
 Consented delegation: the token endpoint exchanges a refresh grant `grants` holds for a
 token that reads as its person, `delegated-<n>`, with `renewal_link` when set, and
-answers any other grant `delegation_required`. A person assertion it answers as a server
-that exchanges refresh grants alone, so the SDK asks `/v1/delegation.consent_link`, which
-answers a link and records each body in `consent_asked`. `exchange_error` answers every
-exchange instead, and `exchanges` records each exchange's form. `/v1/whoami?delegation=true`
-for the app's own token adds `registration` as its `delegation`.
+answers any other grant `delegation_required`. A person assertion for an address
+`group_consent` holds it exchanges the same way, as an org admin's group consent answers
+it; any other it answers as a server that exchanges refresh grants alone, so the SDK asks
+`/v1/delegation.consent_link`, which answers a link and records each body in
+`consent_asked`. `exchange_error` answers every exchange instead, each exchange answers
+after `exchange_delay_s`, and `exchanges` records each exchange's form.
+`/v1/whoami?delegation=true` for the app's own token adds `registration` as its
+`delegation`.
 
 A chat request under a delegated token that declares session protection reads per-item
 content: its citations event takes the fields of `per_item` into each citation, and
@@ -71,6 +74,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import jwt
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -205,6 +209,8 @@ class FakeLoom:
             "unread": False,
         }
         self.grants: dict[str, str] = {}  # refresh grant -> the person its consent holds
+        self.group_consent: set[str] = set()  # addresses a group consent holds
+        self.exchange_delay_s = 0.0
         self.renewal_link = ""  # sent with each delegated token when set
         self.exchange_error: tuple[int, dict[str, Any]] | None = None
         self.exchanges: list[dict[str, str]] = []  # each token exchange's form
@@ -522,7 +528,7 @@ class FakeLoom:
             self.token_forms.append(form)
             n = len(self.token_forms)
         if form.get("grant_type") == TOKEN_EXCHANGE and form.get("actor_token"):
-            return self._exchange(form, n)
+            return await self._exchange(form, n)
         if form.get("grant_type") != "authorization_code":
             issued = f"bot-token-{n}"
             return JSONResponse(
@@ -534,18 +540,22 @@ class FakeLoom:
         person = {"access_token": f"person-token-{n}", "token_type": "Bearer", "expires_in": 300}
         return JSONResponse({**person, "refresh_token": f"grant-{n}"})
 
-    def _exchange(self, form: dict[str, str], n: int) -> Response:
+    async def _exchange(self, form: dict[str, str], n: int) -> Response:
         """A bot's exchange for a token that reads as a person: of a refresh grant, or of
-        a person assertion, which this fake answers as a server that takes refresh grants
-        alone."""
+        a person assertion, which this fake answers for a group consent's address and
+        otherwise as a server that takes refresh grants alone."""
         with self._lock:
             self.exchanges.append(form)
+        await asyncio.sleep(self.exchange_delay_s)
         if self.exchange_error is not None:
             status, body = self.exchange_error
             return JSONResponse(body, status)
+        subject = form.get("subject_token", "")
         if form.get("subject_token_type") != REFRESH_TOKEN_TYPE:
-            return JSONResponse({"error": "invalid_request"}, 400)
-        if form.get("subject_token") not in self.grants:
+            claims = jwt.decode(subject, options={"verify_signature": False})
+            if claims.get("sub") not in self.group_consent:
+                return JSONResponse({"error": "invalid_request"}, 400)
+        elif subject not in self.grants:
             required = {"error": "invalid_grant", "reason": "delegation_required"}
             return JSONResponse(required, 400)
         issued: dict[str, Any] = {

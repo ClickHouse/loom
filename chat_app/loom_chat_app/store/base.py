@@ -390,6 +390,18 @@ class Store(Protocol):
         within `interval`. True for exactly one of any claims made at once, so a line goes
         once per interval however many replicas send it."""
 
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        """Delete the claim of the line made at `sent_at`, so the line may go again: one
+        whose post failed for now. A claim made at another time stands."""
+
     async def prompt_live(
         self,
         platform: str,

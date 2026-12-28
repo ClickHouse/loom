@@ -26,7 +26,7 @@ import hmac
 import json
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -54,7 +54,7 @@ TOKENS_KEPT: Final = 1000
 # The longest a turn waits for a person's token before its answer reads acting for them.
 TOKEN_TIMEOUT_S: Final = 5.0
 # The line kind and target of the consent line (`private_lines`), whose claim within the
-# interval spares the exchange that would only make its link again.
+# interval spares asking Loom for a link the line could not carry.
 CONSENT: Final = "consent"
 # Why a direct-message answer may not read as its asker, in the order readiness tells
 # them: the config leaves delegation off; Loom predates the registration's answer; Loom
@@ -110,6 +110,33 @@ class StoreGrants:
         return {key: self._values[key] for key in self._dirty}, set(self._dropped)
 
 
+class _Client(DelegationClient):
+    """The SDK's client, which asks Loom for a consent link only while `wanted` answers
+    True, and otherwise answers '' and asks nothing."""
+
+    def __init__(
+        self,
+        agent: loom.Agent,
+        *,
+        store: StoreGrants,
+        return_url: str,
+        wanted: Callable[[], Awaitable[bool]],
+    ) -> None:
+        super().__init__(agent, store=store, return_url=return_url)
+        self._wanted = wanted
+
+    async def consent_link(
+        self, person: str, *, audiences: Sequence[str] = (), client_state: str = ""
+    ) -> str:
+        if not await self._wanted():
+            return ""
+        return await super().consent_link(person, audiences=audiences, client_state=client_state)
+
+
+async def _always() -> bool:
+    return True
+
+
 @contextlib.asynccontextmanager
 async def person_grants(
     store: Store,
@@ -120,9 +147,12 @@ async def person_grants(
     platform: str,
     workspace: str,
     requester: str,
+    links: Callable[[], Awaitable[bool]] = _always,
 ) -> AsyncIterator[DelegationClient]:
     """A `DelegationClient` on the bot's `agent` whose grant store holds `person`'s keys
-    as stored for `requester`, the member who asked, in `platform` and `workspace`.
+    as stored for `requester`, the member who asked, in `platform` and `workspace`. It
+    asks Loom for a consent link (`delegation.consent_link`) only when `links` answers
+    True at that moment, and otherwise answers the link ''.
 
     After the block, what the call changed is written back under that member, also when
     it raised: `DelegationRequired` leaves a verifier stored and may drop a grant. After
@@ -133,7 +163,7 @@ async def person_grants(
     keys = (grant_key(person), verifier_key(person))
     grants = StoreGrants(await store.grant_get(*member, keys))
     try:
-        yield DelegationClient(agent, store=grants, return_url=return_url)
+        yield _Client(agent, store=grants, return_url=return_url, wanted=links)
     except DelegationRequired:
         grants.rewrite(verifier_key(person))
         raise
@@ -292,10 +322,11 @@ class Delegation:
     ) -> TokenOutcome:
         """A token that reads as `person` (the asker's verified email) for the turn's
         member, the kept one while it has time left and is not `refused`, the token Loom
-        just answered 401 for; else one the SDK exchanges for the stored grant. Without a
-        grant and with the consent line claimed within the interval it answers
-        `Required("")` and makes no call: the link that call would make could not be sent.
-        `fresh_link` makes the call anyway, for an asker who asked for a link. Never
+        just answered 401 for; else one the SDK exchanges for the stored grant or, with
+        none, for a person assertion, which an org admin's group consent answers. While
+        the consent line is claimed within the interval Loom is asked for no consent link
+        (`Required("")`): the line could not carry it, and Loom records each link it
+        signs. `fresh_link` asks for one anyway, for an asker who asked for a link. Never
         raises: anything that fails, or a wait past `TOKEN_TIMEOUT_S`, answers
         `Unavailable`, logged by its class alone."""
         key = (turn.platform, turn.workspace, turn.requester, person)
@@ -315,8 +346,6 @@ class Delegation:
         except Exception as e:  # noqa: BLE001 — a failed exchange reads acting for the person, never under a guessed token
             logs.warning("delegation_unavailable", turn_id=turn.turn_id, error=type(e).__name__)
             return Unavailable()
-        if issued is None:
-            return Required()
         self._tokens[key] = issued
         while len(self._tokens) > TOKENS_KEPT:
             self._tokens.popitem(last=False)
@@ -324,21 +353,22 @@ class Delegation:
 
     async def _exchange(
         self, turn: Turn, person: str, *, fresh_link: bool, refused: str
-    ) -> DelegatedToken | None:
-        """The SDK's token for `person`, its consent state signed for the turn's member;
-        None, with no call, while no grant is stored and the consent line was claimed
-        within the interval, unless `fresh_link`."""
+    ) -> DelegatedToken:
+        """The SDK's token for `person`, its consent state signed for the turn's member,
+        with a consent link asked for only when `fresh_link` or the consent line may go."""
         member = (turn.platform, turn.workspace, turn.requester)
         now = self._clock()
-        if not fresh_link:
-            interval = timedelta(days=self._cfg.prompt_interval_days)
-            held = await self._store.grant_get(*member, (grant_key(person),))
-            if not held and await self._store.prompt_live(*member, CONSENT, CONSENT, interval, now):
-                return None
         path, return_url = self._cfg.state_key_file, self._cfg.return_url
         if path is None or return_url is None:
             raise ValueError("consented delegation needs delegation.state_key_file and return_url")
         state = sign_state(state_key(path), person, *member, now)
+
+        async def link_wanted() -> bool:
+            if fresh_link:
+                return True
+            interval = timedelta(days=self._cfg.prompt_interval_days)
+            return not await self._store.prompt_live(*member, CONSENT, CONSENT, interval, now)
+
         async with person_grants(
             self._store,
             self._loom.bot_agent,
@@ -347,5 +377,6 @@ class Delegation:
             platform=turn.platform,
             workspace=turn.workspace,
             requester=turn.requester,
+            links=link_wanted,
         ) as client:
             return await client.token_for(person, client_state=state, refused=refused)

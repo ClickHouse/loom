@@ -15,13 +15,20 @@ command whether that was lately.
 Every agent comes from one factory, `_build_agent`, on the app's credential (the bot's
 login, or the token file's bearer as last read) or on a person's delegated token. The
 app's own agent declares nothing and serves readiness, the commands and feedback. Each
-answer, and each read under a person's token, runs on an agent of its own built for that
-request (`declared`) and closed when it ends. It declares session protection
-(`X-Loom-Session-Protection: v1`), holding the process's capsule, which Loom needs before
-an answer reads a per-item copy: one an audience's admission admits, or one the asker's
-own token reads. The app posts an answer only where it was asked and stores no answer
-text, as the declaration promises. A capsule that cannot be created leaves answers
-undeclared, which reads less (`capsule_ready`).
+answer, and each read under a person's token, runs on a declaring agent (`declared`): on
+the app's credential the app's declaring agent, built again only when the credential or
+the capsule changes, and under a person's token one built for the request and closed
+when it ends. It declares session protection (`X-Loom-Session-Protection: v1`), holding
+the process's capsule, which Loom needs before an answer reads a per-item copy: one an
+audience's admission admits, or one the asker's own token reads. The app posts an answer
+only where it was asked and stores no answer text, as the declaration promises. A capsule
+that cannot be created leaves answers undeclared, which reads less (`capsule_ready`).
+
+Each answer Loom marks as reading such copies appends a mark to the capsule's state file.
+The app never resumes a capsule, so it removes those of earlier starts at start, and it
+replaces its capsule with a fresh one once the state file passes
+`CAPSULE_STATE_MAX_BYTES` or the capsule refused a mark; the old one is removed after the
+last request holding it.
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import shutil
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -73,6 +81,9 @@ SESSION_PROTECTION_UNAVAILABLE = "SESSION_PROTECTION_UNAVAILABLE"
 # The failure of a declared answer whose response the SDK could not read, such as a
 # proxy's page or a stream cut inside a frame: retried as a cut stream is.
 UNREADABLE_RESPONSE = "UNREADABLE_RESPONSE"
+# The size past which the capsule's state file is replaced by a fresh capsule's: each mark
+# appends two bytes, so about 32,000 marks.
+CAPSULE_STATE_MAX_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -344,17 +355,24 @@ class LoomClient:
         self._token_seen: tuple[int, int, int] | None = None
         # The token file's bearer the app's own agent was last built on; None before one.
         self._file_bearer: str | None = None
+        # The capsules of earlier starts go first: the app never resumes one.
+        _remove_earlier(cfg.session_protection_dir)
         # The capsule every declaring agent holds, made before the first agent; None when
         # it could not be made, and answers then go out undeclared.
         self._capsule = _capsule(cfg.session_protection_dir)
+        # Requests open on each capsule: a replaced capsule is removed after its last.
+        self._holding: dict[SessionProtection, int] = {}
         # A token file's agent is built at the first call that finds a token.
         self._agent = self._build_agent(declare=False) if self._login is not None else None
-        # Calls open on each agent: an agent replaced by a new token closes after its last.
+        # The app's declaring agent, on its credential and the capsule: built at the first
+        # answer after either changed.
+        self._declaring: loom.Agent | None = None
+        # Calls open on each agent: a replaced agent closes after its last.
         self._streams: dict[loom.Agent, int] = {}
 
     @property
     def capsule_ready(self) -> bool:
-        """Whether answers declare session protection: the capsule was made at start."""
+        """Whether answers declare session protection: the process holds a capsule."""
         return self._capsule is not None
 
     @property
@@ -372,7 +390,7 @@ class LoomClient:
         bearer), else on the bot's login, else on the token file's bearer as last read;
         none of them is ever blank, so the SDK reads no other credential, as it would
         after a blank bearer. `declare`: it holds the capsule and declares session
-        protection, when the capsule was made."""
+        protection, while the process holds one."""
         cfg = self._cfg
         credential: dict[str, Any] = (
             {"api_key": bearer}
@@ -430,15 +448,34 @@ class LoomClient:
         except LoomError as e:
             logs.warning("token_refused", error=type(e).__name__)
             return
-        retired, self._agent, self._file_bearer = self._agent, built, bearer
-        if retired is not None and retired not in self._streams:
-            await retired.close()
+        retired = self._agent, self._declaring
+        self._agent, self._declaring, self._file_bearer = built, None, bearer
+        await self._retire(*retired)
+
+    async def _retire(self, *agents: loom.Agent | None) -> None:
+        """Close each replaced agent no call is open on; `_agent_now` closes the others
+        after their last call."""
+        for agent in agents:
+            if agent is not None and agent not in self._streams:
+                await agent.close()
+
+    def _declaring_now(self) -> loom.Agent | None:
+        """The app's declaring agent, built when there is none yet; while the process
+        holds no capsule, its own agent, which declares nothing."""
+        if self._capsule is None or self._agent is None:
+            return self._agent
+        if self._declaring is None:
+            self._declaring = self._build_agent(declare=True)
+        return self._declaring
 
     @contextlib.asynccontextmanager
-    async def _agent_now(self, request_id: str) -> AsyncIterator[loom.Agent]:
-        """The app's own agent on the current credential, which declares nothing."""
+    async def _agent_now(
+        self, request_id: str, *, declare: bool = False
+    ) -> AsyncIterator[loom.Agent]:
+        """The app's agent on the current credential, the token file read again first:
+        its declaring agent when `declare`, else its own, which declares nothing."""
         await self._reread()
-        agent = self._agent
+        agent = self._declaring_now() if declare else self._agent
         if agent is None:
             raise LoomFailure.no_token(request_id)
         self._streams[agent] = self._streams.get(agent, 0) + 1
@@ -448,80 +485,119 @@ class LoomClient:
             left = self._streams.pop(agent) - 1
             if left:
                 self._streams[agent] = left
-            elif agent is not self._agent:
+            elif agent is not self._agent and agent is not self._declaring:
                 await agent.close()
 
     @contextlib.asynccontextmanager
-    async def declared(
-        self, bearer: str | None = None, *, request_id: str = ""
-    ) -> AsyncIterator[loom.Agent]:
-        """A declaring agent for one answer request, or one read under a person's
-        delegated token: on `bearer`, else on the app's credential as it is now, the token
-        file read again first; closed on exit. `LoomFailure` `NO_TOKEN`, building none,
-        while the token file has held no usable token."""
-        if bearer is None and self._login is None:
-            await self._reread()
-            if self._file_bearer is None:
-                raise LoomFailure.no_token(request_id)
+    async def _agent_for(self, bearer: str) -> AsyncIterator[loom.Agent]:
+        """A declaring agent on a person's delegated token, closed on exit."""
         agent = self._build_agent(declare=True, bearer=bearer)
         try:
             yield agent
         finally:
             await agent.close()
 
+    @contextlib.asynccontextmanager
+    async def declared(
+        self, bearer: str | None = None, *, request_id: str = ""
+    ) -> AsyncIterator[loom.Agent]:
+        """A declaring agent for one answer request, or one read under a person's
+        delegated token: one built on `bearer` and closed on exit, else the app's
+        declaring agent on its credential as it is now (`_agent_now`), with `LoomFailure`
+        `NO_TOKEN` while the token file has held no usable token. A spent capsule is
+        replaced first, and the capsule the agent holds is kept until the request ends."""
+        capsule = self._capsule
+        if capsule is not None and _spent(capsule):
+            await self._replace(capsule)
+        agents = (
+            self._agent_now(request_id, declare=True) if bearer is None else self._agent_for(bearer)
+        )
+        async with agents as agent:
+            held = agent.transport.session_protection
+            if held is not None:
+                self._holding[held] = self._holding.get(held, 0) + 1
+            try:
+                yield agent
+            finally:
+                if held is not None:
+                    self._release(held)
+
+    def _release(self, capsule: SessionProtection) -> None:
+        """One request holding `capsule` ended: a replaced capsule goes after its last."""
+        left = self._holding.pop(capsule) - 1
+        if left:
+            self._holding[capsule] = left
+        elif capsule is not self._capsule:
+            _remove(capsule)
+
+    async def _replace(self, spent: SessionProtection) -> None:
+        """A fresh capsule in place of `spent`, which is removed after the last request
+        holding it; the next answer builds the app's declaring agent on the new one. When
+        none can be made, answers go out undeclared and readiness warns."""
+        if spent is not self._capsule:
+            return  # another request replaced it already
+        self._capsule = _capsule(self._cfg.session_protection_dir)
+        retired, self._declaring = self._declaring, None
+        if spent not in self._holding:
+            _remove(spent)
+        await self._retire(retired)
+
     async def answer(self, req: AskRequest) -> AsyncGenerator[LoomEvent, None]:
         """The events of the answer to `req`: a `Step` at each progress event, a
         `TextRetry` when the answer writes its text again, then `Final` once the stream
         ended. Text pieces never surface: nothing is posted before the answer is whole
         and its citations are checked, so the answer asks for the correction turn, whose
-        voided text is never shown. It runs on its own declaring agent (`declared`), under
-        the asker's delegated token when `req.bearer` names one, else acting for a person
-        asker. A cancelled caller closes the stream, and Loom then releases the turn key.
-        Every SDK error is raised as a `LoomFailure`, and so is a response the SDK withheld
-        for session protection (`_withheld`); the bot login's agent is built, and refused,
-        when the client is."""
+        voided text is never shown. It runs on a declaring agent (`declared`), under the
+        asker's delegated token when `req.bearer` names one, else on the app's credential,
+        acting for a person asker. A cancelled caller closes the stream, and Loom then
+        releases the turn key. Every SDK error is raised as a `LoomFailure`, and so is a
+        response the SDK withheld for session protection (`_withheld`)."""
         asker = req.asker
         unmapped = {UNMAPPED_HEADER: asker.unmapped_person} if asker.unmapped_person else {}
         acting_for = asker.on_behalf_of if req.bearer is None else None
         try:
             async with self.declared(req.bearer, request_id=req.request_id) as agent:
-                async for event in agent.assistant.stream(
-                    req.question,
-                    history=[dict(h) for h in req.history],
-                    namespace=self._cfg.namespace,
-                    turn_key=req.turn_key,
-                    request_id=req.request_id,
-                    on_behalf_of=acting_for,
-                    extra_headers=unmapped,
-                    progress=True,
-                    citation_retry=True,
-                    **req.options,
-                ):
-                    if isinstance(event, AssistantProgress):
-                        yield Step(event.steps)
-                    elif isinstance(event, AssistantTextRetry):
-                        yield TextRetry()
-                    elif isinstance(event, AssistantAnswer):
-                        yield Final(_result(event))
+                try:
+                    async for event in agent.assistant.stream(
+                        req.question,
+                        history=[dict(h) for h in req.history],
+                        namespace=self._cfg.namespace,
+                        turn_key=req.turn_key,
+                        request_id=req.request_id,
+                        on_behalf_of=acting_for,
+                        extra_headers=unmapped,
+                        progress=True,
+                        citation_retry=True,
+                        **req.options,
+                    ):
+                        if isinstance(event, AssistantProgress):
+                            yield Step(event.steps)
+                        elif isinstance(event, AssistantTextRetry):
+                            yield TextRetry()
+                        elif isinstance(event, AssistantAnswer):
+                            yield Final(_result(event))
+                except SessionProtectionUnavailable:
+                    # Told apart while the request still holds its capsule.
+                    raise await self._withheld(agent, req.request_id) from None
         except LoomError as e:
             raise self._failure(e, req.request_id) from e
-        except SessionProtectionUnavailable:
-            raise await self._withheld(req.request_id) from None
 
-    async def _withheld(self, request_id: str) -> LoomFailure:
-        """Why the SDK withheld a declared answer: the capsule could not record a mirrored
-        item, or the SDK could not read the response, such as a proxy's page or a stream
-        cut inside a frame. The SDK marked the capsule in the second case already, so one
-        more mark, which changes nothing for a working capsule, tells them apart: a mark
-        that fails is `SESSION_PROTECTION_UNAVAILABLE`, logged by class alone, and one
-        that holds is `UNREADABLE_RESPONSE`, retried as a cut stream is."""
-        capsule = self._capsule
-        try:
-            if capsule is not None:
+    async def _withheld(self, agent: loom.Agent, request_id: str) -> LoomFailure:
+        """Why the SDK withheld an answer `agent` declared: the capsule could not record a
+        mirrored item, or the SDK could not read the response, such as a proxy's page or
+        a stream cut inside a frame. The SDK marked the capsule in the second case
+        already, so one more mark, which changes nothing for a working capsule, tells
+        them apart: a mark that fails is `SESSION_PROTECTION_UNAVAILABLE`, logged by class
+        alone, and the capsule is replaced; one that holds is `UNREADABLE_RESPONSE`,
+        retried as a cut stream is."""
+        capsule = agent.transport.session_protection
+        if capsule is not None:
+            try:
                 await asyncio.to_thread(capsule.mark)
-        except SessionProtectionUnavailable:
-            logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
-            return LoomFailure(SESSION_PROTECTION_UNAVAILABLE, status=0, request_id=request_id)
+            except SessionProtectionUnavailable:
+                logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
+                await self._replace(capsule)
+                return LoomFailure(SESSION_PROTECTION_UNAVAILABLE, status=0, request_id=request_id)
         return LoomFailure(UNREADABLE_RESPONSE, status=0, request_id=request_id, retryable=True)
 
     def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
@@ -618,18 +694,51 @@ class LoomClient:
         return found.get("all_members") is True and not found.get("unresolved")
 
     async def close(self) -> None:
-        if self._agent is not None:
-            await self._agent.close()
+        for agent in (self._agent, self._declaring):
+            if agent is not None:
+                await agent.close()
 
 
 def _capsule(base: Path) -> SessionProtection | None:
-    """The process's session protection capsule in `base`; None, logged once by class
-    alone, when it cannot be made there."""
+    """A new session protection capsule in `base`; None, logged by class alone, when it
+    cannot be made there."""
     try:
         return SessionProtection.create(base=base)
     except SessionProtectionUnavailable:
         logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
         return None
+
+
+def _spent(capsule: SessionProtection) -> bool:
+    """Whether the capsule's state file (`<base>/<id>/state`, the SDK's layout) passed
+    `CAPSULE_STATE_MAX_BYTES`; one that cannot be read is spent too."""
+    try:
+        return (capsule.base / capsule.id / "state").stat().st_size >= CAPSULE_STATE_MAX_BYTES
+    except OSError:
+        return True
+
+
+def _remove(capsule: SessionProtection) -> None:
+    """Delete a capsule no request holds; logged by class alone when it cannot be."""
+    try:
+        shutil.rmtree(capsule.base / capsule.id)
+    except OSError as e:
+        logs.warning("session_protection_not_removed", error=type(e).__name__)
+
+
+def _remove_earlier(base: Path) -> None:
+    """Delete the capsules earlier starts left in `base`, which a restarted container
+    keeps; nothing else there."""
+    try:
+        names = [path.name for path in base.iterdir()]
+    except OSError:
+        return  # none yet: `_capsule` makes the directory
+    for name in names:
+        try:
+            earlier = SessionProtection.open({"base": str(base), "id": name})
+        except SessionProtectionUnavailable:
+            continue  # not a capsule
+        _remove(earlier)
 
 
 def _wait(e: LoomError) -> float | None:

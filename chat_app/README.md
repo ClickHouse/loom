@@ -42,7 +42,7 @@ a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 
 | `loom.client_id`                   | `""`                                  | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token                             |
 | `loom.key_file`                    | none                                  | the bot's private key file                                                                                             |
 | `loom.token_file`                  | none                                  | a bearer token another process keeps renewed; read again when the file changes                                         |
-| `loom.session_protection_dir`      | `/run/chat-app/session-protection/v1` | the absolute directory the session protection capsule is made in at start, readable by the app's user alone            |
+| `loom.session_protection_dir`      | `/run/chat-app/session-protection/v1` | the absolute directory of the session protection capsules, private to the app's user and process                       |
 | `platform.adapter`                 | required                              | the platform adapter's name                                                                                            |
 | `platform.credential_files`        | `{}`                                  | the adapter's credential files by name; `slack` needs `bot_token` and `app_token`                                      |
 | `identity.email_domains`           | `[]`, at most 100                     | the email domains whose confirmed addresses are Loom subjects; a leading dot takes subdomains; required under `refuse` |

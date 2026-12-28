@@ -95,7 +95,14 @@ from loom_chat_app.admission import ConversationFacts, Refused
 from loom_chat_app.audience import Resolution
 from loom_chat_app.catalog import Catalog, Reader
 from loom_chat_app.config import ChatAppConfig
-from loom_chat_app.delegation import Delegation, Required, Token, TokenOutcome, Unavailable
+from loom_chat_app.delegation import (
+    CONSENT,
+    Delegation,
+    Required,
+    Token,
+    TokenOutcome,
+    Unavailable,
+)
 from loom_chat_app.home import Home
 from loom_chat_app.loom_client import (
     AnswerResult,
@@ -707,7 +714,7 @@ class Runner:
         alone, at most once per interval (`private_lines.offer`)."""
         if isinstance(delegated, Required) and delegated.consent_link:
             link = {"link": delegated.consent_link}
-            await private_lines.offer(self, turn, "consent", "consent", "consent_line", link)
+            await private_lines.offer(self, turn, CONSENT, CONSENT, "consent_line", link)
         elif isinstance(delegated, Token) and delegated.renewal_link:
             link = {"link": delegated.renewal_link}
             await private_lines.offer(self, turn, "renewal", "renewal", "renewal_line", link)

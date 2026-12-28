@@ -142,7 +142,7 @@ class LoomConfig(_Strict):
     key_file: FilePath | None = None
     token_file: FilePath | None = None
     # The private directory the app keeps its session protection state in, which every
-    # answer request declares: the chart's emptyDir under /run/chat-app.
+    # answer request declares: the chart's own emptyDir for it under /run/chat-app.
     session_protection_dir: Path = Path("/run/chat-app/session-protection/v1")
 
     @field_validator("session_protection_dir")

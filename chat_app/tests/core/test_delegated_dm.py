@@ -1,7 +1,7 @@
 """In a person's direct conversation the answer reads as the asker once they consented,
-so it cites what only they may open; until then it reads acting for them, and their
-consent link goes to them alone, at most once per interval. A channel's answer never
-reads as one person."""
+or a group consent holds them, so it cites what only they may open; until then it reads
+acting for them, and their consent link goes to them alone, at most once per interval. A
+channel's answer never reads as one person."""
 
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ from datetime import timedelta
 import pytest
 from conftest import T0, eventually
 from fake_loom import TOKEN_EXCHANGE, FakeLoom, Sent
-from loom_chat_app import metrics
-from loom_chat_app.adapters.base import Target
+from loom_chat_app import delegation, metrics, private_lines
+from loom_chat_app.adapters.base import PlatformError, PlatformRateLimited, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.config import ChatAppConfig
-from loom_chat_app.delegation import DelegationState
+from loom_chat_app.delegation import Delegation, DelegationState, Token, grant_key
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
-from loom_chat_app.store.base import Store
+from loom_chat_app.store.base import Store, Turn
 
 from core.turns import PERSON, TTL, both_passes, consented, in_channel, mention, placed, put, turn
 
@@ -130,6 +130,57 @@ async def test_an_asker_without_consent_reads_acting_for_and_gets_the_link_once_
     ]
 
 
+async def test_a_group_consent_set_after_the_line_reads_as_the_asker_at_their_next_question(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+    outcomes: list[str],
+) -> None:
+    first = await put(store, platform, "m1")
+    await both_passes(store, make_delegating())
+    assert (await turn(store, first)).state == "posted"
+    assert len(lines(platform, "consent_line")) == 1
+    # An org admin's group consent holds the asker from now on, within the interval.
+    fake_loom.group_consent.add(PERSON)
+    fake_loom.per_item = {"title": PRIVATE_TITLE}
+    second = await put(store, platform, "m2")
+    await both_passes(store, make_delegating())
+    assert (await turn(store, second)).state == "posted"
+    assert [s.delegated for s in answers_asked(fake_loom)] == [False, True]
+    [_, answer] = [p for p in platform.posts if p.payload.entry == "answer"]
+    assert PRIVATE_TITLE in answer.text
+    assert outcomes == ["consent_needed", "delegated"]
+    assert len(fake_loom.consent_asked) == 1 and len(lines(platform, "consent_line")) == 1
+
+
+@pytest.mark.parametrize(
+    ("refusal", "again"),
+    [(PlatformRateLimited(1.0), True), (PlatformError("not_allowed", retryable=False), False)],
+    ids=["for-now", "for-good"],
+)
+async def test_a_line_the_platform_refused_for_now_goes_at_the_next_offer(
+    store: Store,
+    platform: MemoryPlatform,
+    make_delegating: Callable[..., Runner],
+    refusal: PlatformError,
+    again: bool,
+) -> None:
+    runner = make_delegating()
+    await put(store, platform)
+    leased = await store.pick_stored(runner.holder, TTL)
+    assert leased is not None
+    link = {"link": f"{CONSENT_PAGE}1"}
+
+    async def offered() -> bool:
+        return await private_lines.offer(runner, leased, "consent", "consent", "consent_line", link)
+
+    platform.fail["post"] = [refusal]
+    assert not await offered()
+    assert await offered() is again
+    assert len(lines(platform, "consent_line")) == int(again)
+
+
 async def test_a_bot_not_registered_for_delegation_reads_acting_for_and_sends_no_link(
     store: Store,
     platform: MemoryPlatform,
@@ -188,6 +239,54 @@ async def test_an_exchange_that_fails_reads_acting_for_with_no_line(
     assert (asked.delegated, asked.protection, asked.on_behalf_of) == (False, "v1", PERSON)
     assert outcomes == ["unavailable"]
     assert lines(platform, "consent_line") == [] and fake_loom.consent_asked == []
+
+
+async def test_an_exchange_past_its_time_reads_acting_for(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+    outcomes: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await consented(store, platform, fake_loom)
+    monkeypatch.setattr(delegation, "TOKEN_TIMEOUT_S", 0.1)
+    fake_loom.exchange_delay_s = 1.0
+    tid = await put(store, platform)
+    await both_passes(store, make_delegating())
+    assert (await turn(store, tid)).state == "posted"
+    [asked] = answers_asked(fake_loom)
+    assert (asked.delegated, asked.on_behalf_of) == (False, PERSON)
+    assert outcomes == ["unavailable"] and lines(platform, "consent_line") == []
+
+
+async def test_a_replica_keeps_its_bound_of_tokens_and_drops_the_least_recently_used(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    delegation_config: ChatAppConfig,
+    delegating: LoomClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(delegation, "TOKENS_KEPT", 2)
+    tokens = Delegation(delegation_config, store, delegating, clock=lambda: T0)
+    asked: dict[int, tuple[Turn, str]] = {}
+    for n in (1, 2, 3):
+        requester, person = f"member-{n}", f"member-{n}@example.com"
+        values = {grant_key(person): f"grant-{requester}"}
+        await store.grant_put(platform.name, "workspace-1", requester, values, set(), T0)
+        fake_loom.grants[f"grant-{requester}"] = person
+        tid = await put(store, platform, f"m{n}", requester=requester, conversation=f"dm-{n}")
+        asked[n] = (await turn(store, tid), person)
+
+    async def token(n: int) -> None:
+        assert isinstance(await tokens.token_for_turn(*asked[n]), Token)
+
+    for n in (1, 2, 3, 3, 2):
+        await token(n)
+    assert len(exchanges(fake_loom)) == 3  # member-1's, the least recently used, went
+    await token(1)
+    assert len(exchanges(fake_loom)) == 4
 
 
 async def test_a_refused_delegated_token_is_exchanged_once_more_and_the_answer_sent_again(

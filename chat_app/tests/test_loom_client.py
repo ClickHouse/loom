@@ -1,5 +1,6 @@
 """The app's credential: a bot's login or a token file read again when it changes, and
-never one the host holds. Which failures before an answer's end are retried."""
+never one the host holds. Which agent an answer runs on, and the session protection
+capsules the client keeps. Which failures before an answer's end are retried."""
 
 from __future__ import annotations
 
@@ -18,7 +19,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
 from loom.errors import AuthInvalid, LoomError, Overloaded, from_response
+from loom.session_protection import SessionProtection
 from loom.transport import check_header_value, unreachable_error
+from loom_chat_app import loom_client
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import (
     OVERLOADED_WAIT_S,
@@ -34,13 +37,15 @@ from loom_chat_app.loom_client import (
 QUESTION = "When are deploys frozen?"
 
 
-def request(key: str) -> AskRequest:
-    return AskRequest(QUESTION, (), key, "", Asker("app"), {})
+def request(key: str, bearer: str | None = None) -> AskRequest:
+    asker = Asker("person", "ada@example.com") if bearer else Asker("app")
+    return AskRequest(QUESTION, (), key, "", asker, {}, bearer)
 
 
-async def answer(client: LoomClient, key: str) -> Final:
-    """The answer's last event, which is its `Final`, after the progress steps."""
-    *_, final = [event async for event in client.answer(request(key))]
+async def answer(client: LoomClient, key: str, bearer: str | None = None) -> Final:
+    """The answer's last event, which is its `Final`, after the progress steps; under a
+    person's delegated token when `bearer` names one."""
+    *_, final = [event async for event in client.answer(request(key, bearer))]
     assert isinstance(final, Final)
     return final
 
@@ -124,17 +129,27 @@ async def test_a_rewritten_token_file_is_the_next_question_s_bearer(
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
 
 
-async def test_each_answer_runs_on_an_agent_of_its_own_closed_when_its_stream_ends(
-    fake_loom: FakeLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    closed: list[loom.Agent] = []
+@pytest.fixture
+def closed(monkeypatch: pytest.MonkeyPatch) -> list[loom.Agent]:
+    """Each agent closed during the test, in order."""
+    seen: list[loom.Agent] = []
     close = loom.Agent.close
 
     async def recorded(agent: loom.Agent, failed: bool = False) -> None:
-        closed.append(agent)
+        seen.append(agent)
         await close(agent, failed)
 
     monkeypatch.setattr(loom.Agent, "close", recorded)
+    return seen
+
+
+def declares(agent: loom.Agent) -> bool:
+    return agent.transport.session_protection is not None
+
+
+async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
+    fake_loom: FakeLoom, tmp_path: Path, closed: list[loom.Agent]
+) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
     client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
@@ -144,48 +159,97 @@ async def test_each_answer_runs_on_an_agent_of_its_own_closed_when_its_stream_en
     await eventually(lambda: "turn-1" in fake_loom.open_keys())
     rotate(token, "token-2")
     await answer(client, "turn-2")
-    # The app's own agent on token-1, replaced, and turn-2's own agent, whose stream
-    # ended; turn-1's still reads on the token it started with.
-    declaring = [a for a in closed if a.transport.session_protection is not None]
-    assert (len(closed), len(declaring)) == (2, 1)
+    # The app's own agent on token-1 is closed; its declaring agent on token-1 still
+    # streams turn-1, and turn-2's on token-2 stays for the next answer.
+    assert [declares(a) for a in closed] == [False]
     fake_loom.key_gate("turn-1").set()
     await first
-    assert len(closed) == 3 and closed[-1].transport.session_protection is not None
+    assert [declares(a) for a in closed] == [False, True]
     await client.close()
     assert len(set(closed)) == 4
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
 
 
-async def test_each_answer_s_agent_is_closed_when_its_stream_ends_fails_or_is_cancelled(
-    fake_loom: FakeLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_answers_share_the_app_s_declaring_agent_and_one_under_a_token_has_its_own(
+    fake_loom: FakeLoom, tmp_path: Path, closed: list[loom.Agent]
 ) -> None:
-    closed: list[loom.Agent] = []
-    close = loom.Agent.close
-
-    async def recorded(agent: loom.Agent, failed: bool = False) -> None:
-        closed.append(agent)
-        await close(agent, failed)
-
-    monkeypatch.setattr(loom.Agent, "close", recorded)
     token = tmp_path / "token"
     token.write_text("token-1")
     client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     try:
         await answer(client, "turn-1")
+        await answer(client, "turn-2")
+        assert closed == []
+        # Under a person's token: an agent for each request, closed when its stream
+        # ends, fails or is cancelled.
+        await answer(client, "turn-3", bearer="delegated-1")
         fake_loom.errors[QUESTION] = (500, {"code": "INTERNAL", "message": "failed"})
         with pytest.raises(LoomFailure):
-            await answer(client, "turn-2")
+            await answer(client, "turn-4", bearer="delegated-2")
         del fake_loom.errors[QUESTION]
         fake_loom.gate.clear()
-        cancelled = asyncio.create_task(answer(client, "turn-3"))
-        await eventually(lambda: "turn-3" in fake_loom.open_keys())
+        cancelled = asyncio.create_task(answer(client, "turn-5", bearer="delegated-3"))
+        await eventually(lambda: "turn-5" in fake_loom.open_keys())
         cancelled.cancel()
         with pytest.raises(asyncio.CancelledError):
             await cancelled
         # Loom sees the cancelled answer's connection closed, which releases its key.
         await eventually(lambda: not fake_loom.open_keys())
-        declaring = [a for a in closed if a.transport.session_protection is not None]
-        assert len(declaring) == len(set(declaring)) == 3
+        assert len(set(closed)) == 3 and all(declares(a) for a in closed)
+    finally:
+        await client.close()
+    assert len(set(closed)) == 5
+    assert fake_loom.bearers == ["Bearer token-1"] * 2 + [
+        f"Bearer delegated-{n}" for n in (1, 2, 3)
+    ]
+
+
+def capsules(tmp_path: Path) -> set[str]:
+    """The capsule directories in the test's session protection directory."""
+    return {p.name for p in (tmp_path / "session-protection").iterdir() if p.is_dir()}
+
+
+async def test_a_start_removes_the_capsules_earlier_starts_left(
+    fake_loom: FakeLoom, tmp_path: Path
+) -> None:
+    base = tmp_path / "session-protection"
+    earlier = {SessionProtection.create(base=base).id for _ in range(2)}
+    (base / "kept").mkdir(mode=0o700)  # not a capsule: left alone
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
+    try:
+        [own] = capsules(tmp_path) - {"kept"}
+        assert own not in earlier and (base / "kept").is_dir()
+        await answer(client, "turn-1")
+    finally:
+        await client.close()
+
+
+async def test_a_spent_capsule_is_replaced_and_removed_after_the_last_answer_holding_it(
+    fake_loom: FakeLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A state of "0\n": one mark spends it.
+    monkeypatch.setattr(loom_client, "CAPSULE_STATE_MAX_BYTES", 4)
+    fake_loom.mirrored = {QUESTION}
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
+    try:
+        [first] = capsules(tmp_path)
+        fake_loom.gate.clear()
+        held = asyncio.create_task(answer(client, "turn-1"))
+        await eventually(lambda: "turn-1" in fake_loom.open_keys())
+        fake_loom.key_gate("turn-2").set()
+        await answer(client, "turn-2")
+        fake_loom.key_gate("turn-3").set()
+        await answer(client, "turn-3")
+        # Turn-1 holds the first capsule, which turn-3 found spent.
+        [fresh] = capsules(tmp_path) - {first}
+        assert capsules(tmp_path) == {first, fresh}
+        fake_loom.key_gate("turn-1").set()
+        await held  # its mark still lands in the first capsule
+        assert capsules(tmp_path) == {fresh}
     finally:
         await client.close()
 

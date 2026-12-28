@@ -38,15 +38,29 @@ error line naming the check.
 Every answer request declares session protection (`X-Loom-Session-Protection`), which
 Loom needs before an answer may cite an item read under a person's own token or one an
 [audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
-admits. At start the app makes the capsule that records each such answer it receives,
-in `loom.session_protection_dir`: an absolute directory that only the app's user may
-read, `/run/chat-app/session-protection/v1` by default, which is on the chart's status
-volume. When the capsule cannot be made there, answers go out undeclared and never cite
-such an item, the app logs one `session_protection_unavailable` error, and readiness
-warns `session_protection_unavailable` with the directory. An answer whose item the
-capsule cannot record is withheld: the asker reads the unavailable sentence, the turn
-settles with the reason `session_protection_unavailable`, and the app logs the same
-error. The readiness checks, the commands, the Home and feedback declare nothing.
+admits. At start the app makes the capsule that records each answer Loom marks as
+reading such items, in `loom.session_protection_dir`: an absolute directory that only the
+app's user may read and no other process uses, `/run/chat-app/session-protection/v1` by
+default. The chart mounts a 1 MiB memory-backed volume of its own at
+`/run/chat-app/session-protection`, apart from the status volume the probes read. When
+the capsule cannot be made there, answers go out undeclared and never cite such an item,
+the app logs one `session_protection_unavailable` error, and readiness warns
+`session_protection_unavailable` with the directory. An answer whose item the capsule
+cannot record is withheld: the asker reads the unavailable sentence, the turn settles
+with the reason `session_protection_unavailable`, the app logs the same error, and the
+answers after it get a fresh capsule, or go out undeclared with the same warning when
+none can be made. The readiness checks, the commands, the Home and feedback declare
+nothing.
+
+Loom marks every answer whose namespaces hold a source read per item, and each mark
+appends two bytes to the capsule's state, as do a stopped answer and a response the SDK
+could not read. Once that state passes 64 KiB the app makes a fresh capsule and removes
+the old one after the last answer holding it, and at start it removes the capsules
+earlier starts left, so the directory holds a few capsules of at most about 64 KiB each.
+A capsule it cannot remove is logged as a `session_protection_not_removed` warning with
+the error class. Should the directory fill all the same, the answer whose mark failed is
+withheld, and with no room for a fresh capsule the answers after it go out undeclared,
+with the readiness warning, until the app restarts.
 
 ## The platform app
 
@@ -238,14 +252,18 @@ a PKCE verifier no consent link has used for a day: each link lives an hour at m
 
 In a person's direct conversation with the app, while the last readiness pass found
 delegation ready, the app first asks for a token that reads as the asker: the SDK
-exchanges their stored grant, with a proof of the bot's key. With one, the answer reads
-under it with no acting-for header, so it reads what the person reads. Each replica keeps a person's token while it has 30 seconds left, so
-most questions make no exchange. A token Loom refuses with 401 before the answer starts
-is exchanged once more and the question sent again; a second refusal ends the turn with
-the unavailable sentence. The answer is never sent again acting for the person once a
-request under their token went out.
+exchanges their stored grant, or with none a person assertion, which an org admin's
+group consent answers, each with a proof of the bot's key. With a token, the answer
+reads under it with no acting-for header, so it reads what the person reads. Each
+replica keeps a person's token while it has 30 seconds left, so most questions make no
+exchange. A token Loom refuses with 401 before the answer starts is exchanged once more
+and the question sent again; a second refusal ends the turn with the unavailable
+sentence. Within one attempt, a question sent under the person's token is never sent
+again acting for them. A later attempt of the turn, after a cut stream, asks for the
+token again and reads acting for them when none comes, which reads less; the turn key
+replays no answer.
 
-Without a grant the answer reads acting for the asker, and after it the asker gets
+Without a token the answer reads acting for the asker, and after it the asker gets
 Loom's consent link: "To include documents only you can open, let the app read as you
 here: _link_. The link works for a short time. The app reads as you only in this
 conversation, and you can revoke this in Loom under Settings → Connected accounts → Bots
@@ -253,16 +271,20 @@ that read as you." A consent that ends soon gets "Your permission for the app to
 you ends soon. Renew it: _link_". Each line is a normal message in the asker's direct
 conversation with the app, never an ephemeral one, and goes to a person at most once
 per `delegation.prompt_interval_days` (7 by default), whichever replica answers; within
-the interval no consent link is asked for. A link that is not https with a host and no
-user name is not sent (`private_line_link_refused`). An exchange that fails, or takes
-over 5 seconds, reads acting for the asker and logs a `delegation_unavailable` warning
-with the error class alone. A question in a channel never reads as one person and gets
-no line, whatever that person consented to.
+the interval the app asks Loom for no consent link, which Loom would record. A post the
+platform refuses for now, such as at a rate limit, does not count, and the next answer
+sends the line; any other refusal counts. Either logs a `private_line_failed` warning
+with the platform's error code. A link that is not https with a host and no user name is
+not sent (`private_line_link_refused`). An exchange that fails, or takes over 5 seconds,
+reads acting for the asker and logs a `delegation_unavailable` warning with the error
+class alone. A question in a channel never reads as one person and gets no line,
+whatever that person consented to.
 
-`loom.chat_app.delegation{outcome}` counts each direct-message question of a person by
-how it read: `delegated`, `consent_needed`, `unavailable`, or `not_ready` while
-readiness finds delegation not ready. `loom.chat_app.private_lines{kind}` counts the
-`consent` and `renewal` lines sent.
+`loom.chat_app.delegation{outcome}` counts each attempt at a person's direct-message
+question, so a retried turn once per attempt, by how it read: `delegated`,
+`consent_needed`, `unavailable`, or `not_ready` while readiness finds delegation not
+ready. `loom.chat_app.private_lines{kind}` counts the `consent` and `renewal` lines
+sent.
 
 ## Whom it answers
 
