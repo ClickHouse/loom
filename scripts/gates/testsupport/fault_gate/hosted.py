@@ -926,6 +926,7 @@ class HostedRunner(Runner):
                     "meetings": list(e.meetings),
                 }
                 for e in wl.ledger.erasures
+                if e.state != "refused"
             ],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
