@@ -243,9 +243,14 @@ async def test_a_bot_reads_its_own_form_for_that_person_alone(world: Any) -> Non
 
 
 async def test_a_person_reading_for_a_group_leaves_out_their_own_rows(world: Any) -> None:
-    assert (await _read(world, "p1", "group:g")).shadows == {}
-    assert world.uncounted
-    assert (await _read(world, "p2", "group:g")).shadows == {}
+    """The sets the person reads and the group does not are withheld for their label,
+    which a count reads (`LabelScope.withhold`); a person who reads none of them
+    withholds nothing."""
+    scope = await _read(world, "p1", "group:g")
+    assert (scope.shadows, scope.withhold) == ({}, {"c~derived": (21, 22, 23)})
+    assert not world.uncounted
+    scope = await _read(world, "p2", "group:g")
+    assert (scope.shadows, scope.withhold) == ({}, {})
     assert not world.uncounted
 
 

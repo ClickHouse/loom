@@ -432,6 +432,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:ranked",
             "server.knowledge.store.vector_copy:ranked_in_runs",
             "server.knowledge.store.vector_copy:ranked_within",
+            "server.knowledge.store.vector_copy:set_candidates",
             "server.knowledge.store.vector_index:filter_matches",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
@@ -544,6 +545,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.restore_reconcile:documents_ahead",
             "server.knowledge.app.state_retention:_visit",
+            "server.knowledge.store.access_sets:refresh",
+            "server.knowledge.store.access_sets:restamp",
+            "server.knowledge.store.access_sets:stamp_drift",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
             "server.knowledge.store.chunk_terms:batch_end",
@@ -894,6 +898,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "a declassification's selection of the rows it rewrites: it reads every row of "
             "the target and its shadow that carries a dropped entry, and the caller gives a "
             "title only for a row its own scope admits"
+        ),
+    ),
+    # The rows that read for nobody, as an item of their label left Loom or as they are
+    # kept for a person who left: their listers name them only to who may delete them.
+    **dict.fromkeys(
+        (
+            "server.memory.store.label_item_upkeep:rows_carrying",
+            "server.memory.store.label_item_upkeep_pg:rows_carrying",
+        ),
+        (
+            "the ids, writer agents and times of a shadow's live rows that carry the given "
+            "label sets, no content: the worklist names them only to the people who may "
+            "delete them, as nobody reads them"
         ),
     ),
     "server.memory.store.declassify:write_heads": (

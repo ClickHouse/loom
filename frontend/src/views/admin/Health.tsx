@@ -53,6 +53,7 @@ import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { DecisionMiningSpendPanel } from "./DecisionMiningSpend";
+import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
@@ -243,6 +244,7 @@ const SECTION_TAB = {
   projections: "working",
   repairs: "working",
   mining_spend: "working",
+  rederive_spend: "working",
   extraction: "good",
   opmix: "good",
   namespace: "good",
@@ -348,10 +350,20 @@ export function Health() {
               <Section
                 id="mining_spend"
                 title="Decision mining spend"
-                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget or narrow what it mines with knowledge.source.update and its mining options. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
+                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
                 arrived={arrived("mining_spend")}
               >
                 <DecisionMiningSpendPanel />
+              </Section>
+            )}
+            {seesOrg && (
+              <Section
+                id="rederive_spend"
+                title="Re-derivation after removals"
+                about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
+                arrived={arrived("rederive_spend")}
+              >
+                <DecisionRederiveSpendPanel />
               </Section>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />

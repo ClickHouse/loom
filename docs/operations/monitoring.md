@@ -207,6 +207,13 @@ to `bots` or `all` on a two-replica self-hosted ClickHouse, which refuses every 
 covers while one replica is down, or set while a live process may run a release that
 ignores it. `WARN` with their sentences while any holds, `PASS`
 otherwise ([required receipts](../architecture/read-receipts.md#required-receipts)).
+`mirror_readiness` prints the line Deployment settings shows for mirror readiness: `green`,
+`red` or `unknown`, each prerequisite that is not green (`unread` where its check could not
+read what it needs), the rolling window while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is
+on and `fleet_mark` is red, and, while the setting is off, the step that turns it on (set
+it and restart, once readiness is green). `WARN` while the setting is on and readiness is
+not green, since per-item paths then stay off; `PASS` otherwise
+([mirror readiness](../architecture/document-sources.md#mirror-readiness)).
 `vector_copy` reads `complete` once the migration ledger records
 `chunk_vectors_in_copy.sql`, past which, once every live server process of every
 deployment runs it, a chunk write stores the vector of every document chunk but an

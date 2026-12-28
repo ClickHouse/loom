@@ -106,6 +106,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "source",
         # The registered source a request proved or a sync turn ran for: an id.
         "source_id",
+        # The privacy removal a worker's call answers (a decision's re-derivation): an id.
+        "removal_id",
         "subject",
         "entity",
         "category",
@@ -1739,6 +1741,7 @@ _PRIVATE = "the caller's private notes, which a row the team reads never counts"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
 _MEMORY_SEARCH_NOTES = {
+    "applied": _APPLIED,
     "namespaces_searched": "the namespaces in the search's scope",
     "namespaces_skipped": "the namespaces the search left unread",
     "degraded": _DEGRADED,

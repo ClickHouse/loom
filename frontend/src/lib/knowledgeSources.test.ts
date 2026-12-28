@@ -1747,7 +1747,8 @@ describe("accessRuleWords", () => {
       });
       expect(policy("unavailable", "mirrored_sources_off")).toMatchObject({
         stated: true,
-        policy: "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+        policy:
+          "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
         token: "",
       });
       for (const reason of ["", "a_later_reason", "toString"]) {
@@ -1885,7 +1886,7 @@ describe("accessRuleWords", () => {
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
       // A live registration keeps no copy for the sentence to name.
       expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
-        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+        "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet.",
       );
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.

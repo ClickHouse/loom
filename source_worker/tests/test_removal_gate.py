@@ -2,7 +2,8 @@
 removal only once the claim names the word that proves it, `removal_evidence` for a
 tombstone or the mapped not-found answer and `complete_enumeration` for a copy a complete
 listing leaves unnamed; a turn that qualifies the spec itself needs its own report to
-prove the word too, and says so on its last commit when a live check ends it. The
+prove the word too, and the last commit of such a turn that a live check ended carries
+`absence_retires: false` when that report does not prove `complete_enumeration`. The
 conformance harness proves both words on such a mapping's recording, fails
 `removal_evidence` for one that reads a transient fault as gone, and reads no listed
 tombstone as a misread of a listing."""
@@ -340,9 +341,9 @@ async def test_a_listed_tombstone_is_no_misread_of_a_listing(
 
 
 class _Qualifying(_Backend):
-    """A backend that binds the mapping `raw` over `tools`, and whose bound spec the
-    harness qualifies over the recording under `pair`; a live check reads `tools`, the
-    upstream the turn reads."""
+    """A backend that binds the mapping `raw` over `tools`. The harness qualifies the
+    spec recorded under `pair`, and its live checks read `raw` over `tools`, the upstream
+    the turn reads."""
 
     def __init__(self, raw: dict[str, Any], tools: Caller, pair: Path) -> None:
         super().__init__(tool_reader(tools, raw))

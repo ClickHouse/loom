@@ -487,6 +487,11 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard's Review queue → Labelled outputs → Requests, Decline",
         "the CLI's `loom call` with this operation",
     ),
+    "memory.delete_unreadable": person_decision(
+        "from the command each `label_item_gone` or `kept_person_inactive` entry of "
+        "`loom worklist` prints",
+        "the CLI's `loom call` with this operation",
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",

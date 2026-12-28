@@ -267,6 +267,7 @@ default label to every reader.
 | `label_sets`               | `(org, namespace, label_set_id)`                         | a shadow's sets: the entries each set id stands for                                                     |
 | `label_removals`           | `(org, namespace, removed_namespace, incarnation, rule)` | the removal entries a target's rows carry, one row each                                                 |
 | `label_item_sets`          | `(org, item_set_id, mirror, source_uri)`                 | the items of each [per-item](#per-item-entries) label, one row per set and item                         |
+| `label_items_gone`         | `(org, namespace, label_set_id)`                         | a shadow's per-item sets an item of which [left Loom](#when-items-leave), ids alone                     |
 | `namespace_incarnations`   | `(org, namespace)`                                       | each erased namespace's incarnation, `0` for a namespace never erased                                   |
 | `namespace_label_settings` | `(org, namespace)`                                       | a namespace's `default_label`, the bots a working namespace works for, who may declassify, two switches |
 
@@ -838,17 +839,29 @@ its parent key's row at the chunk's writer `(agent, user_id)`, in a session the 
 not always name, so it is left out when the caller reads no row of that key, or does not
 read one of its writer's rows of it (`reads.withheld_writer_keys`). Both reads take every
 row of those keys in the namespace and its shadow under the plain filter, a deleted one
-included, and judge a key, or a writer's key, by its live rows, else by its newest deleted
-one (`label_scope.judged_rows`), each tested with `admits`. A tombstone carries the label
-of the row it replaced, so a link or a chunk that names a deleted row stays hidden from a
-caller who could not read it, and a key no row holds hides nothing. A link with an end at
-a session's digest key (`summary:<session>`) that no live row holds is also left out
-unless the session's latest digest is proved from rows the caller reads, since the link
-names the session and its place in the chain of digests (`link_ends.unserved_ends`). The
-`high` guard judges a chunk by every row it is linked to before those links are dropped,
-and the audit row of a chunk it would have held back names only the keys it serves.
-`memory.backlinks` checks the asked key before any other read, and when the caller is not
-served it, answers as for a key nothing names: `found` false, and nothing listed or counted.
+included, one per label set and, in the shadow, for the caller's rows and for every other
+writer's, and judge a key, or a writer's key, by its live rows, else by its newest deleted
+one (`label_scope.judged_rows`), each tested with `admits` on the memory table under the
+rows the request serves: `own` admits a row the caller wrote. The chunk statement takes
+the request's label condition rendered for the chunk table, which names no writer: its
+own-row term finds a chunk's writer on the memory row it is cut from
+(`label_scope.OWN_ACTOR_KEYS`), so under `own`, of a set that carries items, the statement
+reads only the chunks cut from a live row the caller wrote in a set read on the caller's
+own rows, and no other writer's chunk is read only to be left out. Under `none` it reads
+no chunk of such a set. An export counts the documents of the rows its label scopes leave
+out in its `include_per_item` entry
+([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
+before it reads a page, so the entry is the same whether or not a link or a chunk matched.
+A tombstone carries the label of the row it replaced, so a link or a chunk that names a
+deleted row stays hidden from a caller who could not read it, and a key no row holds hides
+nothing. A link with an end at a session's digest key (`summary:<session>`) that no live
+row holds is also left out unless the session's latest digest is proved from rows the
+caller reads, since the link names the session and its place in the chain of digests
+(`link_ends.unserved_ends`). The `high` guard judges a chunk by every row it is linked to
+before those links are dropped, and the audit row of a chunk it would have held back names
+only the keys it serves. `memory.backlinks` checks the asked key before any other read,
+and when the caller is not served it, answers as for a key nothing names: `found` false,
+and nothing listed or counted.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -1302,11 +1315,11 @@ declaration: each entry sends its own.
   `question_topic`, `temporal_anchor`, `temporal_confidence`), and runs neither of the
   call's `contextualize` and value-update detection (`detect_updates`, or
   `LOOM_MEMORY_EXTRACT_VALUE_UPDATES` when the call leaves it unset): its result's `next`
-  names each field it sent and each option the batch would have run. It is answered as
-  the batch answers an entry: a merge with `version: 0` and no `memory_id`, a dry run
-  with a version above 0, a dry run over a pinned key or a pinned peer as the refusal of
-  the write (below), and a merge on a call that reinforces nothing (`memory.import`)
-  reinforces no row.
+  names each such field it set off its default and each option the batch would have run.
+  It is answered as the batch answers an entry: a merge with `version: 0` and no
+  `memory_id`, a dry run with a version above 0, a dry run over a pinned key or a pinned
+  peer as the refusal of the write (below), and a merge on a call that reinforces nothing
+  (`memory.import`) reinforces no row.
 - **Its write refused.** A 4xx of an entry's write alone is answered on the entry: a code
   the batch answers per entry as the batch answers it, listed where the batch lists it
   (`skipped_pinned`, `rejected_pinned`, `skipped_protected`, `skipped_locked`,
@@ -1415,14 +1428,15 @@ account of its label:
   a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
   (it takes `labels`), or is listed with why: it stores no row of such a table, it
   rewrites or tombstones rows it read with their label columns, or it stores content
-  without a computed label yet. An op may take content when its input has a field a tag
-  or name rule calls content (`content_fields`), a string field no rule classifies
-  (`unclassified`: input models need not classify their fields, so a text field under any
-  other name counts), or when a hook sends it session text (`session_content`). An op
-  that takes no content and stores rows built from rows it read (a copy, a merge, a
-  promotion) is listed in `DERIVES` with whether its rows carry their sources' labels or
-  are stored unlabelled; no check finds such an op, so the list is kept by review. An op
-  sets at most one mark, and every marked op has an integration case
+  without a computed label yet (one of these marked `per_item_only` still takes the
+  outcome its item reads settle, [outcomes](#outcomes)). An op may take content when its
+  input has a field a tag or name rule calls content (`content_fields`), a string field no
+  rule classifies (`unclassified`: input models need not classify their fields, so a text
+  field under any other name counts), or when a hook sends it session text
+  (`session_content`). An op that takes no content and stores rows built from rows it read
+  (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry their
+  sources' labels or are stored unlabelled; no check finds such an op, so the list is kept
+  by review. An op sets at most one mark, and every marked op has an integration case
   (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
   each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
   `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
@@ -1874,14 +1888,26 @@ now, at the namespace's current incarnation (`label_scope.set_admitted`). The re
 holds a namespace when the gate admits the request to it (`authz.row_reach`: its caller's
 reach, its audience and the label settings; an answer it could not verify holds nothing).
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
-audience. No read counts the labelled rows it costs, so the scope says so
-(`LabelScope.uncounted`), and each read that takes the scope marks its own leg of a
-search, a `loom.search` or a context pack partial for the audience
-(`reach.note_uncounted`), even a leg that counts what else the audience withheld from it.
-No answer counts the labelled rows left out, a list's or a search's facet counts included:
-each statement holds only the rows the request reads in its condition, so a count beside
-its own would count none of them, and counting them would take one more statement per
-read. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
+audience. A set of no items whose every entry the caller holds under no audience (each
+such namespace at its current incarnation, and the person entries its reader holds,
+`namespace_labels._caller_admit`) and the request does not is withheld by the audience
+(`LabelScope.withhold`). A search counts their rows where it counts what the audience cut
+([reading for an audience](sharing.md#reading-for-an-audience)): the first pass of an `all_mine` `memory.search` reads
+them with the fact leg of its main vector search, and the vector leg of the documents leg
+ranks them in one scan beside its page, each over those rows alone
+(`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
+out, and no row of a target itself). Those ranked at or above the page's last row are
+counted under `withheld.label`. The count reads only sets the caller's own entries admit,
+so it never counts a row its caller could not read. Each read that takes the scope notes
+the shadow on the count open around it (`reach.note_uncounted`), and the leg reads partial
+for the audience until a count of that shadow ran (`coverage_tally.labels_counted`). A list,
+a context pack section, a keyword-only search, a search of one memory namespace, and a
+count that fails, runs past its wait or finds no free pool slot leave the leg partial,
+never a zero. A withheld set that carries items, whose lists were checked for no one, a
+shadow with more withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows
+no count reads (`LabelScope.uncounted`), so every leg whose read takes the scope reads
+partial. A facet count counts none of the withheld rows, and the summary of a narrowed
+read states no `label` count, as it states no `audience` count. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
 inside the target's group, and `key_sql` names the shadow beside the target; a statement
 beside the rows that holds no label column, such as a chunk retirement, reads the shadow's
 name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets,
@@ -1894,7 +1920,10 @@ no subquery is built: the term binds the ids read, so a capped shadow serves onl
 read. A read of the sets that fails serves no shadow row, keeps the removal part of the
 scope and marks the scope `shadows_unread`, as a set naming a namespace whose gate answer
 could not be verified does: a read serves the rows the scope holds, while an erasure's
-plan refuses ([Erasure](#erasure)).
+plan refuses ([Erasure](#erasure)). Where the request checks items, to serve or to count
+them ([per-item entries](#per-item-entries)), either names no per-item count
+(`left_out: null`): the sets left unread, or a set that carries items refused for want of
+a verified answer, may hold rows no check judged.
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
@@ -2126,17 +2155,30 @@ label columns records what any row of its namespace could carry: on a shadow, ev
 the request may read there; on a target or shadow, every removal of the target's summary.
 On a capped shadow, whose statements judge its sets in SQL, a set the loader did not read
 records every entry the request held there, which that set is made of; a bot's form of the
-person the request reads as, held by its prefix, is recorded as the person's plain entry. A
-reply whose handler noted no row records, for each shadow the request's label scopes
+person the request reads as, held by its prefix, is recorded as the person's plain entry.
+A reply whose handler noted no row records, for each shadow the request's label scopes
 admitted, every set the request reads there, which over-records and never under-records. A
 reply whose answer holds no row records none of them: a `memory.get` or `knowledge.get`
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
-`memory.history` page or `memory.timeline`. A `memory.get` miss that names the user who
-holds the key records that row as served, since its hint is read from it.
-Each such fallback is counted once per namespace and reply
-(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
-not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A
-set or summary that cannot be read refuses the record, which fails closed as any record
+`memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
+each entry `found: false`), an empty `memory.export_evidence` page, an empty
+`memory.history` page or `memory.timeline`, and the reads a coding agent makes on its own:
+a `memory.for_file` with no hit or document, a `session.brief_get` that found no brief, a
+`context.pack` or `profile.render` with no section, a `memory.backlinks` that lists
+nothing, and an empty page of `session.brief_list`, `memory.proposals`, `conflicts.list`
+or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that
+names the user who holds the key records that row as served, since its hint is read from
+it. An evidence export notes each chunk it serves with the label columns of its row, and a
+digest or a typed link as a row of its namespace, a link with the rows read at its ends
+(`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
+`session.brief_get` notes the head of the brief it finds, whose fields every answer of it
+carries, a deleted brief's and a missing revision's too, and the revision it serves, and
+`profile.render` each section it serves, with their label columns: a profile reads every
+section the caller's check admits under a wider scope than the request's rows, whose sets
+the record would otherwise take. Each such fallback is counted once per namespace and
+reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
+does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
+A set or summary that cannot be read refuses the record, which fails closed as any record
 does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
@@ -2203,36 +2245,55 @@ checks the items of those alone: no other set serves it a row. Under the Postgre
 authority, and when that statement fails, every set is checked. A set the request already
 asked of for that writer is answered from what it found. That check runs under a scope
 that checks rows' items alone (`PerItemScope.checks_rows`), so it marks no mirror read. A
-read that counts what its request leaves out binds a scope that serves every item and row
-(`per_item_scope.checking_rows`), so its sets are read, and their items checked, as for a
-request that serves them; under a request that serves no document, that scope notes none
-of its sets that carry items on the run's read record, and the read notes each row it
-serves with its own set. A set is readable when
-every item is admitted: it joins the shadow's readable sets, and `LabelScope.per_item`
-names it. A set whose items are all admitted, but some only past a
-collection limit that refuses the caller (`item_check.check` answers those apart,
-[collection limits](access-lists.md#collection-limits)), is read on the reader's own rows
-alone: `LabelScope.own_only` names it, and it renders through the own term, bound to the
+request that serves no item and counts what it leaves out (`include_per_item: "own"` or
+`false`, the bulk and recall defaults), to an op whose answer carries the count
+(`content.PER_ITEM_ENTRY`, which the transport binds as `per_item_scope.answers_entry`),
+also checks the items of every set, as a count reads the copies it leaves out
+(`ReadPlan.check_left_out`), serving and marking no copy, except in `memory.list`, which
+counts the rows it leaves out themselves (`per_item_scope.counting_listed_rows`, [access
+lists](access-lists.md)); a copy past its source's recheck age, which only a live recheck
+admits, is not admitted. An op whose answer carries no count runs no such check: one whose
+output has no `applied`, such as `memory.for_file`, `session.brief_get` or
+`memory.backlinks`, and one that counts nothing, such as `knowledge.get`. That check only
+counts: the documents of each set it admits join the scope's `left_out`, since the
+request's rows leave out that set's other writers' rows, or every row, and it lets no set
+in. A set it does not load or check within the bounds below names no count, and is not
+counted in `loom.labels.per_item_check_capped`, since the check refuses nothing. Its loads
+charge an item rows bound of their own (below). Its answer is kept apart from the
+request's other checks of items (a task line's, a write's), and it takes what a check of
+the same request that serves items already found of an item instead of reading the list
+again. A read that counts what its request leaves out binds a scope that serves every item
+and row (`per_item_scope.checking_rows`), so its sets are read, and their items checked,
+as for a request that serves them; under a request that serves no document, that scope
+notes none of its sets that carry items on the run's read record, and the read notes each
+row it serves with its own set. A set is readable when every item is admitted: it joins
+the shadow's readable sets, and `LabelScope.per_item` names it. A set whose items are all
+admitted, but some only past a collection limit that refuses the caller
+(`item_check.check` answers those apart, [collection
+limits](access-lists.md#collection-limits)), is read on the reader's own rows alone:
+`LabelScope.own_only` names it, and it renders through the own term, bound to the
 request's writer (`LabelScope.own_actor`), on a read that names the memory table
 (`table="loom.memory"`), or one of a memory row's search documents
-(`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory
-row a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row
-in either spelling of an anonymous user or session, and a key's point-write chunk, stored
+(`loom.memory_embeddings`, `loom.memory_chunks`), which binds the writer to the memory row
+a document is of, by its key (`label_scope.OWN_ACTOR_KEYS`): a chunk matches its row in
+either spelling of an anonymous user or session, and a key's point-write chunk, stored
 under the key's own session, matches by its agent, user and key alone. Every other read
 leaves its rows out. An answer that could not be verified, a check that fails and a
 process with no check installed admit nothing, and an unverified answer marks the reply
-the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows,
-and checks only the items it loaded: in order, a set it has not loaded counts its
-`item_count` once its load succeeds and one it loaded counts nothing, and a set that
-does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets,
-and the reply's per-item count names no number (`left_out: null`), since the rows it
-left out were checked by no one. The tasks of one request share that bound and the
-memo, which is bound with the principal
-(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
-load and check each item once, and a principal bound another way, as a probe binds its
-viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
-`none` ceiling, so it never loads items again. The check runs before any statement, so no
-page, count or cut sees a refused row.
+the server's. A request loads at most `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows, and
+checks only the items it loaded: in order, a set it has not loaded counts its `item_count`
+once its load succeeds and one it loaded counts nothing, and a set that does not fit is
+refused and `loom.labels.per_item_check_capped` counts its label sets, and the reply's
+per-item count names no number (`left_out: null`), since the rows it left out were checked
+by no one. A check for a count alone loads within a bound of its own of that size, and a
+set either kind of load loaded costs the other nothing, so a count in one scope of a
+request (a pack's section, a search's leg) never refuses the caller's own rows in another.
+The tasks of one request share those bounds and the memo, which is bound with the
+principal (`context.set_current_auth`): one loads and checks at a time, so two scopes
+built at once load and check each item once, and a principal bound another way, as a probe
+binds its viewer, gets a new memo on each call that is kept nowhere. The check itself
+reads under a `none` ceiling, so it never loads items again. The check runs before any
+statement, so no page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader
@@ -2246,11 +2307,11 @@ answer keyed by a scope that holds sets that carry items, the only rows the boun
 keys on that bound too (`LabelScope.cache_key`). It keys on the request's writer only
 where the own term binds it, under `own` or beside `own_only` sets, so readers who hold the
 same sets under `admitted` share a cached answer. A request that serves none of those rows
-checks no item, and neither does one whose items are `none`, whose check admits none. One
-that serves the caller's own rows of the items its check admits, an earlier release's
-client's keyed read, holds those items in its scope, since it leaves out the other
-writers' rows of their sets, and each read that takes the scope counts them
-(`LabelScope.left_out`).
+and counts nothing checks no item. One whose rows leave rows of those sets out, the other
+writers' under `own` and every one under `none`, holds their items in its scope, and each
+read that takes the scope counts them (`LabelScope.left_out`): an earlier release's
+client's keyed read, which serves the caller's own rows of the items its check admits, and
+a request whose items are `none` that counts, whose check reads each list as a count does.
 A write's own-writer clause is no read: under any ceiling it lets in every shadow row of
 its writer, so the writer may revise or delete it.
 Past `SHADOW_IDS_BOUND_MAX`, and on a capped shadow, the subquery reads only the sets that
@@ -2551,6 +2612,74 @@ count. The answer's `applied` says once, for the call, when
 answers the same outcome, stores no item set, label set or row, and runs its conflict
 check under the per-item mode `none`, so its verdict and peers leave out every row whose
 label carries items.
+
+A capture from messages (`memory.set_from_messages`, marked `per_item_only`) takes no
+label from its writer's reads, as the [derivation census](#derivation-census) lists it,
+but its item reads settle each fact it extracts as above, each answered on its `written[]`
+row and the call's `applied`. They are those of the request's run, of the MCP session's
+run and writer identity key, and of a bot's token run (`labels._item_reads`). It reads no
+`derived_from_run`, so a client names the run its turns draw on as `X-Loom-Run-Id`, as the
+coding plugins' memory windows do: a read under the writer identity key alone attributes
+it only within `labels_token_run_window_s`. The handler computes the label its facts take
+once, before the queue, the model call and any row (`labels.attribution_of`, inside one
+`labels.one_call` that the facts' labels share), and refuses there, with nothing stored,
+where every fact's write would: 503 `derivation_pending` for reads not yet all recorded,
+503 `rollout_incomplete` for an item entry before every live build stores rows that carry
+items, 422 `label_too_wide` (cause `reads`) for more reads than one read holds, 422
+`per_item_label_over_limit` past `kept_label_max_items`, and 422 `person_entry_user` for
+facts kept for a person whom the request's `user_id` does not name (`labels.person_user`).
+A capture held for its writer's review (`proposed`) that they attribute is refused there
+too, 403 `review_required`, as `memory.set` refuses a proposal stored apart. So is one
+whose facts the target's review rule would hold for its writer, stored under no user and
+no session (a fact kept under its person is outside the rule), as `memory.set` refuses a
+write stored apart that the rule would hold (`extract.handler._refuse_held_apart`). The
+whole capture is refused before the model call, so a restatement of the fact a key holds,
+which `memory.set` lets through under the rule, is refused with the rest. A call they
+attribute is extracted in the request whatever `defer` and `extraction_defer_agents` say,
+since the queue's replay holds no token to attribute its facts to.
+
+Every fact of such a call carries the same items, so every one is stored apart or
+refused: each goes through the per-item step of a bulk write
+(`bulk_labels.write_extracted`, [each entry of a bulk write](#each-entry-of-a-bulk-write))
+and is written alone, a single `memory.set` with its own embedding, conflict check and
+inserts, four keys at once. It keeps the extraction's own marks, so its text is vouched
+for by nobody, and none adopts a stored memory. As for any entry written alone, it
+stores no `concepts`, `topics`, `derived`, `question_topic`, `temporal_anchor` or
+`temporal_confidence`, runs no value-update detection, and states no entity types or
+ontology notes; its `next` names each such field the fact set off its default, and
+`detect_updates` when value-update detection is on. The projections that key a fact by the
+call's identity, or serve it to every reader, leave it out: it is linked to its evidence
+by the memory id its result names, under the derived shadow it is stored in, where a user
+erasure (`user_key_pairs`), its census and search's evidence count key its links, and it
+is no raw-turn chunk's parent, no source of the session digest and, for a typed record, no
+`memory_records` row. A failed link is recorded for the projection repair under that
+shadow and under the user the fact is stored under, naming its memory id, so the retry
+links that row alone and the user's erasure finds the record
+(`extract.evidence._link_apart`). What the call stores from its turns themselves takes no
+outcome: their evidence rows and raw-turn chunks, the user corrections they hold and the
+assistant rules filed from them as learning candidates are stored as for a call no item
+read attributes.
+
+With auth on, a capture no item read attributes reads its keys' live versions
+(`labels.key_pairs`, one read). When one of them holds a version in the derived shadow, or
+one hidden from its writer, the capture goes through the same per-item step: that fact is
+written alone over the version, as `memory.bulk_set` writes such an entry, so the key keeps
+one current version, and the other facts go to the batch path. A queued capture's replay
+binds no token, so it is served no shadow version and its facts carry no label: such a
+fact is written alone into the target, compared against no hidden version, and its write
+supersedes the shadow version as every keyed write does ([one current version per
+key](#one-current-version-per-key)). A capture held for review (`proposed`) reads no key
+and takes the batch path whole, since its facts wait beside their keys' versions and
+supersede none, and so does every capture with auth off, when no read is served a shadow.
+The handler reads the namespace's review rule and the session's queued windows for an
+attributed call before anything is stored, so a 503 from either read is `retryable`, as
+the item reads' are.
+
+`memory.append_batch` stores its batch whole and no entry apart. It reads the request's
+item reads first, answering 503 `derivation_pending` as above and 422 `label_too_wide`
+(`reads`) for more than one read holds, and refuses a batch they attribute with 422
+`per_item_append`, naming no namespace and storing none of it: `memory.bulk_set` keeps
+such entries.
 
 A settled write names its item set by the id that set is stored under: the first
 generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing
@@ -3651,9 +3780,11 @@ requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_RE
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing.
+(`namespace_for_id(..., via_request=True)`, which leaves out a soft-deleted namespace as
+every op by id does, though `namespace.delete` leaves the requests on its shadow open), then
+serve it only when a grant of the caller reaches its namespace or it is the requested
+version (`id_namespace.requested_only`); every other op addressed by id, an as-of read among
+them, answers the row as missing.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target
@@ -3692,15 +3823,113 @@ row's live head is not the version it names, and close it, as `withdrawn` when t
 another version and `gone` when it has none, once a read with sequential consistency
 confirms it, so its holders stop counting it: one close for every such request of a list,
 a write these read ops make. A request that read finds on its version, which a lagging
-replica showed moved on, is listed with the head it read. The worklist leaves out a declined
-request whose row has no live head in its shadow, which no new request can settle. Under the
-Postgres authority a close updates only a request still open; in ClickHouse it stores a new
-version of each request it reads open just before. The person's drawer shows the request's
-state from one dry run of the row's own target, with beside it one naming no target, whose
-request it shows too when that names another target; a row kept in a personal collection,
-which has no target of its own, reads the second alone. The worklist lists
-`publication_requested` to its holders and `publication_declined` to its person; its cap is
-the cap of the read of every request naming the caller.
+replica showed moved on, is listed with the head it read. When that read fails, the list
+leaves out every request the plain read showed moved on and says so in `degraded`
+(`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
+later list. The worklist leaves out a declined request whose row has no live head in its
+shadow, which no new request can settle. Under the Postgres authority a close updates only a
+request still open; in ClickHouse it stores a new version of each request it reads open just
+before. The person's drawer shows the request's state from one dry run of the row's own
+target, with beside it one naming no target, whose request it shows too when that names
+another target; a row kept in a personal collection, which has no target of its own, reads
+the second alone. The worklist lists `publication_requested` to its holders and
+`publication_declined` to its person; its cap is the cap of the read of every request naming
+the caller.
+
+## When items leave
+
+An item leaves Loom when its document is deleted from its mirror, when its source or its
+mirror is removed, or when an erasure or a privacy removal takes it. `item_check.gone`
+reads which items have: an item whose mirror no live registration names, whose document no
+longer serves it, or whose source is no longer an active mirrored registration of the
+namespace its mirror copies, and the retired marker a label set carries once it loads short
+of the items it counts (`namespace_labels.as_counted`). It reads these from the same facts
+a check for readers reads (`item_check._facts`). A stale listing, a list that admits nobody
+and a source under another credential than a shared one are not an item that left, though
+a check for readers refuses each: a later sync may admit readers again, and a read admits
+the copies of such a source to some readers (their owner, a worker's readers). The read
+check needs nothing more: no list admits an item that left, so a row whose label carries
+one reads for nobody, the person a kept row is kept for and every reader of its target
+included, and a disclosure preview, a share and a publication request of it answer as for
+a missing row, naming no item. When the item is shared again with a list that admits them,
+the row reads again under that list. A privacy removal's purge of the item's document
+retires every item set that held it, so their rows never read again.
+
+The `label_item_upkeep` worker (`server/memory/workers/label_item_upkeep.py`, every five
+minutes) walks the label sets that carry items, org by org, in the key order of the store
+that keeps them, 1,000 sets a page from the last set checked, a cursor the primary key
+prunes on, and checks a page's items together (`items_gone.check_sets`). A page ends
+before the set whose items would take it past 20,000, the item rows one request loads, so
+one page reads no more of its items' mirrors, sources and documents than a read does; a
+page keeps its first set whatever it carries. It stores a set it finds gone in
+`loom.label_items_gone`, and the same row with `removed` 1 once each item of the set has a
+list again, or, at the end of an org's walk, once the set is no longer live, which it
+reads from the first set stored as gone, 10,000 a page (`items_gone.clear_stale`); a set
+whose state did not change writes nothing. Nor does a set of a shadow that an erasure
+unfinished since the page was read may reach (a namespace erasure of its target, or a
+scope that may name it, read from the erasure ledger once for the page when a state
+changed): the erasure's `label_state.delete` deletes the shadow's rows, and a write landing
+after it would keep them. The table holds ids alone and is ClickHouse under both memory
+authorities: the next walk writes it again from the sets. The pass's cursor is the org and
+the last set it checked, so a pass cut short, or stopped between pages, goes on from there;
+one that runs out of time among the stale sets reads them again from the first. A page
+that fails is read once more while the pass has room; an org whose page fails twice is left
+for the next walk. The worker checks nothing until every live replica runs migration 498,
+which made the table (`machines.fleet_at`; the pass is `idle` with `rollout`): an older
+build's namespace erasure has no step for it. The worker decides no read and changes no
+row: a row it has not reached is refused already, and one it has listed reads again as
+soon as its item does. `loom.labels.items_gone` counts the sets found gone and back, by
+`change`.
+
+The worklist lists those rows by id, never by content or item
+(`server/memory/app/items_gone.py`):
+
+- `label_item_gone`: one entry per live row of the namespace's shadow under a set found
+  gone, the longest gone first. A row kept for the caller is listed to the caller, labelled
+  "kept in your own scope"; to an admin of the namespace also each labelled row, with no
+  label, each row kept for a writer identity that names no person, and each row kept for a
+  person who left, labelled with the person. `ref` and `target_key` are the row's id,
+  `state` is `kept` or `labelled`, and `waiting_since` is when the set was found gone. A
+  listing reads at most 10,000 gone sets, the longest gone first, and 10,000 rows, those of
+  the longest gone sets first, and says it is capped past either. When an admin's read of
+  the people who left fails, the rows kept for them are left out, the listing says it is
+  capped, and `degraded` names `departed_unread`.
+- `kept_person_inactive`: to the namespace's admins, one entry per live row of the
+  namespace's shadow kept for a person whose account was deactivated or removed (the
+  directory's departed people, matched under every verified spelling of the person), gone
+  or not: `ref` and `target_key` are the row's id, `label` the person and `waiting_since`
+  when the person left. The person who left first comes first, each person's oldest row
+  first, and the person's first entry counts the person's rows in `open_count`. A listing
+  reads at most 10,000 rows, those of the people who left first, and says it is capped past
+  that.
+
+`memory.delete_unreadable {namespace, memory_id}` deletes one such row by its id through
+`memory.delete`'s path (`handlers.delete_unread_row`): a governance removal filed under
+the row's identity, a tombstone that keeps the row's label, and no webhook. Unlike
+`memory.delete` it refuses no value: the row goes because nobody can read it, not because
+its writer took its content back, and a refusal would keep that content out of every later
+write of the writer's scope. Its vectors and chunks follow it, and once no version of its
+key stays live so do its run ledger, its record and the summaries the caller does not
+read. Unlike `memory.delete`, a lock on the row does not refuse it: `memory.unlock` reads
+the row by its key, and no caller can read this row, so a lock would keep it forever. The
+op writes an audit row that names the row's id, and the tombstone is noted for it, so it
+carries the row's label and is served only to the readers the row is (`audit_label`). The
+row's person deletes a gone row kept for them, and an admin of the namespace a gone
+labelled row, a gone row kept for a writer identity, or any row kept for a person who
+left. Whether the row's items are gone is read again, with sequential consistency, before
+the delete. Any other caller, a bot's token and any other id are answered
+`deleted: false`, as a missing row is. A kept row's open publication requests close as
+`gone`. MCP does not list the op and the dashboard offers no control, since the row reads
+for nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
+`loom worklist --namespace <ns> --kind label_item_gone` (or `--kind kept_person_inactive`)
+prints under each one the `loom call memory.delete_unreadable` that deletes it.
+
+`labels.repoint_items(org, {retired item: survivor item})` re-points the labels that carry
+an item of a source retired in favour of a survivor holding the same documents: each live
+label set that carries a retired item is stored again with its items mapped, under its new
+id, and each live row of its shadow gets a new version under the new set, every other
+column as it was, its vectors and chunks relabelled, so the row reads under the survivor's
+lists. A set that already lost an item for good is left as it is.
 
 ## Erasure
 
@@ -4010,6 +4239,16 @@ that moves to the Postgres memory authority carries no request over: one still o
 ClickHouse at the switch admits no one once Postgres serves and is no longer counted for
 its holders, a declined one leaves its person's worklist, and the person asks again from
 the memory's drawer, which shows no request.
+
+A build before the label item upkeep lists neither `label_item_gone` nor
+`kept_person_inactive` (it names them in `unknown_kinds`), answers
+`memory.delete_unreadable` as an unknown op and runs no upkeep; the rows those kinds list
+read for nobody on it too. Its namespace erasure has no step for `loom.label_items_gone`,
+so the upkeep of this build writes no row there until every live replica runs migration
+498, and `label_item_gone` lists nothing until then. Before a rollback, delete the table's
+rows, then again once every process of this build has exited: the older build would keep
+there the sets of a namespace it erases. The rows hold ids alone, and the next walk of this
+build writes them again ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

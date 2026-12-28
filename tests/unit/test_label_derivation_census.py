@@ -400,7 +400,9 @@ UNLABELLED: dict[str, str] = {
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
-    "memory.append_batch": "appends memories in the namespace",
+    "memory.append_batch": (
+        "appends memories in the namespace; a batch per-item reads attribute is refused"
+    ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "
         "memory.update_by_id revises it in the namespace"
@@ -414,7 +416,10 @@ UNLABELLED: dict[str, str] = {
     ),
     "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
-    "memory.set_from_messages": "stores extracted memories in the namespace",
+    "memory.set_from_messages": (
+        "stores extracted memories in the namespace; one per-item reads attribute is "
+        "labelled with their items or kept in its person's own scope"
+    ),
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (

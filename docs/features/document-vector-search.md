@@ -222,8 +222,8 @@ is ready, as a set of `hnsw` over a scan does
 namespace that follows a documents default of `ivf` reads no clusters: the class's scan
 of the coded copy serves it. A set to `default` while that default is `ivf` therefore
 moves the namespace to that scan: from a graph or another scan the move is checked as
-its searches will read it, from the clusters of an `ivf` set the namespace goes to the
-scan at once, with no check, and a namespace the scan serves already sees no change. A
+its searches will read it; from the clusters of an `ivf` set the namespace goes to the
+scan at once, with no check; and a namespace the scan serves already sees no change. A
 set from such a namespace moves from the scan: `codes_first` serves at once, and so does
 `exact` where the scan is `exact`; the scan serves until a move to `ivf`, or to `exact`
 from a `codes_first` scan, passes its check. A set to `default` over another method

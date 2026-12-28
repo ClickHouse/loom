@@ -118,8 +118,11 @@ built from it is right.
   alone, each decision standing only on an excerpt of a result it read. Below
   its threshold the verifier passes a claim to a second model family when the
   spec names one; a claim no tier decides is undecided. `run` (paid) writes
-  the judgments, `gate` compares two arms, `toolset` prints the digest a judge
-  spec pins ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
+  the judgments, `gate` compares two arms (`--by cohort` adds each cohort's
+  gate, reporting a cohort under 30 items), `answers` writes a
+  `read_surface.py` run's answers as its input, and `toolset` prints the
+  digest a judge spec pins
+  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,

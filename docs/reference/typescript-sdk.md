@@ -218,8 +218,10 @@ logs one. A kept row carries the items it was drawn from, so at `false`, where n
 serves one, that is every kept save. At `"own"` and `true` it is a save kept in another
 namespace, or under another user than it reads under: the Strands store and `Session`'s
 `resume()` recall under a named user, Mastra reads only its resource's user, and the
-LangGraph store and the OpenAI Agents session compare the namespace alone
+LangGraph store compares the namespace alone
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+The OpenAI Agents session warns of nothing: an addition after a read of per-item content
+in the run throws a `ValidationError` (`per_item_append`) and stores nothing.
 A store of your own makes the same check with
 `keptElsewhere(answer, namespace, setting, userId?)`, the `withheld` of each row the
 answer kept where it does not read it back (typed `Kept`), and words it with
@@ -898,7 +900,7 @@ status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 | Class                  | When                                                                                                                                                                                                                                                                                                                          |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | 400, 422                                                                                                                                                                                                                                                                                                                      |
-| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError`                                                                                                       |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with a reason the [refusal reasons](./errors.md#refusal-reasons) map to `LabelRefused`: nothing was stored; `namespaces` names what the write read, if any; a subclass of `ValidationError`                                                                                                           |
 | `AuthError`            | 401, 403                                                                                                                                                                                                                                                                                                                      |
 | `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone, and neither `detail`, `JSON.stringify` nor `util.inspect` of the error, short of `customInspect: false`, holds it; no fresh token is asked and the call is not resent; a subclass of `AuthError` |
 | `NotFound`             | 404                                                                                                                                                                                                                                                                                                                           |

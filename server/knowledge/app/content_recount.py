@@ -256,22 +256,22 @@ async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
     heavy = [term for term, _ in step.heavy]
     with _until(deadline):
         rows = await store.recount(c, org_id, ns_id, step.lo, step.hi, heavy)
-    out = {(r.term, r.bucket): (r.chunks, r.postings) for r in rows}
+    out = {(r.term, r.level): (r.chunks, r.postings) for r in rows}
     for term, slices in step.heavy:
         live: dict[int, tuple[int, int]] = {}
         for first, last in key_slices(slices):
             pass_context.check_stop()
             with _until(deadline):
                 found = await store.term_slice(c, org_id, ns_id, term, first, last)
-            for bucket, (chunks, postings) in found.items():
-                had = live.get(bucket, (0, 0))
-                live[bucket] = (had[0] + chunks, had[1] + postings)
+            for level, (chunks, postings) in found.items():
+                had = live.get(level, (0, 0))
+                live[level] = (had[0] + chunks, had[1] + postings)
         with _until(deadline):
             held = await store.heavy_term_df(c, org_id, ns_id, term)
-        for bucket in live.keys() | held.keys():
-            want, have = live.get(bucket, (0, 0)), held.get(bucket, (0, 0))
+        for level in live.keys() | held.keys():
+            want, have = live.get(level, (0, 0)), held.get(level, (0, 0))
             if want != have:
-                out[term, bucket] = (want[0] - have[0], want[1] - have[1])
+                out[term, level] = (want[0] - have[0], want[1] - have[1])
     return out
 
 
@@ -299,9 +299,9 @@ async def _check(item: _Step, result: Result) -> None:
     if written and item.corrections:
         held = await store.touched(ns.client, m.org_id, m.ns_id, list(item.corrections), since)
     rows = [
-        TermCount(m.org_id, m.ns_id, term, bucket, *found)
-        for (term, bucket), found in sorted(item.corrections.items())
-        if (term, bucket) not in held
+        TermCount(m.org_id, m.ns_id, term, level, *found)
+        for (term, level), found in sorted(item.corrections.items())
+        if (term, level) not in held
     ]
     if rows:
         if not await _writable(ns):

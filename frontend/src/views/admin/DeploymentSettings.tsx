@@ -13,6 +13,7 @@ import {
   adminSettingsHistory,
   adminSettingsList,
   type ClickHouseFloor,
+  type MirrorReadiness,
   type SettingChange,
   type SettingChanged,
   type SettingRow,
@@ -84,6 +85,7 @@ export function DeploymentSettings() {
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<SettingRow[] | null>(null);
   const [clickhouse, setClickhouse] = useState<ClickHouseFloor | null | undefined>(undefined);
+  const [readiness, setReadiness] = useState<MirrorReadiness | null>(null);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [query, setQuery] = useState("");
@@ -115,6 +117,7 @@ export function DeploymentSettings() {
           if (!live()) return;
           setRows(list.settings);
           setClickhouse(list.clickhouse);
+          setReadiness(list.mirror_readiness ?? null);
           setNotices(list.notices ?? []);
           setChanges(history);
         })
@@ -170,6 +173,7 @@ export function DeploymentSettings() {
       </div>
 
       {clickhouse && <ClickHouseLine clickhouse={clickhouse} />}
+      {readiness && <MirrorReadinessLine readiness={readiness} />}
 
       <ListToolbar
         label="Filter settings"
@@ -275,6 +279,42 @@ function ClickHouseLine({ clickhouse: { version, floor, admitted } }: { clickhou
         </>
       )}
     </div>
+  );
+}
+
+const READINESS_STATE: Record<MirrorReadiness["state"], "success" | "danger" | "warning"> = {
+  green: "success",
+  red: "danger",
+  unknown: "warning",
+};
+
+/** The tone of readiness as a whole: with the switch off nothing waits on it, which `loom
+ *  doctor` passes, so a state that is not green is neutral there. */
+export function readinessTone(readiness: MirrorReadiness): "success" | "danger" | "warning" | "neutral" {
+  return readiness.switch || readiness.state === "green" ? READINESS_STATE[readiness.state] : "neutral";
+}
+
+/** Mirror readiness beside the mirrored sources switch: its state, each prerequisite and the
+ *  line `loom doctor` prints for it, whose words name the switch and how it is set. */
+function MirrorReadinessLine({ readiness }: { readiness: MirrorReadiness }) {
+  return (
+    <section aria-label="Mirror readiness" className="mb-4 max-w-2xl space-y-1 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">Mirror readiness</span>
+        <Badge text={readiness.state} state={readinessTone(readiness)} size="sm" />
+        <span className="font-mono text-text-muted">knowledge_mirrored_sources_enabled</span>
+      </div>
+      <ul className="space-y-0.5">
+        {readiness.prerequisites.map((p) => (
+          <li key={p.name} className="flex items-center gap-2">
+            <Badge text={p.state} state={READINESS_STATE[p.state]} size="sm" />
+            <span className="font-mono">{p.name}</span>
+            <span className="text-text-muted">{p.means}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-text-muted">{readiness.summary}</p>
+    </section>
   );
 }
 

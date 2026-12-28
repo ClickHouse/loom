@@ -224,8 +224,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
     # Additive: whether this deployment takes new mirrored sources
-    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment
-    # or a switch to one. None (absent: an older build): unknown.
+    # (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false
+    # refuses a new mirrored assignment or a switch to one. None (absent: an older build):
+    # unknown.
     mirrored_sources: bool | None = None
     # Additive: whether every replica enforces bot flags; `pending` while one does not,
     # and no input sets a flag before then.

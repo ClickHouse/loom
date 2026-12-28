@@ -81,6 +81,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.session_term_freq",
             "loom.tracker_hnsw",
             "loom.tracker_hnsw_staging",
+            "loom.vector_access_sets",
             "loom.vector_centroids",
         }
     ),
@@ -342,11 +343,12 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {"loom.knowledge_held_items"}
     ),
     "label sets and removal entries, which the import stores again from the entries and "
-    "removals of the memories it carries, and the item sets of per-item labels and the "
-    "publication requests of kept rows: the export leaves every memory whose label carries "
-    "items behind": frozenset(
+    "removals of the memories it carries, and the item sets of per-item labels, the "
+    "publication requests of kept rows and the record of sets whose items left: the export "
+    "leaves every memory whose label carries items behind": frozenset(
         {
             "loom.label_item_sets",
+            "loom.label_items_gone",
             "loom.label_removals",
             "loom.label_sets",
             "loom.publication_requests",
@@ -395,6 +397,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "scores the source's miner. The target's measurement owner draws a task of their own": (
         frozenset({"loom.decision_strata"})
     ),
+    "the source deployment's record of what its privacy removals did to mined decisions: "
+    "the versions each stripped for their remaining sources to state again, which the "
+    "target never removed": frozenset({"loom.decision_rederivations"}),
     "what an erasure still owes a namespace: the documents a legal hold keeps waiting, the "
     "removals it deferred, and the copies a person erasure left outside its reach that no "
     "confirmation has judged. The export refuses while one names a namespace it exports "

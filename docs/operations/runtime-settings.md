@@ -147,7 +147,15 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 The `settings.list` answer also carries `notices`, in the shape of a change's warnings:
 what holds while a value is in force, such as `audit_reads_required` in force before every
 live process runs the release that applies it (`fleet_not_ready`). Deployment settings
-shows each beside its setting, and `loom doctor` names them (`settings_notices`).
+shows each beside its setting, and `loom doctor` names them (`settings_notices`). It
+carries `mirror_readiness` too: its state, each prerequisite with its state and what it
+means, and the line `loom doctor` prints for it, which Deployment settings shows. A
+`settings.set` that turns `knowledge_mirrored_sources_enabled` on while readiness is not
+green is refused with 409 `PRECONDITION_FAILED`, reason `mirror_readiness_red`, naming the
+prerequisites that are not green in `red`; once readiness is green, and for any other write
+of it, it meets the refusal of every setting read at startup: set
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` and restart
+([mirror readiness](../architecture/document-sources.md#mirror-readiness)).
 
 `POST /v1/admin/settings.history` takes `{"name": "...", "limit": 50}`. The Python SDK
 has `agent.deployment.settings()`, `set_setting(name, value, expected=...)`,

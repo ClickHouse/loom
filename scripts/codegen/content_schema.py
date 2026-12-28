@@ -6,8 +6,10 @@ files of `schemas/content_migrations/` leave it, one `CREATE TABLE` each, by nam
 
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
 `ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
-folded into it. It refuses any other statement, so a file that needs one extends this
-first. The runner's `{free_entries_to_lower_merges}` stays as written.
+folded into it, and a `DROP TABLE IF EXISTS` removing it; a `SELECT throwIf(…)`, which
+refuses a shard and changes no table, it skips. It refuses any other statement, so a file
+that needs one extends this first. The runner's `{free_entries_to_lower_merges}` stays as
+written.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ TARGET = GeneratedFile(ROOT / "schemas" / "content_schema.sql", COMMAND)
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", re.DOTALL)
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
+_DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
+_REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _COLUMN = re.compile(r"`(\w+)` (.+)")
 _INDEX = re.compile(r"INDEX (\w+) (.+)")
 _SETTING = re.compile(r"(\w+) = (.+)")
@@ -104,7 +108,9 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                 out[found[1]].columns.setdefault(column[1], column[2])
             elif found := _MODIFY.fullmatch(statement):
                 out[found[1]].settings.update(_settings(found[2]))
-            else:
+            elif found := _DROP.fullmatch(statement):
+                out.pop(found[1], None)
+            elif not _REFUSAL.fullmatch(statement):
                 raise ValueError(f"{f.name}: a statement this generator does not fold")
     return out
 

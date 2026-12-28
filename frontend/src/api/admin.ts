@@ -1856,6 +1856,8 @@ export type CostGroupDim =
   | "session_id"
   | "bot"
   | "source"
+  // The privacy removal a decision's re-derivation answers.
+  | "removal"
   | "idp_group";
 
 /** What a summary reads beside the ledger: storage and index memory per namespace, compute per row. */
@@ -1874,6 +1876,8 @@ export interface CostRow {
   // ('' = an id the registry no longer holds, or a source outside what the caller reads).
   source?: string | null;
   source_name?: string | null;
+  // Grouped by removal: the privacy removal the row's calls answer ('' = none).
+  removal?: string | null;
   // Grouped by identity-provider group: `group:<id>` ('' = a caller in no group).
   idp_group?: string | null;
   operation: string;
@@ -2159,13 +2163,32 @@ export interface ClickHouseFloor {
   admitted: boolean | null;
 }
 
-/** Mirrors `SettingsListOutput`. `clickhouse` and `notices` are absent from a server that
- *  does not report them. */
+/** Mirrors `MirrorPrerequisite`: one prerequisite of mirror readiness. */
+export interface MirrorPrerequisite {
+  name: string;
+  state: "green" | "red" | "unknown";
+  // What holds while it is green.
+  means: string;
+}
+
+/** Mirrors `MirrorReadiness`: whether per-item paths may serve once the mirrored sources
+ *  switch is on, with the line `loom doctor` prints for it. */
+export interface MirrorReadiness {
+  state: "green" | "red" | "unknown";
+  // Whether LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is on in the answering process.
+  switch: boolean;
+  prerequisites: MirrorPrerequisite[];
+  summary: string;
+}
+
+/** Mirrors `SettingsListOutput`. `clickhouse`, `notices` and `mirror_readiness` are absent
+ *  from a server that does not report them. */
 export interface SettingsList {
   settings: SettingRow[];
   clickhouse?: ClickHouseFloor | null;
   /** What holds for a value in force, by setting, whoever set it. */
   notices?: SettingWarning[];
+  mirror_readiness?: MirrorReadiness | null;
 }
 
 /** POST /v1/admin/settings.list — every setting's value in force on the replica that answers. */

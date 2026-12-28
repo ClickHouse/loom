@@ -199,9 +199,10 @@ def auth_on_sync(url: str) -> bool:
 
 def require_mirrored_sources(url: str, token: str) -> None:
     """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
-    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
-    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
-    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off, or whose mirror readiness is not
+    green, refuses a new mirrored assignment with `mirrored_sources_off`. CI runs the cases
+    that make one on servers with the setting on; `make test` runs against one with it off
+    (docs/development/testing.md)."""
     caps = httpx.post(
         f"{url}/v1/ops.capabilities",
         json={},
@@ -210,7 +211,23 @@ def require_mirrored_sources(url: str, token: str) -> None:
     )
     assert caps.status_code == 200, caps.text[:300]
     if caps.json().get("mirrored_sources") is not True:
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+        pytest.skip(
+            "needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true and mirror "
+            "readiness green"
+        )
+
+
+def mirrored_sources_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on in this process: the switch set and mirror readiness kept green,
+    as on a deployment past its fleet mark, so a handler run here serves them whatever the
+    fleet this test's ClickHouse records."""
+    import math
+
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, True))
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:

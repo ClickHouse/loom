@@ -137,7 +137,10 @@ def test_replay_round_trips_units_and_discloses_the_memo_commit_and_age() -> Non
         "created_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=90),
     }
     got = memo.replay(
-        row, CodeSearchOutput, as_of={"commit": "b" * 40, "stale": False}, trace_run_id="run-2"
+        row,
+        CodeSearchOutput.model_validate_json(row["payload"]),
+        as_of={"commit": "b" * 40, "stale": False},
+        trace_run_id="run-2",
     )
     assert got.route == "hybrid+memo" and got.trace_run_id == "run-2"
     assert [u.unit_id for u in got.results] == ["c1"]
@@ -156,11 +159,17 @@ def test_replay_of_a_current_memo_is_not_stale_and_does_not_double_suffix() -> N
         "route": "hybrid",
         "created_at": datetime.now(UTC).replace(tzinfo=None),
     }
-    got = memo.replay(row, CodeSearchOutput, as_of={"commit": "a" * 40}, trace_run_id="r")
+    got = memo.replay(
+        row,
+        CodeSearchOutput.model_validate_json(row["payload"]),
+        as_of={"commit": "a" * 40},
+        trace_run_id="r",
+    )
     assert got.as_of["memo_stale"] is False
+    previous = got.model_dump_json(exclude={"trace_run_id", "as_of"})
     again = memo.replay(
-        {**row, "payload": got.model_dump_json(exclude={"trace_run_id", "as_of"})},
-        CodeSearchOutput,
+        {**row, "payload": previous},
+        CodeSearchOutput.model_validate_json(previous),
         as_of={},
         trace_run_id="r",
     )

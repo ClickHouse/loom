@@ -330,24 +330,24 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     mirrored = await of(mirror)
     assert (mirrored.chunks, mirrored.length) == (0, 0)
     assert {s.chunks for s in mirrored.terms.values()} == {0}
-    assert sum(sum(s.postings) for s in mirrored.terms.values()) > 0
+    assert mirrored.terms and all(s.crossings for s in mirrored.terms.values())
     for ns in (mixed, mirror):
         assert await store.recount(c, ns.org_id, ns.ns_id) == []
 
 
 # The lexical leg's namespace: one term's postings, uniform document keys, most counts 1 and
 # a few high ones, in chunks of 120 to 280 words, each in one of 100 groups, and its
-# `term_df` rows. Its buckets fill as a common term's do: a few hundred postings in the best.
+# `term_df` rows. Its levels fill as a common term's do: a few hundred postings in the best.
 _ROWS = 1_000_000
 _TERM = 7
-# The bucket weight: bm25.K1 and bm25.B at the reference length.
+# The level weight: bm25.K1 and bm25.B at the reference length.
 _WEIGHT = "tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * words / 200))"
 _FILL = f"""
-INSERT INTO postings (org_id, ns_id, term, bucket, doc_key, content_version, chunk,
+INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version, chunk,
     term_count, chunk_length, group_index)
 SELECT {{org_id:UInt64}}, {{ns_id:UInt64}}, {_TERM},
-    15 - least(15, toUInt8(floor(({_WEIGHT}) * 16 / 2.2))),
-    sipHash128(number), 1, 0, tf, words, number % 100
+    1023 - least(1023, toUInt16(floor(({_WEIGHT}) * 1024 / 2.2))),
+    sipHash64(number), 1, 0, tf, words, number % 100
 FROM (
     SELECT number, toUInt16(1 + (number % 7 = 0) + 3 * (number % 997 = 0)) AS tf,
         toUInt32(120 + sipHash64(number) % 161) AS words
@@ -355,9 +355,9 @@ FROM (
 )
 """
 _COUNT = """
-INSERT INTO term_df (org_id, ns_id, term, bucket, chunks, postings)
-SELECT org_id, ns_id, term, bucket, toInt64(count()), toInt64(count()) FROM postings
-WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY org_id, ns_id, term, bucket
+INSERT INTO term_df (org_id, ns_id, term, level, chunks, postings)
+SELECT org_id, ns_id, term, level, toInt64(count()), toInt64(count()) FROM postings
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY org_id, ns_id, term, level
 UNION ALL
 SELECT org_id, ns_id, 0, 0, toInt64(count()), toInt64(sum(chunk_length)) FROM postings
 WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY org_id, ns_id
@@ -412,8 +412,10 @@ class _Leg:
         are."""
         stats = await self.stats()
         held = stats.terms[_TERM]
-        counts = tuple(int(n * stale) for n in held.postings)
-        terms = {_TERM: postings.TermStats(held.chunks, counts)}
+        crossings = tuple(
+            (lv, int(before * stale), int(n * stale)) for lv, before, n in held.crossings
+        )
+        terms = {_TERM: postings.TermStats(held.chunks, crossings)}
         found = {self.ns.ns_id: postings.NamespaceStats(stats.chunks, stats.length, terms)}
         ranges = content_bm25.leg_ranges(found, [_TERM], {self.ns.ns_id: share})
         summed = postings.summed(found.values(), [_TERM])
@@ -460,6 +462,8 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
     try:
         _fill(client, ns, parts)
         leg = _Leg(client, c, shards.pooled[0], ns)
+        # The term's postings fill hundreds of levels; its statistics keep a few.
+        assert len((await leg.stats()).terms[_TERM].crossings) <= _ROWS.bit_length() + 1
         per_term = settings.knowledge_content_lexical_postings_per_term
         everyone = list(range(100))
         scores, read = await leg.run(everyone, 1.0)

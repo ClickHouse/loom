@@ -29,9 +29,9 @@ from dataclasses import dataclass, replace
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunking import (
     WindowSpec,
-    chunk_context,
     embedding_text,
     fit_header,
+    section_header,
     window_plan,
 )
 from server.knowledge.domain.extract.artifact import Artifact, Block, Lines, Locator
@@ -50,7 +50,7 @@ class StructuralChunk:
     section_path: tuple[str, ...]
     locator: Locator
     keys: tuple[str, ...] = ()
-    # The context embedded before the text (`chunk_context` of its section, cut to fit),
+    # The context embedded before the text (`section_header` of its section, cut to fit),
     # the tokens of both by the embedder's count, and the document's content class.
     context: str = ""
     tokens: int = 0
@@ -173,11 +173,7 @@ class _Packer:
         """The context of `b`'s section, cut to fit, and its tokens."""
         if (got := self._headers.get(b.section_path)) is None:
             spec = self.spec
-            header = fit_header(
-                chunk_context(spec.title, spec.description, SEPARATOR.join(b.section_path)),
-                spec.counter,
-                self.budget,
-            )
+            header = fit_header(section_header(spec, b.section_path), spec.counter, self.budget)
             got = self._headers[b.section_path] = (header, self.count(header) if header else 0)
         return got
 

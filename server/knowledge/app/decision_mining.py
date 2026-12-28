@@ -35,8 +35,11 @@ stored nor read yet waits with no try counted, and holds the source's later rows
 label is the one its namespace gives every document. One that waits for every live build
 to keep the label is mined again only once each does, and a candidate's wait, which comes
 after the model calls, counts a try past `failures.GIVE_UP_PASSES` waits in a row for
-that label. Each decision is labelled from its document and the decisions its placement
-read (`decision_lineage_write.CandidateReads`), a derivation leg
+that label. A candidate left because the decision it would be placed onto is being
+stated again after a privacy removal (`ExtractReport.rederive_wait`) waits too, never
+counting a try, so its document is mined again until the re-derivation ended. Each
+decision is labelled from its document and the decisions its placement read
+(`decision_lineage_write.CandidateReads`), a derivation leg
 (`derivation_census.DERIVATION_LEGS`). The org's switch, a hold on the namespace's model
 calls and the namespace's share of its daily cost cap (`knowledge_source_sync_cap_share`)
 leave the rows waiting. A failed try is counted on the revision and given up after
@@ -1238,6 +1241,9 @@ async def _record(
         )
         reason = "out_of_time" if report.out_of_time else "not_run" if report.error else "refused"
         await _failed(src, row, revision, reason, spent, result)
+    elif report.rederive_wait:
+        # A wait, never a try: the re-derivation may last until its removal's deadline.
+        await _wait_spent(org, row, _waited(row, revision, _REDERIVE_WAIT), spent, result)
     else:
         result.tally.handled(src)
         result.mined += 1
@@ -1319,6 +1325,9 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
+# Why a row waits for a decision a candidate would be placed onto, which its remaining
+# sources are stating again after a privacy removal (`ExtractReport.rederive_wait`).
+_REDERIVE_WAIT = "rederiving"
 
 
 async def _label_waited(
@@ -1347,9 +1356,16 @@ async def _label_waited(
     if report.windows and waited.waits > failures.GIVE_UP_PASSES:
         await _failed(src, row, revision, why, spent, result)
     else:
-        result.waiting += 1
-        await _settle(src.org, row, dataclasses.replace(waited, spent_usd=spent))
+        await _wait_spent(src.org, row, waited, spent, result)
     return None
+
+
+async def _wait_spent(
+    org: str, row: MiningRow, waited: MiningRow, spent: float, result: MiningPassResult
+) -> None:
+    """Settle `row` as `waited`, a wait that counts no try, with what its run spent."""
+    result.waiting += 1
+    await _settle(org, row, dataclasses.replace(waited, spent_usd=spent))
 
 
 def counts_as_try(report: ExtractReport) -> bool:
