@@ -27,6 +27,9 @@
         "terms_attested_at": "",
         "removal_purges": true,
         "paused": false,
+        "mining": {
+          "not_mined": "A rolling Drive source's copies are derived again within its rolling_days window and a decision would outlive them, so its documents are not mined."
+        },
         "sync": {
           "requested_at": "",
           "last_synced_at": "2026-12-01T09:30:00Z",

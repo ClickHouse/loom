@@ -82,7 +82,8 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
   const state = { listed: "", attested: false };
   const entry = (): Json => {
     const row = listedIn(state.listed);
-    if (!state.attested) return row;
+    // The later sync steps keep the same rolling window until the attestation lifts it.
+    if (!state.attested) return { ...row, mining: listedIn("rolling-drive-listed.json").mining };
     return {
       ...row,
       // An attested source that sets no window answers none.
@@ -178,7 +179,12 @@ test("a rolling Drive source keeps no copy past its window, purges every copy wi
     );
     await expect(valueOf(overview(details), "Terms")).toHaveText("Derived copies kept at most 30 days");
     await expect(valueOf(details.getByRole("region", { name: "Contract" }), "Terms")).toHaveText("bounded (30 days)");
-    await expect(valueOf(overview(details), "Decision mining")).toHaveText("Off: rolling sources are not mined");
+    const content = details.getByRole("region", { name: "Content" });
+    await expect(content.getByRole("heading", { name: "Decision mining" })).toBeVisible();
+    await expect(
+      content.getByText(/^Not mined: A rolling Drive source's copies .*a decision would outlive them/),
+    ).toBeVisible();
+    await expect(content.getByRole("switch", { name: "Mine decisions from these documents" })).toHaveCount(0);
   });
 
   // The oldest copy is younger than the window.
