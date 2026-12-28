@@ -90,7 +90,7 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 | `before_version` | `int \| None` | `None` | Keyset cursor — pass previous response's earliest version to paginate. |
 | `count_only` | `bool` | `False` | A badge needs the numbers, not the rows. |
 | `fresh` | `bool` | `False` | Read rows with sequential consistency or, with count_only, skip the minute-long cache. |
-| `keys_only` | `bool` | `False` | The Memories view marks cards that have a conflict and needs only the keys. |
+| `keys_only` | `bool` | `False` | Return conflicted keys without reading values. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -135,7 +135,7 @@ Return non-destructive revise/contract/allow suggestions.
 
 ## `conflicts.resolve`
 
-Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peers flagged against it, `contract` tombstones it and reactivates them, `allow` keeps it and them as distinct facts.
+Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`.
 
 `POST /v1/conflicts.resolve` · MCP `loom_conflicts_resolve` · role `admin` · idempotent · audited · stable
 
@@ -144,8 +144,8 @@ Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peer
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_id` | `str` | required | The conflicted memory the decision is about (an org-wide id); it must live in `namespace`. |
-| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by` then names it. |
-| `peer_id` | `str \| None` | `None` | Optional: scope the resolve to one specific peer (revise against just that one), which must be flagged against it too: conflicted and naming it in its own conflict_with. |
+| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | Choose `revise` to keep this memory, `contract` to delete it, `allow` to keep both sides or `confirm` to record a disagreement between definitions. |
+| `peer_id` | `str \| None` | `None` | Select one peer for a conflict decision or omit this field to include every peer flagged against the chosen memory. |
 | `reason` | `str` | `''` | Why; appended to the `source_trace` of the rows it supersedes or tombstones and stored on allowlist rows (first 512 characters). |
 | `resolved_by` | `str` | `''` | Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first 128 characters); not checked against the token. |
 | `approved_sha256` | `str` | `''` | For an allow of two definitions and for a confirm: the `content_sha256` of the definition `memory_id` names, as `memory.definitions.disputes` served it. |

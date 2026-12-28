@@ -1,10 +1,13 @@
 """Conflicts surface — list + resolve + allowlist management.
 
-memory.set flags semantically-close-but-different rows `status='conflicted'`
-and cross-links them via `conflict_with`. `resolve` decisions:
-  - revise:   chosen memory wins; peer(s) superseded behind it
-  - contract: chosen memory is wrong; tombstone it, restore peer(s)
-  - allow:    both legitimate; reactivate both + allowlist the pair
+memory.set flags similar memories that disagree and links them in `conflict_with`.
+A decision can cover one pair or all the flagged peers of a memory.
+  - revise keeps the chosen memory and supersedes its selected peers.
+  - contract deletes the chosen memory and keeps its peers.
+  - allow keeps both sides and records eligible exceptions.
+  - confirm records a disagreement between two definitions.
+
+Kept memories with other open comparisons stay in conflict.
 
 `allow` with a `peer_id` the memory does not list in `conflict_with` is a decision about
 two definitions of one name: both apply, and the pair is allowlisted with the content
@@ -45,9 +48,8 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     count_only: bool = False
     # Read rows with sequential consistency or, with count_only, skip the minute-long cache.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # The Memories view marks cards that have a
-    # conflict and needs only the keys. With keys_only the answer is `keys`
-    # from one FINAL read of the key columns — no value column.
+    # Return conflicted keys without reading values. Memories in different sessions
+    # can share a key. Use a memory's own status to check that record.
     keys_only: bool = False
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. Every row keeps `memory_key` and
@@ -150,18 +152,18 @@ class ConflictsResolveInput(BaseModel):
     # The conflicted memory the decision is about (an org-wide id); it must live in
     # `namespace`.
     memory_id: str
-    # `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by`
-    # then names it. A contract deletes it and keeps the peers. An allow keeps
-    # both sides and records exceptions. Kept rows with other open pairs stay
-    # conflicted. A confirm records that two definitions disagree. An allow omits any peer that was
-    # superseded or is a duplicate. A later edit of either memory of an allowed pair is
-    # checked again, and a `confirm` settles no conflict: it takes the two definitions
-    # `memory_id` and `peer_id` name as they read now.
+    # Choose `revise` to keep this memory, `contract` to delete it, `allow` to keep both
+    # sides or `confirm` to record a disagreement between definitions. A `revise`
+    # supersedes the selected peers and names the winner in `superseded_by`. Kept
+    # memories with other open comparisons stay in conflict. An `allow` skips superseded
+    # and duplicate peers. A later edit to an allowed pair is checked again. A `confirm`
+    # settles no conflict and concerns the current text of the two definitions named by
+    # `memory_id` and `peer_id`.
     decision: ResolveDecision
-    # Optional: scope the resolve to one specific peer (revise against just that one),
-    # which must be flagged against it too: conflicted and naming it in its own
-    # conflict_with. If unset, the resolve fans out across the peers flagged against it; a
-    # peer flagged only against other rows is left as it is. An `allow` whose `peer_id` the
+    # Select one peer for a conflict decision or omit this field to include every peer
+    # flagged against the chosen memory. The peer must be in conflict and list the chosen
+    # memory in `conflict_with`. A peer flagged only against other rows is left as it is.
+    # Retiring a memory takes it out of all comparisons. An `allow` whose `peer_id` the
     # memory does not list in conflict_with settles no conflict: it is a decision that
     # two definitions both apply. The two must be live definitions saved for the whole
     # namespace under a `definition/` key that share a name and differ in text (the

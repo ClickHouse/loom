@@ -678,6 +678,7 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     from server.memory.app import conflict_resolver as resolver
     from server.memory.app.conflicts_ops import handle_conflicts_list, handle_conflicts_resolve
     from server.memory.workers.conflict_resolver import run_pass
+    from server.settings import settings
 
     org, _ = wired
     key = "office_session"
@@ -740,6 +741,13 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     monkeypatch.setattr(resolver, "judge", compare)
     monkeypatch.setitem(_SCRIPT, key, ("update", 1.0))
     await _place(ch, org, "s2", key, _vec((211, 0.8), (212, 0.6)), owed=True)
+    # During the handover the old resolver must leave this work for the
+    # new one. It cannot recognise an allowed pair with both links gone.
+    with monkeypatch.context() as paused:
+        paused.setattr(settings, "memory_conflict_resolver_enabled", False)
+        idle = await run_pass()
+        assert idle["judged"] == idle["retired"] == idle["flagged"] == 0
+        assert not seen
     outcome = await run_pass()
     assert outcome["retired"] == 0, outcome
     assert seen and all(third in pair for pair in seen)
