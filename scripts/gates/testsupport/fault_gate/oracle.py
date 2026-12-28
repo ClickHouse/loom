@@ -256,13 +256,16 @@ class Erasure:
         return False
 
     def covers(self, w: Write) -> bool:
-        """Covered: a write of the scope acknowledged before the request was sent."""
+        """Covered: a write of the scope acknowledged before the request was sent. A request
+        no server took erases nothing."""
+        if self.state == "refused":
+            return False
         return self.holds(w) and w.acknowledged() and w.answered < self.t_send
 
     def overlaps(self, w: Write) -> bool:
         """A write whose span meets [t_send, t_done]: present or absent, each wholly. A
         contended scope's writes sent before t_stop count too."""
-        if not self.holds(w):
+        if self.state == "refused" or not self.holds(w):
             return False
         done = self.t_done if self.t_done is not None else float("inf")
         if self.contended and self.t_stop is not None and w.sent < self.t_stop:

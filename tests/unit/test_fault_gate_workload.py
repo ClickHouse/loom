@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,16 +45,19 @@ def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     assert len(writers | {tokens.get("fg-a"), token}) == 4
 
 
-async def test_an_answer_that_never_came_names_the_client_exception() -> None:
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadError])
+async def test_an_answer_that_never_came_names_the_client_exception(
+    error: type[httpx.TransportError],
+) -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused")
+        raise error("refused")
 
     client = Client(Tokens())
     client.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
     answer = await client.call("http://cell", "memory.set", {}, org="fg-a")
     await client.close()
-    assert answer.unknown
-    assert str(answer) == "0 CONNECTION (ConnectError: refused)"
+    assert answer.unknown and answer.unsent == (error is httpx.ConnectError)
+    assert str(answer) == f"0 CONNECTION ({error.__name__}: refused)"
     assert str(Answer(503, None, "BACKEND_UNAVAILABLE")) == "503 BACKEND_UNAVAILABLE"
 
 
@@ -214,6 +218,89 @@ async def test_an_erasure_no_server_took_ends_refused(
     assert (e.state, speaker.state) == ("refused", "refused")
     assert e.accepted is None and answer.code in e.failure_reason
     assert answer.code in speaker.failure_reason
+
+
+@pytest.mark.parametrize(
+    ("unsent", "row", "sends", "state"),
+    [(True, False, 2, "completed"), (False, True, 1, "completed"), (False, False, 1, "refused")],
+)
+async def test_an_erasure_request_with_no_answer(
+    unsent: bool,
+    row: bool,
+    sends: int,
+    state: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A request no connection carried is sent again. One that may have arrived is not: its
+    saga is followed once erasure.list names it, and one it never names is refused, so
+    nothing waits for its end."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[str] = []
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        asked.append(op)
+        done = {"erasure_id": "e-1", "status": "completed"}
+        if op == "erasure.list":
+            return Answer(200, {"results": [{**done, "reference": "fg-1"}] if row else []})
+        if op == "erasure.request" and asked.count(op) == 1:
+            return Answer(0, None, "CONNECTION", unknown=True, error="gone", unsent=unsent)
+        return Answer(200, done)
+
+    monkeypatch.setattr(load.client, "call", call)
+    monkeypatch.setattr(workload, "RESEND_S", 10.0)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert (asked.count("erasure.request"), e.state) == (sends, state)
+    assert ("gone" in e.failure_reason) == (state == "refused")
+
+
+def test_a_refused_erasure_covers_nothing() -> None:
+    """It erased nothing, so the rows of its scope are no residue and their loss is a loss."""
+    w = Write(1, "memory.set", "fg-a", "ns-1", "k", user_id="u-1", status=200, answered=1.0)
+    e = Erasure(2, "user_id", "fg-a", "u-1", 5.0)
+    assert e.covers(w)
+    e.state = "refused"
+    assert not e.covers(w) and not e.overlaps(replace(w, sent=6.0, answered=7.0))
+
+
+def test_a_contended_erasure_met_the_writes_sent_before_its_writers_stopped(
+    tmp_path: Path,
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    e = Erasure(1, "user_id", "fg-a", "u-1", 5.0, contended=True)
+    for n, (sent, answered) in enumerate([(1.0, 2.0), (4.0, 6.0), (7.0, 8.0), (12.0, 13.0)]):
+        load.ledger.writes.append(
+            Write(n, "memory.set", "fg-a", "ns-1", "k", user_id="u-1", sent=sent, answered=answered)
+        )
+    assert load.met(e) == 3
+    e.t_stop = 10.0
+    assert load.met(e) == 2
+
+
+async def test_a_round_of_the_preload_does_not_pass_its_chunks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A round is a call an org, and a hosted rung has hundreds."""
+    orgs = [f"o-{n}" for n in range(500)]
+    load = Workload(7, {"A": "http://a"}, tmp_path, orgs=orgs)
+    sent: list[int] = []
+
+    async def docs(_org: str, _ns: str, keys: list[str], _gate: Any) -> int:
+        sent.append(len(keys))
+        return len(keys) * workload.CHUNKS_PER_DOC
+
+    async def nothing(*_: Any) -> Answer:
+        return Answer(200, {})
+
+    monkeypatch.setattr(load, "_docs", docs)
+    monkeypatch.setattr(load, "_taken", nothing)
+    monkeypatch.setattr(load, "_seed_quiet", nothing)
+    monkeypatch.setattr(load, "_check_preload", lambda: None)
+    out = await load.preload(0, 20_000, 0, lambda plan: ["uri"] * len(plan))
+    await load.client.close()
+    assert out["chunks"] == 20_000 and len(sent) == len(orgs)
 
 
 @pytest.mark.parametrize("refusals", [2, 1_000])

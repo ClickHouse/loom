@@ -37,7 +37,8 @@ REQUESTER = "fault-gate"
 # What a runner's four CPUs answer, over every org. A write of the mix below costs about 1.3
 # CPU seconds over the three servers, two replicas and Keeper, a read about 0.5, and the
 # idle deployment 0.8 CPUs. At a rate past that the servers refuse nearly every request, and
-# the run acknowledges fewer writes, not more.
+# the run acknowledges fewer writes, not more. Once erasures complete, the probe
+# (`Workload._probe`) adds its searches to the readers', one in flight at a time.
 WRITES_PER_S = 1.0
 READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
@@ -50,6 +51,8 @@ RESEND_S = 120.0
 PRELOAD_CALLS = 4
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
+# The chunks the server cuts one of those documents into.
+CHUNKS_PER_DOC = 4
 # What the preload writes in each scope a fault erases: the kinds of write it erases.
 _SEEDS = {
     "user_id": ("memory.set", "memory.update_by_id", "memory.bulk_set", "conversation.append"),
@@ -76,6 +79,8 @@ class Answer:
     unknown: bool = False
     # The client's exception when no answer came (status 0).
     error: str = ""
+    # No connection was made, so no server has the request.
+    unsent: bool = False
 
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
@@ -147,7 +152,14 @@ class Client:
         try:
             r = await self.http.post(f"{url}/v1/{op}", json=body, headers=headers)
         except httpx.HTTPError as e:
-            return Answer(0, None, "CONNECTION", unknown=True, error=f"{type(e).__name__}: {e}")
+            return Answer(
+                0,
+                None,
+                "CONNECTION",
+                unknown=True,
+                error=f"{type(e).__name__}: {e}",
+                unsent=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)),
+            )
         try:
             data = r.json()
         except ValueError:
@@ -619,9 +631,11 @@ class Workload:
         return False
 
     def met(self, e: Erasure) -> int:
-        """The writes in `e`'s scope answered since its request was sent, or still open."""
-        answered = sum(e.holds(w) and w.answered >= e.t_send for w in self.ledger.writes)
-        return answered + sum(e.holds(w) for w in self._in_flight.values())
+        """The writes in `e`'s scope answered since its request was sent, or still open, but
+        those sent once its writers had stopped."""
+        stop = e.t_stop if e.t_stop is not None else float("inf")
+        met = [w for w in self.ledger.writes if w.answered >= e.t_send]
+        return sum(e.holds(w) and w.sent < stop for w in (*met, *self._in_flight.values()))
 
     async def erase(
         self,
@@ -672,15 +686,16 @@ class Workload:
         return e
 
     async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
-        """Send the request, and again while the server refuses it with nothing registered: a
-        busy server answers 503 before the saga's row exists, and no later poll would find
-        it. The cut is the last send's. An answer that never came is not sent again, since the
-        server may still register it, nor is a refusal while erasure.list does not answer
-        whether it did. A request refused for good, or for RESEND_S, leaves `e` refused."""
-        end = time.monotonic() + RESEND_S
-        row: dict[str, Any] | None = {}
+        """Send the request until a server registers it. The cut is the last send's. One no
+        server took (a busy server answers 503 before the saga's row exists, a dead one makes
+        no connection) is sent again once erasure.list answers that the row is absent; one
+        whose outcome is unknown is not, since the server may still register it. A request
+        refused for good, or whose row erasure.list went on missing for RESEND_S, leaves `e`
+        refused."""
+        missing: float | None = None  # when erasure.list first answered without the row
+        send = True
         while True:
-            if row is not None:
+            if send:
                 e.t_send = time.time()
                 e.asked = e.asked or e.t_send
                 a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
@@ -690,20 +705,20 @@ class Workload:
                 self.ledger.other.append(
                     {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
                 )
-                if a.unknown or a.status not in (429, 503):
-                    if 400 <= a.status < 500:
-                        e.state, e.failure_reason = "refused", str(a)
-                    return
+                if 400 <= a.status < 500 and a.status != 429:
+                    break
             # A row the refused request still wrote is there by the time it is sent again.
             await asyncio.sleep(2.0)
             row = await self.listed(e, server)
             if row:
                 self._registered(e, row)
                 return
-            if time.monotonic() > end:
-                if row is not None:
-                    e.state, e.failure_reason = "refused", str(a)
-                return
+            send = row is not None and (a.unsent or (a.status in (429, 503) and not a.unknown))
+            if row is not None:
+                missing = missing if missing is not None else time.monotonic()
+                if time.monotonic() - missing > RESEND_S:
+                    break
+        e.state, e.failure_reason = "refused", str(a)
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]
@@ -753,14 +768,10 @@ class Workload:
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
-        """Poll erasure.status (finding the saga in erasure.list by its reference when the
-        request's answer was lost) until it completes, fails for good, or `until` passes."""
+        """Poll erasure.status until the saga completes, fails for good, or `until` passes."""
         end = time.monotonic() + until
         while e.state == "in_progress" and time.monotonic() < end:
             await asyncio.sleep(2.0)
-            if not e.ref:
-                self._registered(e, await self.listed(e, server) or {})
-                continue
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org
             )
@@ -920,10 +931,13 @@ class Workload:
         made = documents = calls = 0
         while made < chunks:
             batch = []
+            # A round is a call an org, and at a hosted rung the orgs are many.
+            left = math.ceil((chunks - made) / (CHUNKS_PER_DOC * len(self.orgs)))
+            size = min(DOCS_PER_CALL, left)
             for org in self.orgs:
                 calls += 1
-                keys = [f"doc-{n}" for n in range(documents, documents + DOCS_PER_CALL)]
-                documents += DOCS_PER_CALL
+                keys = [f"doc-{n}" for n in range(documents, documents + size)]
+                documents += size
                 batch.append(self._docs(org, schedule.NAMESPACES[calls % 4], keys, gate))
             made += sum(await asyncio.gather(*batch))
             self._check_preload()

@@ -390,8 +390,9 @@ class Runner:
         """The writers of each contended scope stop now; the report counts what its erasure
         met until then."""
         for e in self.wl.ledger.erasures:
-            if e.contended and e.t_stop is None:
-                e.t_stop = time.time()
+            if e.contended:
+                # One that ended before the kill stopped its writers then.
+                e.t_stop = e.t_stop or time.time()
                 self.fact(f"contended_{e.scope_type}_writes", self.wl.met(e))
 
     async def restart_killed(self) -> None:
@@ -740,6 +741,7 @@ class Runner:
                     "contended": e.contended,
                 }
                 for e in wl.ledger.erasures
+                if e.state != "refused"
             ],
             "ch_ports": list(self.d.ch_ports),
         }
