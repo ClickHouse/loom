@@ -44,9 +44,16 @@ READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
 IN_FLIGHT = 24
 TIMEOUT_S = 60.0
-# How long an erasure request or a preload call the server refuses as busy, or a read after
+# How long a preload call or a person's preview the server refuses as busy, or a read after
 # a quiesce it refuses for its rate, is sent again.
 RESEND_S = 120.0
+# How long an erasure request is sent again. A server under the Postgres authority runs its
+# sagas one at a time (LOOM_PG_DEDICATED_LONG_MAX_SESSIONS) and refuses the others, and F4
+# sends one server seven; F4's wait is longer.
+TAKEN_S = 1800.0
+# How long after its answer was lost an erasure request may still get its row: a server that
+# is alive waits LOOM_PG_ACQUIRE_WAIT_MS, 5 s, for the session of a saga, then writes it.
+LOST_S = 10.0
 # The local rung's preload calls in flight, each worth a CPU of work or more.
 PRELOAD_CALLS = 4
 # Documents in one of the preload's knowledge.bulk_add calls.
@@ -675,6 +682,7 @@ class Workload:
             "requester": REQUESTER,
             "reference": f"fg-{e.id}",
         }
+        e.asked = time.time()
         try:
             if scope_type == "speaker":
                 body = await self._speaker_body(org, e)
@@ -687,38 +695,36 @@ class Workload:
         return e
 
     async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
-        """Send the request until a server registers it. The cut is the last send's. One no
-        server took (a busy server answers 503 before the saga's row exists, a dead one makes
-        no connection) is sent again once erasure.list answers that the row is absent; one
-        whose outcome is unknown is not, since the server may still register it. A request
-        refused for good, or whose row erasure.list went on missing for RESEND_S, leaves `e`
-        refused."""
-        missing: float | None = None  # when erasure.list first answered without the row
-        send = True
+        """Send the request until erasure.list names its saga; the cut is the last send's. One
+        no server took (a busy server answers 503 before the saga's row exists, a dead one
+        makes no connection) is sent again once the list answers without the row, and one
+        whose answer was lost once the list has gone on without it for LOST_S. A request
+        refused for good, or that no server took within TAKEN_S, leaves `e` refused."""
+        begun = time.monotonic()
         while True:
-            if send:
-                e.t_send = time.time()
-                e.asked = e.asked or e.t_send
-                a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
-                if 200 <= a.status < 300:
-                    self._seen(e, a.body)
-                    return
-                self.ledger.other.append(
-                    {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
-                )
-                if 400 <= a.status < 500 and a.status != 429:
-                    break
-            # A row the refused request still wrote is there by the time it is sent again.
-            await asyncio.sleep(2.0)
-            row = await self.listed(e, server)
-            if row:
-                self._registered(e, row)
+            e.t_send = time.time()
+            a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
+            if 200 <= a.status < 300:
+                self._seen(e, a.body)
                 return
-            send = row is not None and (a.unsent or (a.status in (429, 503) and not a.unknown))
-            if row is not None:
-                missing = missing if missing is not None else time.monotonic()
-                if time.monotonic() - missing > RESEND_S:
-                    break
+            self.ledger.other.append(
+                {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
+            )
+            if 400 <= a.status < 500 and a.status != 429:
+                break
+            refused = a.unsent or (a.status in (429, 503) and not a.unknown)
+            again = time.monotonic() + (0.0 if refused else LOST_S)
+            row: dict[str, Any] | None = None
+            # None is a list that did not answer, which says nothing of the row.
+            while row is None or time.monotonic() < again:
+                # A row the refused request still wrote is there by the time it is sent again.
+                await asyncio.sleep(2.0)
+                row = await self.listed(e, server)
+                if row:
+                    self._registered(e, row)
+                    return
+            if time.monotonic() - begun > TAKEN_S:
+                break
         e.state, e.failure_reason = "refused", str(a)
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
@@ -783,9 +789,11 @@ class Workload:
 
     def start(self) -> None:
         self.running = True
-        for org in self.orgs:
-            self._tasks.append(asyncio.create_task(self._loop(org, "write", self.write)))
-            self._tasks.append(asyncio.create_task(self._loop(org, "read", self.read)))
+        # Each org's requests fall between the other orgs', and its reads between its writes.
+        for n, org in enumerate(self.orgs):
+            for kind, send, at in (("write", self.write, n), ("read", self.read, n + 0.5)):
+                first = at / self.rate(kind)
+                self._tasks.append(asyncio.create_task(self._loop(org, kind, send, first)))
         self._tasks.append(asyncio.create_task(self._probe()))
         self._tasks.append(asyncio.create_task(self._churn()))
 
@@ -807,14 +815,20 @@ class Workload:
         return sum(self.rates[kind].values())
 
     async def _loop(
-        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[object]]
+        self,
+        org: str,
+        kind: str,
+        send: Callable[[schedule.Op], Awaitable[object]],
+        first: float,
     ) -> None:
+        """`org`'s requests of `kind`, the first after `first` seconds."""
         period = len(self.orgs) / self.rate(kind)
         rates = self.rates[kind] if self.rates is not None else None
         gate = asyncio.Semaphore(IN_FLIGHT)
         pending: set[asyncio.Task[None]] = set()
         # Each op is due a period after the last was due, so time spent sending does not
         # lower the rate; a loop more than a period late starts again from now.
+        await asyncio.sleep(first)
         due = time.monotonic()
 
         async def one(op: schedule.Op) -> None:
@@ -932,17 +946,17 @@ class Workload:
             )
         )
         self._check_preload()
-        made = documents = calls = 0
+        made = documents = rounds = 0
         while made < chunks:
             batch = []
             # A round is a call an org, and at a hosted rung the orgs are many.
             left = math.ceil((chunks - made) / (CHUNKS_PER_DOC * len(self.orgs)))
             size = min(DOCS_PER_CALL, left)
-            for org in self.orgs:
-                calls += 1
-                keys = [f"doc-{n}" for n in range(documents, documents + size)]
+            rounds += 1
+            for n, org in enumerate(self.orgs, start=rounds):
+                keys = [f"doc-{i}" for i in range(documents, documents + size)]
                 documents += size
-                batch.append(self._docs(org, schedule.NAMESPACES[calls % 4], keys, gate))
+                batch.append(self._docs(org, schedule.NAMESPACES[n % 4], keys, gate))
             made += sum(await asyncio.gather(*batch))
             self._check_preload()
             if documents > chunks:  # a chunker that makes none would loop for ever

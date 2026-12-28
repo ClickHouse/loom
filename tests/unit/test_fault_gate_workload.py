@@ -266,6 +266,7 @@ async def test_an_erasure_no_server_took_ends_refused(
 
     monkeypatch.setattr(load.client, "call", call)
     monkeypatch.setattr(workload, "RESEND_S", 0.0)
+    monkeypatch.setattr(workload, "TAKEN_S", 0.0)
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         e = await load.erase("user_id", "fg-a", "u-1")
         with pytest.raises(RuntimeError, match=answer.code):
@@ -274,43 +275,69 @@ async def test_an_erasure_no_server_took_ends_refused(
     speaker = load.ledger.erasures[-1]
     assert (e.state, speaker.state) == ("refused", "refused")
     assert e.accepted is None and answer.code in e.failure_reason
-    assert answer.code in speaker.failure_reason
+    assert answer.code in speaker.failure_reason and speaker.asked
 
 
 @pytest.mark.parametrize(
-    ("unsent", "row", "sends", "state"),
-    [(True, False, 2, "completed"), (False, True, 1, "completed"), (False, False, 1, "refused")],
+    ("unsent", "row_after", "lists", "sends"),
+    # Never sent; the saga's row late; and none, as for a server killed before it wrote one.
+    [(True, math.inf, 1, 2), (False, 6.0, 3, 1), (False, math.inf, 5, 2)],
 )
 async def test_an_erasure_request_with_no_answer(
     unsent: bool,
-    row: bool,
+    row_after: float,
+    lists: int,
     sends: int,
-    state: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A request no connection carried is sent again. One that may have arrived is not: its
-    saga is followed once erasure.list names it, and one it never names is refused, so
-    nothing waits for its end."""
+    """A request no connection carried is sent again at once. One that may have arrived has
+    LOST_S to show its saga's row, and is followed if it does."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    started = clock.monotonic()
     asked: list[str] = []
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
         asked.append(op)
         done = {"erasure_id": "e-1", "status": "completed"}
         if op == "erasure.list":
+            row = clock.monotonic() >= started + row_after
             return Answer(200, {"results": [{**done, "reference": "fg-1"}] if row else []})
         if op == "erasure.request" and asked.count(op) == 1:
             return Answer(0, None, "CONNECTION", unknown=True, error="gone", unsent=unsent)
         return Answer(200, done)
 
     monkeypatch.setattr(load.client, "call", call)
-    monkeypatch.setattr(workload, "RESEND_S", 10.0)
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    with idle_time(asyncio.get_running_loop(), clock):
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
-    assert (asked.count("erasure.request"), e.state) == (sends, state)
-    assert ("gone" in e.failure_reason) == (state == "refused")
+    assert (asked.count("erasure.list"), asked.count("erasure.request")) == (lists, sends)
+    assert e.state == "completed"
+
+
+async def test_the_orgs_send_their_requests_in_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sent together, a period's requests ask for more than the CPUs have, then for nothing."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    sent: list[float] = []
+
+    async def send(op: Op) -> None:
+        sent.append(round(clock.monotonic() - started, 3))
+
+    monkeypatch.setattr(load, "write", send)
+    monkeypatch.setattr(load, "read", send)
+    started = clock.monotonic()
+    with idle_time(asyncio.get_running_loop(), clock):
+        load.start()
+        await asyncio.sleep(7.9)
+        await load.stop()
+    await load.client.close()
+    assert sent == [n / 2 for n in range(16)]
 
 
 def test_a_refused_erasure_covers_nothing() -> None:
@@ -373,9 +400,11 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     orgs = [f"o-{n}" for n in range(500)]
     load = Workload(7, {"A": "http://a"}, tmp_path, orgs=orgs)
     sent: list[int] = []
+    placed: set[tuple[str, str]] = set()
 
-    async def docs(_org: str, _ns: str, keys: list[str], _gate: Any) -> int:
+    async def docs(org: str, ns: str, keys: list[str], _gate: Any) -> int:
         sent.append(len(keys))
+        placed.add((org, ns))
         return len(keys) * workload.CHUNKS_PER_DOC
 
     async def nothing(*_: Any) -> Answer:
@@ -388,6 +417,14 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     out = await load.preload(0, 20_000, 0, lambda plan: ["uri"] * len(plan))
     await load.client.close()
     assert out["chunks"] == 20_000 and len(sent) == len(orgs)
+    # Every org has documents in each namespace, whose names the orgs share.
+    placed.clear()
+    small = Workload(7, {"A": "http://a"}, tmp_path)
+    for name in ("_docs", "_taken", "_seed_quiet", "_check_preload"):
+        monkeypatch.setattr(small, name, getattr(load, name))
+    await small.preload(0, 4_000, 0, lambda plan: ["uri"] * len(plan))
+    await small.client.close()
+    assert placed == {(o, ns) for o in small.orgs for ns in schedule.NAMESPACES}
 
 
 @pytest.mark.parametrize("refusals", [2, 1_000])

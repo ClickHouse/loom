@@ -1767,7 +1767,8 @@ minutes, fails the run. Then the writers and the readers send a request a second
 the four orgs, which the four CPUs of the runner answer while the workers run: past what
 they answer, the servers refuse most writes and the checks below have fewer acknowledged
 ones to judge. Before each kill of a store the gate sends twelve bulk writes, so the kill
-cuts some.
+cuts some, or on ClickHouse-only, where no server writes to replica 2, leaves parts it has
+yet to copy.
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
