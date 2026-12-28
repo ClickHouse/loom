@@ -253,13 +253,16 @@ class Runner:
     async def reconcile(self) -> None:
         """The dry run, then the apply. The deployment keeps its governance journal in the
         Postgres that failed over, the default, so a reconcile that passed says it cannot
-        show which removals the failover lost, and exits 3. The oracle shows it: a removal
-        the promoted node lacks leaves the rows it erased. Any other reason fails the run."""
+        show which removals the failover lost, and exits 3. The oracle judges the removals
+        itself, but for a deleted key a later write set again. Any other reason fails the
+        run."""
         from server.cli.journal_replay import PG_JOURNAL_RESTORED
 
         start = time.monotonic()
         for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
             report = self.d.out / f"reconcile-{mode}.json"
+            for old in (report, report.with_name(f"{report.name}.txt")):
+                old.unlink(missing_ok=True)  # an earlier run's, which the command refuses
             args = ("--restored", "postgres", "--point", self.point, "--report", str(report))
             await self.blocking(
                 functools.partial(
@@ -836,6 +839,4 @@ def stop_times(
 
 
 def write_artifact(path: Path, runner: Runner) -> None:
-    import json
-
     path.write_text(json.dumps(runner.report, indent=2, default=str))
