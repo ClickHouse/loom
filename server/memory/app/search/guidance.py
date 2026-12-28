@@ -583,12 +583,16 @@ async def label_withheld(
     ):
         return set()
     held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    # The sets read on the caller's own rows alone count: the head names its writer.
+    readable = held.readable_sets
     keys = {
         i: (input.org, *doc_key(hit, input.namespace))
         for i, hit in enumerate(hits)
         if _head_tested(hit)
         and (
-            _reads_a_set_of(held, stored[i]) if is_shadow(stored[i]) else held.leaves_out(stored[i])
+            bool(readable.get(stored[i])) or stored[i] in held.capped
+            if is_shadow(stored[i])
+            else held.leaves_out(stored[i])
         )
     }
     rows: dict[IdentityKey, dict[str, Any]] | None = {}
@@ -599,12 +603,6 @@ async def label_withheld(
             guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
         )
     return await _label_denied(input, hits, keys, rows)
-
-
-def _reads_a_set_of(held: label_scope.LabelScope, shadow: str) -> bool:
-    """Whether `held` may read a row of `shadow` by its head: it reads a label set there,
-    judges its sets in SQL, or reads some on the reader's own rows alone."""
-    return bool(held.shadows.get(shadow) or held.own_only.get(shadow)) or shadow in held.capped
 
 
 async def _label_denied(

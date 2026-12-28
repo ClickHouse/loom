@@ -6,7 +6,8 @@ pool, key match and the digest descent rank search documents by the memory row e
 the entities the mention boost weighs and of a chunk's parent classes take the same term on
 the embeddings, and the read of their usage counters the writer column of `loom.memory`. A
 hit of the caller's own row is labelled by the shadow it is stored in, and under the
-Postgres authority the heads a hit is checked against keep the caller's own by writer."""
+Postgres authority the heads a hit is checked against keep the caller's own by writer, and
+the private fold reads its heads in the shadow too."""
 
 from __future__ import annotations
 
@@ -232,11 +233,13 @@ async def test_the_postgres_heads_a_hit_is_checked_against_keep_the_readers_own(
 async def test_a_set_chunks_postgres_row_is_the_readers_own(
     earlier: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the private fold, under the Postgres authority, keeps no value of the
-    caller's own head of a set that carries items, so none of its set chunks folds; or
-    keeps another writer's head of the set."""
+    """Fails when the private fold, under the Postgres authority, reads no head in the
+    shadow the scope reads, so none of the caller's own set chunks of a set that carries
+    items folds; keys a shadow head by the shadow, where the fold looks it up by the
+    namespace; or keeps another writer's head of the set."""
     from server.core import pg
     from server.memory.app.retrieval import pool
+    from server.memory.domain.search_types import RowKey
     from server.memory.store import pg_memory
 
     def head(key: str, actor: str) -> dict[str, Any]:
@@ -253,13 +256,21 @@ async def test_a_set_chunks_postgres_row_is_the_readers_own(
             "actor": actor,
         }
 
-    heads = [head("mine", ME), head("theirs", OTHER)]
+    stored = {
+        (ORG, SHADOW, "a", "u1", "s1", k): head(k, a) for k, a in (("mine", ME), ("theirs", OTHER))
+    }
 
-    async def heads_by_keys(_keys: Any) -> dict[tuple[str, ...], dict[str, Any]]:
-        return {(h["memory_key"],): h for h in heads}
+    async def heads_by_keys(keys: Any) -> dict[tuple[str, ...], dict[str, Any]]:
+        # the heads of the exact keys asked for, as the statement joins them
+        return {k: stored[k] for k in keys if k in stored}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     q = SimpleNamespace(scope="private", org=ORG, namespace=NS, label=SCOPE)
-    values = await pool._row_values(None, q, heads)  # type: ignore[arg-type]
-    assert [key.memory_key for key in values] == ["mine"]
+    # The served rows of the embeddings name no namespace.
+    rows = [
+        {"agent": "a", "user_id": "u1", "session_id": "s1", "memory_key": k}
+        for k in ("mine", "theirs")
+    ]
+    values = await pool._row_values(None, q, rows)  # type: ignore[arg-type]
+    assert values == {RowKey(NS, "a", "u1", "s1", "mine"): (f"mine of {ME}", "semantic")}
