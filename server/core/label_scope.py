@@ -114,11 +114,11 @@ QUESTION_READERS_MIGRATION: Final = 468
 # removes it with its next write or delete of the shared one.
 KEPT_SIDES_MIGRATION: Final = 477
 # The first build whose conversation plane holds a turn in its target's derived shadow
-# (schemas/migrations/498_turn_per_item_gate.sql, no statement): it numbers, dedupes,
+# (schemas/migrations/499_turn_per_item_gate.sql, no statement): it numbers, dedupes,
 # saves and erases such a turn with its thread's, and never compacts it into a summary. A
 # turn drawn from per-item reads is stored with its items only once every live build runs
 # it.
-TURN_PER_ITEM_MIGRATION: Final = 498
+TURN_PER_ITEM_MIGRATION: Final = 499
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the

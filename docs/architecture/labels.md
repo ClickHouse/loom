@@ -4311,7 +4311,7 @@ write is. `loom doctor --rollback-to` refuses a rollback below it while a task, 
 event, run, run intent, run board row or run check carries a line with items
 (`rollback_task_lines`).
 
-A build before `label_scope.TURN_PER_ITEM_MIGRATION` (migration 498) would fold a turn its
+A build before `label_scope.TURN_PER_ITEM_MIGRATION` (migration 499) would fold a turn its
 thread's derived shadow holds into a compaction summary every reader of the thread reads,
 number it apart from its thread and leave it behind when its session is deleted: a turn
 whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
