@@ -458,11 +458,12 @@ def test_tiers_select_sections_and_budget_trims_whole_rows_largest_first() -> No
 
 async def _file_rows(paths: list[str]) -> dict[str, dict[str, Any]]:
     """`file_rows_for_paths` of an index that holds every path, by the language the
-    ingest detects from it; no row names the commit it was written at."""
+    ingest detects from it; no row names the commit or the blob it was written from."""
     from server.code.app.index.ingest_parse import detect_lang
 
     return {
-        p: {"lang": detect_lang(p, b""), "index_error": "", "indexed_commit": ""} for p in paths
+        p: {"lang": detect_lang(p, b""), "index_error": "", "indexed_commit": "", "blob_sha": ""}
+        for p in paths
     }
 
 
@@ -3618,7 +3619,7 @@ class _FileRowsRepo(_LaneRepo):
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
-        row = {"index_error": "", "indexed_commit": ""}
+        row = {"index_error": "", "indexed_commit": "", "blob_sha": ""}
         return {p: {**row, **r} for p, r in self.rows.items() if p in paths}
 
 

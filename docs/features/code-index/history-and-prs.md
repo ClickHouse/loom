@@ -509,7 +509,8 @@ values are tried in this order:
     place a line because rows of a file the request reads may not be the running parser's
     (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old side
-    and the commit the index rows are at, and whose lines are not placed there (below);
+    and the commit the index rows are at, and whose lines are not placed there, or whose
+    rows hold another version of the file than that commit's (below);
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
     the ingest reads for its symbols and does not refuse;
   - `symbols:index_error:<n>` for changed source files, or files in no language, whose
@@ -678,22 +679,23 @@ At most 50 such files of a brief are read, and a file is not placed when either 
 no file at its path, its change has more than 10,000 hunks, or the diff quotes its path (a
 name holding a quote, a backslash or a control character). Such a file whose lines are not
 placed, and every such file of an open PR, is `drifted`: the brief reads it as unread and
-places no line. So is a changed source file whose live row a commit after the rows' commit
-wrote: the reconcile's heal and the re-chunk write at the branch head before the ingest
-walks the commits between, so its rows hold neither commit's lines. A commit the mirror does
-not hold counts as after it. `degraded` then names `code_index: file_rows_ahead`, and the
-brief is served unstored until a read after the walk passes that commit. A diff the caller
-sends (`pr_diff`) may name a base the mirror does not hold, so its drift is read off the
-blobs it names: a file is drifted when the old blob its `index` line names is not the file
-at the path its lines are placed on (its new path; its old one for a file the diff deletes)
-at the commit the rows are at (one `git ls-tree`). A file that arrives at its path (one the
-diff adds, or a rename's or a copy's new path) is drifted only when that commit holds
-another file there; with none, no row holds its lines. A file git names with no `index` line
-and no hunk (a rename, a copy or a mode change that changes no line) has no line to place,
-nor does a post-image sent with no diff. A file with hunks and no `index` line, as in a diff
-not made by git, is drifted, as is a file two sections of the diff change (a series of
-patches). A function the PR changes in a test file is not listed: it is no coverage
-obligation.
+places no line. So is a changed source file whose live row holds another blob than the file
+at the rows' commit: the reconcile's heal and the re-chunk write at the branch head while
+the ingest's walk is behind it, and a commit past the per-commit file cap leaves a file at
+an older blob, so its rows hold other lines. One `git cat-file --batch-check` reads those
+blobs, and a row the rows' commit wrote is not read against it. `degraded` then names
+`code_index: file_rows_drifted`, and the brief is served unstored until the rows catch up. A
+diff the caller sends (`pr_diff`) may name a base the mirror does not hold, so its drift is
+read off the blobs it names: a file is drifted when the old blob its `index` line names is
+not the file at the path its lines are placed on (its new path; its old one for a file the
+diff deletes) at the commit the rows are at (one `git ls-tree`). A file that arrives at its
+path (one the diff adds, or a rename's or a copy's new path) is drifted only when that
+commit holds another file there; with none, no row holds its lines. A file git names with no
+`index` line and no hunk (a rename, a copy or a mode change that changes no line) has no
+line to place, nor does a post-image sent with no diff. A file with hunks and no `index`
+line, as in a diff not made by git, is drifted, as is a file two sections of the diff change
+(a series of patches). A function the PR changes in a test file is not listed: it is no
+coverage obligation.
 
 A host without the repository's mirror starts no git for a brief it builds from the ledger
 or from a posted post-image, and no clone. `degraded` names each read it did not make with

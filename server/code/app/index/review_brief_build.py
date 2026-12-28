@@ -11,7 +11,6 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.app.index.newer_content import newer_paths
 from server.code.app.index.pr_overlay import (
     HEAD_MOVED,
     NO_GIT_MIRROR,
@@ -1771,7 +1770,7 @@ class MergedDiff:
     # the namespace's indexed head (`git_head`); '' when unread
     head: str
     # the changed source files that differ between the merge and the rows' commit, or whose
-    # rows a later commit wrote
+    # rows hold another blob than the rows' commit (`_rows_off`)
     drifted: tuple[str, ...]
     # the `-U0` hunks since the merge of those of them whose lines can be placed
     since: dict[str, list[lines_since.Hunk]]
@@ -1795,7 +1794,7 @@ async def merged_diff(
 ) -> MergedDiff:
     """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed files
     that drifted between the merge and `rows_at`, the commit the index rows are at (else the
-    head), or whose rows a later commit wrote (`_rows_ahead`), and the hunks since the merge
+    head), or whose rows hold another blob (`_rows_off`), and the hunks since the merge
     of those it can place (`_hunks_since`). The drift of a test file is read only with
     `tests`: the brief reads none as a subject. Every read that fails or is not made on a
     host without the mirror (`git_dir` empty, `gap` why) is noted, so what it built is not
@@ -1808,10 +1807,10 @@ async def merged_diff(
     drifted, drift_failed = await _drift(
         git_dir, merge_sha, rows_at or head, paths, path_prefixes, gap, tests=tests
     )
-    ahead, ahead_failed = await _rows_ahead(
+    off, off_failed = await _rows_off(
         repo, org, ns, git_dir, rows_at or head, paths, path_prefixes, tests=tests
     )
-    placeable = tuple(p for p in drifted if p not in ahead)
+    placeable = tuple(p for p in drifted if p not in off)
     # an unread diff has no line to place
     since, since_failed = (
         await _hunks_since(git_dir, merge_sha, rows_at or head, placeable) if diff else ({}, "")
@@ -1821,9 +1820,9 @@ async def merged_diff(
         diff,
         diff_failed,
         head,
-        tuple(sorted({*drifted, *ahead})),
+        tuple(sorted({*drifted, *off})),
         since,
-        drift_failed or ahead_failed or since_failed,
+        drift_failed or off_failed or since_failed,
     )
 
 
@@ -1875,7 +1874,7 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...], *, tests: bool = F
     }
 
 
-async def _rows_ahead(
+async def _rows_off(
     repo: Any,
     org: str,
     ns: str,
@@ -1886,30 +1885,41 @@ async def _rows_ahead(
     *,
     tests: bool = False,
 ) -> tuple[set[str], str]:
-    """(the changed paths a drift read checks whose live file row a commit after `rows_at`
-    wrote, `newer_content.newer_paths`; the read's failure, `failure_cause`). The heal and
-    the re-chunk write a file at the branch head before the walk reaches the commits
-    between, so the rows of such a file hold lines of neither commit: it is drifted, and
-    noted so the brief built over it is not kept, and a read after the walk passes that
-    commit builds it again."""
+    """(the changed paths a drift read checks whose live file row holds another blob than
+    the file at `rows_at`; the read's failure, `failure_cause`). The heal and the re-chunk
+    write a file at the branch head while the walk is behind it, and a commit past the
+    per-commit file cap leaves a file at an older blob, so such a file's rows hold other
+    lines than `rows_at`'s: it is drifted, and noted so what was built over it is not kept
+    and a read after the rows catch up builds it again. A row `rows_at` wrote, or one that
+    names no blob, is not checked."""
     from server.code.app.index import gitrepo
 
     src = sorted(_drift_paths(paths, prefixes, tests=tests))
     if not (src and git_dir and rows_at):
         return set(), ""
     try:
-        ahead = await newer_paths(
-            repo, org, ns, git_dir, rows_at, src, is_ancestor=gitrepo.is_ancestor, missing=True
-        )
+        # a heal's row written a moment ago through another replica
+        with ch.own_write_reads():
+            rows = await repo.file_rows_for_paths(org, ns, src)
     except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
         degradations.partial("code_index", "file_rows_unread", e)
-        logger.info("review_brief: file rows at %s not read: %s", rows_at[:12], e)
         return set(), failure_cause("file_rows_for_paths", e)
-    if ahead:
-        degradations.partial(
-            "code_index", "file_rows_ahead", f"{len(ahead)} indexed after {rows_at[:12]}"
-        )
-    return ahead, ""
+    stored = {
+        path: row["blob_sha"]
+        for path, row in rows.items()
+        if row["blob_sha"] and row["indexed_commit"] != rows_at
+    }
+    if not stored:
+        return set(), ""
+    try:
+        held = (await gitrepo.blob_ids_at(git_dir, [rows_at], set(stored)))[rows_at]
+    except (gitrepo.GitError, OSError) as e:  # named in the symbols section, as `_drift`'s
+        degradations.partial("git_mirror", "drift_unread", e)
+        return set(), failure_cause("git_cat_file", e)
+    off = {path for path, blob in stored.items() if held.get(path) != blob}
+    if off:
+        degradations.partial("code_index", "file_rows_drifted", f"{len(off)} not at {rows_at[:12]}")
+    return off, ""
 
 
 def _no_mirror(op: str, effect: str, gap: str) -> str:
@@ -2151,6 +2161,8 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
+        off, off_failed = await _rows_off(repo, org, ns, git_dir, head, paths, path_prefixes)
+        drifted, drift_failed = tuple(sorted({*drifted, *off})), drift_failed or off_failed
         diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(
             org=org,

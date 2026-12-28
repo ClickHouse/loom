@@ -228,7 +228,7 @@ async def _ingest_commit_files(
     before the pass deadline, so the pass stops between rounds (each flushed)
     and never dies holding unsaved work. With `owed`, each round's paths are
     recorded there (`reconcile.owe_symbols`) before the round writes them. A
-    file whose live row a newer commit wrote is left as it is (`newer_content`):
+    file whose live row a newer commit wrote is kept as it is (`newer_content`):
     it counts as done and among the changed paths, which the risk refresh reads."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 

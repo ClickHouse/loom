@@ -1448,9 +1448,10 @@ before it answers, and escapes every label.
 
   At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
   file of a merged pull request that changed since the merge in a way its lines cannot be
-  placed is listed too (`drifted_since_merge`). A pull request's diff is read up to
-  200,000 characters, whole files first, and the summary counts the source files left out
-  (`diff_cut`). [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
+  placed, or whose index rows hold another version than the indexed commit's, is listed too
+  (`drifted_since_merge`). A pull request's diff is read up to 200,000 characters, whole
+  files first, and the summary counts the source files left out (`diff_cut`).
+  [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`

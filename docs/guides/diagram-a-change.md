@@ -108,9 +108,10 @@ says what was drawn and what was cut.
   side was read, a function whose name the file holds a different number of times before
   and after the change (an overload or a property setter added or removed) holds none of
   the lines added in it, so a run there is listed even when the function is highlighted.
-  For a merged pull request `unplaced` also lists a file that changed again since the
-  merge in a way its lines cannot be placed on the indexed commit (`drifted_since_merge`
-  in `causes`).
+  For a merged pull request `unplaced` also lists a file that changed again since the merge
+  in a way its lines cannot be placed on the indexed commit, or whose index rows hold
+  another version than that commit's (`drifted_since_merge` in `causes`); the latter is
+  noted as `code_index: file_rows_drifted` in `degraded`, and the diagram is not cached.
 - `epistemic: "lower_bound"` means the diagram may miss nodes or edges; `causes` says
   why ([reading an answer](../features/code-index/overview.md#reading-an-answer)).
 
