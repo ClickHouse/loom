@@ -154,7 +154,7 @@ import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./T
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import { CatchUpTab } from "./code/CatchUp";
-import { SettingsTab } from "./code/SettingsTab";
+import { type PendingSettings, SettingsTab } from "./code/SettingsTab";
 import { ReviewBriefDrawer } from "./code/ReviewBriefDrawer";
 import { OpenPrDialog } from "../flows/OpenPrDialog";
 import { prNumberOf } from "../lib/codeWords";
@@ -304,28 +304,36 @@ export function CodeView() {
 
   // Keep deadlines on the list page. Returning to the list and opening the
   // entry again must not leave a stale status in Health or Access.
-  const [deadlines, setDeadlines] = useState<Record<string, number | null>>({});
+  const [pending, setPending] = useState<Record<string, PendingSettings>>({});
   const statusKey = current ? indexStatusKey(current) : "";
-  const refreshAt = deadlines[statusKey] ?? null;
-  const settingsSaved = (deadline: number) => {
+  const settingsSaved = (change: PendingSettings) => {
     forgetShared(statusKey);
-    setDeadlines((all) => ({ ...all, [statusKey]: deadline }));
+    setPending((all) => ({
+      ...all,
+      [statusKey]: { ...change, orgReadable: change.orgReadable ?? all[statusKey]?.orgReadable },
+    }));
     load();
   };
   useEffect(() => {
-    if (refreshAt === null) return;
-    const timer = window.setTimeout(
-      () => {
-        forgetShared(statusKey);
-        setDeadlines((all) => ({ ...all, [statusKey]: null }));
-      },
-      Math.max(0, refreshAt - Date.now()),
+    const timers = Object.entries(pending).map(([key, change]) =>
+      window.setTimeout(
+        () => {
+          forgetShared(key);
+          setPending((all) => {
+            if (all[key] !== change) return all;
+            const next = { ...all };
+            delete next[key];
+            return next;
+          });
+        },
+        Math.max(0, change.deadline - Date.now()),
+      ),
     );
     return () => {
-      window.clearTimeout(timer);
-      forgetShared(statusKey);
+      for (const timer of timers) window.clearTimeout(timer);
+      for (const key of Object.keys(pending)) forgetShared(key);
     };
-  }, [refreshAt, statusKey]);
+  }, [pending]);
   const siblings = useMemo(
     () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
     [repos, current],
@@ -351,7 +359,7 @@ export function CodeView() {
   if (selected && current) {
     return (
       <RepoDetail
-        refreshAt={refreshAt}
+        pendingSettings={pending[statusKey]}
         onSettingsSaved={settingsSaved}
         repo={current}
         siblings={siblings}
@@ -2295,7 +2303,7 @@ const CODE_TABS = ["health", "explore", "packs", "catch-up", "settings", "access
 type CodeTab = (typeof CODE_TABS)[number];
 
 function RepoDetail({
-  refreshAt,
+  pendingSettings,
   onSettingsSaved,
   repo,
   siblings,
@@ -2304,8 +2312,8 @@ function RepoDetail({
   onSwitch,
   onJoined,
 }: {
-  refreshAt: number | null;
-  onSettingsSaved: (deadline: number) => void;
+  pendingSettings?: PendingSettings;
+  onSettingsSaved: (change: PendingSettings) => void;
   repo: CodeRepoSummary;
   siblings: CodeRepoSummary[];
   selfService?: boolean;
@@ -2459,14 +2467,14 @@ function RepoDetail({
             id={id}
             repo={repo}
             selfService={selfService}
-            initialRefreshAt={refreshAt}
+            initialRefreshAt={pendingSettings?.deadline ?? null}
             onChanged={onSettingsSaved}
           />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab
             key={entryKey}
-            settling={refreshAt !== null}
+            pendingOrgReadable={pendingSettings?.orgReadable}
             id={id}
             siblings={siblings}
             repo={repo}
@@ -2675,7 +2683,7 @@ function RepositorySettings({
   repo: CodeRepoSummary;
   selfService: boolean;
   initialRefreshAt: number | null;
-  onChanged: (deadline: number) => void;
+  onChanged: (change: PendingSettings) => void;
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
@@ -3918,7 +3926,7 @@ export function AccessTab({
   siblings = [],
   repo: repoRow,
   selfService = true,
-  settling = false,
+  pendingOrgReadable,
   onRetired,
   onChanged,
 }: {
@@ -3927,7 +3935,7 @@ export function AccessTab({
   repo?: CodeRepoSummary;
   /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
   selfService?: boolean;
-  settling?: boolean;
+  pendingOrgReadable?: boolean;
   onRetired?: () => void;
   /** The repository list's re-read, after a retirement that left this branch. */
   onChanged?: () => void;
@@ -3964,7 +3972,7 @@ export function AccessTab({
           if (live()) setReadError(e);
         });
     },
-    [id.org, id.namespace, settling, readAttempt],
+    [id.org, id.namespace, pendingOrgReadable, readAttempt],
   );
 
   const load = useCallback(
@@ -4286,9 +4294,10 @@ export function AccessTab({
                 </div>
               )}
             </div>
-            {settling && (
+            {pendingOrgReadable !== undefined && pendingOrgReadable !== orgReadable && (
               <p role="status" className="mt-3 text-sm text-text-muted">
-                The join rule may still show the previous read access while replicas refresh.
+                Org-wide reading was turned {pendingOrgReadable ? "on" : "off"}. Access may differ while replicas
+                refresh.
               </p>
             )}
             {readError ? (

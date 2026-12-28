@@ -241,6 +241,11 @@ function rows(
   }));
 }
 
+export interface PendingSettings {
+  deadline: number;
+  orgReadable?: boolean;
+}
+
 export function SettingsTab({
   id,
   canEdit = false,
@@ -252,7 +257,7 @@ export function SettingsTab({
   canEdit?: boolean;
   operator?: boolean;
   initialRefreshAt?: number | null;
-  onChanged?: (deadline: number) => void;
+  onChanged?: (change: PendingSettings) => void;
 }) {
   const [editing, edit] = useState<EditableRow | null>(null);
   // undefined while the read is out; null when the server answers none.
@@ -369,7 +374,10 @@ export function SettingsTab({
             setRefreshAt(deadline);
             setRefreshing(true);
             retry((n) => n + 1);
-            onChanged?.(deadline);
+            onChanged?.({
+              deadline,
+              orgReadable: editing.field === "org_readable" ? !settings.org_readable : undefined,
+            });
           }}
         />
       )}

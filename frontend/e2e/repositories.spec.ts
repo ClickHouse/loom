@@ -899,6 +899,13 @@ test("a maintainer changes only the branch's dependencies in Settings", async ({
   await save.click();
   await expect(dialog).toBeHidden();
   expect(updates).toEqual([{ consumer: "loom-ui", org: "dev", namespace, depends_on: ["code-library"] }]);
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({ json: namespaceInfo(namespace, { kind: "code" }) }),
+  );
+  await page.getByRole("tab", { name: "Access" }).click();
+  const rule = page.getByRole("region", { name: "How people join" });
+  await expect(rule.getByText("How people join")).toBeVisible();
+  await expect(rule.getByText(/while replicas refresh/)).toHaveCount(0);
 });
 
 test("Access reads the branch setting again after a maintainer changes org-wide reading", async ({ page }) => {
