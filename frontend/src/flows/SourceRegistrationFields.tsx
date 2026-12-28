@@ -23,7 +23,6 @@ import {
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
   AUDIENCE_OPTIONS,
-  AUDIENCE_PLACEHOLDER,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
@@ -52,6 +51,7 @@ import {
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
+  RECORDING_WHO_READS,
   retentionNotReady,
   sharedOnlyKind,
   STORE_WORDS,
@@ -201,10 +201,10 @@ function SourceFields({
   }
 }
 
-/** A recording source's fields: whose meetings it reads, who reads the copies, and its
- *  recording links, which only attendees turns off with the sentence the server answers.
- *  `edit`: a stored source's, whose audience is shown and never changed, and whose links
- *  Privacy and retention sets. */
+/** A recording source's fields: whose meetings it reads, who reads the copies (its Who
+ *  reads choice, which is its audience), and its recording links, which Per item turns off
+ *  with the sentence the server answers. `edit`: a stored source's, whose audience is shown
+ *  and never changed, and whose links Privacy and retention sets. */
 export function RecordingFields({ form, set, edit = false }: { form: SourceForm; set: SetField; edit?: boolean }) {
   const scoped = form.recordingScope !== "ids";
   const attendees = attendeesOnly(form);
@@ -302,22 +302,15 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
           <p className="mt-1 text-xs text-text-muted">{AUDIENCE_FIXED_TEXT}</p>
         </div>
       ) : (
-        <div>
-          <Select
-            id="ksrc-audience"
-            label="Who reads the copies"
-            value={form.audience || (scoped ? undefined : "namespace")}
-            placeholder={AUDIENCE_PLACEHOLDER}
-            onSelect={chooseAudience}
-            options={AUDIENCE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            aria-describedby={attendees ? "ksrc-attendees-only" : undefined}
-          />
-          {attendees && (
-            <p id="ksrc-attendees-only" className="mt-1 text-xs text-text-muted">
-              {ATTENDEES_ONLY_TEXT}
-            </p>
-          )}
-        </div>
+        // Listed meetings start read by the namespace; a scope that reads people starts
+        // with no choice, which keeps Check off until one is made.
+        <ChoiceGroup
+          label="Who reads"
+          value={form.audience || (scoped ? "" : "namespace")}
+          onChange={chooseAudience}
+          options={RECORDING_WHO_READS}
+          description={attendees ? ATTENDEES_ONLY_TEXT : undefined}
+        />
       )}
       {attendees && (
         <div>

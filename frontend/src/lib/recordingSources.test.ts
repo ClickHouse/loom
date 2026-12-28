@@ -127,6 +127,22 @@ describe("a recording source's config", () => {
     expect(everyone.recording_links).toBe(true);
     expect(everyone.retention).toEqual({ retention_days: 30 });
   });
+
+  // Fails when a recording add sends `access`, which the server reads from the audience,
+  // whatever path the form holds.
+  it("sends no access for a recording source, whose audience decides who reads", () => {
+    for (const audience of ["participants", "namespace"] as const)
+      for (const access of ["mirrored", "observed", "namespace", ""] as const) {
+        const body = sourceAddBody(
+          "o",
+          "ns",
+          recording({ recordingScope: "account", audience, access }),
+          true,
+        ) as Record<string, unknown>;
+        expect(body).not.toHaveProperty("access");
+        expect(body.config).toMatchObject({ audience });
+      }
+  });
 });
 
 describe("a recording refusal", () => {
@@ -141,7 +157,7 @@ describe("a recording refusal", () => {
     const f = recording({ audience: "participants" });
     expect(recordingRefusalText({ reason: "not_governable", message: "retention" }, f)).toBe(ATTENDEES_ONLY_TEXT);
     expect(recordingRefusalText({ reason: "mirrored_sources_off" }, f)).toBe(
-      "Only attendees needs mirrored sources, which are off or not ready yet on this deployment",
+      "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment",
     );
     expect(recordingRefusalText({ reason: "not_governable" }, { ...f, audience: "namespace" })).toBeNull();
     const over = "The account has more than 10 active users";

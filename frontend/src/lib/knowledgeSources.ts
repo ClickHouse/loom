@@ -5058,8 +5058,15 @@ export const AUDIENCE_OPTIONS: readonly { value: RecordingAudience; label: strin
   { value: "namespace", label: "Everyone in the namespace" },
   { value: "participants", label: "Only attendees" },
 ];
-/** The audience select before a choice: a scope other than listed meetings needs one. */
-export const AUDIENCE_PLACEHOLDER = "Who reads the copies";
+/** What Per item means for a recording source, whose meetings have no sharing list. */
+export const RECORDING_PER_ITEM_LINE =
+  "Only attendees: each meeting's host, its participants with an email, and the groups you name";
+/** A recording add's Who reads choice, which is its `config.audience`: each path in the
+ *  Library column's word, Per item with what it means for a meeting. */
+export const RECORDING_WHO_READS: readonly { value: RecordingAudience; label: string; hint?: string }[] = [
+  { value: "namespace", label: pathWord({ access: "namespace" }) },
+  { value: "participants", label: pathWord({ access: "mirrored" }), hint: RECORDING_PER_ITEM_LINE },
+];
 /** The server's `recording_scope.ATTENDEES_ONLY_TEXT`, word for word: the form shows it under
  *  Only attendees, and a refused control on such a source answers it. */
 export const ATTENDEES_ONLY_TEXT =
@@ -5071,9 +5078,9 @@ export const MAX_AUDIENCE_GROUPS = 20;
 
 /** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
-/** Why a group on an attendees-only source's lists admits nobody. */
+/** When a group on an attendees-only source's lists admits its members. */
 export const AUDIENCE_GROUPS_HELP =
-  "Each group goes on every copy's list, but the meeting store does not report who is in a group and Loom reads no group's members for this source, so a group admits nobody.";
+  "Each group goes on every copy's list, but the meeting store does not report who is in a group: a group admits its members only once the source takes its group evidence from the org's identity source, and nobody until then.";
 
 /** Why the retention switch is off for a source only attendees read. */
 export const ATTENDEES_NO_RETENTION = "Retention does not apply to a source only attendees read.";
@@ -5192,7 +5199,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
+    return "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5292,7 +5299,7 @@ export const EDIT_RECORDING_LABEL = "Edit settings";
  *  `recording_scope.AUDIENCE_CHANGE_TEXT` word for word, with the field named as the form
  *  names it. */
 export const AUDIENCE_FIXED_TEXT =
-  "Who reads the copies cannot change on a source: remove the source and add it again with the other audience. The new source writes every meeting again where that audience reads it, and the removed source's copies retire with it.";
+  "Who reads the copies cannot change on a recording source: remove the source and add it again with the other audience. The new source writes again only the meetings within its backfill_days that the meeting store still holds, and the removed source's copies retire with it. Decisions a person confirmed, pinned or edited from those copies stay where they are, so after a narrowing the namespace still reads them until a writer deletes them.";
 
 /** The add form's recording fields as a source's stored config fills them, for its edit. */
 export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
@@ -5889,8 +5896,9 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(retention ? { retention } : {}),
           ...duplicateReason(f),
           // Namespace is the add's default, so it is never sent: an older server would name
-          // the key in `ignored_args` of an add it stored as asked.
-          ...(f.access && f.access !== "namespace" ? { access: f.access } : {}),
+          // the key in `ignored_args` of an add it stored as asked. A recording source's
+          // readers follow its audience, which the server reads `access` from.
+          ...(f.kind !== "recording" && f.access && f.access !== "namespace" ? { access: f.access } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),

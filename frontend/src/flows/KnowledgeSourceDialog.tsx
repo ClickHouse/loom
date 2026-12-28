@@ -775,7 +775,9 @@ function SourceRegistration({
         return;
       }
       if (dryRun) {
-        const paths = out.paths?.length ? out.paths : null;
+        // A recording source's Who reads is its audience, chosen in the form: an older
+        // server's offers for it are not a second choice.
+        const paths = out.paths?.length && form.kind !== "recording" ? out.paths : null;
         setChecked({
           fingerprint,
           probe: out.probe,
@@ -1061,8 +1063,11 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {/* Who reads: before a check, what it will offer; after one, its offers. */}
-      {!worker && form.credentialMode === "shared" && !(checked && answered) && <p>{WHO_READS_BEFORE_CHECK}</p>}
+      {/* Who reads: before a check, what it will offer; after one, its offers. A recording
+          source chooses it in its fields. */}
+      {!worker && form.credentialMode === "shared" && form.kind !== "recording" && !(checked && answered) && (
+        <p>{WHO_READS_BEFORE_CHECK}</p>
+      )}
       {!worker && checked && answered && offers && (
         <ChoiceGroup
           label="Who reads"
