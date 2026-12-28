@@ -129,7 +129,9 @@ class ExposureRoot:
 
     id: str
     title: str  # '' when no read gave it
-    kind: Literal["page", "database", "data_source"]
+    # `container`: a root of a kind with no page tree, as a source names it (a folder, a
+    # repository, a container a worker lists).
+    kind: Literal["page", "database", "data_source", "container"]
     items: int | None  # None when not counted
 
 

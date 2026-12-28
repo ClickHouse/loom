@@ -26040,6 +26040,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
       gate does not check this rule.
 
+1044. **A collection-wide source's acknowledgement** (`514_collection_wide_ack_gate.sql`,
+      statement-free; `exposure.COLLECTION_WIDE_ACK_MIGRATION`). A source read by every
+      reader of its collection keeps, in its options, the acknowledgement of a person who
+      confirmed what it exposes and how many people read it (`collection_wide_ack`), a
+      worker, push or table source's declaration of its upstream's rights
+      (`upstream_rights`), and the time an acknowledgement fell due (`ack_due_at`). N-1
+      reads none of them. Its rewrite of a source holding its own credential (a pause, an
+      update) builds the options from the fields it knows and drops them, and so does its
+      assignment that changes a worker source, which encodes the row again from the call;
+      any other N-1 rewrite of a worker row keeps them in its history options. Its add,
+      update and assignment name
+      `collection_wide_ack` and `upstream_rights` in `ignored_args`. Its `grants.create`
+      refuses `dry_run` or `preview_sha256` outside a grant to `public` (422
+      `nothing_to_preview`), while its invitation and approval name both in
+      `ignored_args` and would run a dry run for real, so N's dashboard sends one only
+      after N answered 409 `acknowledgement_stale`, which N answers only once the mark
+      holds. Before every live process reports the migration
+      (`instances.fleet_at_cached`), N stores an add or assignment that needs an
+      acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
+      `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
+      `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
+      after the mark one whose check before its write ran before it, and turns no join
+      into a request. A source whose keys an N-1 rewrite dropped reads as one never
+      acknowledged: no grant is checked against it, a worker source's card answers
+      `declaration_due` until it is declared, and its admin declares and renews it from its
+      card. From the mark, a person's add or assignment without the hash a dry run
+      answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`
+      without a declaration), a grant, invitation or approval that adds a person past a
+      stored count is refused 409 `acknowledgement_stale` until a person confirms it with
+      the dry run's `preview_sha256`, and such a join becomes a request. A dry run's Who
+      reads offers (`paths`) leave out `mirrored` until the fleet holds
+      `LIST_ORIGIN_MIGRATION` (and `ACCESS_LISTS_MIGRATION` on an assignment's preview)
+      and `observed` until it holds `OBSERVED_MIGRATION`
+      (`collection_wide_ack.ready_paths`), so the dashboard never sends a pick N-1 would
+      store as `namespace`. A rollback leaves the option keys in place until an older
+      build rewrites the row as above, and N reads those left on the next upgrade.
+      `tests/unit/test_collection_wide_ack.py` checks the due path before the mark,
+      `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
+      gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -26137,6 +26177,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- while a base build serves, this build's Who reads offers, read in the gate's process
+  through its ClickHouse (`collection_wide_ack.ready_paths`), keep `namespace`, and keep
+  `mirrored` and `observed` on an add, and `mirrored` on an assignment's preview, only
+  where the base build carries the migration each one's write waits for
+  (`who_reads_offers_wait_for_the_fleet`, rule 1044);
 - while a base build without the archive import job table serves, this build answers
   `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once

@@ -1257,14 +1257,19 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
     each row's version as ClickHouse does, so a writer's change made there after the read
     stands."""
     from server.identity.store import grants as grants_repo
+    from server.knowledge.app import collection_wide_ack
 
     with _identity():
         for org in sorted({r["org"] for r in rows}):
             batch = [r for r in rows if r["org"] == org]
+            # Before the write and once more after it: a source read by every reader of a
+            # namespace that an imported grant widens is stamped due.
+            widened = await collection_wide_ack.stamp_by_namespace(org, batch)
             if pg.enabled():
                 await pg_grants.write_versioned(await grants_repo.with_classes(batch))
             else:
                 await grants_repo.insert_rows(batch, ch=run.ch)
+            await collection_wide_ack.stamp_written(org, *widened)
 
 
 async def _links(run: _Run) -> None:

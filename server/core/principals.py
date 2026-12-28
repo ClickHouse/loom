@@ -13,6 +13,8 @@ from server.core.naming import SENTINEL
 USER, GROUP, AGENT = "user:", "group:", "agent:"
 PRINCIPAL_PREFIXES = (USER, GROUP, AGENT)
 EVERYONE = "everyone"
+# The grant subjects that name every person of the org: `everyone` and its wildcard.
+ORG_WIDE = frozenset({EVERYONE, "*"})
 # The public principal: every caller holds it, as every caller holds `everyone`, but its
 # grant opens only the shared collection it names, at most to read (server/auth/sharing.py).
 # No grant is written under it but such a public grant, no Loom token or trusted caller's

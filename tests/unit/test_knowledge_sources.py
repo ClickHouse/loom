@@ -37,6 +37,8 @@ from server.core.errors import (
 )
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -237,6 +239,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return ""  # the faked upstream reports no tenant
 
     monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
+
+    async def _no_readers(org: str, namespace: str) -> Readers:
+        return Readers(frozenset(), False)  # a dry run's Who reads counts no grants here
+
+    monkeypatch.setattr(collection_readers, "readers", _no_readers)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -1008,6 +1015,12 @@ def test_every_source_answer_states_its_access_rule(
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
             "recheck_after_s": None,  # only a source read per item takes one
+            # only a source a person acknowledged states when, and the readers counted
+            "acknowledged_at": None,
+            "reader_count": None,
+            # a shared drive read collection-wide takes one it lacks: stored due
+            "acknowledgement": "ack_due",
+            "public_grant": False,  # read only for an acknowledged source
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1022,6 +1035,28 @@ def test_every_source_answer_states_its_access_rule(
     assert worker is not None and worker.model_dump(exclude_defaults=True) == {
         "reader_policy": "not_stated"
     }
+
+
+def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's add that stores the acknowledgement of its dry run's hash
+    answers the rule of the row before it: due, with no time or reader count."""
+    from server.knowledge.app import collection_wide_ack
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    monkeypatch.setattr(collection_wide_ack.document_rules, "person_over_http", lambda **_: True)
+    probed = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    assert probed.ack_hash
+    added = asyncio.run(app.handle_knowledge_source_add(_add(collection_wide_ack=probed.ack_hash)))
+    stored = fake.rows[(ORG, NS, "design-decks")].collection_wide_ack
+    rule = added.access_rule
+    assert rule is not None and added.applied == []
+    assert (rule.acknowledgement, rule.reader_count) == ("ok", 0)
+    assert rule.acknowledged_at == datetime.fromisoformat(stored["at"])
 
 
 def test_unknown_sources_are_not_found(fake: _Store) -> None:
@@ -3356,6 +3391,27 @@ def test_update_refuses_a_source_replaced_during_its_probe(
             app.handle_knowledge_source_update(_update(add_items=[{"type": "file", "id": FILE}]))
         )
     assert _stored(fake) is readded
+
+
+def test_an_update_adding_an_item_stamps_an_acknowledged_source_due(
+    fake: _Store, fleet: Any
+) -> None:
+    """Fails when an update whose added item names a new root stores an acknowledged
+    source with no due stamp, its card reading `ok` for a collection the person never saw,
+    or drops the acknowledgement the source card's Renew starts from. One that removes the
+    item again stamps nothing more."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    item = {"type": "file", "id": FILE}
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
+    stored = _stored(fake)
+    assert item in stored.items and stored.ack_due_at
+    assert stored.collection_wide_ack == ack
+    fake.rows[key] = dataclasses.replace(stored, ack_due_at="")
+    asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[item])))
+    assert item not in _stored(fake).items and _stored(fake).ack_due_at == ""
 
 
 def test_update_retries_when_the_source_changed_during_its_probe(
@@ -6417,3 +6473,59 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
         figures = progress.model_dump(exclude={"engine", "scope"})
         assert set(figures.values()) <= {None, ""}, figures
     assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)
+
+
+def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
+    fake: _Store, fleet: Any
+) -> None:
+    """Fails when an update's dry run answers a declaration of upstream rights that its
+    confirm refuses: a native kind's rights come from its capability record."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    before = dict(fake.rows)
+    for body in (_update(dry_run=True, upstream_rights="none"), _update(upstream_rights="none")):
+        code, reason, _ = _refused(app.handle_knowledge_source_update(body))
+        assert (code, reason) == ("BAD_CONFIG", "upstream_rights") and fake.rows == before
+
+
+def test_an_acknowledgement_sent_with_a_connected_or_crawl_add_is_refused(fake: _Store) -> None:
+    """Fails when a connected or crawl add, mirrored by its credential mode, takes
+    `collection_wide_ack` and drops it unnamed, while the shared-only `duplicate_reason`
+    beside it is refused."""
+    for mode in ("connected", "crawl"):
+        for dry_run in (True, False):
+            body = _add(
+                credential_mode=mode, credential="", collection_wide_ack="a" * 64, dry_run=dry_run
+            )
+            code, reason, _ = _refused(app.handle_knowledge_source_add(body))
+            assert (code, reason) == ("BAD_CONFIG", "nothing_to_acknowledge")
+    assert fake.rows == {}
+
+
+def test_a_public_grant_is_named_on_the_list_and_the_card(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Library's Who reads column, which reads the list, names the reader
+    count of an acknowledged source a `public` grant opens, or the lineage grants are read
+    more than once an answer."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    reads: list[str] = []
+
+    async def opened(org: str, namespace: str) -> bool:
+        reads.append(namespace)
+        return True
+
+    monkeypatch.setattr(collection_readers, "opened_publicly", opened)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    for rule in (listed.sources[0].access_rule, seen.access_rule):
+        assert rule is not None and (rule.acknowledgement, rule.public_grant) == ("ok", True)
+    assert reads == [NS, NS]

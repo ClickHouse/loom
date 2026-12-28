@@ -572,6 +572,20 @@ class KnowledgeSource:
     # most DUPLICATE_REASON_CHARS; '' none. Stored under DUPLICATE_REASON in a native
     # row's options only when set.
     duplicate_reason: str = ""
+    # A person's acknowledgement of what the source exposes to every reader of its
+    # collection (`COLLECTION_WIDE_ACK`): {at, reader_count, preview_sha256, exposure},
+    # when it was given, the reader count it was given for, the hash it confirmed and the
+    # exposure summary the panel showed; {} for none. It names no person: the governance
+    # journal's record of the write names who gave it. Stored in the row's options, a
+    # worker row's in its history bytes, only when set.
+    collection_wide_ack: dict[str, Any] = field(default_factory=dict)
+    # A worker, push or table source's declaration of whether its upstream restricts items
+    # per reader (`UPSTREAM_RIGHTS`): {value, at}, naming no person as the acknowledgement
+    # names none; {} none. Stored as the acknowledgement is.
+    upstream_rights: dict[str, Any] = field(default_factory=dict)
+    # When the source fell due an acknowledgement or a declaration it lacks, ISO time; ''
+    # for none. Stored as the acknowledgement is.
+    ack_due_at: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1697,6 +1711,12 @@ def recording_mirrored(src: KnowledgeSource) -> bool:
 PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
 
 
+def has_private_containers(kind: str) -> bool:
+    """Whether a source of `kind` reads what its upstream shows the whole workspace and
+    names its private containers in an option of its own (`private_access`)."""
+    return kind in PRIVATE_OPTION
+
+
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
     """Who reads the copies of a Slack source's private channels or a tracker source's
     private teams, from its `private_channels` or `private_teams` option (`members` or
@@ -1756,6 +1776,22 @@ class AccessRule:
     # does not claim the copy state (`worker_access_rule`).
     stores_copy: bool | None = None
     limits: tuple[str, ...] = ()
+    # Of a `collection_wide` source a person acknowledged: when, and the readers counted
+    # then; '' and None otherwise.
+    acknowledged_at: str = ""
+    reader_count: int | None = None
+
+
+def collection_wide(src: KnowledgeSource) -> AccessRule:
+    """The `collection_wide` rule of `src`, with its acknowledgement's time and reader
+    count when a person acknowledged what it exposes."""
+    ack = src.collection_wide_ack
+    count = ack.get("reader_count")
+    if not ack.get("at") or type(count) is not int:
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    return AccessRule(
+        POLICY_COLLECTION_WIDE, stores_copy=True, acknowledged_at=str(ack["at"]), reader_count=count
+    )
 
 
 def owner_only(src: KnowledgeSource) -> bool:
@@ -1785,7 +1821,7 @@ def access_rule(
     answers `unavailable`."""
     if is_assigned(src):
         if src.access == NAMESPACE_ACCESS:
-            return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+            return collection_wide(src)
         if not auth_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
         # Only a source's identity stream stores group memberships, and a stored row
@@ -1817,7 +1853,7 @@ def access_rule(
             copies_on=copies_on,
         )
     if served(src):
-        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        return collection_wide(src)
     if not mirror_synced(src):
         return AccessRule(POLICY_NOT_STATED)
     if not auth_on:
@@ -2107,6 +2143,25 @@ def hidden_words(n: int) -> str:
     if n == 1:
         return HIDDEN_REGISTRATION
     return f"{n} other registrations (an org admin can see where)"
+
+
+# The keys of a source's stored options that hold its collection-wide acknowledgement
+# (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
+# (`KnowledgeSource.upstream_rights`) and when it fell due either
+# (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
+# every live process keeps them too (`exposure.COLLECTION_WIDE_ACK_MIGRATION`): until
+# then an add or an assignment that lacks an acknowledgement is stored due rather than
+# refused, and one a person acknowledges over HTTP stores it.
+COLLECTION_WIDE_ACK = "collection_wide_ack"
+UPSTREAM_RIGHTS = "upstream_rights"
+ACK_DUE_AT = "ack_due_at"
+
+
+def object_option(options: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """A row's stored object option `key`, from its parsed options: {} when absent or not
+    an object."""
+    value = options.get(key)
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def text_option(options: Mapping[str, Any], key: str) -> str:
@@ -2737,6 +2792,7 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
 __all__ = [
     "ACCESS_LISTS_MIGRATION",
     "ACCESS_SWITCH_MIGRATION",
+    "ACK_DUE_AT",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
@@ -2745,6 +2801,7 @@ __all__ = [
     "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "COLLECTION_WIDE_ACK",
     "CREDENTIAL_REVOKED",
     "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
@@ -2868,6 +2925,7 @@ __all__ = [
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
+    "UPSTREAM_RIGHTS",
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
@@ -2886,6 +2944,7 @@ __all__ = [
     "check_item_counts",
     "check_tracker_items",
     "clear_disabled",
+    "collection_wide",
     "config_from_items",
     "data_sets",
     "dependency_hold_of",
@@ -2899,6 +2958,7 @@ __all__ = [
     "group_evidence_value",
     "group_of",
     "has_home",
+    "has_private_containers",
     "hidden_words",
     "home",
     "id_list_config",
@@ -2930,6 +2990,7 @@ __all__ = [
     "names_teams",
     "normalize_name",
     "notion_item_rules",
+    "object_option",
     "options_in",
     "org_identity_option",
     "owner_only",

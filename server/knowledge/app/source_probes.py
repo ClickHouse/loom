@@ -484,7 +484,7 @@ async def _probe_notion(
     found: list[dict[str, Any]] = []
     more = False
     sampled = 0
-    with _page_store_errors():
+    with page_store_errors():
         if reads_workspace(items):
             # One page of what is shared with the integration, the latest edit first.
             shared = await notion.search(credential, object_type="page")
@@ -518,7 +518,7 @@ async def _probe_notion(
 
 
 @contextlib.contextmanager
-def _page_store_errors() -> Iterator[None]:
+def page_store_errors() -> Iterator[None]:
     """A page store request's failure as a probe's: a refused token, an id the integration
     does not see, or a store that refused or failed the request."""
     from server.clients import notion
@@ -540,7 +540,7 @@ async def _check_exclusions(excluded: Sequence[str], credential: Credential) -> 
     (`data_sources`) to exclude instead. A database's id stored past them still keeps its
     rows out (`kinds.notion.excluded`). `exclude_creator` ids are only checked for their
     form: reading people takes a capability an integration may lack."""
-    with _page_store_errors():
+    with page_store_errors():
         for data_source_id in excluded[-SAMPLE_ITEMS:]:
             await _excluded_data_source(credential, data_source_id)
 
@@ -1273,6 +1273,7 @@ __all__ = [
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",
+    "page_store_errors",
     "probe",
     "require_boards_readable",
     "resolve",

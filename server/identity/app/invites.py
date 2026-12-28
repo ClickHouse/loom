@@ -63,6 +63,7 @@ from server.core.principals import (
 )
 from server.core.shielded import finish_cleanup
 from server.identity.api.models_grants import (
+    GrantRenewalPreview,
     GrantsAcceptInviteInput,
     GrantsAcceptInviteOutput,
     GrantsCancelInviteInput,
@@ -76,6 +77,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
+    check_grant,
     enforce_principal_target,
     listed_subject,
     public_reserved,
@@ -211,6 +213,9 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     ceiling = code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
+    if input.dry_run:
+        # An invitation grants nothing until it is accepted, which stamps what it widens.
+        return GrantsInviteOutput(outcome="invited", role=input.role, renewal=GrantRenewalPreview())
     return await _invite(input, person.lower(), maker, kind)
 
 
@@ -219,19 +224,42 @@ async def _granted(
 ) -> GrantsInviteOutput:
     """Grant `subject`, and email `notify`, an address of someone in the org, where the
     role is, as the server sends mail and the mail limits allow; a request with no token
-    has no inviter to count them against, and emails nobody."""
+    has no inviter to count them against, and emails nobody. A grant that adds readers to
+    a source read by every reader of its collection renews its acknowledgement first,
+    after the grant's checks that hold no claim (`collection_wide_ack.renew_for_grant`,
+    `grants.check_grant`); a dry run grants and emails nothing."""
+    from server.auth.aliases import canonical_subject
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    ask = GrantsCreateInput(
+        org=input.org,
+        namespace=input.namespace,
+        subject=subject,
+        role=input.role,
+        expires_at=input.expires_at,
+        reason=input.reason,
+    )
+    await check_grant(ask)
+    renewal = await collection_wide_ack.renew_for_grant(
+        input.org,
+        input.namespace,
+        subject,
+        input.role,
+        op="grants.invite",
+        dry_run=input.dry_run,
+        preview_sha256=input.preview_sha256,
+    )
+    if input.dry_run:
+        return GrantsInviteOutput(
+            outcome="granted",
+            role=input.role,
+            subject=await canonical_subject(input.org, subject),
+            expires_at=input.expires_at,
+            **renewal.answer(),
+        )
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    granted = await store_grant(
-        GrantsCreateInput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=subject,
-            role=input.role,
-            expires_at=input.expires_at,
-            reason=input.reason,
-        )
-    )
+    granted = await store_grant(ask, checked=True)
     maker = mail_maker()
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
     return GrantsInviteOutput(
@@ -240,6 +268,7 @@ async def _granted(
         subject=granted.subject,
         expires_at=granted.expires_at,
         emailed=emailed,
+        **renewal.answer(),
     )
 
 
@@ -621,16 +650,19 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:
     """What an invitation's audit row records: who got the role, or the invitation by the
-    hash it is stored under, never the address it was made for."""
-    out = {
+    hash it is stored under, never the address it was made for. A dry run's row says it
+    is one: it granted and invited nothing, so it names no invitation."""
+    out: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
         "role": response["role"],
         "outcome": response["outcome"],
     }
+    if input.dry_run:
+        out["dry_run"] = True
     if response["outcome"] == "granted":
         out["subject"] = response["subject"]
-    else:
+    elif not input.dry_run:
         out["invite_id"] = response["invite_id"]
     return out
 

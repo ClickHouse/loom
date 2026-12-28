@@ -33,7 +33,46 @@ export type PublicGrantCounts = PublicGrantOpened & {
   shadow_rows_withheld: number;
 };
 
-export type GrantReply = {
+/** A source read by every reader of its collection whose acknowledged reader count a grant
+ *  exceeds: the count stored and the count with the grant. */
+export interface AckRenewal {
+  namespace: string;
+  name: string;
+  reader_count: number;
+  reader_count_after: number;
+}
+
+/** What a grant's dry run would renew, and the hash its confirm sends as `preview_sha256`. */
+export interface GrantRenewalPreview {
+  renewals: AckRenewal[];
+  renewals_truncated: boolean;
+  preview_sha256: string;
+}
+
+/** The renewal fields a grant, an invitation's grant and an approval answer. */
+export interface RenewalAnswer {
+  /** A dry run: what the call would renew; absent from an older server. */
+  renewal?: GrantRenewalPreview | null;
+  /** A confirm: the sources it renewed. */
+  renewed?: AckRenewal[];
+  /** More sources were renewed than `renewed` lists. */
+  renewed_truncated?: boolean;
+}
+
+/** The pair a grant takes when it widens an acknowledged source: `dryRun` writes nothing
+ *  and answers `renewal`; `previewSha256`, its hash, renews and writes. */
+export interface RenewOpts {
+  dryRun?: boolean;
+  previewSha256?: string;
+}
+
+/** The body fields of `RenewOpts`, each sent only when set. */
+export const renewFields = (o: RenewOpts) => ({
+  ...(o.dryRun && { dry_run: true }),
+  ...(o.previewSha256 && { preview_sha256: o.previewSha256 }),
+});
+
+export type GrantReply = RenewalAnswer & {
   subject: string;
   role: GrantRole;
   /** False for a dry run's answer: nothing was granted. */
@@ -57,9 +96,9 @@ export async function createGrant(
    *  cannot demote them. `fieldClasses` sets the field classes the grant lets its subject
    *  read unmasked; left out, the grant keeps those it lists. `expiresAt` (an ISO time)
    *  ends the grant then, and `reason` says why it was given; over a live grant a create
-   *  without them keeps the grant's, and with `replace` writes them as sent. A grant to
-   *  `public` alone takes `dryRun`, which grants nothing and answers its preview, and then
-   *  `previewSha256`, the preview's hash, which grants. */
+   *  without them keeps the grant's, and with `replace` writes them as sent. `dryRun`
+   *  grants nothing and answers a grant to `public`'s preview, or for any other subject the
+   *  sources it would renew (`renewal`); `previewSha256`, the dry run's hash, grants. */
   opts: {
     replace?: boolean;
     fieldClasses?: string[];
@@ -79,8 +118,7 @@ export async function createGrant(
     ...(opts.fieldClasses ? { field_classes: opts.fieldClasses } : {}),
     ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
     ...(opts.reason ? { reason: opts.reason } : {}),
-    ...(opts.dryRun ? { dry_run: true } : {}),
-    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+    ...renewFields(opts),
   });
 }
 
@@ -115,8 +153,16 @@ export async function approveGrant(
   decision: "approve" | "reject" = "approve",
   /** Approve with a different role than was asked for (a maintainer request answered as reader). Omit = as asked. */
   role?: GrantRole,
-): Promise<{ decision: string; role: GrantRole | null }> {
-  const body: Record<string, unknown> = { org: id.org, namespace: id.namespace, subject, decision };
+  /** An approval that widens an acknowledged source takes the pair (`RenewOpts`). */
+  opts: RenewOpts = {},
+): Promise<RenewalAnswer & { decision: string; role: GrantRole | null }> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    namespace: id.namespace,
+    subject,
+    decision,
+    ...renewFields(opts),
+  };
   if (role) body.role = role;
   return post("/v1/grants.approve", body);
 }

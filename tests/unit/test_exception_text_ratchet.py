@@ -202,7 +202,7 @@ BASELINE = {
     # _check_key_patterns: compile_caller_regex's refusal of the caller's own key pattern,
     # Loom-written around RE2's fragment of that pattern, as reference_rules.py's.
     "server/knowledge/app/source_unfurl.py": 1,
-    # _store_refusals' PermissionMissing: Loom-written, it names the read a github
+    # store_refusals' PermissionMissing: Loom-written, it names the read a github
     # installation lacks and how to grant it, and quotes nothing the upstream answered.
     "server/knowledge/app/sources.py": 6,
     "server/knowledge/app/upload_routes.py": 3,

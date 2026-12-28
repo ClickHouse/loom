@@ -9138,9 +9138,29 @@ export interface GrantsApproveInput {
   subject: string;
   decision?: "approve" | "reject";
   role?: "viewer" | "writer" | "admin" | null;
+  /** Decide nothing. Grant nothing and answer what the call would do. For a grant to `public`, `preview` names what it would open. For any other subject, `renewal` l */
+  dry_run?: boolean;
+  /** With `approve`: the preview_sha256 of the caller's own dry run. For `public`, within the last 24 hours, it grants once the collection's grants, label settings a */
+  preview_sha256?: string;
+}
+
+export interface GrantRenewalPreview {
+  renewals?: AckRenewal[];
+  renewals_truncated?: boolean;
+  preview_sha256?: string;
+}
+
+export interface AckRenewal {
+  namespace: string;
+  name: string;
+  reader_count: number;
+  reader_count_after: number;
 }
 
 export interface GrantsApproveOutput {
+  renewal?: GrantRenewalPreview | null;
+  renewed?: AckRenewal[];
+  renewed_truncated?: boolean;
   subject: string;
   namespace: string;
   decision: "approve" | "reject";
@@ -9168,7 +9188,9 @@ export interface GrantsCreateInput {
   field_classes?: string[] | null;
   expires_at?: string | null;
   reason?: string;
+  /** Grant nothing and answer what the call would do. For a grant to `public`, `preview` names what it would open. For any other subject, `renewal` lists the sources */
   dry_run?: boolean;
+  /** The preview_sha256 of the caller's own dry run. For `public`, within the last 24 hours, it grants once the collection's grants, label settings and lapsing remov */
   preview_sha256?: string;
 }
 
@@ -9209,6 +9231,9 @@ export interface PublicGrantCounts {
 }
 
 export interface GrantsCreateOutput {
+  renewal?: GrantRenewalPreview | null;
+  renewed?: AckRenewal[];
+  renewed_truncated?: boolean;
   org: string;
   namespace: string;
   subject: string;
@@ -9229,9 +9254,16 @@ export interface GrantsInviteInput {
   role: "viewer" | "writer" | "admin";
   expires_at?: string | null;
   reason?: string;
+  /** Invite and email nothing. Grant nothing and answer what the call would do. For a grant to `public`, `preview` names what it would open. For any other subject, ` */
+  dry_run?: boolean;
+  /** For a grant made at once: the preview_sha256 of the caller's own dry run. For `public`, within the last 24 hours, it grants once the collection's grants, label  */
+  preview_sha256?: string;
 }
 
 export interface GrantsInviteOutput {
+  renewal?: GrantRenewalPreview | null;
+  renewed?: AckRenewal[];
+  renewed_truncated?: boolean;
   outcome: "granted" | "invited";
   role: "viewer" | "writer" | "admin";
   subject?: string;
@@ -14625,7 +14657,9 @@ export interface KnowledgeSourceAddInput {
   tier_override_reason?: string | null;
   /** Why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters, shown by i */
   duplicate_reason?: string | null;
-  /** Probe and write nothing. */
+  /** The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection and the readers it counted: a person's act over HT */
+  collection_wide_ack?: string | null;
+  /** Probe and write nothing. The answer offers the Who reads paths (`paths`) and, where one needs the acknowledgement, the exposure, the reader count and the ack_ha */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -14703,6 +14737,10 @@ export interface KnowledgeSourceAccessRule {
   permission_lag_bound_s?: number | null;
   capped?: boolean;
   recheck_after_s?: number | null;
+  acknowledged_at?: string | null;
+  reader_count?: number | null;
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  public_grant?: boolean;
 }
 
 export interface ProfileAnswer {
@@ -14773,6 +14811,32 @@ export interface KnowledgeSourceRegistration {
   name: string;
 }
 
+export interface KnowledgeSourcePathOffer {
+  /** The value to send as `access`: `namespace` (every reader of the collection), `mirrored` (each copy's upstream list), `observed` (the presenters whose own accoun */
+  access: "namespace" | "mirrored" | "observed";
+  /** Whether picking it needs collection_wide_ack: the dry run's ack_hash. */
+  needs_ack: boolean;
+  /** The capability word the kind proved for it; '' for none needed. */
+  word?: string;
+}
+
+export interface KnowledgeSourceExposure {
+  roots?: KnowledgeSourceExposureRoot[];
+  more_roots?: number;
+  other?: number;
+  counted?: number;
+  complete?: boolean;
+  narrower?: string;
+  flagged?: string[];
+}
+
+export interface KnowledgeSourceExposureRoot {
+  id: string;
+  title?: string;
+  kind: string;
+  items?: number | null;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -14806,12 +14870,20 @@ export interface KnowledgeSourceAddOutput {
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
-  /** The defaults the add took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  /** What the add stored that the call did not ask for: the default it took, a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it */
   applied?: Applied[];
   /** What the source's documents are mined as (meeting, chat, email, issue or document); '' for a source whose documents are never mined. */
   mining_origin?: string;
   /** What the add stored the source despite, a dry run's included: already_registered when an active registration of the same upstream tenant exists in the org. [] f */
   warnings?: KnowledgeSourceWarning[];
+  /** A dry run's Who reads offers, each an `access` value the add takes, offered once every live process stores it; null for a source whose credential mode or option */
+  paths?: KnowledgeSourcePathOffer[] | null;
+  /** A dry run's summary of what the source exposes, when an offer, or the source as the add would store it, needs the acknowledgement; null otherwise. */
+  exposure?: KnowledgeSourceExposure | null;
+  /** With `exposure`: the people the collection's grants, and its ancestors', admit, each group counted through its members. */
+  reader_count?: number | null;
+  /** With `exposure`: send it as collection_wide_ack to add the source collection-wide, whichever path the dry run was sent with; '' otherwise. */
+  ack_hash?: string;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -17074,6 +17146,10 @@ export interface KnowledgeSourceUpdateInput {
   reads_as?: Record<string, string[]> | null;
   /** With reads_as: answer reads_as_preview and the preview_sha256 that confirms the mapping; with group_evidence: answer what the change admits and its preview_sha2 */
   dry_run?: boolean;
+  /** Namespace admins only, sent with no other change: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of its collection  */
+  collection_wide_ack?: string | null;
+  /** Namespace admins only, sent with no other change but collection_wide_ack, on a source assigned to a worker: of a worker, push or table source read by every read */
+  upstream_rights?: "per_item" | "none" | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it;  */
   group_evidence?: KnowledgeSourceGroupEvidence | null;
   /** With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged.  */
@@ -17225,6 +17301,9 @@ export interface KnowledgeSourceEvidenceGroup {
 export interface KnowledgeSourceUpdateOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
+  exposure?: KnowledgeSourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   name: string;
   items?: Array<Record<string, unknown>>;
   include?: string[];
@@ -18070,6 +18149,10 @@ export interface KnowledgeSourceWorkerAssignInput {
   mailbox_credential_ack?: boolean | null;
   /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
   mine_decisions?: boolean | null;
+  /** Of a source read by every reader of the namespace that needs one: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of */
+  collection_wide_ack?: string | null;
+  /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs collectio */
+  upstream_rights?: "per_item" | "none" | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -18095,7 +18178,7 @@ export interface KnowledgeSourceWorkerAssignOutput {
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
-  /** The defaults the call that made the source took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  /** What the call stored that it did not ask for: the default the call that made the source took, a `mine_decisions` entry with the switch stored (`served`) and the */
   applied?: Applied[];
   /** What the documents of the source this call made are mined as (email or document); '' on a later call and for a source whose documents are never mined. */
   mining_origin?: string;
@@ -18152,6 +18235,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   mailbox_credential_ack?: boolean | null;
   /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
   mine_decisions?: boolean | null;
+  /** Of a source read by every reader of the namespace that needs one: The ack_hash a dry run answered, which acknowledges what the source exposes to every reader of */
+  collection_wide_ack?: string | null;
+  /** Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (`per_item`, which then needs collectio */
+  upstream_rights?: "per_item" | "none" | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -18162,6 +18249,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   terms?: TermsInput | null;
   /** Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's */
   deletion_lag_action?: "flag" | "withhold" | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface WorkerSpecSummary {
@@ -18210,6 +18298,14 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   mailboxes?: KnowledgeSourceMailbox[] | null;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;
+  /** The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. */
+  paths?: KnowledgeSourcePathOffer[];
+  /** What the source exposes, when an offer, or the source as the assignment would store it, needs the acknowledgement; null otherwise. */
+  exposure?: KnowledgeSourceExposure | null;
+  /** With `exposure`: the people the namespace's grants admit. */
+  reader_count?: number | null;
+  /** With `exposure`: send it as collection_wide_ack with the assignment; '' otherwise. */
+  ack_hash?: string;
   /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
   spec?: WorkerSpecSummary | null;
 }
@@ -34374,7 +34470,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "audience": "audience"} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": ""} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": "", "modes": "", "lag_bounds": "", "terms": "", "deletion_lag_action": "", "audience": "audience"} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
