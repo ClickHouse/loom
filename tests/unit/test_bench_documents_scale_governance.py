@@ -834,11 +834,14 @@ class _MixRun:
     """A class run whose load mix only runs its part, its spend read from `spent`."""
 
     charge = dsc.ClassRun.charge
+    beside_mix = dsc.ClassRun.beside_mix
 
     def __init__(self, spent: list[float]) -> None:
         self.spend = dsc.Spend(10.0, 0.0, 0.0)
         self.ch, self.spent = None, iter(spent)
         self.load, self.mirrored = object(), ""
+        self.result: dict[str, Any] = {}
+        self.out = ""
 
     def keep(self, *_a: Any) -> None:
         pass
@@ -859,13 +862,69 @@ def test_each_mix_window_is_planned_on_the_cap_the_leg_left(
     run = _MixRun([1.0, 3.0, 3.0, 6.0, 10.0])
     monkeypatch.setattr(gov.dsl, "run_mix", run_mix)
     monkeypatch.setattr(gov.dsl, "spent_since", lambda _ch, _t: next(run.spent))
-    gov.beside_mix(run, "w1", 60.0, part)  # type: ignore[arg-type]
-    gov.beside_mix(run, "w2", 60.0, part)  # type: ignore[arg-type]
+    gov.mix_window(run, "w1", 60.0, part)  # type: ignore[arg-type]
+    gov.mix_window(run, "w2", 60.0, part)  # type: ignore[arg-type]
     # The second window has what the first and the work between them left.
     assert caps == [9.0, 7.0]
     with pytest.raises(dsc.SpendCapReached):
-        gov.beside_mix(run, "w3", 60.0, part)  # type: ignore[arg-type]
+        gov.mix_window(run, "w3", 60.0, part)  # type: ignore[arg-type]
     assert len(caps) == 2
+
+
+def _window_report(p95_ms: float, verdict: str = "pass") -> dict[str, Any]:
+    """A load mix window on schedule whose plain search answered at `p95_ms`, judged
+    `verdict`."""
+    plain = {"name": "search.plain", "verdict": verdict, "reason": "ok", "calls": 40, "ok": 40}
+    return {
+        "rows": {"rate": dsc.row("pass", "on schedule")},
+        "entries": {"search.plain": {**plain, "p95_ms": p95_ms, "p99_ms": 2 * p95_ms}},
+    }
+
+
+def test_a_window_beside_a_part_joins_the_mix_the_targets_read_and_a_stops_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reports = iter([_window_report(900.0), _window_report(9000.0, "fail")])
+
+    async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
+        return next(reports), await extra()
+
+    async def part() -> None:
+        return None
+
+    run = _MixRun([0.0] * 4)
+    monkeypatch.setattr(gov.dsl, "run_mix", run_mix)
+    monkeypatch.setattr(gov.dsl, "spent_since", lambda _ch, _t: next(run.spent))
+    gov.mix_window(run, "w1", 60.0, part)  # type: ignore[arg-type]
+    seen = {"search.plain": {"windows": {"pass": 1}, "p95_ms": 900.0, "p99_ms": 1800.0}}
+    assert run.result["mix"] == seen
+    # A stop's reads may miss while the component is down: its window stays out.
+    gov.mix_window(run, "stop", 60.0, part, targets=False)  # type: ignore[arg-type]
+    assert run.result["mix"] == seen
+
+
+def test_the_governance_legs_erasure_windows_join_the_mix_the_targets_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
+        return _window_report(700.0), await extra()
+
+    class Done:
+        status_code = 200
+
+        def json(self) -> dict[str, str]:
+            return {"status": "completed"}
+
+    run = _MixRun([0.0] * 2)
+    monkeypatch.setattr(gov.dsl, "run_mix", run_mix)
+    monkeypatch.setattr(gov.dsl, "spent_since", lambda _ch, _t: next(run.spent))
+    api = type("Api", (), {"post": lambda *_a, **_k: Done()})()
+    leg = gov.Leg("governance", run)  # type: ignore[arg-type]
+    g = gov.Gov(leg, api, {}, tmp_path, "clickhouse")  # type: ignore[arg-type]
+    last, _seconds = gov.wait_erasure(g, "e1", "erase-person")
+    assert last == {"status": "completed"}
+    assert run.result["mix"]["search.plain"]["windows"] == {"pass": 1}
+    assert run.result["mix"]["search.plain"]["p95_ms"] == 700.0
 
 
 def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
@@ -1914,7 +1973,7 @@ def test_the_revoke_holder_reads_the_sample_label_and_both_revokes_share_one_cop
     monkeypatch.setattr(gov, "sample_served", lambda *_a: next(served))
     monkeypatch.setattr(gov, "chunk_snapshot", lambda *_a: (5, 1))
     monkeypatch.setattr(gov, "label_readers", lambda _run: {})
-    monkeypatch.setattr(gov, "beside_mix", mix)
+    monkeypatch.setattr(gov, "mix_window", mix)
     monkeypatch.setattr(gov, "log_cluster", lambda _run: "")
     monkeypatch.setattr(gov, "flush_logs", lambda *_a, **_k: None)
     size = type("Size", (), {"largest": 50})()
@@ -2990,22 +3049,43 @@ def _failover(authority: str, verdict: str = "pass") -> dict[str, Any]:
     return {"leg": {**dsc.row(verdict, "measured"), "measured": {"shape": shape}}}  # type: ignore[arg-type]
 
 
+def _other_report(authority: str, verdict: str = "pass", **fields: Any) -> dict[str, Any]:
+    """The report of an admission run of class 10m on build 1.4.0 against a deployment of
+    `authority`, with its failover row's `verdict` and `fields` replaced."""
+    return {
+        "class": "10m",
+        "shape": dsc.REFERENCE_SHAPE,
+        "admits": True,
+        "server": {"build": "abc", "version": "1.4.0"},
+        "legs": {"failover": _failover(authority, verdict)},
+        "admission": {"restore_drill": {"verdict": "passed", "loom_version": "1.4.0"}},
+    } | fields
+
+
 def test_a_class_is_admitted_only_once_a_failover_row_passed_on_each_authority() -> None:
     ours = {"failover": _failover("clickhouse")}
-    other = {"class": "10m", "legs": {"failover": _failover("postgres")}}
-    assert dsc.proved_authorities(ours, "10m", other, "pg.json") == {
-        "postgres": "pg.json",
-        "clickhouse": "this run",
-    }
-    # Another class's report, a failed row or the same authority again proves nothing new.
-    assert dsc.proved_authorities(ours, "100m", other, "pg.json") == {"clickhouse": "this run"}
-    failed = {"class": "10m", "legs": {"failover": _failover("postgres", "fail")}}
-    assert dsc.proved_authorities(ours, "10m", failed, "pg.json") == {"clickhouse": "this run"}
-    same = {"class": "10m", "legs": {"failover": _failover("clickhouse")}}
-    assert dsc.proved_authorities(ours, "10m", same, "ch.json") == {"clickhouse": "this run"}
-    assert (
-        dsc.proved_authorities({"failover": _failover("clickhouse", "fail")}, "10m", {}, "") == {}
+    other = _other_report("postgres")
+
+    def proved(legs: Any, cls: str, report: Any, source: str) -> Any:
+        return dsc.proved_authorities(legs, cls, report, source, "1.4.0")
+
+    assert proved(ours, "10m", other, "pg.json") == dsc.Authorities(
+        {"postgres": "pg.json", "clickhouse": "this run"}
     )
+    assert proved(ours, "10m", other, "pg.json").needs == []
+    # Another class's report or a failed row proves nothing, and says why; the same
+    # authority again proves nothing new.
+    assert proved(ours, "100m", other, "pg.json").needs == [
+        "postgres: pg.json is a run of class 10m not 100m"
+    ]
+    failed = _other_report("postgres", "fail")
+    assert proved(ours, "10m", failed, "pg.json") == dsc.Authorities(
+        {"clickhouse": "this run"}, "pg.json is a run with no passing failover row"
+    )
+    same = _other_report("clickhouse")
+    assert proved(ours, "10m", same, "ch.json") == dsc.Authorities({"clickhouse": "this run"})
+    unproved = proved({"failover": _failover("clickhouse", "fail")}, "10m", {}, "")
+    assert unproved == dsc.Authorities({}) and unproved.needs == list(dsc.AUTHORITIES)
 
 
 def _class_args(tmp_path: Path, *extra: str) -> list[str]:
@@ -3065,12 +3145,19 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
     assert dsc.main(unplanned) == 3
     assert "not ready: governance: no --plan-rates report" in capsys.readouterr().err
     other = tmp_path / "other.json"
-    other.write_text(json.dumps({"class": "10m", "legs": {"failover": _failover("postgres")}}))
+    other.write_text(json.dumps(_other_report("postgres")))
     named = _class_args(
         tmp_path, "--base-url", "https://loom.example.com", "--other-authority-report", str(other)
     )
     assert dsc.main(named) == 0
-    assert "other authority report: a passing postgres failover row of class 10m" in (
+    # With no drill read, the run compares the report's build with the server's.
+    assert (
+        f"other authority report: {other} is a run with a passing postgres failover row "
+        "against build 1.4.0, which the server must serve"
+    ) in capsys.readouterr().out
+    other.write_text(json.dumps(_other_report("postgres", admission={})))
+    assert dsc.main(named) == 0
+    assert f"other authority report: {other} is a run with no passed restore drill" in (
         capsys.readouterr().out
     )
     other.write_text("[1]")

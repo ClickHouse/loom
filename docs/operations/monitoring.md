@@ -347,8 +347,10 @@ A capacity class is the size a deployment is admitted to: `10m` holds up to ten 
 vectors and one million documents, `100m` up to a hundred million vectors and ten million
 documents, each over up to 10,000 namespaces. Larger classes (`1b`, `10b`, `100b`) are
 not built: no class run admits them. A platform admin declares the class with
-`capacity_class`, a live setting, once the [class run](../benchmarks/running.md#documents-class-run)
-at that class's size passed on its reference shape and its report reads admissible:
+`capacity_class`, a live setting, once the
+[class runs](../benchmarks/running.md#documents-class-run) at that class's size, one
+against a deployment of each memory authority, passed on its reference shape and the
+second's report, which reads the first's, reads admissible:
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN" \

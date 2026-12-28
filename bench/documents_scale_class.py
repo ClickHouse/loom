@@ -25,10 +25,10 @@ the provider cost of the bench org's calls since the start, the compute at
 withheld. With `--admission` the report's `admission` also carries each target a
 capacity class publishes (`server/core/capacity_class.py`) with the figure that
 measured it (`SOURCES`), a leg's row or a load mix entry's worst over the legs it ran
-beside (the report's `mix`), and whether it meets it, the verdict of each leg that
-runs at the class (`class_legs`, the extra legs included), the worst of its rows that
-count, the memory authorities a passing failover row proved, and the restore drill's
-recovery time against its bound, reset count and rebuild per vector class
+beside but the failover leg (the report's `mix`), and whether it meets it, the verdict of
+each leg that runs at the class (`class_legs`, the extra legs included), the worst of its
+rows that count, the memory authorities a passing failover row proved, and the restore
+drill's recovery time against its bound, reset count and rebuild per vector class
 (`drill_block`), with the run's verdict. It is admissible only when every one of those
 legs passed, every target was measured and met, a failover row passed on each memory
 authority, the run passed (no setting a sweep left moved, none that `--apply-settings`
@@ -150,9 +150,16 @@ Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
 
 `--leg all` runs every leg that runs at the class, these included; a run without them
 admits no class. The failover leg proves the memory authority of the deployment it runs
-against, so a class is admitted by two runs, one against a deployment of each
+against, so a class is admitted by two admission runs, one against a deployment of each
 authority: the second names the first's report with `--other-authority-report`, and its
-admission needs a passing failover row of each authority (`proved_authorities`).
+admission needs a passing failover row of each authority (`proved_authorities`). The
+first's row counts only when its report holds what the second holds itself to: the
+class, a corpus that admits, the reference shape, the build the second's server serves,
+and in its `admission` block a passed restore drill of its own deployment by that build
+(`other_refusals`). On a ClickHouse authority deployment the drill restores and times
+the memory authority's own store; on a Postgres one it reconciles the restored
+ClickHouse against a copy of the Postgres it does not restore, so each authority's
+recovery is timed on its own deployment. The first run, with no other report, exits 3.
 
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
@@ -203,9 +210,13 @@ admission, a withheld run or a run in which no row counts. A row that does not c
 leaves the exit status alone. An `--admission` run whose block is not admissible exits 3
 whatever its rows.
 `--dry-run` sends no request: it prints the legs in order, the corpus admission and each
-precondition it can read offline (the tokens file, the server URL, the shape file, the
-earlier reports, an admission run's shape and restore drill but for its build, the ops
-the extra legs need), and exits 0 when each holds, else 3.
+precondition it can read offline (the legs asked run at the class, the tokens file, the
+server URL, the shape file, the earlier reports, an admission run's shape and restore
+drill but for its build, the ops the extra legs need), and exits 0 when each holds, else
+3. With `--admission` it also prints a "cannot admit" line for a leg of the class it
+would not run, a missing `--other-authority-report` or one the run would refuse (its
+build compared with the drill's); these leave the exit status alone, since the first of
+a class's two runs has no other report.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -5194,9 +5205,23 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
 AUTHORITIES: Final = ("clickhouse", "postgres")
 
 
-def unproved(proved: Mapping[str, str]) -> list[str]:
-    """The memory authorities of `AUTHORITIES` no passing failover row proved."""
-    return [a for a in AUTHORITIES if a not in proved]
+class Authorities(NamedTuple):
+    """The memory authorities a passing failover row proved for a run's class, each with
+    where (`proved`), and why the other authority's report proved none (`refused`, ''
+    when it was not refused or none was named)."""
+
+    proved: dict[str, str]
+    refused: str = ""
+
+    @property
+    def needs(self) -> list[str]:
+        """Each authority of `AUTHORITIES` not proved, with why the other authority's
+        report did not prove it when the run refused that report."""
+        return [
+            f"{a}: {self.refused}" if self.refused else a
+            for a in AUTHORITIES
+            if a not in self.proved
+        ]
 
 
 def failover_authority(legs: Mapping[str, Mapping[str, Any]]) -> str:
@@ -5207,19 +5232,60 @@ def failover_authority(legs: Mapping[str, Mapping[str, Any]]) -> str:
     return str(shape.get("authority") or "") if row.get("verdict") == "pass" else ""
 
 
+def other_refusals(other: Mapping[str, Any], cls: str, version: str | None) -> list[str]:
+    """Why `other`, the report `--other-authority-report` names, proves no memory
+    authority for a run of class `cls` against build `version`, each a phrase that
+    follows "is a run"; [] when it proves one. It must hold what an admission run holds
+    itself to: the class, a corpus that is evidence (`admits`), the reference shape
+    (`REFERENCE_SHAPE`) and the build, and the passed restore drill of its own deployment
+    by that build in its `admission` block, since the drill restores and times the memory
+    authority's own store on a ClickHouse authority deployment, and reconciles the
+    restored ClickHouse against a copy of the Postgres it does not restore on the other:
+    one authority's drill does not time the other's recovery. Then a passing failover
+    row. `version` None leaves the builds unchecked: a dry run reads no server."""
+    out = []
+    if other.get("class") != cls:
+        out.append(f"of class {other.get('class')} not {cls}")
+    if other.get("admits") is not True:
+        why = other.get("refusal")
+        out.append(f"on a corpus that is no evidence{f' ({why})' if why else ''}")
+    if other.get("shape") != REFERENCE_SHAPE:
+        out.append(f"beside shape {other.get('shape')} not {REFERENCE_SHAPE}")
+    served = (other.get("server") or {}).get("version")
+    if version is not None and served != version:
+        out.append(f"against build {served} not {version}")
+    drill = (other.get("admission") or {}).get("restore_drill") or {}
+    if drill.get("verdict") != "passed":
+        out.append("with no passed restore drill")
+    elif version is not None and drill.get("loom_version") != version:
+        out.append(f"with a restore drill of build {drill.get('loom_version')} not {version}")
+    if not failover_authority(other.get("legs") or {}):
+        out.append("with no passing failover row")
+    return out
+
+
 def proved_authorities(
-    legs: Mapping[str, Mapping[str, Any]], cls: str, other: Mapping[str, Any], source: str
-) -> dict[str, str]:
+    legs: Mapping[str, Mapping[str, Any]],
+    cls: str,
+    other: Mapping[str, Any],
+    source: str,
+    version: str,
+) -> Authorities:
     """Each memory authority a passing failover row proved for class `cls`, and where:
     this run's row, and the row of `other`, the report of a run of the same class against
-    a deployment of the other authority (`--other-authority-report`, read from
-    `source`)."""
+    a deployment of the other authority (`--other-authority-report`, read from `source`,
+    '' for none), which counts only when it holds what this run against build `version`
+    holds itself to (`other_refusals`): else the authorities it could prove say why."""
     proved: dict[str, str] = {}
-    if other.get("class") == cls and (theirs := failover_authority(other.get("legs") or {})):
-        proved[theirs] = source
+    refused = ""
+    if source:
+        if why := other_refusals(other, cls, version):
+            refused = f"{source} is a run {', '.join(why)}"
+        else:
+            proved[failover_authority(other["legs"])] = source
     if ours := failover_authority(legs):
         proved[ours] = "this run"
-    return proved
+    return Authorities(proved, refused)
 
 
 def roll_up(
@@ -5227,13 +5293,13 @@ def roll_up(
     cls: CapacityClass,
     admitted: bool,
     unrestored: Iterable[str] = (),
-    proved: Mapping[str, str] | None = None,
+    authorities: Authorities | None = None,
 ) -> dict[str, Any]:
     """The summary of the rows every run keeps as its `admission`: every row's verdict by
     `leg.row`, the rows that do not count (`applies: false`), the legs of the class
     (`class_legs`, the extra legs included) that did not run, the settings a sweep left
     moved (`unrestored`), the memory authorities a passing failover row proved and where
-    (`proved`, `proved_authorities`) and those still needed (`unproved`), and whether the
+    and those still needed (`authorities`, `proved_authorities`), and whether the
     legs of the class pass (`class_legs_pass`): every one ran on an admitting corpus, every
     row that counts passed, and no setting was left moved, which fails the run whatever
     its rows say (`run_verdict`). A row withheld for any other reason, a build that lacks
@@ -5244,14 +5310,14 @@ def roll_up(
     counted = [r["verdict"] for r in rows.values() if r.get("applies", True)]
     not_run = [leg for leg in class_legs(cls) if leg not in legs]
     moved = sorted(unrestored)
-    proved = dict(proved or {})
+    authorities = authorities or Authorities({})
     return {
         "rows": {name: r["verdict"] for name, r in rows.items()},
         "not_counted": sorted(name for name, r in rows.items() if not r.get("applies", True)),
         "not_run": not_run,
         "unrestored": moved,
-        "authorities": proved,
-        "needs": unproved(proved),
+        "authorities": dict(authorities.proved),
+        "needs": authorities.needs,
         "class_legs_pass": admitted
         and not not_run
         and not moved
@@ -5467,12 +5533,13 @@ def drill_block(drill: DrillReport) -> dict[str, Any]:
 
 
 def admission(
-    result: Mapping[str, Any], drill: DrillReport, verdict: Verdict, proved: Mapping[str, str]
+    result: Mapping[str, Any], drill: DrillReport, verdict: Verdict, authorities: Authorities
 ) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
     it meets it, the verdict of each leg that runs at the class, the memory authorities a
-    passing failover row proved (`proved`, `proved_authorities`) and those still needed,
-    the run's `verdict` and the restore drill. Admissible only when every one of those
+    passing failover row proved and those still needed, each naming why the other
+    authority's report did not prove it (`authorities`, `proved_authorities`), the run's
+    `verdict` and the restore drill. Admissible only when every one of those
     legs passed, the extra legs included, every target was measured and met, a failover
     row passed on each of `AUTHORITIES`, the run passed, which a setting a sweep left
     moved or one the plan could not store fails (`run_verdict`), and the drill passed:
@@ -5493,7 +5560,7 @@ def admission(
             }
         )
     verdicts = leg_verdicts(result)
-    needs = unproved(proved)
+    needs = authorities.needs
     return {
         "class": result["class"],
         "shape": result["shape"],
@@ -5504,7 +5571,7 @@ def admission(
         and drill.verdict == "passed",
         "targets": targets,
         "legs": verdicts,
-        "authorities": dict(proved),
+        "authorities": dict(authorities.proved),
         "needs": needs,
         "run_verdict": verdict,
         "restore_drill": drill_block(drill),
@@ -5636,14 +5703,23 @@ def run_verdict(run: ClassRun, verdicts: Iterable[str]) -> Verdict:
 
 def dry_run(args: argparse.Namespace) -> int:
     """`--dry-run`: the legs in the order they would run, the corpus admission and every
-    precondition read offline, sending no request: 0 when each holds, else 3."""
+    precondition read offline, sending no request: 0 when each holds, else 3. An
+    `--admission` dry run also prints a "cannot admit" line for each thing that keeps the
+    run from admitting its class whatever it measures (`cannot_admit`), which leaves the
+    exit status alone: the first of a class's two runs is such a run."""
     from bench.documents_scale_governance import offline_checks
 
-    legs = ordered_legs(args.leg, args.capacity_class)
+    refusals: list[str] = []
+    cls = args.capacity_class
+    try:
+        legs = ordered_legs(args.leg, cls)
+    except SetupRefused as e:
+        refusals.append(str(e))
+        asked = args.leg or ()
+        legs = [leg for leg in class_legs(cls) if leg in asked or EVERY_LEG in asked]
     corpus = corpus_for(args)
     refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
-    refusals: list[str] = []
-    print(f"class {args.capacity_class}: {', '.join(legs)}")
+    print(f"class {cls}: {', '.join(legs) or 'no leg'}")
     print(f"corpus {args.corpus} at {args.dim} dimensions: {refusal or 'evidence'}")
     if refusal and (corpus is None or args.admission or args.apply_settings):
         refusals.append(refusal)
@@ -5655,45 +5731,71 @@ def dry_run(args: argparse.Namespace) -> int:
         dsl.read_tokens(args.tokens)
     except dsl.SetupRefused as e:
         refusals.append(str(e))
-    try:
-        other = read_report(args.other_authority_report)
-    except SetupRefused as e:
-        refusals.append(str(e))
-    else:
-        if args.other_authority_report:
-            theirs = proved_authorities({}, args.capacity_class, other, "")
-            found = (
-                f"a passing {', '.join(theirs)} failover row"
-                if theirs
-                else "no passing failover row"
-            )
-            print(f"other authority report: {found} of class {args.capacity_class}")
     if args.drill_report and not args.admission:
         refusals.append("--drill-report goes with --admission")
+    # The build the server must serve, once the drill reads: a dry run sends no request.
+    version: str | None = None
     if args.admission:
         if args.shape != REFERENCE_SHAPE:
             refusals.append(
                 f"a class run for admission runs on the reference shape, --shape {REFERENCE_SHAPE}"
             )
         try:
-            drill = read_drill(args.drill_report, args.capacity_class)
+            drill = read_drill(args.drill_report, cls)
         except AdmissionRefused as e:
             refusals.append(str(e))
         else:
-            # The server's build is read by the run: a dry run sends no request.
+            version = drill.loom_version
             print(
                 f"restore drill: passed at class {drill.capacity_class} by build "
                 f"{drill.loom_version}, which the server must serve"
             )
+    other_refused: list[str] = []
+    try:
+        other = read_report(args.other_authority_report)
+    except SetupRefused as e:
+        refusals.append(str(e))
+    else:
+        if args.other_authority_report:
+            other_refused = other_refusals(other, cls, version)
+            found = ", ".join(other_refused)
+            if not other_refused:
+                found = f"with a passing {failover_authority(other['legs'])} failover row"
+                if version is None:
+                    served = (other.get("server") or {}).get("version")
+                    found += f" against build {served}, which the server must serve"
+            print(f"other authority report: {args.other_authority_report} is a run {found}")
     extra = [leg for leg in legs if leg in EXTRA_LEGS]
-    for check in offline_checks(extra, args.shape_file, args.plan_rates, args.capacity_class):
+    for check in offline_checks(extra, args.shape_file, args.plan_rates, cls):
         print(f"{check.leg}: {check.what}" + (f": {check.refusal}" if check.refusal else ""))
         if check.refusal:
             refusals.append(f"{check.leg}: {check.refusal}")
+    if args.admission:
+        for why in cannot_admit(legs, cls, args.other_authority_report, other_refused):
+            print(f"cannot admit: {why}")
     for why in refusals:
         print(f"not ready: {why}", file=sys.stderr)
     print("dry run: no request sent")
     return 3 if refusals else 0
+
+
+def cannot_admit(
+    legs: Sequence[str], cls: CapacityClass, other: Path | None, refused: Sequence[str]
+) -> list[str]:
+    """What keeps an admission run of `legs` from admitting class `cls` whatever it
+    measures: a leg of the class it does not run (`--leg all` runs each), no other
+    authority's report, or one the run refuses (`refused`, `other_refusals`)."""
+    out = []
+    if missing := [leg for leg in class_legs(cls) if leg not in legs]:
+        out.append(f"without --leg {EVERY_LEG}, {', '.join(missing)} do not run")
+    if other is None:
+        out.append(
+            "no --other-authority-report: this run's failover row proves the memory "
+            "authority of its own deployment alone"
+        )
+    elif refused:
+        out.append(f"--other-authority-report {other} is a run {', '.join(refused)}")
+    return out
 
 
 def run_class(args: argparse.Namespace) -> int:
@@ -5766,10 +5868,14 @@ def run_class(args: argparse.Namespace) -> int:
     try:
         verdicts = [run_legs(run, legs, admitted=not refusal)]
         legs_run = run.result.get("legs", {})
-        proved = proved_authorities(
-            legs_run, args.capacity_class, other, str(args.other_authority_report)
+        authorities = proved_authorities(
+            legs_run,
+            args.capacity_class,
+            other,
+            str(args.other_authority_report or ""),
+            str(server.get("version") or ""),
         )
-        summary = roll_up(legs_run, args.capacity_class, not refusal, run.unrestored, proved)
+        summary = roll_up(legs_run, args.capacity_class, not refusal, run.unrestored, authorities)
         run.keep("admission", summary)
         planned = plan(run.measured, {n: s["value"] for n, s in run.settings.items()})
         run.keep("plan", [asdict(m) for m in planned])
@@ -5788,7 +5894,7 @@ def run_class(args: argparse.Namespace) -> int:
     run.keep("verdict", verdict)
     refused = False
     if drill is not None:
-        block = admission(run.result, drill, verdict, proved)
+        block = admission(run.result, drill, verdict, authorities)
         run.keep("admission", {**summary, **block})
         print(admission_line(block), flush=True)
         refused = not block["admissible"]
@@ -5874,8 +5980,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--other-authority-report",
         type=Path,
-        help="the report of a run of the same class against a deployment of the other "
-        "memory authority, whose passing failover row this run's admission needs",
+        help="the report of an admission run of the same class and build against a "
+        "deployment of the other memory authority, whose passing failover row and restore "
+        "drill this run's admission needs",
     )
     p.add_argument(
         "--dry-run",

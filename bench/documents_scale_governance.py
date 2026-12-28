@@ -864,23 +864,29 @@ def withheld_rows(report: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def beside_mix[T](
+def mix_window[T](
     run: dsc.ClassRun,
     name: str,
     seconds: float,
     extra: Callable[[], Awaitable[T]],
     headers: Mapping[str, dict[str, str]] | None = None,
+    *,
+    targets: bool = True,
 ) -> tuple[Window, T]:
     """`extra` beside the load mix for `seconds`, its consumer classes under `headers`
     where given. The mix reads only the load test's own namespaces, which no leg erases.
-    The spend is read before the mix, so its plan has only the cap the leg left, seeding
-    included, and after it, so a window that reached the cap stops the leg
-    (`dsc.SpendCapReached`)."""
+    With `targets` the window's entries join the report's `mix`, which the published
+    targets read (`dsc.ClassRun.beside_mix`); a stop's window, whose reads may miss while
+    the component is down, stays out. The spend is read before the mix, so its plan has
+    only the cap the leg left, seeding included, and after it, so a window that reached
+    the cap stops the leg (`dsc.SpendCapReached`)."""
     load = need_load(run)
     if headers:
         load = replace(load, headers={**load.headers, **headers})
     run.charge()
     report, got = asyncio.run(dsl.run_mix(load, dsc.mix_plan(run, seconds), run.mirrored, extra))
+    if targets:
+        run.beside_mix(dsc.mix_row(report))
     run.charge()
     return Window(name, report), got
 
@@ -1224,7 +1230,8 @@ def stops(leg: Leg, shape: Shape) -> None:
             async def stream(c: str = component, s: str = step, r: str = run_id) -> Stream:
                 return await probe_and_stop(run, shape, c, r, step=s, reader=prober)
 
-            window, got = beside_mix(run, step, LEAD_S + RECOVERY_S + RECOVERY_WINDOW_S * 2, stream)
+            seconds = LEAD_S + RECOVERY_S + RECOVERY_WINDOW_S * 2
+            window, got = mix_window(run, step, seconds, stream, targets=False)
             judge_window(leg, window, knowledge=False)
             caught = wait_caught_up(shape)
             read_back = {
@@ -2558,7 +2565,7 @@ def labelled_phase(
         async def reads() -> Paired:
             return await paired_reads(run, run_id, step, inside)
 
-        window, paired = beside_mix(run, step, float(PAIRED_CALLS * 2), reads, label_readers(run))
+        window, paired = mix_window(run, step, float(PAIRED_CALLS * 2), reads, label_readers(run))
         judge_window(leg, window)
         if why := paired_miss(paired):
             leg.miss(f"{step}: {why}")
@@ -2997,7 +3004,7 @@ def revoke_part(
         async def stream() -> RevokeStream:
             return await revoke_stream(run, holder, chosen, step, seconds, public_ns)
 
-        window, got = beside_mix(run, step, seconds, stream, label_readers(run))
+        window, got = mix_window(run, step, seconds, stream, label_readers(run))
         judge_window(leg, window)
         cluster = log_cluster(run)
         flush_logs(run.ch, log="query_log", cluster=cluster)
@@ -4557,7 +4564,7 @@ def wait_erasure(g: Gov, erasure_id: str, name: str) -> tuple[dict[str, Any], fl
                 await asyncio.sleep(STATUS_POLL_S)
             return got
 
-        window, last = beside_mix(g.run, f"{name}-{n}", WINDOW_S, poll)
+        window, last = mix_window(g.run, f"{name}-{n}", WINDOW_S, poll)
         judge_window(g.leg, window)
         n += 1
         if last.get("status") in ("completed", "failed"):
