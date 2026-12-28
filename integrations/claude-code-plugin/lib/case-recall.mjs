@@ -35,8 +35,6 @@ const fields = [
   "expires_at",
   "valid_at",
   "valid_to",
-  "source_gone",
-  "rederiving",
 ];
 
 // An exact read can serve rows that automatic recall must leave out. The
@@ -77,8 +75,6 @@ function caseText(row, key, { token, minConf, maxChars, repoIds }) {
     !applies(row, repoIds) ||
     row.resolved_from ||
     row.status !== "active" ||
-    row.source_gone ||
-    row.rederiving ||
     typeof row.confidence !== "number" ||
     row.confidence < minConf ||
     (row.valid_at && !(msOf(row.valid_at) <= now)) ||
