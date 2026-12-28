@@ -279,6 +279,12 @@ or pass a converted value to a form encoder. The check uses the checkout
 you supplied and adds no links to the catalog. An explicit empty list,
 partial link data or a directory filter disables this check.
 
+This is a static check. The client does not run package code or predict
+how an application changes a class at runtime. Without a server link,
+it skips decorated classes, classes with a custom metaclass and methods
+that an assignment to a dynamically named instance attribute could hide.
+Use live search when the client cannot establish the call.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.

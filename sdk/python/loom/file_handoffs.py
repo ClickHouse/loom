@@ -145,6 +145,7 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
             return any(
                 file_local_calls.probes(
                     catalog,
+                    unique=False,
                     caller_name=lambda name: name.strip("_") == flow.caller,
                     target_name=lambda name: name.strip("_") == flow.target,
                 )
@@ -157,7 +158,8 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
             )
         return any(
             file_result_uses.candidate(link, flow, terms)
-            for link in catalog._links or file_local_calls.probes(catalog)
+            for link in catalog._links
+            or file_local_calls.probes(catalog, methods=isinstance(flow, file_flow_roles.Request))
         )
     if not catalog._links or not (req := _request(query, terms)):
         return False

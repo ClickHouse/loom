@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_flow_roles import module_import, package_names
 from loom.file_links import Link
-from loom.file_subjects import _direct_import, _module_path
+from loom.file_subjects import _direct_import, _module_path, _scope
 from loom.file_validators import _bindings, _package
 
 if TYPE_CHECKING:
@@ -55,14 +55,22 @@ def probes(
     *,
     caller_name: Callable[[str], bool] | None = None,
     target_name: Callable[[str], bool] | None = None,
+    unique: bool = True,
+    methods: bool = False,
 ) -> Iterator[Link]:
     """Check for plausible endpoints before asking the caller to read the checkout."""
     rows = _rows(catalog)
     targets: dict[str, list[_Declaration]] = {}
     for item in rows.values():
-        if _top_level(item) and (not target_name or target_name(item.name)):
+        if (
+            _top_level(item)
+            and (not unique or len(catalog._owners[item.name]) == 1)
+            and (not target_name or target_name(item.name))
+        ):
             targets.setdefault(_package(item.path), []).append(item)
     for caller in rows.values():
+        if methods and caller.qualified.count("::") != 2:
+            continue
         if caller.kind in ("method", "function") and (not caller_name or caller_name(caller.name)):
             for target in targets.get(_package(caller.path), ()):
                 if caller.path != target.path:
@@ -107,18 +115,23 @@ def _writes(tree: ast.Module) -> set[str]:
                 ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
                 [base, *_],
             ):
-                while isinstance(base, (ast.Subscript, ast.Attribute)):
-                    base = base.value
-                if isinstance(base, ast.Name) and base in instances:
-                    continue
-                return {"*"}
+                instance = base
+                while isinstance(instance, (ast.Subscript, ast.Attribute)):
+                    instance = instance.value
+                if isinstance(instance, ast.Name) and instance in instances:
+                    if base is instance:
+                        fields.add(instances[instance] + "::*")
+                else:
+                    fields.add("*")
+                continue
             case ast.Subscript(
                 ast.Attribute(_, "__dict__" | "modules")
                 | ast.Call(ast.Name("vars" | "globals" | "locals")),
                 _,
                 ast.Store() | ast.Del(),
             ):
-                return {"*"}
+                fields.add("*")
+                continue
             case _:
                 continue
         if isinstance(receiver, ast.Name) and receiver in instances:
@@ -141,7 +154,7 @@ def _functions(
         if isinstance(node, ast.FunctionDef):
             if row.kind == "function":
                 yield row, node
-        elif row.kind == "class":
+        elif row.kind == "class" and not node.decorator_list and not node.keywords:
             for method in node.body:
                 if isinstance(method, ast.FunctionDef):
                     child = rows.get(row.qualified + "::" + method.name)
@@ -178,13 +191,20 @@ def candidates(
     functions = {}
     targets = {}
     paths = {r.path for r in rows.values()}
+    roots = {_package(p) for p in paths}
+    packages: dict[str, set[str]] = {root: set() for root in roots}
+    writes: dict[str, set[str]] = {}
     try:
-        for path in sorted(paths | {_package(p) for p in paths}):
+        # An imported sibling can patch a helper without declaring any symbols.
+        for path in sorted(p for p in sources if _package(p) in roots):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
+            writes[path] = _writes(trees[path])
+            packages[_package(path)].update(writes[path] - {"*"})
+        for root in roots:
+            packages[root].update(_scope(trees[root]).redirected)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return ()
-    writes = cache(_writes)
     for path in sorted(paths):
         for row, fn in _functions(path, trees[path], rows):
             functions[row] = fn
@@ -213,10 +233,15 @@ def candidates(
             protected = {
                 "*",
                 target.name,
+                module,
                 caller.qualified.partition("::")[2],
                 *caller.qualified.split("::")[1:],
             }
-            if any(protected & writes(trees[path]) for path in (root, caller.path, target.path)):
+            if caller.qualified.count("::") == 2:
+                protected.add(caller.qualified.split("::")[1] + "::*")
+            if not protected.isdisjoint(packages[root]) or any(
+                "*" in writes[path] for path in (root, caller.path, target.path)
+            ):
                 continue
             if module:
                 if module_import(tree, link, sources) != module or {

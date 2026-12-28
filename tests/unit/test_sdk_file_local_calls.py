@@ -14,6 +14,7 @@ from tests.unit import (
 from tests.unit import (
     test_sdk_file_encoded_fields as forms,
 )
+from tests.unit import test_sdk_file_flow_roles as roles
 from tests.unit import (
     test_sdk_file_generators as generators,
 )
@@ -220,3 +221,61 @@ class Button:
         "class Thumbnail:", "class Thumbnail:\n    def __init__(self): self.show = other"
     )
     _declines({**files, results._RENDER: replaced}, results._QUERY)
+
+
+def test_a_sibling_without_declarations_can_overwrite_the_import() -> None:
+    files = {
+        **checks._INPUT,
+        "src/parcels/__init__.py": "from . import patch\n",
+        "src/parcels/patch.py": "from . import rules\nrules.valid_sequence = lambda x: True\n",
+    }
+    _declines(files, checks._BATCH)
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        "import sys\nsetattr(sys.modules[__name__], 'rules', replacement)\n",
+        "def install():\n    global rules\n    rules = other\ninstall()\n",
+    ],
+)
+def test_the_package_must_not_redirect_the_module(root: str) -> None:
+    _declines({**checks._SETTINGS, "src/parcels/__init__.py": root}, checks._NAMED)
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "def swap(cls): return object\n@swap\nclass Thumbnail:",
+        "class Thumbnail(metaclass=Other):",
+        "class Thumbnail:\n    def __init__(self):\n        key = 'show'\n        setattr(self, key, other)",
+    ],
+)
+def test_the_class_and_method_must_still_be_available(opening: str) -> None:
+    files = _package(results._FILES)
+    files[results._RENDER] = files[results._RENDER].replace("class Thumbnail:", opening)
+    _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    "files,query",
+    [
+        ({"lib/a.py": "def foo(): return 1\n", "lib/b.py": "def bar(): return 2\n"}, roles._TOTAL),
+        (
+            {"lib/a.py": "def foo(): return 1\n", "lib/b.py": "def bar(): return 2\n"},
+            roles._REPLACE,
+        ),
+        ({**forms._FORM, "parcel/duplicate.py": forms._FORM[forms._VALUES]}, forms._REPEAT),
+        ({**results._FILES, "lib/duplicate.py": results._FILES[results._SCALE]}, results._QUERY),
+        (
+            {**generators._FILES, "lib/duplicate.py": generators._FILES[generators._HELPER]},
+            generators._QUERY,
+        ),
+    ],
+)
+def test_an_impossible_result_never_needs_a_read(files: dict[str, str], query: str) -> None:
+    catalog = _catalog(_package(files))
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert lazy and not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
