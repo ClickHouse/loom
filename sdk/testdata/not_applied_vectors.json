@@ -458,6 +458,30 @@
       "raises": null
     },
     {
+      "name": "a context.pack whose kept count failed or was cut",
+      "op": "context.pack",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "deploy", "kept_count": true },
+      "headers": {},
+      "answer": { "sections": {} },
+      "raises": null
+    },
+    {
+      "name": "a context.pack that ignored kept_count",
+      "op": "context.pack",
+      "read_only": true,
+      "applied": null,
+      "payload": { "query": "deploy", "kept_count": true },
+      "headers": {},
+      "answer": { "sections": {}, "ignored_args": ["kept_count"] },
+      "raises": {
+        "fields": ["kept_count"],
+        "stored": false,
+        "message": "context.pack: this server does not support kept_count; it answered without it"
+      }
+    },
+    {
       "name": "a memory.search that ignored entity_type",
       "op": "memory.search",
       "read_only": true,

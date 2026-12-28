@@ -21,7 +21,13 @@ finding, from_address}` (`confirmFinding`, frontend/src/api/knowledge.ts) from t
 the record node the section's read with leads lists, over the linked corpus of
 `test_findings_links`.
 
-Skips on a server without sign-in and runs in CI's auth-on step. The Confirm case seeds that
+Unresolved references, in a source's details in Library → Sources, posts `{consumer, org,
+namespace, unresolved: true}` (`listKnowledgeSources`), and `loom knowledge source list
+--unresolved` prints the same counts and every sample of that answer, over the linked
+corpus after the link target check pass ran in this process.
+
+The Unresolved references case skips without LOOM_BASE_URL or LOOM_CH_HOST; the others
+skip on a server without sign-in and run in CI's auth-on step. The Confirm case seeds that
 corpus through `space`, so it also skips without LOOM_CH_HOST and on a server of another
 storage authority than this process."""
 
@@ -38,18 +44,25 @@ from typing import Any
 import httpx
 import pytest
 
+from server.cli import app as cli_app
+from server.knowledge.app import link_checks
 from server.knowledge.domain.item_links import agent_asserter, person_asserter
 from server.memory.domain.trust import actor_for
 from server.transport import lean_results
 from tests.fixtures import linked_corpus as corpus
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
+from tests.integration._in_process import stores
+from tests.integration._payloads import _post
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
 from tests.integration.fixtures.access import READER, Principal, Probe
 from tests.integration.test_access_explain import ADMIN, _body, _http, _mcp
 from tests.integration.test_access_explain import probe as probe  # the fixture
 from tests.integration.test_findings_links import ISSUE_2, Space, findings, node
 from tests.integration.test_findings_links import space as space  # the fixture
+from tests.integration.test_link_target_checks import _declare, _scoped
+from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
+from tests.integration.test_unresolved_report import AN_HOUR_AGO_NS
 
 # What the dashboard adds to every body it posts: the transport reads it, and no answer
 # names it as ignored.
@@ -352,3 +365,40 @@ async def test_a_finding_confirmed_as_the_links_section_confirms_it_reads_decide
     [decided] = findings(await links("leads"))
     assert (decided["basis"], decided["authority"]) == ("decided", "strong")
     assert sorted(decided["asserters"]) == sorted([agent, person])
+
+
+@pytest.mark.usefixtures("ch_target_required", "open_fleet")
+async def test_unresolved_report_reads_the_same_in_the_answer_and_the_cli(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the dashboard's list read with `unresolved` is not applied, or when
+    `loom knowledge source list --unresolved` prints counts other than that answer's or
+    leaves out one of its samples."""
+    base, org = control_plane_url, unique_org("unresolved-surfaces")
+    _scoped(monkeypatch, org)
+    admin = mint_test_token(org=org, namespaces=[corpus.ENG], roles=["admin"], subject="ada")
+    async with stores():
+        await corpus.seed(org, ch_client, version=time.time_ns() - AN_HOUR_AGO_NS)
+        await _declare(org, ["legacy"])
+        await link_checks.run_pass()
+
+    body = {**DASHBOARD, "org": org, "namespace": corpus.ENG, "unresolved": True}
+    listed = _post(base, admin, "knowledge.source.list", body)
+    assert listed.status_code == 200, listed.text[:400]
+    answer = listed.json()
+    assert not answer.get("ignored_args") and answer["applied"] == [], answer
+    report = {s["name"]: s.get("unresolved") for s in answer["sources"]}[corpus.TRACKER_B]
+    assert (report["unresolved"], report["unresolvable"], report["complete"]) == (5, 30, True)
+    samples = [sample for group in report["groups"] for sample in group["samples"]]
+    assert samples, report
+
+    argv = ["knowledge", "source", "list", "--namespace", corpus.ENG, "--org", org]
+    assert cli_app.main([*argv, "--unresolved", "--server-url", base, "--token", admin]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    head = f"{corpus.TRACKER_B}: 5 unresolved of {report['links']} links; 30 to schemes "
+    assert any(line.startswith(head + "declared unresolvable, counted apart") for line in printed)
+    assert set(samples) <= {line.strip() for line in printed if line.startswith("    ")}

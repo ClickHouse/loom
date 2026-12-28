@@ -326,6 +326,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
+    # An access mirror's sets (`loom.vector_access_sets`): a sync turn's count writes again
+    # the sets whose rows changed and deletes those no copy row holds.
+    "server/knowledge/store/access_sets.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("_delete_orphans", "DELETE FROM", "{TABLE}"): 1,
+    },
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {

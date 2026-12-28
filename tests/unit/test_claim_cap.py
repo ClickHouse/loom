@@ -204,7 +204,7 @@ def test_the_grant_read_folds_every_spelling_of_the_subject(
     assert "released_aliases" in sql, (
         "released accounts tie too (tests/integration/test_grant_cache_spellings.py)"
     )
-    assert params["sub"] == "alice@x.io" and params["human"] is True
+    assert sql == grant_cache._PERSON_GRANTS and params["sub"] == "alice@x.io"
 
 
 def test_a_grant_held_under_another_case_admits_up_to_it(ch: _CH) -> None:

@@ -27,18 +27,19 @@ import {
   isOrgScope,
   scopeWords,
 } from "../api/structure";
+import { withRequestBound } from "../api";
 import { docsText, type DocsTextKey } from "../lib/docsText";
-import { firstFieldError, humanizeError, refusalLine } from "../lib/errorWords";
+import { errorLine, firstFieldError, humanizeError, refusalLine } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
-import { useMounted } from "../lib/hooks";
+import { useMounted, useUnmountSignal } from "../lib/hooks";
 import { NotAppliedError } from "../lib/notApplied";
 import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
-import { reachConfirmed } from "../views/structure/ReachConfirm";
+import { ReachUnread, reachConfirmed } from "../views/structure/ReachConfirm";
 import { toast } from "../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -422,6 +423,9 @@ export function TermDialog({
 }) {
   const id = useId();
   const mounted = useMounted();
+  // Aborted as the dialog goes: an org Save's or Follow the seed's dry run and its reach
+  // confirm end with it, so Cancel, Close and Escape need not wait for them.
+  const gone = useUnmountSignal();
   const creating = entry === null;
   const orgScope = isOrgScope(scope);
   // How a sentence names the scope: the org at the org scope, never its reserved namespace.
@@ -806,6 +810,9 @@ export function TermDialog({
     onSubtypes(entry, children);
     onClose();
   };
+  /** The line of an org dry run that failed short of a refusal, worded as the read it was:
+   *  nothing was saved, and the button pressed, which keeps the focus, checks again. */
+  const unreadLine = (e: ReachUnread) => `${e.message} ${errorLine(e.cause, { read: true })}`;
   const save = async (sent: TermChanges) => {
     setBusy(true);
     setRefused({});
@@ -821,8 +828,10 @@ export function TermDialog({
     try {
       // An org change reaches every namespace that follows the term: its dry run says where,
       // and the save waits for the person's yes.
-      const preview = () => registerOntologyTerm(scope, term, sent, { dryRun: true });
-      if (!(await reachConfirmed(scope, term.name, "save", preview, setChecking)) || !mounted.current) return;
+      const preview = () =>
+        registerOntologyTerm(scope, term, sent, { dryRun: true, signal: withRequestBound(gone.current) });
+      const asked = await reachConfirmed(scope, term.name, "save", preview, setChecking, { signal: gone.current });
+      if (!asked || !mounted.current) return;
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
       // A server a release behind saves without comparing the digest, so the save may have
@@ -835,6 +844,7 @@ export function TermDialog({
       onClose();
     } catch (e) {
       if (!mounted.current) return;
+      if (e instanceof ReachUnread) return setRefused({ line: unreadLine(e) });
       const by = termMoved(e);
       if (by) readMoved(by);
       else if (e instanceof NotAppliedError && e.fields.every((f) => f === "parent_type")) {
@@ -879,8 +889,12 @@ export function TermDialog({
     setMoved(null);
     const term = { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current };
     try {
-      const preview = () => setInherited(scope, term, "follow", { dryRun: true });
-      const asked = await reachConfirmed(scope, entry.name, "follow", preview, setChecking, { lead: cleared });
+      const preview = () =>
+        setInherited(scope, term, "follow", { dryRun: true, signal: withRequestBound(gone.current) });
+      const asked = await reachConfirmed(scope, entry.name, "follow", preview, setChecking, {
+        lead: cleared,
+        signal: gone.current,
+      });
       if (!asked || !mounted.current) return;
       const answer = await setInherited(scope, term, "follow");
       if (!mounted.current) return;
@@ -897,6 +911,7 @@ export function TermDialog({
       onClose();
     } catch (e) {
       if (!mounted.current) return;
+      if (e instanceof ReachUnread) return setRefused({ line: unreadLine(e) });
       const by = termMoved(e);
       if (by) readMoved(by);
       else setRefused({ line: isOpAbsent(e) ? t("ui.structure.inherited_unsupported") : humanizeError(e) });
@@ -965,11 +980,14 @@ export function TermDialog({
           string,
         ][])),
   ];
+  // Cancel, Close and Escape wait for the write, not for the org dry run before it: that
+  // writes nothing, and closing the dialog ends it and its confirm (`gone`).
+  const holdOpen = busy && !checking;
   return (
     <Modal
       open
       onOpenChange={(open) => !open && onClose()}
-      closeDisabled={busy}
+      closeDisabled={holdOpen}
       title={
         creating
           ? t("ui.structure.title_add")
@@ -1453,7 +1471,7 @@ export function TermDialog({
               {t(followKey)}
             </BusyButton>
           )}
-          <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
+          <Button type="secondary" htmlType="button" onClick={onClose} disabled={holdOpen}>
             Cancel
           </Button>
           {layerWords && (

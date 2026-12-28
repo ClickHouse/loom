@@ -112,7 +112,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         yield object()
 
     monkeypatch.setattr(content_directory, "resolve", resolve)
-    monkeypatch.setattr(content_directory, "client", client)
+    monkeypatch.setattr(content_directory, "search_client", client)
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(source_keys, "read_keys", found.keys.read_keys)
     return found

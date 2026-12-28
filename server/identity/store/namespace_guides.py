@@ -34,6 +34,23 @@ async def latest(org: str, namespace: str, *, ch: _CHClient | None = None) -> di
     return row
 
 
+async def latest_contents(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The text of each of `namespaces`' highest revision, '' for a cleared one, by
+    namespace, in one statement; a namespace that never had a guide is not listed."""
+    if not namespaces:
+        return {}
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT namespace, content FROM loom.namespace_guides "
+        "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
+        "ORDER BY namespace, revision DESC LIMIT 1 BY namespace",
+        params={"org": org, "ns": namespaces},
+    )
+    return {str(r["namespace"]): str(r["content"]) for r in rows}
+
+
 async def at_revision(
     org: str, namespace: str, revision: int, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:

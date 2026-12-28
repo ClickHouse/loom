@@ -34,6 +34,7 @@ SHARE_OPS: tuple[str, ...] = ("memory.update_by_id",)
 # The answer of each multi-row carrier: the list field whose rows carry the outcome.
 ROW_LISTS: dict[str, str] = {
     "knowledge.bulk_add": "written",
+    "memory.append_batch": "written",
     "memory.bulk_set": "written",
     "memory.import": "results",
     "memory.set_from_messages": "written",
@@ -59,6 +60,7 @@ def test_the_carrier_set_is_every_op_that_stores_content_a_line_or_a_turn() -> N
         "conversation.save_message",
         "knowledge.bulk_add",
         "knowledge.upsert",
+        "memory.append_batch",
         "memory.bulk_set",
         "memory.import",
         "memory.pin",

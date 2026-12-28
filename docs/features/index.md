@@ -12,6 +12,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 
 - [Write and revise memory](memory/writing.md)
   Save facts, import records, and review conflicts.
+- [Repository instruction files](memory/repo-instructions.md)
+  Turn rules a person stated into reviewed lines of `AGENTS.md` or `CLAUDE.md`.
 - [Link and kind suggestions](memory/link-suggestions.md)
   Accept or reject the links and kinds Loom suggests for what a coding session saved.
 - [Retrieve context](unified-search.md)

@@ -40,6 +40,7 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     SESSION,
     SHADOW,
     Writes,
+    administer,
     kept_entries,
     labelled_reads,
     per_item,
@@ -65,30 +66,7 @@ async def team(writes: Writes, mint_test_token: Any) -> Writes:  # noqa: F811
     # Content from outside Loom: a bot's write names its derivation.
     plain["labels"] = []
     await w.ok("admin", "memory.set", plain)
-    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
-    await grant_rows(
-        w.store,
-        [
-            {
-                "org": w.org,
-                "namespace": ENG,
-                "subject": "x",
-                "role": "admin",
-                "version": 3,
-                "revoked_at": None,
-                **granted,
-            }
-        ],
-    )
-    w.tokens["xa"] = mint_test_token(
-        org=w.org,
-        namespaces=["*"],
-        roles=["writer", "admin"],
-        subject="x",
-        is_service_account=False,
-        session_id=SESSION,
-        first_party=True,
-    )
+    await administer(w, mint_test_token, "x", SESSION)
     return writes
 
 
