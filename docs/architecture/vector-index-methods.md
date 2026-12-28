@@ -303,9 +303,11 @@ verified reads the viewer's status.
 A namespace with a live access mirror lists the documents scope `mirror` last, read only
 ([access mirrors](#access-mirrors)): `configured` and `serving` `codes_first`, `source`
 `default`, phase `ready`, reason `mirror_remedy` with its sentence, and for an admin
-`refused` naming `hnsw` and `ivf`. Its live chunk rows are a platform admin's alone: the
-count includes copies whose access lists leave the namespace's admin out. A viewer reads
-it without rows or refusals, and no answer names the mirror itself.
+`refused` naming `hnsw` and `ivf`. The status gives its live chunk rows to a platform
+admin alone: the count includes copies whose access lists may leave the namespace's admin
+out. `knowledge.vector_search_report` gives an org admin the vectors of a mirror near or
+past a threshold. A viewer reads the scope without rows or refusals, and no answer names
+the mirror itself.
 
 A namespace whose derived shadow holds rows of documents, memory or conversations, or
 that holds a `method` row of the class's scope `derived`, lists that scope: memory last,
