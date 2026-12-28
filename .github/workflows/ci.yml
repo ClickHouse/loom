@@ -2540,6 +2540,7 @@ jobs:
           tests/integration/test_content_writers_pg.py
           tests/integration/test_vector_training_pg.py
           tests/integration/test_vector_leg_pg.py
+          tests/integration/test_content_search_pg.py
           tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
           tests/integration/test_content_embedder.py

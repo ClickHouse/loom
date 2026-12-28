@@ -30,7 +30,6 @@ from server.knowledge.domain.content_postings import (
     ScopeStats,
     TermStats,
 )
-from server.knowledge.store import content_postings as store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
 
@@ -140,33 +139,12 @@ def lexical_plan(scope: ScopeStats, terms: Sequence[int], share: float | None) -
     )
 
 
-def leg_statement(
-    org_id: int,
-    ns_ids: Sequence[int],
-    plan: LexicalPlan,
-    readable: tuple[str, Mapping[str, Any]],
-) -> tuple[str, dict[str, Any]]:
-    """The leg's statement for one shard, the same plan on each: the scope's namespaces
-    `ns_ids` there, scored with the scope's statistics, the shard's best
-    `knowledge_content_lexical_candidates` kept."""
-    return store.leg_sql(
-        org_id,
-        ns_ids,
-        plan.reads,
-        plan.summed.idfs,
-        plan.summed.avgdl,
-        readable,
-        settings.knowledge_content_lexical_candidates,
-    )
-
-
 def reset_cache() -> None:
     _SCOPES.clear()
 
 
 __all__ = [
     "Slice",
-    "leg_statement",
     "lexical_plan",
     "query_terms",
     "reset_cache",

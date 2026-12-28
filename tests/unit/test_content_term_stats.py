@@ -25,8 +25,9 @@ from server.knowledge.domain.content_postings import (
     TermRead,
     TermStats,
 )
-from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as store
+from server.knowledge.store import vector_codes
 from server.settings import settings
 from server.workers import pass_context, supervisor
 from server.workers.registry import worker_spec
@@ -247,25 +248,25 @@ def test_the_leg_reads_each_term_to_a_level_a_key_or_a_limit_and_only_readable_g
         TermRead(9, None, None),
         TermRead(11, None, None, 400),
     ]
-    readable = postings_store.readable_groups({1: [0, 4], 2: [1]})
-    sql, params = postings_store.leg_sql(
-        5, [1, 2], reads, {7: 1.5, 8: 0.5, 9: 2.0, 10: 0.1, 11: 3.0}, 200.0, readable, 200
-    )
-    assert "ns_id IN {ns_ids:Array(UInt64)}" in sql
+    # The candidate statement's lexical arm, under its bitmaps `_r0` and `_r1`.
+    params: dict[str, Any] = {"org_id": 5}
+    idfs = {7: 1.5, 8: 0.5, 9: 2.0, 10: 0.1, 11: 3.0}
+    sql = search_store.lexical_sql(params, [1, 2], reads, idfs, 200.0, 200)
+    assert "ns_id IN {x_ns:Array(UInt64)}" in sql
     assert (
-        "(term = {t0:UInt64} AND (level < {l0:UInt16} OR (level = {l0:UInt16} "
-        "AND doc_key8 < {k0:UInt64})))"
+        "(term = {xt0:UInt64} AND (level < {xl0:UInt16} OR (level = {xl0:UInt16} "
+        "AND doc_key8 < {xk0:UInt64})))"
     ) in sql
-    assert "(term = {t1:UInt64} AND level <= {l1:UInt16})" in sql
-    assert "(term = {t2:UInt64})" in sql
+    assert "(term = {xt1:UInt64} AND level <= {xl1:UInt16})" in sql
+    assert "(term = {xt2:UInt64})" in sql
     # A limited read is a branch of its own, the term's best postings on the shard.
-    assert "term = {t3:UInt64} ORDER BY level, doc_key8 LIMIT {n3:UInt32}" in sql
-    assert sql.count(" UNION ALL ") == 1 and sql.count(readable[0]) == 2
-    assert (params["l0"], params["k0"], params["l1"], params["n3"]) == (3, 1 << 63, 1015, 400)
-    assert "k1" not in params and "l2" not in params and "l3" not in params
-    assert params["ns_ids"] == [1, 2] and params["terms"] == [7, 8, 9, 10, 11]
-    assert (params["rn0"], params["rg0"], params["rn1"], params["rg1"]) == (1, [0, 4], 2, [1])
-    assert "(0)" in postings_store.leg_sql(5, [1], [], {}, 0.0, readable, 10)[0]
+    assert "term = {xt3:UInt64} ORDER BY level, doc_key8 LIMIT {xc3:UInt32}" in sql
+    readable = vector_codes.readable_term([1, 2])
+    assert sql.count(" UNION ALL ") == 1 and sql.count(readable) == 2
+    assert (params["xl0"], params["xk0"], params["xl1"], params["xc3"]) == (3, 1 << 63, 1015, 400)
+    assert "xk1" not in params and "xl2" not in params and "xl3" not in params
+    assert params["x_ns"] == [1, 2] and params["x_terms"] == [7, 8, 9, 10, 11]
+    assert "AND (0)" in search_store.lexical_sql({"org_id": 5}, [1], [], {}, 0.0, 10)
 
 
 def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,10 +295,6 @@ def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatc
     assert key(1.0) / full == pytest.approx(0.5, rel=1e-6)
     monkeypatch.setattr(s, "knowledge_content_lexical_df_share_cap", 0.01)
     assert content_bm25.lexical_plan(scope, [t], 1.0).reads == ()
-    monkeypatch.setattr(s, "knowledge_content_lexical_candidates", 50)
-    plan = content_bm25.lexical_plan(scope, [t], 1.0)
-    _, params = content_bm25.leg_statement(9, [1], plan, postings_store.readable_groups({1: [0]}))
-    assert params["keep"] == 50
 
 
 def test_a_scopes_slices_are_each_namespace_on_each_of_its_shards() -> None:

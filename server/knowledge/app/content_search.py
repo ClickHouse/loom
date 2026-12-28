@@ -1,0 +1,1060 @@
+"""A search of content namespaces on their shards
+(docs/architecture/content-shards.md#a-content-search). Postgres mode only: ClickHouse-only
+and Loom Lite keep main's search and never call this module, and no namespace is served from
+it until the content tier's cutover routes `knowledge.search` here.
+
+A search resolves its namespaces through the directory and the caller's access scope, embeds
+its query once for each serving model, plans the lexical leg's reads from the scope's term
+statistics (`content_bm25`), and sends one candidate statement to each shard in scope, all
+at once, on the shard's search service: both legs over every slice of the scope the shard
+holds, filtered by the caller's bitmaps while they scan, reading no table by key but the
+postings ranges (`content_search.candidate_sql`). The union of the shards' vector candidates
+is rescored by int8 in rounds (`vector_leg.rescore_rounds`), a drained shard asked for more
+below its bound only when a round may need them; beside the rounds, the best C lexical
+candidates are completed from `chunk_terms` in one keyed statement a shard. The two legs are
+fused by reciprocal rank over a fixed depth of each, and the page alone is checked: one
+statement a shard holding one of the page's candidates or its margin's reads their heads by
+key, checks them, and reads the passing page candidates' segments; the margin replaces what
+the check refused, and a refill round reads more of the fused list only once the margin runs
+out. One Postgres statement reads the page's source keys.
+
+A statement a shard has not answered by the shard's p95 for its kind is sent again on a new
+connection to the same service, and the first answer wins (`hedged`). The search answers by
+its deadline, its scope class's budget: each stage waits until its own cut-off, the
+deadline less the later stages' p99s but never sooner than a share of the time left
+(`content_search.cut_off`), and a shard that has not answered by then, or whose statement
+failed, loses its part of the answer, which the coverage names without naming the shard.
+An early page, which a caller asks for, says so too.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import dataclasses
+import hashlib
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final
+from uuid import UUID
+
+from server.core import ch, ch_request_cost, content_directory, content_placement, pg
+from server.core.background import TaskSet
+from server.core.content_directory import Entry
+from server.core.content_placement import Verdict
+from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
+from server.core.naming import is_mirror_name
+from server.core.read_envelope import LegCoverage
+from server.core.ttl_cache import TtlCache
+from server.embedding import content as content_embedding
+from server.knowledge.app import (
+    access_scope,
+    content_bm25,
+    document_rules,
+    recall_check,
+    vector_leg,
+)
+from server.knowledge.app.search_legs import read_fusion
+from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.vector_leg import ShardCandidates
+from server.knowledge.domain import content_postings, content_seal, segments
+from server.knowledge.domain import content_search as domain
+from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
+from server.knowledge.domain.content_postings import Hit, LexicalPlan, Summed
+from server.knowledge.domain.content_search import (
+    HEDGE_AT,
+    SET_ASIDE_AT,
+    AnswerTimes,
+    ChunkKey,
+    Fused,
+)
+from server.knowledge.domain.vector_lists import Candidate, Rescored, SliceStats
+from server.knowledge.store import content_search as store
+from server.knowledge.store import source_keys, vector_codes
+from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
+from server.knowledge.store.vector_codes import LegQuery
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+
+log = logging.getLogger(__name__)
+
+OP: Final = "knowledge.search"
+# The budget shapes of a content search, by the class of its scope.
+ONE: Final = "content_one"
+SOME: Final = "content_some"
+ORG: Final = "content_org"
+# The statement kinds a process times, per shard, for its hedges and cut-offs.
+CANDIDATES: Final = "candidates"
+FOLLOW_UP: Final = "follow_up"
+RESCORE: Final = "rescore"
+COMPLETION: Final = "completion"
+PAGE: Final = "page"
+SEGMENTS: Final = "segments"
+# The coverage reason of a page still short after its last refill round.
+PAGE_SHORT: Final = "page_short"
+
+
+@dataclass(frozen=True)
+class ContentHit:
+    """One passage of the page: its document's namespace, address, title and tags, its
+    content version, chunk and window text, its fused score and its rank in each leg."""
+
+    namespace: str
+    source_uri: str
+    title: str
+    tags: tuple[str, ...]
+    content_version: int
+    chunk: int
+    text: str
+    score: float
+    vector_rank: int | None
+    lexical_rank: int | None
+
+
+@dataclass(frozen=True)
+class ContentAnswer:
+    """A content search's answer: its page; its coverage entries, which name readable
+    namespaces only and never a shard; and how many shards were in scope and how many of
+    them answered the candidate statement."""
+
+    hits: list[ContentHit]
+    coverage: list[LegCoverage]
+    shards: int
+    answered: int
+
+
+def scope_class(namespaces: int, *, whole_org: bool) -> str:
+    """The budget shape of a search over `namespaces` namespaces, or over the whole org."""
+    if whole_org:
+        return ORG
+    return ONE if namespaces <= 1 else SOME
+
+
+def budget_s(shape: str) -> float:
+    """The deadline of a search of class `shape`, in seconds after it starts."""
+    return OP_SHAPE_BUDGETS_P99_MS[OP][shape] / 1000
+
+
+# -- hedging ------------------------------------------------------------------------------
+
+# This process's answer times by (shard, statement kind): never shared, so each process,
+# and each build during a rolling upgrade, hedges on what it saw.
+_times: dict[tuple[int, str], AnswerTimes] = {}
+# The losing statements' cancellations, which the winner's answer does not wait for.
+_cancels = TaskSet()
+
+
+def answer_times(shard: int, kind: str) -> AnswerTimes:
+    return _times.setdefault((shard, kind), AnswerTimes())
+
+
+def _percentile(shard: int, kind: str, q: float) -> float | None:
+    """The `q` percentile of this process's recent answer times of `kind` from `shard`,
+    None while it has timed fewer than `content_hedge_min_samples`."""
+    return answer_times(shard, kind).percentile(
+        q, window=settings.content_hedge_window, least=settings.content_hedge_min_samples
+    )
+
+
+def reset() -> None:
+    """Tests only."""
+    _times.clear()
+    _slice_stats.clear()
+
+
+def _query_id() -> str:
+    """A statement's query id, which a hedge kills the loser by: the request's own
+    (`<request_id>:<n>:<nonce>`), or a random one outside a request."""
+    return ch_request_cost.request_query_id(ch.current_query_tag()) or uuid.uuid4().hex
+
+
+async def _fresh_client(shard: int) -> ch.ContentShardClient:
+    """A new client of the shard's search service, on a connection of its own, which the
+    service's balancer may send to another replica."""
+    found = await content_directory.get_shard(shard)
+    warehouse = await content_directory.get_warehouse(found.warehouse)
+    client = ch.ContentShardClient(*content_directory.search_route(found, warehouse))
+    await client.connect_once()
+    return client
+
+
+type _Running[T] = dict[asyncio.Future[T], tuple[ch.ContentShardClient, str]]
+
+
+async def _cancel[T](running: _Running[T], fresh: ch.ContentShardClient | None) -> None:
+    """Stop each statement of `running` by its query id, then close the hedge's client."""
+    for task in running:
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+    for client, query_id in running.values():
+        try:
+            await store.cancel(client, query_id)
+        except Exception as e:  # noqa: BLE001 — a statement the kill missed ends at its own timeout
+            log.info("content search: a losing statement was not killed (%s)", type(e).__name__)
+    if fresh is not None:
+        await fresh.disconnect()
+
+
+async def hedged[T](
+    shard: int, kind: str, run: Callable[[ch.ContentShardClient, str], Awaitable[T]]
+) -> T:
+    """`run(client, query_id)` on the shard's search service. Once this process has timed
+    `content_hedge_min_samples` answers of `kind` from the shard, a statement not answered
+    by their p95 is sent again on a new connection, the first answer wins, and the other is
+    cancelled by its query id after the answer. The winner's time joins the shard's
+    times."""
+    wait = _percentile(shard, kind, HEDGE_AT)
+    client = await content_directory.search_client(shard)
+    started = time.monotonic()
+    first_id = _query_id()
+    first = asyncio.ensure_future(run(client, first_id))
+    running: _Running[T] = {first: (client, first_id)}
+    fresh: ch.ContentShardClient | None = None
+    try:
+        if wait is not None:
+            await asyncio.wait({first}, timeout=wait)
+            if not first.done():
+                try:
+                    fresh = await _fresh_client(shard)
+                except BackendUnavailableError:
+                    log.info("content search: no hedge connection; the first statement runs on")
+                else:
+                    second_id = _query_id()
+                    running[asyncio.ensure_future(run(fresh, second_id))] = (fresh, second_id)
+        failure: BaseException | None = None
+        while running:
+            done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                running.pop(task)
+                error = task.exception()
+                if error is None:
+                    elapsed = time.monotonic() - started
+                    answer_times(shard, kind).add(elapsed, settings.content_hedge_window)
+                    return task.result()
+                failure = failure or error
+        assert failure is not None
+        raise failure
+    finally:
+        if running or fresh is not None:
+            _cancels.spawn(_cancel(running, fresh), name="content-search-cancel")
+
+
+# -- each stage's wait --------------------------------------------------------------------
+
+
+async def _gather[K, T](
+    sends: Mapping[K, Awaitable[T]], until: float
+) -> tuple[dict[K, T], set[K], set[K]]:
+    """Each statement's answer by the monotonic time `until`, by its key in `sends`: the
+    answers, the keys still waited on, whose statements are cancelled, and the keys whose
+    statement failed, which the caller's coverage notes. Past `until` none is sent."""
+    tasks: dict[asyncio.Future[T], K] = {asyncio.ensure_future(aw): k for k, aw in sends.items()}
+    if not tasks:
+        return {}, set(), set()
+    left = until - time.monotonic()
+    done: set[asyncio.Future[T]] = set()
+    pending: set[asyncio.Future[T]] = set(tasks)
+    if left > 0:
+        done, pending = await asyncio.wait(tasks, timeout=left)
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    answers: dict[K, T] = {}
+    failed: set[K] = set()
+    for task in done:
+        error = task.exception()
+        if error is None:
+            answers[tasks[task]] = task.result()
+        else:
+            log.info("content search: a shard statement failed (%s)", type(error).__name__)
+            failed.add(tasks[task])
+    return answers, {tasks[t] for t in pending}, failed
+
+
+@dataclass
+class _Lost:
+    """What the stages after the candidate statements lost: whether a shard's statement
+    failed, and whether the deadline cut a statement or a stage."""
+
+    failed: bool = False
+    cut: bool = False
+
+    async def each[K, T](self, sends: Mapping[K, Awaitable[T]], until: float) -> dict[K, T]:
+        """Each statement's answer by `until` (`_gather`), the others noted here: their
+        part of the answer is lost."""
+        answers, late, failed = await _gather(sends, until)
+        self.failed = self.failed or bool(failed)
+        self.cut = self.cut or bool(late)
+        return answers
+
+
+def _slowest(shards: Collection[int], kind: str, q: float) -> float | None:
+    """The highest `q` percentile of `kind` among `shards` this process has timed enough
+    answers of, None for none."""
+    found = [w for s in shards if (w := _percentile(s, kind, q)) is not None]
+    return max(found, default=None)
+
+
+def _cut_off(deadline: float, shards: Collection[int], later: Sequence[str]) -> float:
+    """A stage's cut-off, set now: the deadline less the p99 of each later stage of
+    `later` on its slowest shard, 0 for one not timed, never sooner than
+    `content_stage_floor_share` of the time left (`content_search.cut_off`)."""
+    aside = [_slowest(shards, kind, SET_ASIDE_AT) or 0.0 for kind in later]
+    floor = settings.content_stage_floor_share
+    return domain.cut_off(time.monotonic(), deadline, aside, floor=floor)
+
+
+# -- each shard's plan --------------------------------------------------------------------
+
+# Each slice's plan for one caller, by (shard, org_id, ns_id, model, the caller's principals'
+# digest, the sources shown): its generation and raised probes, and the bitmaps' counts,
+# which each candidate statement reads again and refreshes.
+# not a setting: a guard on process memory; a slice dropped from it is only read again
+_slice_stats: TtlCache[tuple[int, int, int, str, bytes, frozenset[UUID]], SliceStats] = TtlCache(
+    lambda: settings.knowledge_bm25_corpus_ttl_s,
+    name="knowledge.content_slice_stats",
+    maxsize=50_000,
+)
+
+
+def _caller(scope: AccessScope) -> bytes:
+    return hashlib.sha256(b"".join(sorted(scope.principals))).digest()
+
+
+@dataclass
+class _Shard:
+    """One shard of the scope: the namespaces it holds, its slices' plans and how its
+    statement reads them."""
+
+    shard: int
+    entries: list[Entry]
+    stats: dict[int, SliceStats] = field(default_factory=dict)
+    planned: vector_leg.Plan = field(default_factory=lambda: vector_leg.Plan([], 0))
+
+
+def _by_shard(entries: Sequence[Entry]) -> dict[int, _Shard]:
+    out: dict[int, _Shard] = {}
+    for e in entries:
+        for shard in e.shard_ids():
+            out.setdefault(shard, _Shard(shard, [])).entries.append(e)
+    return out
+
+
+async def _slice_plans(
+    s: _Shard, org_id: int, models: Mapping[int, str], scope: AccessScope, shown: frozenset[UUID]
+) -> dict[int, SliceStats]:
+    """The plan of each slice of `models` (ns_id to its serving model) on `s` for the
+    caller: kept entries, and one statement for the slices missing."""
+    caller = _caller(scope)
+    found: dict[int, SliceStats] = {}
+    for ns, model in models.items():
+        kept = _slice_stats.get((s.shard, org_id, ns, model, caller, shown))
+        if kept is not None:
+            found[ns] = kept
+    missing = {ns: m for ns, m in models.items() if ns not in found}
+    if missing:
+        client = await content_directory.search_client(s.shard)
+        read = await vector_codes.slice_stats(client, org_id, missing, scope, shown=shown)
+        for ns, stats in read.items():
+            _slice_stats.put((s.shard, org_id, ns, stats.model, caller, shown), stats)
+            found[ns] = stats
+    return found
+
+
+def _refresh(
+    s: _Shard, org_id: int, answer: ShardAnswer, scope: AccessScope, shown: frozenset[UUID]
+) -> None:
+    """Keep the bitmaps' counts the candidate statement read for each slice's next plan."""
+    caller = _caller(scope)
+    for ns, (readable, rows) in answer.counted.items():
+        old = s.stats.get(ns)
+        if old is not None:
+            fresh = dataclasses.replace(old, readable=readable, rows=rows)
+            _slice_stats.put((s.shard, org_id, ns, old.model, caller, shown), fresh)
+
+
+def _readable_share(shards: Collection[_Shard]) -> float | None:
+    """The caller's readable share of the scope's code rows as the bitmaps count them, None
+    where they count none."""
+    rows = sum(st.rows for s in shards for st in s.stats.values())
+    readable = sum(st.readable for s in shards for st in s.stats.values())
+    return min(1.0, readable / rows) if rows else None
+
+
+# -- the candidate statements -------------------------------------------------------------
+
+
+@dataclass
+class _Round:
+    """What one pass of candidate statements found: each answering shard's answer and the
+    namespaces of it its `placement` rows serve; the shards the cut-off left unanswered and
+    those whose statement failed; the namespaces left out; and whether a namespace moved."""
+
+    answers: dict[int, ShardAnswer] = field(default_factory=dict)
+    served: dict[int, set[int]] = field(default_factory=dict)
+    late: set[int] = field(default_factory=set)
+    failed: set[int] = field(default_factory=set)
+    left_out: set[str] = field(default_factory=set)
+    moved: bool = False
+
+
+def _served(s: _Shard, answer: ShardAnswer, found: _Round, *, last: bool) -> set[int]:
+    """The namespaces of `s` whose shard's `placement` row in `answer` it serves, as
+    `content_placement.verdict` decides: a `restoring` one is left out, and a moved one,
+    or a dropping one on the first pass (`last` False), reads the directory again."""
+    keep: set[int] = set()
+    for e in s.entries:
+        verdict = content_placement.verdict(e, answer.placed.get(e.ns_id))
+        if verdict is Verdict.READ:
+            keep.add(e.ns_id)
+        elif verdict is Verdict.LEFT_OUT:
+            found.left_out.add(e.namespace)
+        elif verdict is Verdict.MOVED or (verdict is Verdict.DROPPING and not last):
+            found.moved = True
+    return keep
+
+
+def _send(
+    s: _Shard,
+    org_id: int,
+    scope: AccessScope,
+    vectors: Mapping[str, LegQuery],
+    plan: LexicalPlan,
+    *,
+    keep: int,
+    lexical: int,
+    shown: frozenset[UUID],
+    kind: str = CANDIDATES,
+    after: Candidate | None = None,
+) -> Awaitable[ShardAnswer]:
+    """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart,
+    as it reads the vector leg alone."""
+    sql, params, run_with = store.candidate_sql(
+        org_id,
+        [e.ns_id for e in s.entries],
+        s.planned.slices,
+        vectors,
+        scope,
+        plan.reads,
+        plan.summed.idfs,
+        plan.summed.avgdl,
+        keep=keep,
+        lexical=lexical,
+        coarse=s.planned.coarse,
+        shown=shown,
+        after=after,
+    )
+
+    def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
+        statement_settings = store.candidate_settings(
+            threads=settings.content_candidate_threads,
+            min_rows=int(settings.vector_scan_concurrent_read_min_rows),
+            query_id=query_id,
+        )
+        statement_settings.update(run_with)
+        return store.candidates(client, s.shard, org_id, sql, params, statement_settings)
+
+    return hedged(s.shard, kind, run)
+
+
+@dataclass
+class _Scope:
+    """A search's resolved scope: its namespaces' rows, its access scope, its shards, the
+    lexical leg's plan and the search's deadline, its class's budget after it started."""
+
+    entries: list[Entry]
+    access: AccessScope
+    shards: dict[int, _Shard]
+    plan: LexicalPlan
+    deadline: float
+
+
+async def _resolve(
+    org: str,
+    namespaces: Sequence[str],
+    principals: frozenset[bytes],
+    *,
+    audience: Collection[str],
+    strict: bool,
+) -> tuple[list[Entry], AccessScope, tuple[str, ...]]:
+    """The scope's readable rows, its access scope and the namespaces left out."""
+    resolution = await content_directory.resolve(org, namespaces)
+    asked = {name: e.ns_id for name, e in resolution.placed.items()}
+    scope = await access_scope.shard_scope(org, asked, principals, audience=audience, strict=strict)
+    entries = [e for e in resolution.placed.values() if e.ns_id in scope.terms]
+    return entries, scope, resolution.left_out
+
+
+async def _query_vectors(query: str, models: Collection[str]) -> dict[str, LegQuery]:
+    """The query's vector under each of `models`, embedded at once; a model whose embed
+    failed as a call the answer can do without has none, and its slices' vector leg is
+    lost."""
+    ordered = sorted(models)
+    found = await asyncio.gather(*(content_embedding.documents_vector(query, m) for m in ordered))
+    return {m: vector_codes.leg_query(v) for m, v in zip(ordered, found, strict=True) if v}
+
+
+def completion_count(entries: Collection[Entry]) -> int:
+    """C for a scope of `entries`, by the same count as its class (`scope_class`)."""
+    return domain.completion_count(
+        len(entries),
+        one=settings.knowledge_content_lexical_completion_one_namespace,
+        more=settings.knowledge_content_lexical_completion_more_namespaces,
+    )
+
+
+async def _candidates(
+    org: str,
+    namespaces: Sequence[str],
+    principals: frozenset[bytes],
+    query: str,
+    terms: Sequence[int],
+    vectors: dict[str, LegQuery],
+    *,
+    audience: Collection[str],
+    strict: bool,
+    shown: frozenset[UUID],
+    whole_org: bool,
+    early: bool,
+    started: float,
+    last: bool,
+) -> tuple[_Scope, _Round]:
+    """Resolve the scope, set its class's deadline after `started`, plan each shard's
+    statement and send them, one a shard, all at once, waiting until every shard answered
+    or the cut-off (`_cut_off`), or for an early page once every shard passed its own p95.
+    `vectors` keeps the query's vector under each model for a second pass."""
+    entries, access, left_out = await _resolve(
+        org, namespaces, principals, audience=audience, strict=strict
+    )
+    shape = scope_class(len(entries), whole_org=whole_org)
+    note_budget_shape(shape)
+    deadline = started + budget_s(shape)
+    found = _Round(left_out=set(left_out))
+    if not entries:
+        return _Scope([], access, {}, LexicalPlan(Summed(0, 0.0, {}), ()), deadline), found
+    models = {e.models[0] for e in entries if e.models} - vectors.keys()
+    if models:
+        vectors.update(await _query_vectors(query, models))
+    org_id = entries[0].org_id
+    shards = _by_shard(entries)
+
+    async def slice_plans(s: _Shard) -> None:
+        served = {e.ns_id: e.models[0] for e in s.entries if e.models and e.models[0] in vectors}
+        if served:
+            s.stats = await _slice_plans(s, org_id, served, access, shown)
+
+    stats, _ = await asyncio.gather(
+        content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms),
+        asyncio.gather(*(slice_plans(s) for s in shards.values())),
+    )
+    plan = content_bm25.lexical_plan(stats, terms, _readable_share(shards.values()))
+    slice_count = sum(len(s.stats) for s in shards.values())
+    for s in shards.values():
+        s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
+    keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
+    sends = {
+        shard: _send(s, org_id, access, vectors, plan, keep=keep, lexical=lexical, shown=shown)
+        for shard, s in shards.items()
+    }
+    cut = _cut_off(deadline, shards, (RESCORE, PAGE))
+    if early:
+        wait = _slowest(shards, CANDIDATES, HEDGE_AT)
+        if wait is not None:
+            cut = min(cut, time.monotonic() + wait)
+    answers, found.late, found.failed = await _gather(sends, cut)
+    for shard, a in answers.items():
+        s = shards[shard]
+        _refresh(s, org_id, a, access, shown)
+        found.answers[shard] = a
+        found.served[shard] = _served(s, a, found, last=last)
+    return _Scope(entries, access, shards, plan, deadline), found
+
+
+# -- completion ---------------------------------------------------------------------------
+
+
+async def _complete(
+    org_id: int, hits: Sequence[tuple[int, Hit]], plan: LexicalPlan, lost: _Lost, until: float
+) -> list[domain.Completed]:
+    """The best C lexical candidates (`hits`, with their shards) scored over every query
+    term from their `chunk_terms` rows: one keyed statement a shard holding any of them,
+    all at once, by `until`. A candidate whose row is gone, its version erased, is left
+    out, and so is each one of a shard whose statement failed or was cut (`lost`)."""
+    by_shard: dict[int, list[Hit]] = {}
+    for shard, h in hits:
+        by_shard.setdefault(shard, []).append(h)
+    summed = plan.summed
+
+    async def one(shard: int, part: list[Hit]) -> list[domain.Completed]:
+        rows = await hedged(
+            shard, COMPLETION, lambda client, qid: store.completion(client, org_id, part, qid)
+        )
+        found: dict[tuple[int, int, int, int], tuple[bytes, dict[str, Any]]] = {}
+        for row in rows:
+            key = bytes.fromhex(str(row["doc_key_hex"]))
+            key8 = content_postings.doc_key8(key)
+            found[int(row["ns_id"]), key8, int(row["content_version"]), int(row["chunk"])] = (
+                key,
+                row,
+            )
+        out = []
+        for h in part:
+            hit = found.get((h.ns_id, h.doc_key8, h.content_version, h.chunk))
+            if hit is not None:
+                doc_key, r = hit
+                out.append(
+                    domain.complete(
+                        h,
+                        shard,
+                        doc_key,
+                        r["terms"],
+                        r["tfs"],
+                        int(r["chunk_length"]),
+                        idfs=summed.idfs,
+                        avgdl=summed.avgdl,
+                    )
+                )
+        return out
+
+    parts = await lost.each({s: one(s, p) for s, p in sorted(by_shard.items())}, until)
+    return [c for _, part in sorted(parts.items()) for c in part]
+
+
+# -- the page -----------------------------------------------------------------------------
+
+
+@dataclass
+class _Checked:
+    """A candidate the head check passed: its shard, its head's columns and its segments'
+    rows (none yet for a margin candidate)."""
+
+    shard: int
+    head: Mapping[str, Any]
+    segments: list[Any]
+
+
+def _page_keys(batch: Sequence[Fused], wanted: int) -> dict[int, list[PageKey]]:
+    """`batch` by shard, the first `wanted` marked for their segments."""
+    out: dict[int, list[PageKey]] = {}
+    for i, f in enumerate(batch):
+        out.setdefault(f.shard, []).append(PageKey(f.key, f.hidden, f.hidden_passage, i < wanted))
+    return out
+
+
+def _key_of(row: Mapping[str, Any]) -> ChunkKey:
+    return (
+        int(row["ns_id"]),
+        bytes.fromhex(str(row["doc_key_hex"])),
+        int(row["content_version"]),
+        int(row["chunk"]),
+    )
+
+
+async def _admitted(
+    passed: dict[ChunkKey, _Checked],
+    by_ns: Mapping[int, Entry],
+    mirrors: Mapping[str, ReadPlan],
+    lost: _Lost,
+    deadline: float,
+) -> dict[ChunkKey, _Checked]:
+    """`passed` less its mirrored copies that main's check does not admit now
+    (`access_scope.mirror_admitted`, with each copy's stored list from its shard, read by
+    the deadline), and those of a mirror namespace whose mirror leg sent no plan. The
+    copies of a shard whose lists were not read are not admitted (`lost`)."""
+    out = {k: c for k, c in passed.items() if not is_mirror_name(by_ns[k[0]].namespace)}
+    copies: dict[tuple[int, int], dict[ChunkKey, _Checked]] = {}
+    for k, c in passed.items():
+        if k not in out and by_ns[k[0]].namespace in mirrors:
+            copies.setdefault((c.shard, k[0]), {})[k] = c
+
+    async def admitted(shard: int, ns_id: int, held: dict[ChunkKey, _Checked]) -> set[ChunkKey]:
+        entry = by_ns[ns_id]
+        client = await content_directory.search_client(shard)
+        groups = [bytes(c.head["access_group"]) for c in held.values()]
+        lists = await access_scope.group_lists(client, entry.org_id, ns_id, groups)
+        names = {k: str(i).encode() for i, k in enumerate(held)}
+        found = {
+            names[k]: MirroredCopy(bytes(c.head["access_group"]), str(c.head["access_checked_at"]))
+            for k, c in held.items()
+        }
+        passing = await access_scope.mirror_admitted(
+            mirrors[entry.namespace], entry.namespace, found, lists, shown=True
+        )
+        return {k for k in held if names[k] in passing}
+
+    sends = {key: admitted(*key, held) for key, held in sorted(copies.items())}
+    for keys in (await lost.each(sends, deadline)).values():
+        out |= {k: passed[k] for k in keys}
+    return out
+
+
+async def _check(
+    org_id: int,
+    batch: Sequence[Fused],
+    wanted: int,
+    scope: AccessScope,
+    check: HeadCheck,
+    shown: frozenset[UUID],
+    lost: _Lost,
+    deadline: float,
+) -> dict[ChunkKey, _Checked]:
+    """One head-check round over `batch`: a statement to each shard holding one of its
+    candidates, all at once, by the deadline, which also reads the segments of the passing
+    ones among the first `wanted`. A shard whose statement failed or was cut passes none
+    (`lost`)."""
+
+    async def one(shard: int, keys: list[PageKey]) -> dict[ChunkKey, _Checked]:
+        sql, params = store.page_sql(org_id, keys, scope, check, shown=shown)
+        rows = await hedged(shard, PAGE, lambda client, qid: store.page(client, sql, params, qid))
+        return {_key_of(r): _Checked(shard, r, list(r["segments"] or ())) for r in rows}
+
+    by_shard = sorted(_page_keys(batch, wanted).items())
+    found = await lost.each({s: one(s, keys) for s, keys in by_shard}, deadline)
+    return {k: c for part in found.values() for k, c in part.items()}
+
+
+async def _read_segments(
+    org_id: int,
+    page: Sequence[Fused],
+    checked: dict[ChunkKey, _Checked],
+    lost: _Lost,
+    deadline: float,
+) -> None:
+    """Read the segments of the page's candidates the head check read none for, the margin's
+    that replaced refused ones: one statement to each shard holding one, by the deadline.
+    A candidate whose segments stay unread is not served (`_hits`)."""
+    missing = [f for f in page if not checked[f.key].segments]
+    if not missing:
+        return
+
+    async def one(shard: int, keys: list[PageKey]) -> None:
+        sql, params = store.segments_sql(org_id, keys)
+        rows = await hedged(
+            shard, SEGMENTS, lambda client, qid: store.page(client, sql, params, qid)
+        )
+        for r in rows:
+            checked[_key_of(r)].segments = list(r["segments"] or ())
+
+    by_shard = sorted(_page_keys(missing, len(missing)).items())
+    await lost.each({s: one(s, keys) for s, keys in by_shard}, deadline)
+
+
+@dataclass(frozen=True)
+class _Page:
+    """The page in fused order, what the head check passed, and whether the page is short
+    after its last refill round (`short`)."""
+
+    page: list[Fused]
+    checked: dict[ChunkKey, _Checked]
+    short: bool = False
+
+
+async def _page(
+    org_id: int,
+    fused: Sequence[Fused],
+    size: int,
+    scope: AccessScope,
+    check: HeadCheck,
+    shown: frozenset[UUID],
+    by_ns: Mapping[int, Entry],
+    mirrors: Mapping[str, ReadPlan],
+    lost: _Lost,
+    deadline: float,
+) -> _Page:
+    """The page: the fused top `size` and `content_page_margin` more checked in one round,
+    the margin replacing in order what the check refused; while the page is short and the
+    fused list holds more, up to `content_refill_rounds` refill rounds of
+    `content_refill_heads` each, none past the deadline; then the replacements' segments in
+    one more statement a shard. Every statement answers by the deadline or loses its part
+    (`lost`)."""
+    batch = fused[: size + settings.content_page_margin]
+    checked = await _check(org_id, batch, size, scope, check, shown, lost, deadline)
+    passed = await _admitted(checked, by_ns, mirrors, lost, deadline)
+    walk = domain.walk(fused, passed, checked=len(batch), size=size)
+    rounds = 0
+    while walk.short and rounds < settings.content_refill_rounds:
+        if time.monotonic() >= deadline:
+            lost.cut = True
+            break
+        batch = fused[walk.checked : walk.checked + settings.content_refill_heads]
+        wanted = size - len(walk.page)
+        found = await _check(org_id, batch, wanted, scope, check, shown, lost, deadline)
+        passed |= await _admitted(found, by_ns, mirrors, lost, deadline)
+        walk = domain.walk(fused, passed, checked=walk.checked + len(batch), size=size)
+        rounds += 1
+    await _read_segments(org_id, walk.page, passed, lost, deadline)
+    return _Page(walk.page, passed, short=walk.short)
+
+
+async def _hits(
+    org: str, page: _Page, by_ns: Mapping[int, Entry], lost: _Lost, deadline: float
+) -> list[ContentHit]:
+    """The page's passages: one Postgres statement reads the source keys their heads name,
+    and each document key is unwrapped and its segments opened. A candidate whose head holds
+    no key or whose source key was deleted, both erased, is left out. A key read the
+    deadline cuts serves no passage, and says so in `lost`."""
+    refs = set()
+    for f in page.page:
+        head = page.checked[f.key].head
+        if head["wrapped_key"]:
+            refs.add((by_ns[f.key[0]].namespace, head["source_id"], int(head["key_no"])))
+    if not refs:
+        return []
+    if time.monotonic() >= deadline:
+        lost.cut = True
+        return []
+    try:
+        async with asyncio.timeout(deadline - time.monotonic()):
+            async with pg.connection() as conn:
+                keys = await source_keys.read_keys(conn, org, refs)
+    except TimeoutError:
+        lost.cut = True
+        return []
+    out = []
+    for f in page.page:
+        c = page.checked[f.key]
+        entry = by_ns[f.key[0]]
+        source = keys.get((entry.namespace, c.head["source_id"], int(c.head["key_no"])))
+        if not c.head["wrapped_key"] or source is None or not c.segments:
+            continue
+        wrap_key, _ = content_seal.subkeys(source)
+        document_key = content_seal.unwrap(wrap_key, bytes.fromhex(str(c.head["wrapped_key"])))
+        rows = [
+            {
+                "chunk": s[0],
+                "window_start": s[1],
+                "window_end": s[2],
+                "chunk_count": s[3],
+                "enc": base64.b64decode(s[4]),
+                "hidden": s[5],
+                "hidden_reason": s[6],
+                "hidden_passage": s[7],
+            }
+            for s in c.segments
+        ]
+        _, doc_key, version, chunk = f.key
+        opened = segments.opened(rows, document_key, entry.org_id, entry.ns_id, doc_key, version)
+        out.append(
+            ContentHit(
+                namespace=entry.namespace,
+                source_uri=str(c.head["source_uri"]),
+                title=str(c.head["title"]),
+                tags=tuple(c.head["tags"] or ()),
+                content_version=version,
+                chunk=chunk,
+                text=segments.window_text(opened, 0),
+                score=f.score,
+                vector_rank=f.vector_rank,
+                lexical_rank=f.lexical_rank,
+            )
+        )
+    return out
+
+
+# -- the search ---------------------------------------------------------------------------
+
+
+def _coverage(
+    found: _Round,
+    lost: _Lost,
+    *,
+    early: bool,
+    unembedded: Collection[str],
+    rescoring_cut: bool,
+    page: _Page,
+) -> list[LegCoverage]:
+    """The answer's coverage: the namespaces left out, then one knowledge entry for the
+    first that holds of: the deadline cut a shard's statement or a stage; a shard's
+    statement failed, or a namespace's vector leg was lost (named); an early page left a
+    shard unanswered; the page is short after its last refill round."""
+    out = []
+    left = content_directory.left_out_coverage(sorted(found.left_out))
+    if left is not None:
+        out.append(left)
+    named: list[str] | None = None
+    if (found.late and not early) or rescoring_cut or lost.cut:
+        reason = "deadline"
+    elif found.failed or lost.failed or unembedded:
+        reason = "input_unavailable"
+        named = sorted(unembedded) or None
+    elif found.late:
+        reason = "not_ready"
+    elif page.short:
+        reason = PAGE_SHORT
+    else:
+        return out
+    out.append(LegCoverage(leg="knowledge", state="partial", reason=reason, namespaces=named))
+    return out
+
+
+def _ranked(r: Rescored) -> domain.Ranked:
+    return domain.Ranked(r.candidate.shard, r.candidate.key, r.score, r.hidden, r.hidden_passage)
+
+
+async def search(
+    org: str,
+    namespaces: Sequence[str],
+    query: str,
+    principals: frozenset[bytes],
+    *,
+    limit: int,
+    whole_org: bool = False,
+    early: bool = False,
+    include_hidden: bool = False,
+    shared_only: bool = False,
+    strict: bool = False,
+    audience: Collection[str] = (),
+    labels: LabelScope | None = None,
+    mirrors: Mapping[str, ReadPlan] | None = None,
+    lexical_weight: float = 1.0,
+) -> ContentAnswer:
+    """Search `namespaces` of `org`, the token's org, each one the caller reads (all the
+    org's with `whole_org`), for `query`, as a caller of `principals`, for a page of `limit`
+    passages. `early`: answer once every shard passed its p95 rather than at the deadline,
+    marked partial when a shard was still waited on. `include_hidden` is refused before any
+    read unless a person asks over HTTP. `strict`: refuse a caller whose withhold state was
+    not read (`StampsUnread`). `labels`: main's label scope of the read. `mirrors`: the
+    mirror leg's plan of each mirror namespace read; a mirrored copy of one without a plan
+    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does."""
+    if include_hidden:
+        document_rules.require_person("include_hidden")
+    started = time.monotonic()
+    plans = mirrors or {}
+    shown = frozenset(
+        source for name, plan in plans.items() for source in access_scope.shown_sources(plan, name)
+    )
+    terms = content_bm25.query_terms(query)
+    vectors: dict[str, LegQuery] = {}
+    for attempt in range(2):
+        scope, found = await _candidates(
+            org,
+            namespaces,
+            principals,
+            query,
+            terms,
+            vectors,
+            audience=audience,
+            strict=strict,
+            shown=shown,
+            whole_org=whole_org,
+            early=early,
+            started=started,
+            last=attempt == 1,
+        )
+        if not found.moved:
+            break
+        content_directory.forget(org)
+    else:
+        raise BackendUnavailableError(
+            "a namespace moved during the search; retry", reason="namespace_moved", retry_after_s=1
+        )
+    lost = _Lost()
+    if not scope.entries:
+        empty = _Page([], {})
+        coverage = _coverage(
+            found, lost, early=early, unembedded=(), rescoring_cut=False, page=empty
+        )
+        return ContentAnswer([], coverage, 0, 0)
+    org_id = scope.entries[0].org_id
+    by_ns = {e.ns_id: e for e in scope.entries}
+    keep = vector_leg.keep(len(scope.shards))
+    # A namespace with no serving model has no vectors yet: its lexical leg is all it has.
+    unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
+    # Rescoring, its follow-ups and completion end by their cut-off, leaving the page its p99.
+    until = _cut_off(scope.deadline, found.answers, (PAGE,))
+
+    async def more(c: ShardCandidates) -> ShardCandidates:
+        s = scope.shards[c.shard]
+        sent = _send(
+            s,
+            org_id,
+            scope.access,
+            vectors,
+            scope.plan,
+            keep=keep,
+            lexical=0,
+            shown=shown,
+            kind=FOLLOW_UP,
+            after=c.last,
+        )
+        answer = (await lost.each({c.shard: sent}, until)).get(c.shard)
+        if answer is None:
+            return ShardCandidates(c.shard, [], None)
+        served = _served(s, answer, _Round(), last=True)
+        return vector_leg.shard_candidates(c.shard, answer.vector, keep, served)
+
+    async def rescore(shard: int, part: Sequence[Candidate]) -> list[Rescored]:
+        sent = hedged(
+            shard,
+            RESCORE,
+            lambda client, qid: vector_codes.rescore(client, org_id, part, vectors, query_id=qid),
+        )
+        return (await lost.each({shard: sent}, until)).get(shard, [])
+
+    vector = [
+        vector_leg.shard_candidates(shard, a.vector, keep, found.served[shard])
+        for shard, a in sorted(found.answers.items())
+    ]
+    lexical = domain.by_read_score(
+        (shard, h)
+        for shard, a in found.answers.items()
+        for h in a.lexical
+        if h.ns_id in found.served[shard]
+    )
+    count = completion_count(scope.entries)
+    rescoring, completed = await asyncio.gather(
+        vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until),
+        _complete(org_id, lexical[:count], scope.plan, lost, until),
+    )
+    # Only a rescoring nothing cut short or lost a part of is a sample of the leg's recall.
+    if not (rescoring.cut or found.late or found.failed or lost.failed or lost.cut):
+        slices = {shard: scope.shards[shard].planned.slices for shard in found.answers}
+        names = {e.ns_id: e.namespace for e in scope.entries}
+        recall_check.offer(
+            org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown
+        )
+    fusion = read_fusion(lexical_weight)
+    fused = domain.fuse(
+        [_ranked(r) for r in rescoring.rescored],
+        [domain.Ranked(c.shard, c.key, c.score, c.hidden, c.hidden_passage) for c in completed],
+        depth=settings.knowledge_content_fusion_depth,
+        k=fusion.k,
+        weights=fusion.weights,
+    )
+    check = HeadCheck(labels, include_hidden, shared_only)
+    page = await _page(
+        org_id, fused, limit, scope.access, check, shown, by_ns, plans, lost, scope.deadline
+    )
+    hits = await _hits(org, page, by_ns, lost, scope.deadline)
+    coverage = _coverage(
+        found, lost, early=early, unembedded=unembedded, rescoring_cut=rescoring.cut, page=page
+    )
+    return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers))
+
+
+__all__ = [
+    "CANDIDATES",
+    "COMPLETION",
+    "FOLLOW_UP",
+    "ONE",
+    "ORG",
+    "PAGE",
+    "PAGE_SHORT",
+    "RESCORE",
+    "SEGMENTS",
+    "SOME",
+    "ContentAnswer",
+    "ContentHit",
+    "answer_times",
+    "budget_s",
+    "completion_count",
+    "hedged",
+    "reset",
+    "scope_class",
+    "search",
+]

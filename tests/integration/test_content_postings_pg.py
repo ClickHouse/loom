@@ -31,6 +31,7 @@ from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import Chunk
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.store import content_postings as store
+from server.knowledge.store import content_search as search_store
 from server.settings import settings
 from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
@@ -617,6 +618,8 @@ ORDER BY score DESC
 LIMIT 10
 """
 _GRANULE = int(content_schema.tables()["postings"].settings["index_granularity"])
+# The chunk versions the leg keeps: more than the 10 best each case compares.
+_KEEP = 200
 
 
 def _fill(client: Any, ns: documents.Ns, parts: int) -> None:
@@ -659,8 +662,12 @@ class _Leg:
         terms = {_TERM: postings.TermStats(held.chunks, crossings)}
         scope = postings.ScopeStats(stats.chunks, stats.length, terms)
         plan = content_bm25.lexical_plan(scope, [_TERM], share)
-        readable = store.readable_groups({self.ns.ns_id: groups})
-        return content_bm25.leg_statement(self.ns.org_id, [self.ns.ns_id], plan, readable)
+        # The candidate statement's lexical arm, the reader's bitmap holding `groups`.
+        params: dict[str, Any] = {"org_id": self.ns.org_id, "rg": groups}
+        arm = search_store.lexical_sql(
+            params, [self.ns.ns_id], plan.reads, plan.summed.idfs, plan.summed.avgdl, _KEEP
+        )
+        return f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params
 
     async def run(
         self, groups: list[int], share: float, *, stale: float = 1.0

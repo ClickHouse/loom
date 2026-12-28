@@ -21,6 +21,7 @@ from server.core.content_directory import Entry
 from server.knowledge.app import content_bm25, content_term_stats
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.store import content_postings as store
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
 from tests.integration import _content_documents as documents
@@ -157,11 +158,12 @@ async def test_a_word_only_documents_written_since_the_refresh_hold_is_found(
     assert scope.terms == {}
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert [r.limit is not None for r in plan.reads] == [True]
-    sql, params = content_bm25.leg_statement(
-        ns.org_id, [ns.ns_id], plan, store.readable_groups({ns.ns_id: [0]})
-    )
-    hits = await store.leg(c, sql, params)
-    assert {h.doc_key8 for h in hits} == {postings.doc_key8(documents.doc_key("b"))}
+    # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
+    params: dict[str, Any] = {"org_id": ns.org_id, "rg": [0]}
+    summed = plan.summed
+    arm = search_store.lexical_sql(params, [ns.ns_id], plan.reads, summed.idfs, summed.avgdl, 10)
+    rows = await c.query_all(f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params)
+    assert {int(r["doc_key8"]) for r in rows} == {postings.doc_key8(documents.doc_key("b"))}
 
 
 async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
