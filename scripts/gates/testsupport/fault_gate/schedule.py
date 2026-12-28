@@ -32,6 +32,16 @@ JOB_TIMEOUT_MIN = {"postgres": 280, "clickhouse": 265, "lite": 80, "content": 18
 # The leakage file, serial: the tenant-isolation job, on the same runner, takes 41 to 65
 # minutes for it and one short file.
 LEAKAGE_MIN = 75
+# The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
+# Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
+# `clickhouse` profile runs the file whole.
+LEAKAGE_CLICKHOUSE_ALONE = (
+    "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+    "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+    "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
+    "test_finding_link_lapsed_removal_answers_as_missing",
+    "test_finding_confirm_hidden_record_answers_as_missing",
+)
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -82,6 +92,11 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_LATENCY_BUDGET_MULTIPLIER": "10",
     "LOOM_ASSISTANT_ENABLED": "true",
     "LOOM_ASSISTANT_PROVIDER": "fake",
+    # The leakage file's cases on mirrored sources, on a page a loopback host serves and on a
+    # delegated read skip or fail without these.
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
+    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": "127.0.0.1",
+    "LOOM_AUTH_DELEGATION_ENABLED": "true",
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
@@ -316,7 +331,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         Phase(
             "leakage",
             LEAKAGE_MIN,
-            (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
+            (Step("restart_for_leakage"), Step("leakage")),
         ),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
@@ -436,15 +451,15 @@ def _f4(*, registry: bool) -> Phase:
 
 
 def _leakage() -> Phase:
-    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
-    while it runs, as in the tenant-isolation job."""
+    """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
+    tenant-isolation job runs its own."""
     return Phase(
         "leakage",
         LEAKAGE_MIN,
         (
-            Step("restart_bc", args={"workers": "off"}),
+            Step("restart_for_leakage"),
             Step("leakage"),
-            Step("restart_bc", args={"workers": "auto"}),
+            Step("restart_after_leakage"),
         ),
     )
 

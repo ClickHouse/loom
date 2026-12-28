@@ -1813,8 +1813,10 @@ The gate passes on zero violations of these checks:
   cut, no read that began after completion returns one, and the census of a scope whose
   writers stopped at the request counts zero once the deliveries drain.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
-  file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  replicated deployments, where a skip fails the gate.
+  file `tests/integration/test_cross_principal_leakage.py` also runs against the replicated
+  deployments, where a skip fails the gate: whole on `clickhouse`, and on `postgres` and
+  `content` but for the cases whose rows only ClickHouse's own authority reads
+  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`).
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
   ClickHouse at its key, memory id and version on each replica, with its search document;
   every document head is in ClickHouse at its version; the security mirrors match their

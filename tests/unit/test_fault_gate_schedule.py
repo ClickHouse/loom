@@ -9,6 +9,7 @@ without a row or its timed budgets, and the hosted timeline heals every fault in
 
 from __future__ import annotations
 
+import ast
 import itertools
 from dataclasses import replace
 
@@ -75,14 +76,14 @@ def test_steps_keep_their_order_in_time(profile: str) -> None:
         assert times == sorted(times), phase.name
 
 
-def test_the_leakage_run_precedes_f4_with_b_and_c_off_for_it() -> None:
+def test_the_leakage_run_precedes_f4_on_servers_restarted_for_it() -> None:
     names = [p.name for p in schedule.timeline(7, "postgres")]
     assert names.index("leakage") < names.index("F4")
     steps = [(s.name, dict(s.args)) for s in _phase("postgres", "leakage").steps]
     assert steps == [
-        ("restart_bc", {"workers": "off"}),
+        ("restart_for_leakage", {}),
         ("leakage", {}),
-        ("restart_bc", {"workers": "auto"}),
+        ("restart_after_leakage", {}),
     ]
 
 
@@ -201,10 +202,33 @@ def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
     assert "switch_b_to_ch1" in {s.name for s in _phase("postgres", "F8").steps}
 
 
+def test_the_leakage_cases_left_out_under_postgres_are_those_that_skip_there() -> None:
+    """A name the file no longer has would leave out nothing, and the skip would fail the
+    phase; one that no longer skips would be run by the `clickhouse` profile alone."""
+    path = paths.REPO_ROOT / "tests/integration/test_cross_principal_leakage.py"
+    tree = ast.parse(path.read_text())
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef)
+    names = {
+        f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)}
+        for f in tree.body
+        if isinstance(f, defs)
+    }
+    skipping = {"_skip_under_postgres"}
+    while more := {f for f, used in names.items() if used & skipping} - skipping:
+        skipping |= more
+    in_the_file = {f for f in skipping if f.startswith("test_")}
+    # Its skip is in the helper it enters (tests/integration/test_label_lapse.py).
+    helped = (
+        "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source"
+    )
+    assert helped in names
+    assert in_the_file | {helped} == set(schedule.LEAKAGE_CLICKHOUSE_ALONE)
+
+
 def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after_f4() -> None:
     """No Postgres to fail over, no lanes to duplicate a delivery and no embedding stage to
     stall: F2 meets the write fence, F6 the KeeperMap lease, and with no router F4 needs no
-    required registry, so the leakage file runs after it, once B and C stop."""
+    required registry, so the leakage file runs after it, once the workers stop."""
     names = [p.name for p in schedule.timeline(7, "clickhouse")]
     assert names[0] == "setup" and names[-1] == "teardown"
     assert {"F2", "F4", "F5", "F6", "F8"} <= set(names)
@@ -212,7 +236,7 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
     assert names.index("F4") < names.index("quiesce 2") < names.index("leakage")
     assert names.index("leakage") < names.index("oracle 2")
     steps = [(s.name, dict(s.args)) for s in _phase("clickhouse", "leakage").steps]
-    assert steps == [("restart_bc", {"workers": "off"}), ("leakage", {})]
+    assert steps == [("restart_for_leakage", {}), ("leakage", {})]
     every = {s.name for _, s in _steps("clickhouse")}
     assert not every & {"registry_required", "kill_primary", "reconcile", "embedder_down"}
     assert "wait_caught_up" in {s.name for s in _phase("clickhouse", "F8").steps}

@@ -497,21 +497,35 @@ class Runner:
 
     # -- the leakage file -------------------------------------------------------------------
 
-    async def restart_bc(self, workers: str) -> None:
-        """B and C restarted with `workers`. While no process runs workers, the mirror
-        sender holds the security mirrors' senders, as in the tenant-isolation job."""
-        if workers == "off":
-            self.sender = self.d.start_mirror_sender()
-        for name in ("B", "C"):
-            await self.blocking(lambda n=name: self.d.restart_server(n, workers=workers))
-        if workers != "off" and self.sender is not None:
+    async def restart_for_leakage(self) -> None:
+        """The servers restarted as the tenant-isolation job runs its own: with no workers,
+        so the mirror sender holds the security mirrors' senders, and with the fake embedder
+        in the process. The assistant's cost budget refuses a call to the stub, a provider at
+        an address with no price, and the stub answers the same vectors under the same model
+        name."""
+        self.sender = self.d.start_mirror_sender()
+        self.d.plan_env["LOOM_EMBEDDING_PROVIDER"] = "fake"
+        for name in self.d.servers:
+            await self.blocking(lambda n=name: self.d.restart_server(n, workers="off"))
+
+    async def restart_after_leakage(self) -> None:
+        """The servers as they were, B and C with workers, for F4."""
+        del self.d.plan_env["LOOM_EMBEDDING_PROVIDER"]
+        for name in self.d.servers:
+            workers = "off" if name == "A" else "auto"
+            await self.blocking(lambda n=name, w=workers: self.d.restart_server(n, workers=w))
+        if self.sender is not None:
             await self.blocking(self.sender.stop)
             self.sender = None
 
     async def leakage(self) -> None:
-        """tests/integration/test_cross_principal_leakage.py whole against server A, where
-        a skip fails the run as a failure does."""
+        """tests/integration/test_cross_principal_leakage.py against server A, where
+        a skip fails the run as a failure does. Under the Postgres authority it leaves out
+        the cases that only ClickHouse's can run (schedule.LEAKAGE_CLICKHOUSE_ALONE)."""
         env = self._replicated().leakage_env()
+        path = "tests/integration/test_cross_principal_leakage.py"
+        alone = isinstance(self.d, PostgresDeployment)
+        left_out = schedule.LEAKAGE_CLICKHOUSE_ALONE if alone else ()
         argv = [
             sys.executable,
             "-m",
@@ -519,7 +533,8 @@ class Runner:
             "-q",
             "-p",
             "tests._no_skips",
-            "tests/integration/test_cross_principal_leakage.py",
+            *(f"--deselect={path}::{case}" for case in left_out),
+            path,
         ]
         log = self.d.logs / "leakage.log"
         with log.open("w") as out:
