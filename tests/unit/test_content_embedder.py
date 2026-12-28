@@ -3,10 +3,11 @@
 validate as the embedding ones do and, empty, leave content on the embedding provider's
 prefix; the content root counts as a model endpoint only where content embeds there; a
 self-hosted model named in `content_embedding_model` goes to `content_embedding_base_url`,
-within its stated input limit, and a namespace still serving a prefix keeps the prefix; a
-memory-and-document query with one sends both embeds at once and counts their waits as
-provider time once, loses only the documents vector while the endpoint is down, and stops
-the endpoint's call when the memories embed fails; and the compatible client logs no
+within its stated input limit, an answer naming another model is refused, and a namespace
+still serving a prefix keeps the prefix; a memory-and-document query with one sends both
+embeds at once and counts their waits as provider time once, loses only the documents
+vector while the endpoint is down or its model is one this process cannot embed with, and
+stops the endpoint's call when the memories embed fails; and the compatible client logs no
 input."""
 
 from __future__ import annotations
@@ -45,9 +46,12 @@ def self_hosted(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     return monkeypatch
 
 
-def _answer(texts: list[str]) -> httpx.Response:
+def _answer(texts: list[str], model: str = MODEL) -> httpx.Response:
+    """The endpoint's answer, naming the model it serves, as text-embeddings-inference's
+    does whatever model the request named."""
     data = [{"index": i, "embedding": [1.0] + [0.0] * 1023} for i in range(len(texts))]
-    return httpx.Response(200, json={"data": data, "usage": {"total_tokens": len(texts)}})
+    usage = {"total_tokens": len(texts)}
+    return httpx.Response(200, json={"model": model, "data": data, "usage": usage})
 
 
 def _client(monkeypatch: pytest.MonkeyPatch, handler: object) -> httpx.AsyncClient:
@@ -174,7 +178,8 @@ def test_a_namespace_still_serving_a_prefix_embeds_with_it_beside_the_endpoint(
 ) -> None:
     """A namespace that served the embedding provider's prefix before the endpoint was set
     searches with the prefix until its switch flips, while chunks embed with the endpoint;
-    a namespace serving another endpoint model is one this process cannot embed."""
+    a namespace serving another endpoint model is one this process cannot embed, and its
+    model is unavailable here."""
     served = FakeNGramEmbedder(dim=3072)
     self_hosted.setattr(settings, "embedding_model", served.model_name)
     self_hosted.setattr(content_embedding, "get_embedder", lambda: served)
@@ -187,7 +192,7 @@ def test_a_namespace_still_serving_a_prefix_embeds_with_it_beside_the_endpoint(
     assert "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible" in str(
         settings.content_model_refusal(older)
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ProviderUnavailableError, match="cannot embed"):
         content_embedding.content_embedder(older)
 
 
@@ -260,6 +265,64 @@ async def test_a_self_hosted_model_is_sent_to_the_content_endpoint(
         "input": ["first chunk", "second chunk"],
         "encoding_format": "float",
     }
+
+
+async def test_an_answer_naming_another_model_is_unavailable_and_cached_nowhere(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    """A server rolled to other weights answers the old name with its own: the content
+    endpoint's call fails as the endpoint down does and caches nothing, so the next call,
+    answered by the model sent, reaches the endpoint again. The embedding endpoint's client
+    does not check."""
+    from server.embedding import _cache
+
+    self_hosted.setattr(_cache, "cache_org", lambda: "acme")
+    self_hosted.setattr(settings, "embedding_cache_shared", False)
+    _cache._cache.clear()
+    served = [f"{MODEL}-rev2", MODEL]
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        texts = json.loads(request.content)["input"]
+        sent.extend(texts)
+        return _answer(texts, model=served[0])
+
+    async with _client(self_hosted, handler):
+        embedder = content_embedding.content_embedder(MODEL)
+        with pytest.raises(ProviderUnavailableError, match="answered by another model") as wrong:
+            await embedder.embed("who owns billing")
+        assert f"{MODEL}-rev2" not in str(wrong.value)
+        with pytest.raises(ProviderUnavailableError):
+            await embedder.embed_many(["a chunk"])
+        served.pop(0)
+        assert len(await embedder.embed("who owns billing")) == 1024
+        assert _cache.last_tier() == "miss"
+        await embedder.embed("who owns billing")
+        assert _cache.last_tier() == "process"
+        memories = compatible.CompatibleEmbedder(model="other", dim=1024, base_url=ROOT, api_key="")
+        assert len(await memories.embed("unchecked")) == 1024
+    _cache._cache.clear()
+    assert sent == ["who owns billing", "a chunk", "who owns billing", "unchecked"]
+
+
+async def test_a_query_of_a_model_this_process_cannot_embed_loses_only_its_documents_vector(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    """A namespace still serving an endpoint model the process no longer embeds with: its
+    query keeps the memories vector, has no documents vector and sends nothing to the
+    endpoint."""
+    served = FakeNGramEmbedder(dim=3072)
+    self_hosted.setattr(content_embedding, "get_embedder", lambda: served)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("a model this process cannot embed reached the endpoint")
+
+    async with _client(self_hosted, handler):
+        memories, documents = await content_embedding.query_vectors(
+            "who owns billing", "open-weights/embed-older"
+        )
+    assert memories == await served.embed("who owns billing")
+    assert documents is None
 
 
 async def test_a_memory_and_document_query_sends_both_embeds_at_once_and_counts_one_wait(

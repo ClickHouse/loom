@@ -122,6 +122,17 @@ files. */}}
 {{- end -}}
 {{- end }}
 
+{{/* The model's context, which the Loom pods fit their inputs within: required, since the
+server cuts a longer input to its head, and at most maxBatchTokens, which caps the server's
+own limit. At least 64, as the setting is. */}}
+{{- define "loom.contentEmbedderMaxInputTokens" -}}
+{{- $e := .Values.contentEmbedder -}}
+{{- $tokens := int ($e.maxInputTokens | default 0) -}}
+{{- if lt $tokens 64 }}{{ fail "contentEmbedder.maxInputTokens is required: the model's context in tokens, at least 64" }}{{ end -}}
+{{- if gt $tokens (int $e.maxBatchTokens) }}{{ fail "contentEmbedder.maxInputTokens must be at most maxBatchTokens: the server cuts a longer input to maxBatchTokens" }}{{ end -}}
+{{- $tokens -}}
+{{- end }}
+
 {{/* "true" when the operator sets the setting `name` (an env name) for the Loom pods:
 through env, extraEnv, secrets.extra or the settings file. Takes (dict "root" $ "name"
 <env name>). */}}
@@ -489,7 +500,7 @@ LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT: {{ .Values.transcriber.replicaCount | int | t
 {{- if include "loom.contentEmbedderEnabled" . }}
 {{- /* The chart owns these while its embedder runs: set anywhere else, the Loom pods would
 send content to another endpoint, name another model than it serves, or send another key. */}}
-{{- $contentNames := list "LOOM_CONTENT_EMBEDDING_PROVIDER" "LOOM_CONTENT_EMBEDDING_BASE_URL" "LOOM_CONTENT_EMBEDDING_MODEL" "LOOM_CONTENT_EMBEDDING_API_KEY" }}
+{{- $contentNames := list "LOOM_CONTENT_EMBEDDING_PROVIDER" "LOOM_CONTENT_EMBEDDING_BASE_URL" "LOOM_CONTENT_EMBEDDING_MODEL" "LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS" "LOOM_CONTENT_EMBEDDING_API_KEY" }}
 {{- $through := dict "LOOM_CONTENT_EMBEDDING_API_KEY" "secrets.contentEmbedderKey (or secrets.existingSecret)" }}
 {{- range $contentNames }}
 {{- $via := get $through . | default "contentEmbedder.*" }}
@@ -506,6 +517,7 @@ send content to another endpoint, name another model than it serves, or send ano
 LOOM_CONTENT_EMBEDDING_PROVIDER: compatible
 LOOM_CONTENT_EMBEDDING_BASE_URL: {{ printf "http://%s:8080/v1" (include "loom.contentEmbedderName" .) | quote }}
 LOOM_CONTENT_EMBEDDING_MODEL: {{ include "loom.contentEmbedderModel" . | quote }}
+LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS: {{ include "loom.contentEmbedderMaxInputTokens" . | quote }}
 {{- end }}
 {{- $ownAssistant := hasKey .Values.env "LOOM_ASSISTANT_ENABLED" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_ASSISTANT_ENABLED" }}{{ $ownAssistant = true }}{{ end }}{{ end }}

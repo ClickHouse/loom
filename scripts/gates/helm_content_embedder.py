@@ -6,8 +6,8 @@ release's web and workers pods and no other pod of the release, and allows no eg
 only the download peers on their port and DNS; its pods hold the release Secret's key alone
 and run locked down; the web and workers pods get the content endpoint's settings and reach
 it through Loom's policy; off, nothing of it renders; and each value the chart refuses is
-refused with its message, a release without postgres.host and a revision that is not a
-commit id among them.
+refused with its message, a release without postgres.host, a revision that is not a
+commit id and a missing model context among them.
 
     python -m scripts.gates.helm_content_embedder
 
@@ -29,13 +29,14 @@ NAME = "loom-content-embedder"
 KEY = "LOOM_CONTENT_EMBEDDING_API_KEY"
 REVISION = "0123abcd" * 5
 HUB = ("contentEmbedder.model=org/embed-1024", f"contentEmbedder.revision={REVISION}")
+CONTEXT = "contentEmbedder.maxInputTokens=512"
 # Content embeds only under the Postgres authority.
 PG = (
     "postgres.host=pg.example.com",
     "postgres.passwordSecret.name=pg",
     "postgres.caSecret.name=pg-ca",
 )
-KEYED = ("contentEmbedder.enabled=true", "secrets.contentEmbedderKey=" + "k" * 24)
+KEYED = ("contentEmbedder.enabled=true", CONTEXT, "secrets.contentEmbedderKey=" + "k" * 24)
 ON = (*KEYED, *PG, *HUB)
 PEERS = [{"ipBlock": {"cidr": "192.0.2.10/32"}}]
 DOWNLOAD = ("--set-json", f"contentEmbedder.download.to={json.dumps(PEERS)}")
@@ -44,6 +45,7 @@ SETTINGS = {
     "LOOM_CONTENT_EMBEDDING_PROVIDER": "compatible",
     "LOOM_CONTENT_EMBEDDING_BASE_URL": f"http://{NAME}:8080/v1",
     "LOOM_CONTENT_EMBEDDING_MODEL": f"org/embed-1024@{REVISION}",
+    "LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS": "512",
 }
 CALLERS = (("Deployment", "loom"), ("StatefulSet", "loom-workers"))
 DNS = {
@@ -225,6 +227,8 @@ def check_refusals() -> None:
     for moving in ("main", "v1.0", REVISION[:12], REVISION.upper()):
         refused("40-character commit id", *on, *sets(f"contentEmbedder.revision={moving}"))
     refused("needs postgres.host", *sets(*KEYED, *HUB), *DOWNLOAD)
+    refused("maxInputTokens is required", *on, *sets("contentEmbedder.maxInputTokens=0"))
+    refused("at most maxBatchTokens", *on, *sets("contentEmbedder.maxInputTokens=32768"))
     refused("set contentEmbedder.download.to", *sets(*ON))
     refused("models.volume mounts none", *on, *sets("contentEmbedder.model=/models/m"))
     refused("a directory under /models", *on, *sets("contentEmbedder.model=/data/m"))

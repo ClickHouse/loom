@@ -1,8 +1,9 @@
 """The content embedder under the Postgres authority
 (docs/architecture/content-shards.md#the-content-embedder) against an OpenAI-compatible
 endpoint of the test's own that batches its callers (tests/integration/_batching_embedder.py).
-With the endpoint answering 503, a query embed and a batch embed answer
-PROVIDER_UNAVAILABLE and nothing is cached: once it is back, the same text reaches it. How
+With the endpoint answering 503, or answering as another model than the one sent, a query
+embed and a batch embed answer PROVIDER_UNAVAILABLE and nothing is cached: once it is back,
+the same text reaches it. How
 a content search and the writer behave during such an outage is the content pipeline's to
 test. Content namespaces embed under the Postgres authority only, so a ClickHouse-only run
 skips."""
@@ -54,3 +55,33 @@ async def test_an_endpoint_answering_503_is_provider_unavailable_and_caches_noth
         stub.status = 200
         assert await embedder.embed(text) == _batching_embedder.vector(text)
         assert _cache.last_tier() == "miss" and stub.passes == [[text]]
+
+
+async def test_an_endpoint_serving_another_model_is_provider_unavailable_and_caches_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The endpoint rolled to other weights answers the configured name with its own: no
+    vector of it is returned or cached under the configured model, and once the endpoint
+    serves that model again, the same text reaches it."""
+    from server.core import pg
+    from server.embedding import _cache
+    from server.embedding import content as content_embedding
+    from server.observability import genai
+    from server.settings import settings
+
+    pg.enabled() or pytest.skip("content namespaces embed under the Postgres authority")
+    text = f"who owns billing {uuid.uuid4().hex}"
+    genai.set_identity(org=unique_org("content-embedder"), namespace="docs", operation="search")
+    async with _batching_embedder.serving() as stub, _in_process.stores():
+        _batching_embedder.configure(monkeypatch, stub)
+        embedder = content_embedding.content_embedder(settings.content_model())
+        stub.model = "test/embed-1024@rev2"
+        with pytest.raises(ProviderUnavailableError) as query:
+            await embedder.embed(text)
+        with pytest.raises(ProviderUnavailableError) as batch:
+            await embedder.embed_many([text, "a second chunk"])
+        assert query.value.code == batch.value.code == "PROVIDER_UNAVAILABLE"
+        assert stub.passes == [[text], [text, "a second chunk"]]
+        stub.model = _batching_embedder.MODEL
+        assert await embedder.embed(text) == _batching_embedder.vector(text)
+        assert _cache.last_tier() == "miss" and stub.passes[-1] == [text]

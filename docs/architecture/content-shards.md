@@ -645,18 +645,23 @@ answer-quality and cost gates pass. The chart's regional embedder serves such a 
 - The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
   `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
   retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.
+- An answer must name the model sent, or the call answers `PROVIDER_UNAVAILABLE` and
+  nothing is cached: a server of other weights answers any model name it is sent, as one
+  rolled to a new revision does for a replica still on the old one, and its vectors would be
+  stored and cached as the old model's.
 
 ## A change of model
 
 A change of `content_embedding_model` is a new embedding space beside the old one, one
-namespace at a time (`server/knowledge/app/model_switch.py`). The process embeds every
-model from the one served model, and the endpoint's model when content embeds with one
-([the content embedder](#the-content-embedder)), so a change keeps `embedding_model` and
-names another width of it, or moves to the endpoint's model: a boot whose cell has a
-namespace serving any other model refuses, since no embedder of the process could embed
-that namespace's queries. So once a namespace serves an endpoint's model, a boot refuses
-any other content model, the prefix included, since only that endpoint embeds the
-namespace's queries.
+namespace at a time (`server/knowledge/app/model_switch.py`). A process embeds the prefixes
+of its one served model and, when content embeds with one, the endpoint's model
+([the content embedder](#the-content-embedder)). A namespace serving any other model, after
+a change of `embedding_model` or of the endpoint's model, or a move from the endpoint back
+to the prefix, is one the process cannot embed with. The boot logs it and switches it as it
+does any other namespace, and the process treats its model as an endpoint that is down:
+until its switch flips, its searches get no documents vector (`query_vectors`) and lose
+only their vector leg, and its chunks queued under the old model wait until the flip deletes
+them. Memories and the other namespaces are not affected.
 
 The directory row says where each namespace is
 ([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
@@ -682,11 +687,12 @@ frees a switch starts the next one toward the model its row now serves.
 A placement and a boot read their own process's setting, so a change of it is done only once
 a boot follows the last replica still on the old one. While the change rolls out, a replica
 on the old setting places a new namespace under the old model; unless the end of a running
-switch starts that namespace's switch, it waits for the next boot, and its searches work
-meanwhile, since every model cuts the one served model. A replica on the old setting that
-boots before the rollout ends points every switching row back at the old model, retiring the
-space built so far, and the next boot on the new setting points them forward again. After a
-rollout, restarting one replica starts any switch the old replicas left behind.
+switch starts that namespace's switch, it waits for the next boot, and meanwhile its
+searches keep their vector leg on each replica that embeds the old model. A replica on the
+old setting that boots before the rollout ends points every switching row back at the old
+model, retiring the space built so far, and the next boot on the new setting points them
+forward again. After a rollout, restarting one replica starts any switch the old replicas
+left behind.
 
 A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
 It runs on each shard's writer service ([warehouse

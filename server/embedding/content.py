@@ -7,12 +7,12 @@ cache (docs/architecture/content-shards.md#the-content-embedder).
 
 The model is the namespace's, never the configured one: a query embeds with its serving
 model (`model_switch.serving_model`), a chunk with each model it is queued under, so a
-namespace switching models keeps its searches during the switch. Every model is a prefix
-of the served model or the endpoint's model (`settings.content_model_refusal`): a boot
-refuses a namespace that serves another one. A search over memories and documents embeds
-its query for both (`query_vectors`): with a prefix, one embed whose full vector reads
-memories and whose prefix reads documents; with the endpoint, one embed for each, sent at
-once.
+namespace switching models keeps its searches during the switch. This process embeds a
+prefix of the served model and the endpoint's model (`settings.content_model_refusal`); any
+other model is unavailable to it, as an endpoint that is down is, until the namespace's
+switch to the configured model flips. A search over memories and documents embeds its query
+for both (`query_vectors`): with a prefix, one embed whose full vector reads memories and
+whose prefix reads documents; with the endpoint, one embed for each, sent at once.
 """
 
 from __future__ import annotations
@@ -30,10 +30,11 @@ from server.settings import settings
 
 def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     """The embedder of a content namespace's chunks or queries under `model`: the endpoint
-    when `model` is its model under `content_embedding_provider` compatible, else the
-    served embedder cut to `model`, a prefix label of the served model. ValueError for a
-    label of another model or wider than it, for content settings `settings.content_model`
-    refuses, or for an endpoint URL that is not an HTTP(S) root without credentials."""
+    when `model` is its model under `content_embedding_provider` compatible, which must
+    answer as that model, else the served embedder cut to `model`, a prefix label of the
+    served model. ProviderUnavailableError for a model this process cannot embed with;
+    ValueError for content settings `settings.content_model` refuses, or for an endpoint
+    URL that is not an HTTP(S) root without credentials."""
     if settings.content_embedding_provider == "compatible" and model == settings.content_model():
         return CompatibleEmbedder(
             model=model,
@@ -41,6 +42,11 @@ def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
             base_url=settings.content_embedding_base_url,
             api_key=content_embedding_key(),
             max_input_tokens=settings.content_embedding_max_input_tokens or None,
+            check_model=True,
+        )
+    if why := settings.content_model_refusal(model):
+        raise ProviderUnavailableError(
+            f"this process cannot embed with the content model {model}: {why}", model=model
         )
     return PrefixEmbedder(base=get_embedder(), spec=model)
 
@@ -59,9 +65,13 @@ async def query_vectors(text: str, model: str) -> tuple[list[float], list[float]
     width, renormalised. With the endpoint, the served embedder's and the endpoint's embeds
     at once: each provider client counts its wait as provider time
     (`request_work.provider_wait`), overlapping waits once. The documents vector is None
-    while the endpoint is unavailable, so only the documents' vector leg is lost; a failed
-    memories embed raises and stops the endpoint's call."""
-    embedder = content_embedder(model)
+    while the endpoint is unavailable, or `model` is one this process cannot embed with, so
+    only the documents' vector leg is lost; a failed memories embed raises and stops the
+    endpoint's call."""
+    try:
+        embedder = content_embedder(model)
+    except ProviderUnavailableError:
+        return await get_embedder().embed(text), None
     if isinstance(embedder, PrefixEmbedder):
         full = await embedder.base.embed(text)
         return full, embedder.project(full)

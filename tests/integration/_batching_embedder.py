@@ -1,8 +1,10 @@
 """An OpenAI-compatible embeddings endpoint of a test's own, on a loopback port: it gathers
 the inputs of the calls that arrive within `window_s` into one pass, as the regional content
 embedder batches its callers, answers each call with its own inputs' vectors, and keeps
-nothing between passes. An input's vector is derived from its text alone (`vector`).
-`status` other than 200 answers every call with it and `Retry-After: 1`, and runs no pass."""
+nothing between passes. An input's vector is derived from its text alone (`vector`). Each
+answer names `model`, the model it serves, whatever the call named, as
+text-embeddings-inference's does. `status` other than 200 answers every call with it and
+`Retry-After: 1`, and runs no pass."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import uvicorn
 
 DIMS = 1024
 KEY = "content-embedder-test-key"
+MODEL = "test/embed-1024@rev"
 
 
 def vector(text: str) -> list[float]:
@@ -33,6 +36,7 @@ class BatchingEmbedder:
     def __init__(self, *, window_s: float = 0.2) -> None:
         self.window_s = window_s
         self.status = 200
+        self.model = MODEL
         # The inputs of each pass, in arrival order; and every call's bearer key.
         self.passes: list[list[str]] = []
         self.keys: list[str] = []
@@ -69,7 +73,8 @@ class BatchingEmbedder:
             self._pass = asyncio.create_task(self._run_pass())
         vectors = await answer
         data = [{"index": i, "embedding": v} for i, v in enumerate(vectors)]
-        await _reply(send, 200, {"data": data, "usage": {"total_tokens": len(texts)}})
+        usage = {"total_tokens": len(texts)}
+        await _reply(send, 200, {"model": self.model, "data": data, "usage": usage})
 
 
 async def _reply(
@@ -106,5 +111,5 @@ def configure(monkeypatch: Any, stub: BatchingEmbedder) -> None:
 
     monkeypatch.setattr(settings, "content_embedding_provider", "compatible")
     monkeypatch.setattr(settings, "content_embedding_base_url", stub.url)
-    monkeypatch.setattr(settings, "content_embedding_model", "test/embed-1024@rev")
+    monkeypatch.setattr(settings, "content_embedding_model", MODEL)
     monkeypatch.setenv("LOOM_CONTENT_EMBEDDING_API_KEY", KEY)

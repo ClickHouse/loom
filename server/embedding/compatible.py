@@ -9,6 +9,11 @@ The endpoint states no tokenizer: its input limit is the deployment's
 `embedding_max_input_tokens`, or `content_embedding_max_input_tokens` for the content
 endpoint, of which Loom keeps `COUNT_SHARE`, since it counts with cl100k. With none stated
 no input is checked or cut, and the endpoint's own answer is the limit.
+
+With `check_model`, an answer must name the model sent, or the call fails
+PROVIDER_UNAVAILABLE and nothing is cached: a server of other weights answers any name it
+is sent (text-embeddings-inference only logs a warning), and its vectors would be stored and
+cached as the named model's.
 """
 
 import hashlib
@@ -18,6 +23,7 @@ from urllib.parse import urlsplit, urlunsplit
 from server.clients._http import get_model_client
 from server.clients._retry import unavailable_after_retries
 from server.core import request_work
+from server.core.errors import ProviderUnavailableError
 from server.embedding._cache import cached_embed
 from server.embedding._provider import (
     MalformedEmbedding,
@@ -78,6 +84,7 @@ class CompatibleEmbedder:
         api_key: str,
         send_dimensions: bool = False,
         max_input_tokens: int | None = None,
+        check_model: bool = False,
     ) -> None:
         if not model.strip() or dim < 1:
             raise ValueError("An embedding model and positive dimensions are required")
@@ -90,6 +97,7 @@ class CompatibleEmbedder:
         self._endpoint = endpoint_url(base_url)
         self._key = api_key
         self._send_dimensions = send_dimensions
+        self._check_model = check_model
         # A model name can exist at several endpoints with different weights.
         # Never reuse another endpoint's cached vectors or encode its API key.
         identity = f"{self._endpoint}\n{model}\n{dim}\n{send_dimensions}"
@@ -121,6 +129,13 @@ class CompatibleEmbedder:
         entries = data.get("data") if isinstance(data, dict) else None
         if not isinstance(entries, list) or len(entries) != len(texts):
             raise MalformedEmbedding("embedding response count does not match input count")
+        if self._check_model and data.get("model") != self.model_name:
+            # Never the answer's own name in the message: it is the endpoint's text.
+            raise ProviderUnavailableError(
+                f"the compatible model {self.model_name} was answered by another model",
+                provider="compatible",
+                model=self.model_name,
+            )
         usage = data.get("usage")
         if isinstance(usage, dict):
             tokens = usage.get("total_tokens") or usage.get("prompt_tokens")

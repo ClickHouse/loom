@@ -722,12 +722,17 @@ contentEmbedder:
   # the same name.
   model: ""
   # The hub commit id its weights are read at, 40 hex characters, required with a hub id; a
-  # branch or tag is refused, since it can move. A new revision is a new embedding space,
-  # which a boot refuses while a content namespace serves the old one.
+  # branch or tag is refused, since it can move. A new revision is a new embedding space:
+  # content namespaces switch to it one at a time, and one still serving the old revision
+  # searches without its vector leg until its switch ends.
   revision: ""
   replicaCount: 1
   # Tokens one batch holds across calls (the server's --max-batch-tokens).
   maxBatchTokens: 16384
+  # The model's context in tokens, required, at most maxBatchTokens: the Loom pods get it
+  # as LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS, cut each query and bound each window within
+  # it, and refuse a longer chunk that the server would cut to its head.
+  maxInputTokens: 0
   models:
     # A volume source mounted read-only at /models, e.g.
     # {persistentVolumeClaim: {claimName: content-embedder-models}}. {}: none.

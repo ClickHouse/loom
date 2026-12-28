@@ -999,6 +999,7 @@ contentEmbedder:
   enabled: true
   model: <hub id of the model>
   revision: <the 40-character hub commit id to read it at>
+  maxInputTokens: <the model's context in tokens>
   download:
     to:
       - podSelector: { matchLabels: { app: egress-proxy } }
@@ -1019,18 +1020,21 @@ secrets:
   mounted read-only at `/models`, and the pods reach nothing. The directory is the model's
   name, so new files go in a new directory, such as `/models/<model>-<commit>`. A `/0`, an
   empty selector and a hub id without peers fail the render.
-- The server cuts an input longer than the model's context to its head. Set
-  `env.LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` to the model's context, so Loom cuts each
-  query and bounds each window within it, and refuses a longer chunk before sending it.
+- `maxInputTokens`, the model's context in tokens, is required and at most
+  `maxBatchTokens`. The server cuts a longer input to its head, so the Loom pods get it as
+  `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS`: they cut each query and bound each window
+  within it, and refuse a longer chunk before sending it.
 - The Loom web and workers pods get `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`,
   `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
   `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
-  also answers to; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and
-  the settings file. Content namespaces switch from the prefix to that model one at a time
-  ([a change of model](../architecture/content-shards.md#a-change-of-model)). A new model
-  or revision is a new embedding space, and the pods embed only the model the embedder
-  serves now, so once a namespace serves a model, a boot refuses any other one, the prefix
-  included: only the old embedder could embed that namespace's queries.
+  answers as; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and the
+  settings file. An answer that names another model fails as the endpoint being down.
+  Content namespaces switch from the prefix to that model one at a time
+  ([a change of model](../architecture/content-shards.md#a-change-of-model)).
+- A new model or revision, or turning the embedder off, is a new embedding space that each
+  namespace switches to in turn. The pods embed only the model the embedder serves now, so
+  until its switch ends, a namespace still serving the old model searches without its vector
+  leg, from its lexical leg alone.
 - The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
   `secrets.contentEmbedderKey` (16 characters or more), or that key in
   `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so
