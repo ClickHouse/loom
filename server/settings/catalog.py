@@ -1255,11 +1255,13 @@ class ClickHouseSettings(BaseModel):
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
     # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
-    # document vector index's graphs before a search reads them. A server without it
-    # answers for itself; '' reads only the connected server. A ClickHouse of more than
-    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
-    # the server does not know the gate checks only the server each read reaches, and a
-    # cluster with a replica that does not answer leaves every graph cold.
+    # document vector index's graphs before a search reads them. A content search kills a
+    # hedge's losing statement on every replica of its content warehouse's cluster of this
+    # name. A server without it answers for itself; '' reads only the connected server. A
+    # ClickHouse of more than one replica sets it to the cluster that holds
+    # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
+    # server each read reaches, and a cluster with a replica that does not answer leaves
+    # every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -4108,14 +4110,16 @@ class KnowledgeSettings(BaseModel):
     # short and says so in its coverage.
     content_refill_rounds: Annotated[int, LIVE] = Field(default=3, ge=0, le=10)
     # Answers of one shard and statement kind a process must have timed before it hedges
-    # that kind on that shard: below it the process has no p95 to wait out
+    # that kind on that shard, and times of one stage of a content search's class before an
+    # earlier stage sets aside its p99: below it the process has no percentile to go by
     # (docs/architecture/content-shards.md#hedging).
     content_hedge_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1, le=10_000)
     # The recent answers of one shard and statement kind a process keeps for their
-    # percentiles: a hedge waits out their p95, and a stage's cut-off sets aside their p99.
+    # percentiles, and the recent times of one stage of a content search's class: a hedge
+    # waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99.
     content_hedge_window: Annotated[int, LIVE] = Field(default=200, ge=1, le=100_000)
     # The least share of the time left that a content search's stage keeps once it starts,
-    # whatever the later stages' p99s set aside: those come only from statements that ran,
+    # whatever the later stages' p99s set aside: those come only from stages that ran,
     # so without it a slow spell would leave a stage no time and its times would never fall
     # (docs/architecture/content-shards.md#a-content-search). An estimate until each
     # stage's share of the deadline is measured.

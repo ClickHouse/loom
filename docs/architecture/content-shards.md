@@ -1022,13 +1022,13 @@ namespace is served from content shards until the content tier's cutover routes
 access scope (`access_scope.shard_scope`), and takes its scope class from the namespaces it
 resolved: one, more, or the whole org. The class sets the search's deadline, its budget in
 `OP_SHAPE_BUDGETS_P99_MS`, and C. The search embeds its query once for each serving model,
-and plans each shard's statement from this process's caches: each slice's plan
-(`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
+and beside the embeds plans each shard's statement from this process's caches: each slice's
+plan (`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
 returns), a statement a shard for what the cache misses, and the lexical leg's plan of the
 whole scope ([the lexical leg](#the-lexical-leg)), for the caller's readable share of the
 scope's code rows as the bitmaps count them.
 
-Each shard in scope gets one candidate statement, whatever its slice count, all sent at once
+Each shard planned gets one candidate statement, whatever its slice count, all sent at once
 to the warehouse's search service (`content_search.candidate_sql`). It computes the caller's
 readable bitmap of each namespace once, runs the vector leg and the lexical leg under those
 bitmaps, and returns each namespace's `placement` row and the bitmaps' counts of its code
@@ -1065,20 +1065,27 @@ round check the next `content_refill_heads`, at most `content_refill_rounds` of 
 Postgres statement reads the page's source keys, and each document key is unwrapped and its
 segments opened.
 
-The search answers by its deadline. Each stage waits until its own cut-off, set as it
-starts: the deadline less the p99 of each later stage on its slowest shard this process has
-timed enough answers of (`content_search.cut_off`). The candidate statements set aside
-rescoring and the page; rescoring, its follow-ups and completion set aside the page; the
-page, its segments and the source keys wait until the deadline. A stage keeps at least
-`content_stage_floor_share` of the time left whatever the later stages set aside: their
-times come only from statements that ran, so without it a slow spell would leave a stage no
-time, no later statement would run, and their times would never fall. A statement a stage's
-cut-off passes is cancelled, and one that fails loses only its shard's part of that stage:
-completion, rescoring, a follow-up, the page's check of its candidates, their segments and a
-mirrored copy's stored lists. An answer the deadline cut, a shard that failed at any stage
-or a lost vector leg, an early page a caller asked for, and a page still short after its
-last refill round each say so in the knowledge entry of its coverage, which names readable
-namespaces only and never a shard.
+The search answers by its deadline. Its stages run in turn: the query's embeds beside each
+shard's plan; the candidate statements; rescoring, its follow-ups and completion; and the
+page, its refill rounds, its segments and the source keys. Each stage waits until its own
+cut-off, set as it starts: the deadline less the p99 of each later stage's whole time over
+this process's searches of the scope's class, the last `content_hedge_window` of them once
+it has timed `content_hedge_min_samples` (`content_search.cut_off`). A stage is several
+statements in turn, and a round of them waits for its slowest shard, so a stage's time, not
+one statement's, is what the stages before it set aside. The page waits until the deadline.
+A stage keeps at least `content_stage_floor_share` of the time left whatever the later
+stages set aside: their times come only from stages that ran, so without it a slow spell
+would leave a stage no time, no later stage would run, and their times would never fall. A
+statement a stage's cut-off passes is cancelled, and one that fails loses only its shard's
+part of that stage: a shard's plan, its candidate statement, completion, rescoring, a
+follow-up, the page's check of its candidates, their segments and a mirrored copy's stored
+lists. A shard whose plan failed or was not read by its cut-off is sent no candidate
+statement, and a model whose embed did not answer by then loses its slices' vector leg,
+while their lexical leg still runs. An answer the deadline cut, a shard that failed at any
+stage or a lost vector leg, an early page a caller asked for, and a page still short after
+its last refill round each say so in the knowledge entry of its coverage, which names
+readable namespaces only and never a shard. A namespace a follow-up's `placement` row no
+longer serves is left out and named, as the search reads the directory no more.
 
 ### Hedging
 
@@ -1089,10 +1096,10 @@ timed `content_hedge_min_samples` of a kind from a shard, a statement of that ki
 has not answered by their p95 is sent again on a new connection to the same search service,
 which its balancer may send to another replica. The first answer wins; the other statement
 is cancelled, and killed by its query id, the request's
-(`ch_request_cost.request_query_id`), on every replica after the answer
-(`content_search.hedged`). A server with no `default` cluster, or with no Keeper for a
-statement across it, is one server and kills it itself. A hedge never goes to the writer
-service.
+(`ch_request_cost.request_query_id`), on every replica of the cluster `ch_cluster` names
+after the answer (`content_search.hedged`). A server with no cluster of that name, or with
+no Keeper for a statement across it, is one server and kills it itself, as it does with a
+`ch_cluster` of ''. A hedge never goes to the writer service.
 
 ## The recall check
 

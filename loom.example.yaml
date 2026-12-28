@@ -63,11 +63,13 @@ settings:
 
   # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
   # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
-  # document vector index's graphs before a search reads them. A server without it
-  # answers for itself; '' reads only the connected server. A ClickHouse of more than
-  # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the
-  # server does not know the gate checks only the server each read reaches, and a
-  # cluster with a replica that does not answer leaves every graph cold. [restart]
+  # document vector index's graphs before a search reads them. A content search kills a
+  # hedge's losing statement on every replica of its content warehouse's cluster of this
+  # name. A server without it answers for itself; '' reads only the connected server. A
+  # ClickHouse of more than one replica sets it to the cluster that holds
+  # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
+  # server each read reaches, and a cluster with a replica that does not answer leaves
+  # every graph cold. [restart]
   # ch_cluster: "default"
 
   # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
@@ -4562,19 +4564,21 @@ settings:
   # content_refill_rounds: 3
 
   # Answers of one shard and statement kind a process must have timed before it hedges
-  # that kind on that shard: below it the process has no p95 to wait out
+  # that kind on that shard, and times of one stage of a content search's class before
+  # an earlier stage sets aside its p99: below it the process has no percentile to go by
   # (docs/architecture/content-shards.md#hedging). [live]
   # content_hedge_min_samples: 20
 
   # The recent answers of one shard and statement kind a process keeps for their
-  # percentiles: a hedge waits out their p95, and a stage's cut-off sets aside their
-  # p99. [live]
+  # percentiles, and the recent times of one stage of a content search's class: a hedge
+  # waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99.
+  # [live]
   # content_hedge_window: 200
 
   # The least share of the time left that a content search's stage keeps once it starts,
-  # whatever the later stages' p99s set aside: those come only from statements that ran,
-  # so without it a slow spell would leave a stage no time and its times would never
-  # fall (docs/architecture/content-shards.md#a-content-search). An estimate until each
+  # whatever the later stages' p99s set aside: those come only from stages that ran, so
+  # without it a slow spell would leave a stage no time and its times would never fall
+  # (docs/architecture/content-shards.md#a-content-search). An estimate until each
   # stage's share of the deadline is measured. [live]
   # content_stage_floor_share: 0.5
 

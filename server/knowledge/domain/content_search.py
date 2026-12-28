@@ -168,10 +168,10 @@ SET_ASIDE_AT: Final = 0.99
 
 
 class AnswerTimes:
-    """One process's recent answer times of one (shard, statement kind), in arrival order,
-    and their percentiles. The window is read at each call, so a change to it applies at
-    once. Kept per process, never shared: a hedge decision rests on what this process
-    saw."""
+    """One process's recent times of one (shard, statement kind), or of one stage of a
+    search class, in arrival order, and their percentiles. The window is read at each call,
+    so a change to it applies at once. Kept per process, never shared: a hedge or a cut-off
+    rests on what this process saw."""
 
     def __init__(self) -> None:
         self._times: deque[float] = deque()
@@ -195,9 +195,9 @@ class AnswerTimes:
 def cut_off(now: float, deadline: float, later: Sequence[float], *, floor: float) -> float:
     """A stage's own cut-off, set at `now`: the search's deadline less the later stages'
     times set aside (`later`), but never sooner than `floor` of the time left. The later
-    stages' times come only from statements that ran, so without the floor a slow spell of
-    them would leave the stage no time, no later statement would run, and their times
-    would never fall again."""
+    stages' times come only from stages that ran, so without the floor a slow spell of them
+    would leave the stage no time, no later stage would run, and their times would never
+    fall again."""
     left = max(deadline - now, 0.0)
     return max(deadline - sum(later), now + floor * left)
 

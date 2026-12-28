@@ -38,6 +38,7 @@ from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.vector_codes import LegQuery
+from server.settings import settings
 
 CANDIDATES: Final = "/* content:search_candidates */"
 COMPLETION: Final = "/* content:search_completion */"
@@ -370,21 +371,26 @@ def _keyed(query_id: str) -> dict[str, Any]:
 _KILL = "KILL QUERY{on} WHERE query_id = {{qid:String}} ASYNC"
 # NO_ELEMENTS_IN_CONFIG: a server with no Keeper refuses `ON CLUSTER` with it.
 _NO_KEEPER: Final = 139
-# A server that cannot send a statement across a cluster: it lists no `default` cluster,
+# A server that cannot send a statement across a cluster: it lists no cluster of that name,
 # or it has no Keeper for distributed DDL. Either is one server, not a replicated service.
 _ONE_SERVER: Final = frozenset({CLUSTER_DOESNT_EXIST, _NO_KEEPER})
 
 
 async def cancel(client: ch.ContentShardClient, query_id: str) -> None:
-    """Ask every replica of the service to stop the statement of `query_id`, not waiting
-    for it to stop: a hedge and the statement it raced may run on different replicas. A
-    server that cannot (`_ONE_SERVER`) stops it itself; any other failure raises."""
-    try:
-        await client.execute(_KILL.format(on=" ON CLUSTER 'default'"), {"qid": query_id})
-    except Exception as e:
-        if error_code(e) not in _ONE_SERVER:
-            raise
-        await client.execute(_KILL.format(on=""), {"qid": query_id})
+    """Ask every replica of the service, the cluster `ch_cluster` names, to stop the
+    statement of `query_id`, not waiting for it to stop: a hedge and the statement it raced
+    may run on different replicas. A server that cannot (`_ONE_SERVER`), or a `ch_cluster`
+    of '', stops it on the server alone; any other failure raises."""
+    cluster = settings.ch_cluster
+    params = {"qid": query_id}
+    if cluster:
+        try:
+            await client.execute(_KILL.format(on=f" ON CLUSTER '{cluster}'"), params)
+            return
+        except Exception as e:
+            if error_code(e) not in _ONE_SERVER:
+                raise
+    await client.execute(_KILL.format(on=""), params)
 
 
 # -- completion ---------------------------------------------------------------------------
