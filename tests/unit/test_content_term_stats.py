@@ -739,6 +739,18 @@ async def test_each_shard_takes_a_share_of_the_pass_so_none_waits_out_anothers_b
     assert supervisor.next_interval_seconds(spec, ctx, partial=bool(ctx.count)) == behind
 
 
+def test_the_refresh_runs_on_its_interval_within_its_own_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_term_stats_interval_seconds", 600)
+    monkeypatch.setattr(settings, "knowledge_content_term_stats_behind_interval_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_content_term_stats_pass_seconds", 900)
+    spec = worker_spec("content_term_stats")
+    assert spec.interval_seconds == 600 and spec.behind_interval_seconds == 120
+    # A pass may run past the interval: its bound is its own setting.
+    assert spec.deadline_seconds() == 900
+
+
 async def test_the_refresh_writes_only_active_namespaces_and_carries_an_orgs_that_takes_no_work(
     world: Any,
 ) -> None:
