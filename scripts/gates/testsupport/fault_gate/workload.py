@@ -52,8 +52,12 @@ TAKEN_S = 1800.0
 # How long after its answer was lost an erasure request may still get its row: a live server
 # waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
 LOST_S = 10.0
-# The local rung's preload calls in flight, each worth a CPU of work or more.
-PRELOAD_CALLS = 4
+# The local rung's preload calls in flight, and the memories of one. Under the Postgres
+# authority a call's rows must be published within its lease (LOOM_PG_PUBLISH_LEASE_SECONDS,
+# 5 s), or they are sent again beside the next calls' and the publication falls behind for
+# good: on a runner's four CPUs four calls of 500 took 13 s.
+PRELOAD_CALLS = 2
+PRELOAD_ENTRIES = 100
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
 # The chunks the server cuts one of those documents into.
@@ -985,7 +989,7 @@ class Workload:
 
         async def bulk(org: str, ns: str, start: int) -> None:
             async with gate:
-                keys = [f"p-{i}" for i in range(start, min(start + 500, per_ns))]
+                keys = [f"p-{i}" for i in range(start, min(start + PRELOAD_ENTRIES, per_ns))]
                 await self._taken(lambda: self.bulk_set(org, ns, keys))
 
         # Calls in flight together go to different namespaces: under the Postgres authority a
@@ -994,7 +998,7 @@ class Workload:
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for s in range(0, per_ns, 500)
+                for s in range(0, per_ns, PRELOAD_ENTRIES)
                 for ns in schedule.NAMESPACES
                 for o in self.orgs
             )
