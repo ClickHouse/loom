@@ -825,10 +825,10 @@ rows the request serves: `own` admits a row the caller wrote. The chunk statemen
 the request's label condition rendered for the chunk table, which names no writer: its
 own-row term finds a chunk's writer on the memory row it is cut from
 (`label_scope.OWN_ACTOR_KEYS`), so under `own`, of a set that carries items, the statement
-reads only the chunks cut from a live row of the set the caller wrote, and no other
-writer's chunk is read only to be left out. Under `none` it reads no chunk of such a set.
-An export counts the documents of the rows its
-label scopes leave out in its `include_per_item` entry
+reads only the chunks cut from a live row the caller wrote in a set read on the caller's
+own rows, and no other writer's chunk is read only to be left out. Under `none` it reads
+no chunk of such a set. An export counts the documents of the rows its label scopes leave
+out in its `include_per_item` entry
 ([access lists](access-lists.md#which-reads-serve-per-item-content)), and takes the scope
 before it reads a page, so the entry is the same whether or not a link or a chunk matched.
 A tombstone carries the label of the row it replaced, so a link or a chunk that names a
@@ -2204,14 +2204,19 @@ authority, and when that statement fails, every set is checked. A set the reques
 asked of for that writer is answered from what it found. That check runs under a scope
 that checks rows' items alone (`PerItemScope.checks_rows`), so it marks no mirror read. A
 request that serves no item and counts what it leaves out (`include_per_item: "own"` or
-`false`, the bulk and recall defaults) also checks the items of every set, as a count
-reads the copies it leaves out (`ReadPlan.check_left_out`), serving and marking no copy,
-except in `memory.list`, which counts the rows it leaves out themselves
-(`per_item_scope.counting_listed_rows`, [access lists](access-lists.md));
-a copy past its source's recheck age, which only a live recheck admits, is not admitted.
-That check only counts: the documents of each set it admits join the scope's `left_out`,
-since the request's rows leave out that set's other writers' rows, or every row, and it
-lets no set in. Its answer is kept apart from the request's other checks of items (a
+`false`, the bulk and recall defaults), to an op whose answer has an `applied` to carry
+the count (`per_item_scope.answers_entry`, which the transport binds from the op's
+output), also checks the items of every set, as a count reads the copies it leaves out
+(`ReadPlan.check_left_out`), serving and marking no copy, except in `memory.list`, which
+counts the rows it leaves out themselves (`per_item_scope.counting_listed_rows`, [access
+lists](access-lists.md)); a copy past its source's recheck age, which only a live recheck
+admits, is not admitted. An op whose answer has no `applied`, such as `memory.for_file`,
+`session.brief_get` or `memory.backlinks`, would drop the count, so it runs no such
+check. That check only counts: the documents of each set it admits join the scope's
+`left_out`, since the request's rows leave out that set's other writers' rows, or every
+row, and it lets no set in. A set it does not load or check within the bounds below names
+no count, and is not counted in `loom.labels.per_item_check_capped`, since the check
+refuses nothing. Its answer is kept apart from the request's other checks of items (a
 task line's, a write's), and it takes what a check of the same request that serves items
 already found of an item instead of reading the list again. A read that counts what its
 request leaves out binds a scope that serves every item and row

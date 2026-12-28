@@ -737,8 +737,8 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 # - the mode its reads render under, which decides the rows it counts
 #   (`label_scope.request_mode`);
 # - whether the loader checks items to serve their rows and to count them, from the mode,
-#   the block's ceiling, the rows the request serves and whether it counts
-#   (`_checks_items`, `_counts_items`);
+#   the block's ceiling, the rows the request serves, whether it counts and whether the
+#   op's answer carries the count (`_checks_items`, `_counts_items`);
 # - the per-item scope its item checks run under (`item_view`).
 # Binding a principal binds a new, empty one (`context.set_current_auth`), which every
 # task the request spawns shares; a principal bound another way starts its own on first
@@ -1443,18 +1443,15 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         if checks
         else ({}, {}, ItemSetsRead())
     )
-    # Only counted: no set this check admits is read, so none is `per_item` or `own_only`.
-    counted = (
-        (await _per_item_sets(org, entered, with_items=True, counting=True))[2]
-        if counts
-        else ItemSetsRead()
-    )
+    # Only counted: the count answers items alone, so no set it admits is read, `per_item`
+    # or `own_only`.
+    counted = await _counted_items(org, entered) if counts else frozenset()
     capped = frozenset(s for s, held in sets.items() if held.capped)
     if capped and (checks or counts):
         # A set past the read is checked by no one: the rows of one that carries items
         # are left out and counted by no one either.
         per_item_scope.note_uncounted()
-    left_out = checked.clamped.keys() | checked.items | counted.clamped.keys() | counted.items
+    left_out = checked.clamped.keys() | checked.items | counted
     shadows: dict[str, tuple[int, ...]] = {}
     kept_person_entries: dict[str, frozenset[str]] = {}
     for shadow, held in entered.items():
@@ -1485,7 +1482,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         own_only=own_only,
         own_actor=per_item_scope.current().own_actor if per_item or own_only else "",
         left_out=frozenset(per_item_scope.left_out_key(i.mirror, i.source_uri) for i in left_out),
-        clamped=frozenset(checked.clamped.values()) | frozenset(counted.clamped.values()),
+        clamped=frozenset(checked.clamped.values()),
     )
 
 
@@ -1588,61 +1585,39 @@ def _checks_items(mode: Rows) -> bool:
 def _counts_items(mode: Rows) -> bool:
     """Whether a scope built here, its reads rendering under `mode`, checks the items of
     every label set only to count the documents of the rows `mode` leaves out: for a
-    request that serves no item and counts what it leaves out, under `own` or `none`, and
-    not under a `none` ceiling (`label_scope.lets_in_per_item`), where no read counts, nor
-    in a listing that counts those rows themselves (`per_item_scope.lists_rows`)."""
+    request that serves no item and counts what it leaves out, under `own` or `none`, of
+    an op whose answer carries the count (`per_item_scope.answers_entry`), and not under a
+    `none` ceiling (`label_scope.lets_in_per_item`), where no read counts, nor in a listing
+    that counts those rows themselves (`per_item_scope.lists_rows`)."""
     request = per_item_scope.current()
     return (
         request.items is Items.NONE
         and request.counts
         and mode is not Rows.ADMITTED
+        and per_item_scope.answers_entry()
         and label_scope.lets_in_per_item()
         and not per_item_scope.lists_rows()
     )
 
 
 async def _per_item_sets(
-    org: str,
-    entered: Mapping[str, Sequence[ShadowSet]],
-    *,
-    with_items: bool,
-    counting: bool = False,
+    org: str, entered: Mapping[str, Sequence[ShadowSet]], *, with_items: bool
 ) -> tuple[_SetsByShadow, _SetsByShadow, ItemSetsRead]:
     """Each shadow's label sets of `entered` that carry items and that the request reads,
     those it reads on the reader's own rows alone, and what `_readable_item_sets` read of
     their items, `with_items` as it takes it: of the first `SHADOW_IDS_BOUND_MAX` of a
-    shadow's, in id order, those whose item set `_readable_item_sets` reads, and those it
-    reads only for the reader's own rows. A shadow's read binds these ids even past that
-    bound, where its subquery cannot run an item's check, so the rest are refused
-    unchecked, counted in the metric and in no answer, whose count then names no number. A
-    read that names the sets its rows may carry (`PerItemScope.checked_sets`) checks those
-    alone, and reads no other set that carries items. A request that serves its own
-    per-item rows alone checks only the sets that hold one (`_holding_own_rows`), and the
-    bound counts those alone. `counting` checks every set as a count does, for a request
-    that serves no item (`_counts_items`), as `_readable_item_sets` takes it."""
-    bound = label_scope.SHADOW_IDS_BOUND_MAX
-    wanted = per_item_scope.current().checked_sets
-    carried: Mapping[str, Sequence[ShadowSet]] = {
-        shadow: [
-            s
-            for s in held
-            if s.item_set_id and (wanted is None or (shadow, s.label_set_id) in wanted)
-        ]
-        for shadow, held in entered.items()
-    }
-    own_rows = not counting and _own_rows_alone()
+    shadow's (`_within_bound`), those whose item set `_readable_item_sets` reads, and those
+    it reads only for the reader's own rows. A read that names the sets its rows may carry
+    (`PerItemScope.checked_sets`) checks those alone, and reads no other set that carries
+    items. A request that serves its own per-item rows alone checks only the sets that
+    hold one (`_holding_own_rows`), and the bound counts those alone."""
+    carried: Mapping[str, Sequence[ShadowSet]] = _carrying_items(entered)
+    own_rows = _own_rows_alone()
     if own_rows:
         carried = await _holding_own_rows(org, carried)
-    if over := sum(max(len(sets) - bound, 0) for sets in carried.values()):
-        metrics.count_label_per_item_check_capped(over)
-        per_item_scope.note_uncounted()
-    kept = {shadow: sets[:bound] for shadow, sets in carried.items()}
+    kept = _within_bound(carried, serves=True)
     checked = await _readable_item_sets(
-        org,
-        [s for sets in kept.values() for s in sets],
-        with_items=with_items,
-        own_rows=own_rows,
-        counting=counting,
+        org, [s for sets in kept.values() for s in sets], with_items=with_items, own_rows=own_rows
     )
 
     def by_shadow(item_sets: frozenset[int]) -> _SetsByShadow:
@@ -1653,6 +1628,51 @@ async def _per_item_sets(
         }
 
     return by_shadow(checked.read), by_shadow(checked.own), checked
+
+
+async def _counted_items(
+    org: str, entered: Mapping[str, Sequence[ShadowSet]]
+) -> frozenset[ItemRef]:
+    """The items the request's rows leave out of the label sets of `entered` that carry
+    items, checked for a count alone (`_counts_items`): those of each set, of the first
+    `SHADOW_IDS_BOUND_MAX` of a shadow's (`_within_bound`), whose every item's list admits
+    the request (`_readable_item_sets`'s `counting`). Items alone, so no set the count
+    admits is read."""
+    kept = _within_bound(_carrying_items(entered), serves=False)
+    checked = await _readable_item_sets(
+        org, [s for sets in kept.values() for s in sets], with_items=True, counting=True
+    )
+    return checked.items
+
+
+def _carrying_items(entered: Mapping[str, Sequence[ShadowSet]]) -> dict[str, list[ShadowSet]]:
+    """Each shadow's label sets of `entered` that carry items, only those a read names
+    when it names the sets its rows may carry (`PerItemScope.checked_sets`)."""
+    wanted = per_item_scope.current().checked_sets
+    return {
+        shadow: [
+            s
+            for s in held
+            if s.item_set_id and (wanted is None or (shadow, s.label_set_id) in wanted)
+        ]
+        for shadow, held in entered.items()
+    }
+
+
+def _within_bound(
+    carried: Mapping[str, Sequence[ShadowSet]], *, serves: bool
+) -> dict[str, Sequence[ShadowSet]]:
+    """The first `SHADOW_IDS_BOUND_MAX` label sets of each shadow of `carried`, in id
+    order. A shadow's read binds its ids even past that bound, where its subquery cannot
+    run an item's check, so the rest are checked by no one and the request's count then
+    names no number. A check that `serves` rows counts them in the metric of the sets a
+    read refused unchecked; a count's check, which refuses no set, does not."""
+    bound = label_scope.SHADOW_IDS_BOUND_MAX
+    if over := sum(max(len(sets) - bound, 0) for sets in carried.values()):
+        if serves:
+            metrics.count_label_per_item_check_capped(over)
+        per_item_scope.note_uncounted()
+    return {shadow: sets[:bound] for shadow, sets in carried.items()}
 
 
 def _own_rows_alone() -> bool:
@@ -1857,7 +1877,7 @@ async def _readable_item_sets(
         return ItemSetsRead()
     memo = _memo()
     async with memo.lock:
-        loaded = await _load_item_sets(org, memo, sets)
+        loaded = await _load_item_sets(org, memo, sets, counting=counting)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         wanted = {i for items in whole.values() for i in items}
         with (
@@ -1897,16 +1917,17 @@ async def load_item_sets(org: str, sets: Sequence[ShadowSet]) -> dict[int, tuple
 
 
 async def _load_item_sets(
-    org: str, memo: ItemMemo, sets: Sequence[ShadowSet]
+    org: str, memo: ItemMemo, sets: Sequence[ShadowSet], *, counting: bool = False
 ) -> dict[int, tuple[ItemRef, ...]]:
     """Each item set of `sets` the request loads, with its items, under `memo`'s lock. In
     the order given, a set the request has not loaded is taken when its `item_count` fits
     the item rows the request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load
     charges once it succeeds, and one it loaded costs nothing more. A set that does not
-    fit is not loaded and its label sets are counted in the metric, and the request's
-    per-item count then names no number. A set that loads fewer items than its label set
-    counts carries the retired marker too, so no list admits it. An item set that cannot
-    be read loads none, and names no count either."""
+    fit is not loaded, and the request's per-item count then names no number; its label
+    sets are counted in the metric of the sets a read refused unchecked, unless the load
+    is a count's (`counting`), which refuses no set. A set that loads fewer items than its
+    label set counts carries the retired marker too, so no list admits it. An item set
+    that cannot be read loads none, and names no count either."""
     taken: dict[int, int] = {}
     refused: set[int] = set()
     charge = 0
@@ -1919,7 +1940,8 @@ async def _load_item_sets(
         else:
             refused.add(set_id)
     if refused:
-        metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
+        if not counting:
+            metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
         # The rows it leaves out are of items no check judged: no count holds them.
         per_item_scope.note_uncounted()
     if not taken:

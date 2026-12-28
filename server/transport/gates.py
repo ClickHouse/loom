@@ -1195,12 +1195,23 @@ def per_item(
     (`server.core.per_item_scope`): from the op's census class, the `include_per_item` the
     call sent and the call's facts (`per_item_facts.request_facts`): the client build `sdk`
     names (`X-Loom-SDK`) and whether the client made the read on its own (`read`,
-    `X-Loom-Read: automatic`), neither of which an MCP tool call passes. Reads no store."""
+    `X-Loom-Read: automatic`), neither of which an MCP tool call passes. Binds too whether
+    the op's answer carries the scope's entry (`answers_per_item_entry`), so a call whose
+    answer would drop it checks no item only to count it. Reads no store."""
     from server.identity.app.per_item_facts import request_facts
 
     facts = request_facts(op.name, auth, input_obj, transport=transport, sdk=sdk, read=read)
     sent = getattr(input_obj, per_item_scope.FIELD, None)
-    per_item_scope.bind(per_item_scope.resolve(op.census_class, sent, facts))
+    per_item_scope.bind(
+        per_item_scope.resolve(op.census_class, sent, facts),
+        answers=answers_per_item_entry(op),
+    )
+
+
+def answers_per_item_entry(op: Operation) -> bool:
+    """Whether `op`'s answer carries the per-item scope's entry: its output has `applied`,
+    which `_with_per_item_entry` adds the entry to."""
+    return "applied" in op.output_model.model_fields
 
 
 def scope_completes(op_name: str) -> bool:

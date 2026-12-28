@@ -649,6 +649,27 @@ async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bou
     assert world.capped == [1] and world.loads == [[101]] and world.check.asked == [[A, B]]
 
 
+@pytest.mark.parametrize("bound", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX"])
+@pytest.mark.parametrize(("sent", "capped"), [(False, []), ("own", [1])])
+async def test_a_counts_check_past_a_bound_reports_no_set_as_refused(
+    world: Any, monkeypatch: pytest.MonkeyPatch, bound: str, sent: object, capped: list[int]
+) -> None:
+    """Fails when the check that only counts what a request leaves out reports a set past
+    a bound in the metric of the sets a read refused unchecked, though it refuses nothing
+    of it, or under `own` reports again the set the check of the caller's own sets
+    reported; or when a count past a bound names a number."""
+    monkeypatch.setattr(label_scope, bound, 1 if bound == "SHADOW_IDS_BOUND_MAX" else 2)
+    world.own_sets = {(SHADOW, 21), (SHADOW, 22)}
+    with per_item_scope.bound(REFUSED if sent is False else _own("human:x")):
+        scope = await _read()
+        assert per_item_scope.uncounted()
+    # Under `own` the count takes what the own check verified of 21's items.
+    assert world.check.counting == ([True] if sent is False else [False])
+    assert world.capped == capped
+    assert scope.per_item == {} and scope.shadows == {SHADOW: (24,)}
+    assert scope.own_only == ({} if sent is False else {SHADOW: frozenset({21})})
+
+
 async def test_a_scope_with_no_set_that_carries_items_waits_on_no_other_check(
     world: Any,
 ) -> None:
@@ -715,6 +736,58 @@ async def test_a_none_ceiling_and_a_counting_read_of_one_request_build_scopes_ap
     # Under `none` neither serves a row of a set that carries items.
     assert capped.shadows == counted.shadows == {SHADOW: (24,)} and counted.per_item == {}
     assert world.check.asked == [[A, B, C]] and world.check.counting == [True]
+
+
+@pytest.mark.parametrize(
+    ("op", "counts"),
+    [
+        ("memory.for_file", False),
+        ("session.brief_get", False),
+        ("memory.backlinks", False),
+        ("memory.search", True),
+        ("context.pack", True),
+        ("memory.bulk_get", True),
+    ],
+)
+async def test_only_an_op_whose_answer_carries_the_count_checks_items_for_it(
+    world: Any, op: str, counts: bool
+) -> None:
+    """Fails when a request sent `false` to an op whose output has no `applied`, which
+    drops the `include_per_item` entry (a coding plugin's per-hook read), loads and checks
+    its label sets' items to count what it leaves out, or when an op whose output has it
+    no longer counts. Neither lets a set that carries items in."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+
+    sent = SimpleNamespace(include_per_item=False)
+    gates.per_item(OPERATIONS_BY_NAME[op], None, sent, transport="mcp")
+    try:
+        scope = await _read()
+    finally:
+        per_item_scope.clear()
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {} and scope.own_only == {}
+    assert world.check.counting == ([True] if counts else [])
+    assert world.loads == ([[101, 102]] if counts else [])
+    left_out = {per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)}
+    assert scope.left_out == (left_out if counts else frozenset())
+
+
+async def test_an_op_whose_answer_drops_the_count_still_serves_the_callers_own_rows(
+    world: Any,
+) -> None:
+    """Fails when a request sent `own` to an op whose output has no `applied`
+    (`memory.for_file`) stops serving the caller's own rows of a set the check admits, or
+    checks the other sets' items for a count its answer drops."""
+    world.own_sets = {(SHADOW, 21)}
+    per_item_scope.bind(_own("human:x"), answers=False)
+    try:
+        scope = await _read()
+    finally:
+        per_item_scope.clear()
+    assert scope.own_only == {SHADOW: frozenset({21})} and scope.own_actor == "human:x"
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert world.check.asked == [[A, B]] and world.check.counting == [False]
+    assert world.loads == [[101]] and scope.left_out == frozenset()
 
 
 _FACTS = per_item_scope.RequestFacts(op="memory.instructions_plan", transport="http")

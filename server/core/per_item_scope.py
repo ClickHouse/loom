@@ -52,7 +52,9 @@ the answer of a read that counts those rows (`counting_rows`) or of any other re
 request that counts; a listing that serves no document counts the rows it leaves out
 themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile
 sections that carry per-item entries and that the request served (`note_own_sections`):
-serving one is a per-item read, whose items the caller's later writes carry.
+serving one is a per-item read, whose items the caller's later writes carry. The
+transport binds whether the op's output has an `applied` to carry the entry
+(`answers_entry`): only then does a label scope check items just to count them.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -313,6 +315,8 @@ class _Bound:
     # The sets of documents label scopes left out that `left_out` holds already
     # (`note_rows_left_out`).
     noted: set[frozenset[Hashable]] = field(default_factory=set)
+    # The running op's answer has an `applied` the entry joins (`bind`'s `answers`).
+    answers: bool = True
 
 
 _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=None)
@@ -324,9 +328,11 @@ _rows_counted: ContextVar[bool] = ContextVar("loom_per_item_rows_counted", defau
 _rows_listed: ContextVar[bool] = ContextVar("loom_per_item_rows_listed", default=False)
 
 
-def bind(scope: PerItemScope) -> None:
-    """Bind `scope` for the rest of the request, with nothing left out yet."""
-    _bound.set(_Bound(scope))
+def bind(scope: PerItemScope, *, answers: bool = True) -> None:
+    """Bind `scope` for the rest of the request, with nothing left out yet. `answers`
+    false for an op whose output has no `applied`, which drops the entry: no label scope
+    of the request then checks items only to count them (`answers_entry`)."""
+    _bound.set(_Bound(scope, answers=answers))
 
 
 def clear() -> None:
@@ -341,9 +347,15 @@ def bound(scope: PerItemScope) -> Iterator[None]:
     it named and a count of it that failed carry to the binding around it, as that binding
     counts: a read a request makes under a scope of its own (a profile's sections, a
     snapshot) counts for the request's answer. The block reads the collection limits the
-    binding around it read, and keeps what it reads there, so a request reads each once."""
+    binding around it read, and keeps what it reads there, so a request reads each once,
+    and answers the entry where that binding does (`answers_entry`); with none around it,
+    as for the MCP primer's profile, the block answers it."""
     outer = _bound.get()
-    held = _Bound(scope) if outer is None else _Bound(scope, limits=outer.limits)
+    held = (
+        _Bound(scope)
+        if outer is None
+        else _Bound(scope, limits=outer.limits, answers=outer.answers)
+    )
     token = _bound.set(held)
     try:
         yield
@@ -362,6 +374,15 @@ def current() -> PerItemScope:
     """The request's scope; `UNBOUND` outside one."""
     held = _bound.get()
     return held.scope if held is not None else UNBOUND
+
+
+def answers_entry() -> bool:
+    """Whether the running op's answer carries the scope's entry (`bind`'s `answers`): a
+    check of items that only counts what the request leaves out runs for no other
+    (`namespace_labels._counts_items`). False outside a bound request, which counts
+    nothing."""
+    held = _bound.get()
+    return held is not None and held.answers
 
 
 @contextmanager

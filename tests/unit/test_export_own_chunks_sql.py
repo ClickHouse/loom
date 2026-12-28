@@ -1,10 +1,11 @@
 """An evidence export's chunk page as real SQL on clickhouse-local over the production
-`loom.memory` and `loom.memory_chunks`: under `own`, of a label set read on the caller's
-own rows alone the statement reads only the chunks cut from a live row of the set the
-caller wrote (`label_scope.OWN_ACTOR_KEYS`), so no chunk of another writer's row, of a row
-that moved to another set or was deleted, or of no row is read to be left out; a chunk of
-a set that carries no item follows the label condition. Under `none` it reads no chunk of
-such a set. A row stored with '' for no user is the row of a chunk stored with '-'."""
+`loom.memory` and `loom.memory_chunks`: under `own`, of the label sets read on the caller's
+own rows alone, the statement reads only the chunks cut from a live row the caller wrote in
+one of those sets (`label_scope.OWN_ACTOR_KEYS`), so no chunk of another writer's row, of
+a row that moved to another set or was deleted, or of no row is read to be left out; a
+chunk of a set that carries no item follows the label condition. Under `none` it reads no
+chunk of such a set. A row stored with '' for no user is the row of a chunk stored with
+'-'."""
 
 from __future__ import annotations
 
@@ -186,8 +187,9 @@ async def test_a_chunk_page_reads_only_the_chunks_of_the_rows_it_serves(
     local: _Read, rows: Rows, served: list[str]
 ) -> None:
     """Fails when the statement reads a chunk of a set that carries items that is not cut
-    from a live row of the set the caller wrote, which the page would read only to leave
-    out, or serves one; or when it leaves out the caller's own chunk of the set."""
+    from a live row the caller wrote in a set read on the caller's own rows, which the page
+    would read only to leave out, or serves one; or when it leaves out the caller's own
+    chunk of the set."""
     with per_item_scope.bound(PerItemScope(Items.NONE, rows, own_actor=ME, counts=True)):
         page = await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org="acme", namespace="team", kind="chunks", limit=20)

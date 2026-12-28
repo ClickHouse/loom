@@ -293,7 +293,7 @@ the check admits on the caller's own rows alone (`LabelScope.own_only`). It chec
 the sets that hold a row the caller wrote, so a call whose caller wrote none checks no
 item to serve a row. A call under `none` items that counts what it leaves out also reads
 each item's list as a count does, serving no copy, and only counts what it admits
-(below). A collection limit leaves out more of them ([collection
+(below), when its op's answer has an `applied` to carry the count. A collection limit leaves out more of them ([collection
 limits](#collection-limits)). The resolved `rows` bound every label scope render of the
 request (`per_item_scope.rows_served`): under `admitted` a read serves each row the check
 admits, under `own` only those the caller wrote, and under `none` none, where the loader
@@ -623,14 +623,16 @@ apart each admitted item whose collection sets a limit that refuses the caller
 read unless the caller wrote it: its set is read on the reader's own rows alone
 (`LabelScope.own_only`), on the reads whose statement names the memory table's writer
 column: `memory.get`, `memory.bulk_get`, `memory.list` of the present in either order
-with its count, `memory.keys`, `memory.for_file`, and the pinned and recent sections of
-the memory stack (`memory.stack`, and `context.pack`'s stack). The reads among them that
-serve rows select each row's label columns, so the run's record holds the set of each row
-they serve
+with its count, `memory.keys`, `memory.for_file`, the pinned and recent sections of the
+memory stack (`memory.stack`, and `context.pack`'s stack), and the two key reads an
+evidence export and `memory.backlinks` judge links and chunks by; and on the reads of
+embeddings and chunks that find a document's writer on its memory row, by the row's key
+(`label_scope.OWN_ACTOR_KEYS`): the ranked legs of a `memory.search` of the present and
+an evidence export's chunk page. So a search finds the caller's own memories of such a
+set, and an export keeps their links and chunks. The reads among them that serve rows
+select each row's label columns, so the run's record holds the set of each row they serve
 ([recording the labelled rows a run read](labels.md#recording-the-labelled-rows-a-run-read)),
-and a write drawn from them carries those rows' items. A search leg reads embeddings or
-chunks, which name no writer, so it serves no such row, the caller's own neither. The
-profile render and `namespace.snapshot` load their label scope with no limit, read every
+and a write drawn from them carries those rows' items. The profile render and `namespace.snapshot` load their label scope with no limit, read every
 writer's rows of such a set and leave out another writer's themselves, by the sets whose
 items the limit refuses (`profile._refused_sets`, `snapshot_rows.read_namespace`).
 

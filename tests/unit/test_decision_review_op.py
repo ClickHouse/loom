@@ -270,10 +270,10 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
     only: the store keeps the row through the request's label scope, which reads a set that
     carries items only when the item check admits them. Under `include_per_item: false`
-    the check reads the document's list as a count does, and though the list admits the
-    caller the request reads no per-item set (`Rows.NONE`): the review answers 404 as for
-    an id no namespace holds and writes nothing. With the field unset the same review
-    finds the row."""
+    the request reads no per-item set (`Rows.NONE`) and its answer has no `applied` to
+    count what it leaves out, so no item is checked though the document's list admits the
+    caller: the review answers 404 as for an id no namespace holds and writes nothing.
+    With the field unset the same review checks the item to serve it and finds the row."""
     from server.auth import namespace_labels
     from server.auth.context import current_auth
     from server.auth.namespace_labels import ShadowSet, ShadowSets
@@ -335,7 +335,7 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
         op.held.clear()
         with pytest.raises(NotFoundError) as missing:
             await dr.handle_decision_review(refused)
-        assert counted and all(counted)
+        assert counted == []
         assert hidden.value.status_code == 404
         assert hidden.value.to_detail() == missing.value.to_detail()
         assert (op.world.records, op.world.leases, op.writes) == ([], [], [])

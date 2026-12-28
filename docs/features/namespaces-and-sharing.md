@@ -361,23 +361,26 @@ delegated token or an impersonation; or `off`, no caller. Empty, the default, ap
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows
-read by key, listed or read for a file (`memory.get`, `memory.bulk_get`, `memory.list`
-with no time field, `memory.keys`, `memory.for_file`) or served among the pinned and
-recent memories of the memory stack (`memory.stack`, `context.pack`) or in the profile
-(`profile.render`), a question or keyed read an agent calls without the automatic mark, a
-person's own reads on the dashboard or a person's data export (`erasure.export` of a
-`user_id`). A `memory.list` with `as_of` or `known_as_of` and `memory.proposals` read no
-writer, so a limit leaves out the caller's own rows there too. The dashboard asks for
-per-item content on the bulk and recall reads and on the reads an earlier release's
-clients make on their own, so a person sees there what their access admits.
+read by key, listed, searched or read for a file (`memory.get`, `memory.bulk_get`,
+`memory.list` with no time field, `memory.keys`, `memory.search` with no time field,
+`memory.for_file`), exported with their links and chunks (`memory.export_evidence`) or
+served among the pinned and recent memories of the memory stack (`memory.stack`,
+`context.pack`) or in the profile (`profile.render`), a question or keyed read an agent
+calls without the automatic mark, a person's own reads on the dashboard or a person's data
+export (`erasure.export` of a `user_id`). A `memory.list` with `as_of` or `known_as_of` and
+`memory.proposals` read no writer, so a limit leaves out the caller's own rows there too.
+The dashboard asks for per-item content on the bulk and recall reads and on the reads an
+earlier release's clients make on their own, so a person sees there what their access
+admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
 and the memories derived from them, except the memories the caller wrote, on the reads
-above; a search serves none of them. The reads that count what they leave out, the
-document searches (`knowledge.search`, `search.query`) and the knowledge of
-`context.pack`, then answer the `include_per_item` entry of `applied` with
-`reason: "clamped"` and the limit's name in `setting`
-([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
+above. So `memory.search` still finds the caller's own memories, and an evidence export
+still exports their links and chunks, while a document search serves none of the
+collection's documents. The reads that count what they leave out, the document searches
+(`knowledge.search`, `search.query`) and the knowledge of `context.pack`, then answer the
+`include_per_item` entry of `applied` with `reason: "clamped"` and the limit's name in
+`setting` ([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
 `memory.keys`, `memory.bulk_get`, `memory.export_evidence`, the memories of
 `context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
 carries a document the limit refuses. `memory.get` and `memory.search` answer the entry

@@ -8,8 +8,9 @@ out (`per_item_scope.counting_rows`), an edge page the same whether or not it re
 `memory.get` and `memory.search` too, 0 when nothing is left out, whichever key or query
 was asked.
 An export's chunk statement, on a table that names no writer, binds a set that carries
-items only where the request serves rows of it, under `own` with its chunks kept to the
-caller's own rows."""
+items only where the request serves rows of it, under `own`, and under `true` for a set a
+collection limit leaves to the caller's own rows, with its chunks kept to those rows; the
+key reads serve the caller's own rows of such a set too."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.core import label_scope, per_item_scope, request_work
 from server.core.label_scope import LabelScope
-from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.core.per_item_scope import BULK_LIMIT, Items, PerItemScope, Rows
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput, MemoryKeysInput
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
@@ -53,26 +54,37 @@ NONE_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_actor="")
 # The address of set 9's document, which a scope taken under rows other than `admitted`
 # counts as left out (`namespace_labels._note_taken`).
 DOC = per_item_scope.left_out_key("acl-" + "a" * 24, "https://docs.example.com/p")
-# A bulk read's default, one that sends `false`, and one that sends `true`.
+# The scope the loader takes under `true` when the bulk limit refuses the caller set 9's
+# document, which its list admits: set 9 is read on the caller's own rows alone, and its
+# document is counted, with the limit named (`namespace_labels._note_taken`).
+CLAMPED_SCOPE = replace(OWN_SCOPE, left_out=frozenset({DOC}), clamped=frozenset({BULK_LIMIT}))
+# A bulk read's default, one that sends `false`, one that sends `true`, and one that sends
+# `true` under the bulk limit.
 OWN = PerItemScope(Items.NONE, Rows.OWN, own_actor=ME, counts=True)
 NONE = PerItemScope(Items.NONE, Rows.NONE, own_actor=ME, counts=True)
 EVERY = PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True)
+LIMITED = replace(EVERY, clamp=frozenset({BULK_LIMIT}))
 
 
 @pytest.fixture(autouse=True)
 def scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request's scope of `team` is `SCOPE`, `OWN_SCOPE` under `own` or `NONE_SCOPE`
-    under `none`. As the loader's scope does (`namespace_labels._note_taken`), taking it notes the sets it
-    admits for the run's record, and taking it under rows that leave set 9's other rows
-    out counts its document."""
+    """The request's scope of `team` is `SCOPE`, `OWN_SCOPE` under `own`, `NONE_SCOPE`
+    under `none` or `CLAMPED_SCOPE` under the bulk limit. As the loader's scope does
+    (`namespace_labels._note_taken`), taking it notes the sets it admits for the run's
+    record, and taking it under rows that leave set 9's other rows out, or under the limit,
+    counts its document, and names the limit."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == ["team"]
         mode = label_scope.request_mode()
         held = {Rows.NONE: NONE_SCOPE, Rows.OWN: OWN_SCOPE}.get(mode, SCOPE)
+        if per_item_scope.current().clamp:
+            held = CLAMPED_SCOPE
         request_work.note_admitted(held.readable_sets, {})
-        if mode is not Rows.ADMITTED:
+        if mode is not Rows.ADMITTED or held.left_out:
             per_item_scope.note_rows_left_out(frozenset({DOC}))
+        for limit in held.clamped:
+            per_item_scope.note_clamped(limit)
         return held
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
@@ -115,14 +127,20 @@ _ASKED = ["mine", "theirs", "shared", "plain", "gone"]
 
 @pytest.mark.parametrize(
     ("bound", "hidden"),
-    [(OWN, {"theirs", "gone"}), (NONE, {"mine", "theirs", "gone"}), (EVERY, set())],
-    ids=["own", "none", "admitted"],
+    [
+        (OWN, {"theirs", "gone"}),
+        (NONE, {"mine", "theirs", "gone"}),
+        (EVERY, set()),
+        (LIMITED, {"theirs", "gone"}),
+    ],
+    ids=["own", "none", "admitted", "admitted under a refusing limit"],
 )
 async def test_a_key_read_judges_each_row_under_the_requests_rows(
     bound: PerItemScope, hidden: set[str]
 ) -> None:
-    """Fails when the key read judges a per-item row without its writer, so `own` hides the
-    caller's own rows and a link to one is never exported, or when `none` serves one."""
+    """Fails when the key read judges a per-item row without its writer, so `own`, or a
+    limit that leaves the set to the caller's own rows, hides the caller's own rows and a
+    link to one is never exported, or when `none` serves one."""
     ch = RecordingCH().on("FROM loom.memory FINAL", _KEYS)
     with per_item_scope.bound(bound):
         found = await reads.hidden_keys("acme", "team", _ASKED, ch=ch)  # type: ignore[arg-type]
@@ -285,7 +303,7 @@ async def test_memory_keys_answers_the_count_its_label_scope_took(
 
 async def _chunk_statement(bound: PerItemScope, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The parameters and statement of a chunk page under `bound`, which reads no chunk,
-    with what the request noted for the run's record and the count it answered."""
+    with what the request noted for the run's record and the entry it answered."""
     read: list[tuple[str, dict[str, Any]]] = []
 
     class _CH:
@@ -302,7 +320,7 @@ async def _chunk_statement(bound: PerItemScope, monkeypatch: pytest.MonkeyPatch)
         entry = per_item_scope.applied_entry()
     assert page.chunks == []
     ((sql, params),) = read
-    return sql, params, served, entry.left_out if entry else None
+    return sql, params, served, entry
 
 
 def _sets(params: dict[str, Any]) -> set[int]:
@@ -324,16 +342,30 @@ async def test_an_export_reads_a_per_item_sets_chunks_only_where_it_serves_its_r
 ) -> None:
     """Fails when the chunk statement binds set 9 under `none`, which serves no row of it:
     a page would read every chunk of the set only to leave each out. Fails too when under
-    `own` it binds none of set 9, as a render on the chunk table, which names no writer,
-    does, or binds it without keeping its chunks to those of the caller's own live rows;
-    or when an export does not answer the count its label scope took."""
-    sql, params, _, counted = await _chunk_statement(bound, monkeypatch)
+    `own` it binds none of set 9, as the condition rendered for no table does, or binds it
+    without keeping its chunks to those of the caller's own live rows; or when an export
+    does not answer the count its label scope took."""
+    sql, params, _, entry = await _chunk_statement(bound, monkeypatch)
     assert _sets(params) == sets
     assert ("FROM loom.memory FINAL" in sql) is own
     if own:
         # A chunk names no writer: it is kept by the writer of the memory row it is of.
         assert (params["ls_s0"], params["ls_l0_k"], params["ls_o"]) == (SHADOW, [9], ME)
-    assert counted == left_out
+    assert (entry.left_out if entry else None) == left_out
+
+
+async def test_an_export_sent_true_under_a_refusing_bulk_limit_reads_the_callers_own_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an export sent `true`, whose bulk limit refuses the caller set 9's
+    document, reads none of the caller's own chunks of the set, which a limit leaves to the
+    caller, or reads another writer's; or when it does not count the document and name
+    the limit."""
+    sql, params, _, entry = await _chunk_statement(LIMITED, monkeypatch)
+    assert _sets(params) == {7, 9} and "FROM loom.memory FINAL" in sql
+    assert (params["ls_s0"], params["ls_l0_k"], params["ls_o"]) == (SHADOW, [9], ME)
+    assert entry is not None
+    assert (entry.reason, entry.setting, entry.left_out) == ("clamped", BULK_LIMIT, 1)
 
 
 async def test_a_false_export_notes_no_per_item_set_for_the_runs_record(
