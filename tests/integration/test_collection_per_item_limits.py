@@ -35,7 +35,7 @@ from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
 from tests.integration.fixtures.access import expected_per_item
 from tests.integration.per_item_world import ROWS as STORED
-from tests.integration.per_item_world import PerItemWorld, email
+from tests.integration.per_item_world import PerItemWorld, email, set_limits
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
@@ -164,16 +164,6 @@ NOTE = "The list price rises four percent next quarter."
 PRICE = "The price list."
 
 
-def _limit(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    """Both deployment defaults at `value`. They bind `eng`, which `P`'s mirror mirrors and
-    which sets no limit of its own: the bulk one on `memory.list`, the recall one on a pack
-    and on a read marked automatic."""
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", value)
-    monkeypatch.setattr(settings, "knowledge_recall_per_item_default", value)
-
-
 async def _pack(
     w: PerItemWorld, who: str, query: str, section: str = "knowledge"
 ) -> dict[str, Any]:
@@ -194,6 +184,7 @@ async def _pack(
 async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_writers(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    mint_test_token: Any,
 ) -> None:
     """x read the copy `P`, whose list names x and l, then wrote `labelled-note`, labelled
     for `P`'s readers, and `kept-note`, kept for x. x's agent token reads as x. Fails when
@@ -221,12 +212,11 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
         first_party=True,
         sign_in_client=sign_in_client.DASHBOARD,
     )
-    w.tokens["x-agent"] = mint_token(
-        "sa:x-agent",
-        w.org,
-        [ENG, R1],
-        ["viewer"],
-        ttl_seconds=600,
+    w.tokens["x-agent"] = mint_test_token(
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["viewer"],
+        subject="sa:x-agent",
         creator="x",
         reads_as_creator=True,
     )
@@ -292,7 +282,7 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
         return bool((await w.ok(who, "knowledge.get", body))["found"])
 
     labelled = {"pricing", "labelled-note"}
-    _limit(monkeypatch, "any")
+    set_limits(monkeypatch, recall="any", bulk="any")
     assert await got("xw") == set(ROWS)
     assert await got("l") == labelled
     assert labelled <= await listed("l")
@@ -300,7 +290,7 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     assert labelled <= await stacked("xw")
 
     # `off` refuses every caller: l reads none of the rows, and x only the two it wrote.
-    _limit(monkeypatch, "off")
+    set_limits(monkeypatch, recall="off", bulk="off")
     assert await got("xw") == {"labelled-note", "kept-note"}
     # Each listing names the bulk limit and counts `P` once, whichever rows carry it and
     # whether or not one of them matched.
@@ -348,7 +338,7 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     assert labelled <= await listed("l-dashboard")
 
     # `people` admits a person, and a token that reads as its person.
-    _limit(monkeypatch, "people")
+    set_limits(monkeypatch, recall="people", bulk="people")
     assert await got("l") == labelled
     assert labelled <= await listed("l")
     assert await got("x-agent") == set(ROWS)
@@ -399,7 +389,7 @@ async def test_a_clamped_pack_records_no_read_of_what_it_left_out(
     # heartbeat, which would say so.
     monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
 
-    _limit(monkeypatch, "off")
+    set_limits(monkeypatch, recall="off", bulk="off")
     clamped = await _pack(w, "rw", rota)
     assert "night rota" not in clamped["rendered"]
     entry = per_item_entry(clamped)

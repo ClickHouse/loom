@@ -19265,6 +19265,22 @@ type MemoryDeleteOutput struct {
 	DependentsDowngraded *int64             `json:"dependents_downgraded,omitempty"`
 }
 
+// MemoryDeleteUnreadableInput is the request to memory.delete_unreadable.
+type MemoryDeleteUnreadableInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	MemoryID  string `json:"memory_id"`
+}
+
+// MemoryDeleteUnreadableOutput is the response from memory.delete_unreadable.
+type MemoryDeleteUnreadableOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Deleted     bool               `json:"deleted"`
+}
+
 // MemoryDeleteVersionInput is the request to memory.delete_version.
 type MemoryDeleteVersionInput struct {
 	Org             string          `json:"org"`

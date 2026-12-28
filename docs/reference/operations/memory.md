@@ -1058,6 +1058,22 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
 | `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
+## `memory.delete_unreadable`
+
+Delete a memory that reads for nobody, by its id, without reading its content.
+
+`POST /v1/memory.delete_unreadable` · not served over MCP · role `viewer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the worklist listed the memory in: its target, or the personal collection it was kept in. |
+| `memory_id` | `str` | required | The memory. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | True when the memory was deleted; false, with nothing changed, for a memory that is not there or that you may not delete. |
+
 ## `memory.delete_version`
 
 Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on.

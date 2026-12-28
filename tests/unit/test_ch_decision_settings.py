@@ -258,6 +258,7 @@ from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
     decision_cascade_acts,
@@ -273,6 +274,7 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
+    items_gone,
     labels,
     link_ends,
     person_identity,
@@ -1945,6 +1947,55 @@ async def _disclosure_rights(client: _SettingsRecorder) -> None:
     # The mirror, the document, the registration and the controls (the recorded head of the
     # last names no table).
     assert len(client.sent) == 4 and "source_name" in client.sent[-1][0]
+
+
+async def _unreadable_delete(client: _SettingsRecorder) -> None:
+    """A delete of a row that reads for nobody (`memory.delete_unreadable`) by the person it
+    is kept for: the head read, the read of the row's label set, and the read again of its
+    label's items, which decide whether the row is there and may go. The item's mirror is
+    no longer live, so the item has left Loom; the delete itself writes, and is stood in."""
+    shadow = "docs~derived"
+    head = {**_HEAD.model_dump(), "namespace": shadow, "label_set_id": 7}
+    entries = ["docs#0", label_scope.kept_entry("ana")]
+    answers: dict[str, Rows] = {
+        "SELECT DISTINCT agent, user_id, session_id, memory_key": [head],
+        "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [head],
+        "SELECT label_set_id, input_namespaces": [{"label_set_id": 7, "input_namespaces": entries}],
+        "namespace IN {shadows:Array(String)}": [
+            {
+                "namespace": shadow,
+                "label_set_id": 7,
+                "input_namespaces": entries,
+                "item_set_id": 101,
+                "item_count": 1,
+            }
+        ],
+        "FROM loom.label_item_sets": [
+            {"item_set_id": 101, "items": [(_LABEL_ITEM.mirror, _LABEL_ITEM.source_uri)]}
+        ],
+    }
+    read: list[str] = []
+    deleted: list[str] = []
+
+    async def delete_unread_row(row: Any) -> bool:
+        deleted.append(str(row.memory_id))
+        return True
+
+    namespace_labels._shadow_sets.clear()
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(client, "query_all", _answering(client, answers, read))
+            patch.setattr("server.core.pg.enabled", lambda: False)
+            patch.setattr(items_gone.labels, "request_person", lambda: "ana")
+            patch.setattr(items_gone.handlers, "delete_unread_row", delete_unread_row)
+            done = await items_gone.handle_delete_unreadable(
+                MemoryDeleteUnreadableInput(org="acme", namespace="docs", memory_id=_HEAD.memory_id)
+            )
+    finally:
+        namespace_labels._shadow_sets.clear()
+    assert done.deleted and deleted == [_HEAD.memory_id]
+    # Through the item's mirror, the last read that decides.
+    assert "loom.knowledge_mirrors" in read[-1], read
 
 
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
@@ -4033,6 +4084,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.
     "disclosure rights": _disclosure_rights,
+    # Whether a row that reads for nobody is there and its caller may delete it: its head,
+    # its label set and whether an item of its label left Loom.
+    "unreadable row delete": _unreadable_delete,
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),

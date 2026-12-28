@@ -113,6 +113,7 @@ from server.memory.api import ops_publish as publish
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
+from server.memory.api import ops_unreadable as unreadable
 from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
@@ -128,6 +129,7 @@ _OPERATION_MODULES = (
     memory,
     declassify,
     publish,
+    unreadable,
     memory_brief,
     memory_records,
     knowledge,

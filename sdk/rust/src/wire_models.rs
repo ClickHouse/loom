@@ -608,6 +608,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.publish_request", true, false, &["org"], &[]),
     ("memory.publish_decline", true, false, &["org"], &[]),
     (
+        "memory.delete_unreadable",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.brief",
         true,
         true,
@@ -108765,6 +108772,56 @@ impl MemoryDefinitionsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryDefinitionsListOutput>, crate::CallFailure> {
         client.call("memory.definitions.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryDeleteUnreadableOutput {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryDeleteUnreadableInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_id: String,
+}
+impl MemoryDeleteUnreadableInput {
+    pub fn new(memory_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_id: memory_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryDeleteUnreadableOutput>, crate::CallFailure> {
+        client
+            .call("memory.delete_unreadable", &self, options)
+            .await
     }
 }
 

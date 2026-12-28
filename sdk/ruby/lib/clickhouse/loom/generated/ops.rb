@@ -376,6 +376,7 @@ module ClickHouse
         "memory.definitions.disputes" => OpSpec.new("memory.definitions.disputes", "memory", "definitions_disputes", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace term include_per_item].freeze, %w[org namespace].freeze),
         "memory.definitions.list" => OpSpec.new("memory.definitions.list", "memory", "definitions_list", true, false, "admin", "experimental", %w[audience org namespace known_as_of include_per_item].freeze, %w[org namespace].freeze),
         "memory.delete" => OpSpec.new("memory.delete", "memory", "delete", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
+        "memory.delete_unreadable" => OpSpec.new("memory.delete_unreadable", "memory", "delete_unreadable", true, false, "viewer", "experimental", %w[org namespace memory_id].freeze, %w[org namespace memory_id].freeze),
         "memory.delete_version" => OpSpec.new("memory.delete_version", "memory", "delete_version", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key version withdraw_version].freeze, %w[org namespace agent memory_key version].freeze),
         "memory.demonstrate" => OpSpec.new("memory.demonstrate", "memory", "demonstrate", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent query k example_tag label_prefix namespace_scope min_margin max_block_chars page include_per_item].freeze, %w[org namespace query].freeze),
         "memory.demote" => OpSpec.new("memory.demote", "memory", "demote", true, false, "admin", "experimental", %w[org namespace memory_key rationale].freeze, %w[org namespace memory_key].freeze),
@@ -3668,6 +3669,13 @@ module ClickHouse
         # Required: org, namespace, agent, memory_key.
         def delete(body = nil, request_options: nil, **fields)
           call_op("memory.delete", body, fields, request_options)
+        end
+
+        # `memory.delete_unreadable` (viewer, Idempotency-Key, experimental).
+        # Delete a memory that reads for nobody, by its id, without reading its content.
+        # Required: org, namespace, memory_id.
+        def delete_unreadable(body = nil, request_options: nil, **fields)
+          call_op("memory.delete_unreadable", body, fields, request_options)
         end
 
         # `memory.delete_version` (writer, Idempotency-Key, experimental).

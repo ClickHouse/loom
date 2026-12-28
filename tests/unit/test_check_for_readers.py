@@ -2,7 +2,9 @@
 (`item_check.check_for_readers`): the evidence that does not depend on the reader is read
 once and each reader is judged in Python, so the statements do not grow with the people;
 an item no shared-credential source currently lists admits nobody, and a failed read
-answers None."""
+answers None. Which items left Loom (`item_check.gone`) is read from the same facts: an
+item whose document, mirror or source left is gone, and one whose listing is stale or whose
+source reads under another credential than a shared one, which a check refuses, is not."""
 
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import pytest
 from server.auth import reader_identity
 from server.auth.reader_identity import ReaderIdentity
 from server.core import pg
-from server.core.label_scope import ItemRef
+from server.core.label_scope import RETIRED_ITEM, ItemRef
 from server.knowledge.app import item_check
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.group_cap import CAP_GROUP
@@ -43,6 +45,9 @@ class Store:
             _uri(2): AccessList(emails=("ada@example.com", "bo@example.com")),
         }
         self.fail = False
+        self.mirror_live = True
+        self.source_active = True
+        self.superseded: set[str] = set()
 
 
 @pytest.fixture
@@ -57,11 +62,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
 
     async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
         note("owners_of")
-        return {(ORG, MIRROR): "drive"}
+        return {(ORG, MIRROR): "drive"} if s.mirror_live else {}
 
     async def active_sources(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
         note("active_sources")
-        return [{"namespace": "drive", "source_id": SID, "credential_mode": s.credential}]
+        row = {"namespace": "drive", "source_id": SID, "credential_mode": s.credential}
+        return [row] if s.source_active else []
 
     async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
         note("listings")
@@ -76,7 +82,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
                 "source_uri": uri,
                 "tags": [f"source-id:{SID}"],
                 "access_json": to_json(s.access[uri]),
-                "superseded_at": None,
+                "superseded_at": datetime.now(UTC) if uri in s.superseded else None,
             }
             for _, uri in pairs
         ]
@@ -289,3 +295,37 @@ async def test_the_group_read_binds_the_readers_addresses_in_parts_that_fit() ->
     assert all(ch_params.fits(part) for part in sent)
     (row,) = rows
     assert row["holds"] and sorted(row["named"]) == sorted(members)
+
+
+async def test_an_item_that_left_is_gone_and_one_a_check_refuses_for_now_is_not(
+    store: Store,
+) -> None:
+    """Fails when `gone` lists an item some reader may still read, whose rows a delete of
+    rows that read for nobody would then take: one whose listing is stale, which the next
+    sync may freshen, and one of a source under another credential than a shared one, whose
+    copies a read admits to their owner, though a check for readers refuses both; or when it
+    misses one whose document, source or mirror left."""
+    assert await item_check.gone(ORG, ITEMS) == frozenset()
+    store.listed_at = datetime.now(UTC) - timedelta(days=30)
+    assert await item_check.gone(ORG, ITEMS) == frozenset()
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.listed_at = datetime.now(UTC)
+    store.credential = "connected"
+    assert await item_check.gone(ORG, ITEMS) == frozenset()
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.credential = "shared"
+    store.superseded = {_uri(2)}
+    assert await item_check.gone(ORG, ITEMS) == {ITEMS[1]}
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.superseded = set()
+    store.source_active = False
+    assert await item_check.gone(ORG, ITEMS) == set(ITEMS)
+    store.source_active = True
+    store.mirror_live = False
+    store.statements.clear()
+    assert await item_check.gone(ORG, [*ITEMS, RETIRED_ITEM]) == {*ITEMS, RETIRED_ITEM}
+    # No mirror is live: nothing past the mirrors is read.
+    assert store.statements == ["owners_of"]
+    store.statements.clear()
+    assert await item_check.gone(ORG, [RETIRED_ITEM]) == {RETIRED_ITEM}
+    assert store.statements == []

@@ -1592,7 +1592,10 @@ a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
 runs whose labelled rows, or whose Declared complete writes into a target that asks for
-review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)). The
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), and the
+`label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
+item of their label left Loom or as they are kept for a person who left
+([below](#memories-that-read-for-nobody-in-the-worklist)). The
 `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
@@ -1607,9 +1610,10 @@ sections, possibly stale terms, reports, answer reports, stale verifications, re
 decisions that wait for review, decisions whose owner left, proposals, link suggestions,
 change requests, duplicates, learnings, drafted answers, skill drafts, document drafts,
 suite drafts, extractor audits, channels waiting for their notice, channels a propose item
-offered, questions, corrections, labelled outputs, then memories that name something of a
-replaced decision, so what is served wrong comes first, then what waits unserved, then what
-may only need a look.
+offered, questions, corrections, labelled outputs, publication requests, declined
+publications, memories whose items left, memories kept for people who left, then memories
+that name something of a replaced decision, so what is served wrong comes first, then what
+waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -2461,6 +2465,37 @@ A correction leaves the kind when its plan is accepted whole
 signed-in admin who did not prepare the plan), when its opener or an admin rejects the
 plan or cancels a correction that stopped, or when its host writes to it again.
 
+#### Memories that read for nobody in the worklist
+
+The `label_item_gone` kind lists the memories whose label carries an item that left Loom:
+its document was deleted, its source or mirror removed, or an erasure took it
+([labels](../architecture/labels.md#when-items-leave)). Such a memory reads for nobody,
+the person it is kept for included, until the item is shared again with a list that admits
+them. An entry is one memory, named by its id (`target_key` and `ref`) and never by its
+key, content or item, with its writer agent, `state` `kept` or `labelled`, and since when
+the `label_item_upkeep` worker found it in `waiting_since`. A memory kept for the caller
+is listed to the caller, with the label "kept in your own scope"; an admin of the
+namespace also sees each labelled one, with no label, each one kept for a writer that
+names no person, and each one kept for a person who left, labelled with the person. When
+the read of who left fails, those last are left out, the kind is `capped`, and `degraded`
+names `departed_unread`. The `kept_person_inactive` kind lists to the namespace's admins
+one entry per memory kept in the namespace for a person whose account was deactivated or
+removed, whether or not its items are there: named by its id in `target_key` and `ref`,
+with the person in `label` and when the person left in `waiting_since`, the person's first
+entry counting the person's memories in `open_count`.
+
+Both are settled by `memory.delete_unreadable`: `label_item_gone` declares
+`settle_role: viewer` and `kept_person_inactive` `admin`. The op deletes one memory by its
+id without reading its content, only for the memory's person or an admin of the namespace
+as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else.
+Unlike `memory.delete`, it does not refuse the memory's content to later writes: the
+memory goes because nobody can read it, not because its writer took it back. A lock on the
+memory does not stop it, since nobody can read the memory to unlock it. Its audit row
+takes the memory's label, so it is served only to the readers the memory is. It is not
+served over MCP and the dashboard deletes nothing: `loom worklist --kind label_item_gone`
+and `--kind kept_person_inactive` print under each entry the `settle:` command that
+deletes it.
+
 #### Labelled outputs in the worklist
 
 The `labelled_output` kind lists what waits for the caller's review among the rows agents
@@ -2535,6 +2570,7 @@ loom worklist --namespace <ns> --kind change_request       # the memories agents
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 loom call namespace.worklist namespace=<ns> kinds:='["labelled_output"]'  # the labelled outputs waiting for your review
+loom worklist --namespace <ns> --kind label_item_gone      # the memories that read for nobody, each with its delete command
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

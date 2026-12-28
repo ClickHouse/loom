@@ -1414,6 +1414,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "label_state.delete",
         user_branches=REQUEST_USER_BRANCHES,
     ),
+    # The label sets of a shadow whose items left Loom: set ids alone, no content, no item
+    # and no person; the label item upkeep writes them again from the sets on its next pass.
+    Substrate("loom.label_items_gone", None, "label_state.delete", None),
 )
 
 
