@@ -1300,6 +1300,21 @@ or not it is pinned. Adding a tag or changing the expiry writes the memory's own
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
 
+### Memories kept for you
+
+A memory drawn from items only some readers of its namespace may open can be kept in its
+person's own scope, so only they read it ([per-item
+reads](../architecture/labels.md#per-item-reads-and-attribution)). **Status → Kept for
+you** lists the ones of the namespace kept for you that you still read, whoever wrote
+them, a bot acting for you included: the memories the session-start line counts ([kept
+memories](integrations/claude-code.md#kept-memories)). The server applies that status
+(`memory.list kept_only`). It lists none for a token that reads for an audience or as no
+person, and refuses the list, 503 `label_state_unavailable`, rather than answer a short
+one: when the label state it needs could not be read whole, or holds more of your label
+sets, or more items in them, than one read checks. Other people's label sets in the
+namespace count toward neither bound. A replica a release behind ignores it, and the page
+then shows no memory and says "Kept memories need a newer server".
+
 ### Share a memory or ask for review
 
 In **Add memory**, use a key such as `billing/howto/check-retries`. On a team, turn
@@ -1398,13 +1413,15 @@ pull request's description cites it as `pr:<host>/<owner>/<name>#<number>`: the
 drawer's **Cited source** links to the pull request (`/pull/<number>` on GitHub,
 `/pulls/<number>` on another host) and shows the decision's quote under it.
 
-Two address keys set the list on any Memories page. `stage=proposed` selects **Status →
-Undecided**, and `tag=<tag>` puts `tag:<tag>` in the search, as in
-`/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage`
-leaves the address when another status is picked, and `tag` when its token leaves the
-search, so a reload shows what the page shows. Back and Forward set the list from the
-address they reach: without `stage` an **Undecided** status returns to **Live**, and
-without the link's `tag` its token leaves the search.
+Three address keys set the list on any Memories page. `stage=proposed` selects **Status →
+Undecided**, `status=kept` selects **Status → Kept for you**, and `tag=<tag>` puts
+`tag:<tag>` in the search, as in
+`/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage` and
+`status` leave the address when another status is picked, and `tag` when its token leaves
+the search, so a reload shows what the page shows. Back and Forward set the list from the
+address they reach: without `stage` an **Undecided** status returns to **Live**, as
+**Kept for you** does without `status`, and without the link's `tag` its token leaves the
+search.
 
 The Documents page on a trunk is titled **Documents in acme/shop** and lists the trunk's
 documents with Preview, **Copy URI**, download, the document view with its callouts and
@@ -2628,6 +2645,18 @@ or confirm one, the command line that uploaded the export does. **Stop import**
 wrote documents while no job is open, counts what an undo would remove and then asks for
 the source's name. Up to four earlier jobs follow, one line each, and the details are read
 again every 15 seconds while a job is open.
+
+In **Coverage**, **Unresolved references** shows the place's administrator and a platform
+administrator the links the source's items assert whose target they cannot read: how many
+of the links checked are unresolved, those to schemes the source declares unresolvable
+counted apart, and a table by relation, scheme and container with sample addresses as the
+server lists them (`knowledge.source.list` with `unresolved`). The panel is folded on
+every view, as the browser does not remember it open, and reads the report only when
+opened, never with the Sources list; **Reload** reads it again. While the first walk of
+the namespace's links runs, it says it is still checking and shows no line that every
+link resolves. A target the reader cannot read counts as unresolved and is never named.
+A source whose links are not checked, a server a release behind and an answer that
+holds no report for the reader each say so in words, with no count.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a

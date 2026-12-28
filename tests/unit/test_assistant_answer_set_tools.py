@@ -85,7 +85,7 @@ def test_the_search_reads_the_set_whatever_namespaces_the_model_names(offline: l
 def test_only_a_member_read_of_a_set_offers_the_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     names = {"knowledge.get", "insights.query", "knowledge.search", "memory.search"}
 
     def offered(*members: str) -> dict[str, dict[str, Any]]:
@@ -112,7 +112,7 @@ def test_the_set_s_search_and_member_reads_tell_the_model_what_they_reach(
     """Over a set, the search says it reads every namespace of it and a member read that
     it reads the one its `namespace` names; over the home namespace alone, and for every
     other tool, the sentence is the one-namespace one."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     names = {"knowledge.get", "insights.query", "knowledge.search", "memory.search"}
 
     def told(*members: str) -> dict[str, str]:
@@ -185,7 +185,7 @@ def _served_for_the_audience(op: Operation, **arguments: Any) -> bool:
 def test_an_answer_for_an_audience_offers_exactly_the_tools_its_gate_serves(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
 
     def answer_tools(**kw: Any) -> tools.Tools:
         return tools.Tools("acme", HOME, "t", "r", MEMBERS, **kw)

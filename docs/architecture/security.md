@@ -1717,6 +1717,17 @@ namespace is refused before any grant is read, since no token names it, and a re
 fails refuses without naming a cause
 ([the owner's standing](copy-rules.md#the-owners-standing)).
 
+That standing, and a person's standing behind their connected accounts
+(`connected_accounts._standing`), read the revocation list under each spelling of the
+account, so both take the spellings from a read that says when it may be short
+(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
+subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
+in the store holds the count under eight, so a read that returns eight is taken as cut.
+The rule's standing then answers `unverified`, and the connected account is refused with
+`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
+loss that stops the account. No retry changes either answer: each stands until fewer than
+eight accounts name the subject.
+
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either
@@ -1898,6 +1909,15 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The same row's counts name the admins who lose the namespace (`admins_losing`), as the
+  change's dry run named them to the org admin who made it. A group's grant, or a grant
+  on a collection above, can make a person one of them, and `grants.list` names the
+  group, or nothing, to a member. `audit.list` and `erasure.export` name them only to a
+  caller who administers the row's namespace, with one admin check for each namespace of
+  a read whose rows name one (`restricted_access.administered_namespaces`). Any other
+  caller gets the list empty beside `admins_losing_total`, which counts them, and a
+  snapshot's audit tail names them to no caller. A check that fails withholds the names
+  and marks the request.
 - The audit rows of a document move and of a declassification name other namespaces by
   the same rule, with each distinct name checked once per read. A move is audited
   twice (`knowledge.move`): by the op's own row where the documents were, which names
@@ -1911,6 +1931,41 @@ exist:
   row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
   entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
   that fails withholds the name and marks the request.
+- The audit rows of a restore and of a procedure fork name their source by the same
+  rule, with each distinct name checked once per read. A restore leaves under its target
+  a `namespace.restore` row that names where the snapshot was taken (`source_org`,
+  `source_namespace`), as the payload its caller sent says it, and a `procedure.fork`
+  row names the namespace of the original (`from_namespace`). `audit.list`,
+  `erasure.export` and a snapshot's audit tail answer that namespace only to a caller
+  who reads it. The check is made in the row's org: a namespace of another org is blank,
+  with the field that names the org, for every caller. A fork's ledger row keeps
+  `from_namespace` too, which `erasure.export` answers by the same rule, with the
+  `_sha256` beside it blank. The op's own row of a restore is filed under the target and
+  holds neither the payload's `org` nor its `source_namespace`, and a namespace the
+  restore creates is described as `Restored from a snapshot`. A forked procedure's
+  stored value, which every memory read of its namespace serves, keeps the original's
+  revision and digest and not its org, namespace or key; the fork's answer carries those
+  for its caller, who read the original.
+- The namespaces an account or a token holds, and those a bot's consent covers, are
+  named by what the caller's read of the org shows. The rows of a sign-in, an account
+  link, a password link and a token mint (`auth.sso_signin`, `auth.sso_linked`,
+  `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+  `token.minted`) are filed under `-`, or under the one namespace a minted token names,
+  and list those namespaces in `namespaces`; a minted token's `ns_roles` is keyed by
+  them. The rows of a consent (`auth.delegation_granted`, `auth.delegation_revoked`,
+  `auth.delegation_admin_consent_set`) are filed under `-` and list in `ns_roles` each
+  namespace the consent covers with its role. `audit.list`, `erasure.export` and a
+  snapshot's audit tail answer only the namespaces the caller's org-wide read shows
+  (`context.resolve_org_scope`, the scope of an `audit.list` that names no namespace)
+  and the namespace the row is filed under, which its reader reads, in stored order, and
+  count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin or a
+  platform admin those are every namespace but the restricted namespaces, repositories
+  and collections it does not read and the namespaces whose default label the request
+  does not hold; `admin.users` leaves the memberships of the same restricted and
+  labelled namespaces out. The scope is resolved once per read, for the names a row lists
+  besides the namespace it is filed under, and not for rows that list no other; no name
+  takes a viewer check. A scope that cannot be read withholds every name but the row's
+  own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a

@@ -935,6 +935,60 @@ def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypat
     assert degradations.current() == ["decision: resting_documents_unread (TimeoutError)"]
 
 
+def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
+    env, monkeypatch
+) -> None:
+    """A decision write is stored before its answer lists the documents resting on what
+    it changed: where the field classes of those documents cannot be read the decision
+    stands, the answer lists no document and names none in `next`, and `degraded` names
+    `decision: resting_documents_unread`."""
+    from server.knowledge.app import field_masking, link_targets
+    from server.knowledge.app.resting_documents import resting_documents
+    from server.knowledge.store import document_links, documents
+    from server.memory.app.decision_supersede import SupersedeResult
+    from server.observability import degradations
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    page = ("a", "doc://made-up/one")
+
+    async def supersede(input, *, new_key, new_row, follows):
+        return SupersedeResult([old], [])
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return [page]
+
+    async def readable(org, targets, *, verified=False):
+        return set(targets)
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": "a", "source_uri": page[1], "title": "Call with ACME-7", "revision": 3}
+        ]
+
+    async def unread(org):
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    monkeypatch.setattr(h, "resting_documents", resting_documents)
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    degradations.begin()
+    out = asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
+    assert out.superseded_keys == [old] and out.record_id
+    assert out.resting_documents == [] and out.resting_documents_total == 0
+    assert "rests on" not in out.next and "ACME-7" not in out.model_dump_json()
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "decision: resting_documents_unread"
+    ]
+
+
 def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     # Pinned by text: a single-node engine treats the setting as a no-op, so no local
     # test can show a replica missing the delete's tombstone.

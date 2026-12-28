@@ -14,6 +14,16 @@ const WORKER = "Not shown for worker sources";
 // grant or destination.
 export const UNVERIFIED = "Your access to this source could not be verified";
 
+/** A row menu action a section of the details offers too: unavailable with its `reason`,
+ *  and `disabled` while another change on the page runs. */
+export interface RowAction {
+  reason: string | null;
+  disabled: boolean;
+}
+
+/** A row action as a section draws it, with what its button does. */
+export type RowActionControl = RowAction & { onPress: () => void };
+
 /** What the server shows this caller of a source, which every section reads alike. */
 export interface DetailView {
   /** A source worker's registration or an assigned source. */

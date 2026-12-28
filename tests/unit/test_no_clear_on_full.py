@@ -90,6 +90,13 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/tenancy.py::_placement_reads": _IN_FLIGHT,
     "server/auth/tenancy.py::_placing": _IN_FLIGHT,
     "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
+    "server/core/org_registry.py::_listed": "per-org: the cell's tenancy rows that are not held",
+    "server/core/org_registry.py::_fenced_at": (
+        "per-org: the listed orgs in a state that refuses a mutation"
+    ),
+    "server/core/org_move.py::_in_flight": (
+        "in-flight: an entry leaves when its mutation returns, or its linger after a raise ends"
+    ),
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
@@ -126,8 +133,8 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
     "server/core/ch.py::_content_shards": (
-        "code-keyed: one client per (warehouse member, shard database) this process reached; "
-        "the registry's members and shards bound it"
+        "code-keyed: one client per (warehouse service endpoint, shard database) this process "
+        "reached; the registry's services and shards bound it"
     ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
@@ -176,6 +183,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/tenant_slots.py::_unusable": _CODE_KEYED,
     "server/core/vectors/patch_parts.py::_cache": "code-keyed: one reading per table",
     "server/core/vectors/index/budget.py::_LEVELS": "code-keyed: one entry per index spec",
+    "server/core/vectors/index/budget.py::_MAX_PARTS": "code-keyed: one entry per graph or coded copy table of `CLASS_TABLES`",
     "server/core/vectors/index/budget.py::_NEAR": "code-keyed: one entry per graph table an index spec names",
     "server/core/vectors/index/state.py::_cache": _PER_ORG,
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
@@ -230,6 +238,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
+    "server/knowledge/app/mirror_readiness.py::_registered": "code-keyed: one entry per prerequisite a module of this build registers",
     "server/knowledge/app/outbound_screen.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/vector_index_discovery.py::_retry_at": "per-org: an org whose discovery turn failed, dropped at its next good turn or at the first pass that does not find it due",

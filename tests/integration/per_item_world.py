@@ -16,7 +16,7 @@ under the Postgres authority, as `served` does.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,6 +91,52 @@ class PerItemWorld:
         r = await self.http.post(f"/v1/{op}", json={"org": self.org, **body}, headers=sent)
         assert r.status_code == 200, f"{who} {op}: {r.status_code} {r.text[:400]}"
         return r.json()
+
+    async def tool(
+        self,
+        who: str,
+        name: str,
+        arguments: dict[str, Any],
+        headers: Mapping[str, str] | None = None,
+        *,
+        toolset: str = "",
+    ) -> dict[str, Any]:
+        """The result of `who`'s MCP call of the tool `name` with `arguments`, sent with
+        `headers` on a connection of `toolset`, the deployment's default when ''."""
+        rpc = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        sent = {
+            "Authorization": f"Bearer {self.tokens[who]}",
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+            **(headers or {}),
+        }
+        url = f"/mcp?toolset={toolset}" if toolset else "/mcp"
+        r = await self.http.post(url, json=rpc, headers=sent)
+        assert r.status_code == 200, r.text[:400]
+        return dict(r.json()["result"])
+
+    async def call(
+        self,
+        who: str,
+        op: str,
+        body: dict[str, Any],
+        headers: Mapping[str, str] | None = None,
+        *,
+        mcp: bool = False,
+    ) -> dict[str, Any]:
+        """`who`'s call of `op` with `body` and `headers` over HTTP, or with `mcp` as a
+        `loom_op` tool call, which must succeed: its answer, or the tool's structured one."""
+        if not mcp:
+            return dict(await self.ok(who, op, body, **(headers or {})))
+        call = {"op": op, "arguments": {"org": self.org, **body}}
+        result = await self.tool(who, "loom_op", call, headers)
+        assert result.get("isError") is not True, result
+        return dict(result["structuredContent"])
 
     async def carry(self, items: Sequence[ItemRef]) -> int:
         """Store the label of the rows' entries carrying the item set of `items`, under its

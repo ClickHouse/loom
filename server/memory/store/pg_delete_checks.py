@@ -31,7 +31,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import governance_journal, jobs, pg
+from server.core import governance_journal, jobs, org_registry, pg
 from server.core.hashing import sha256_text
 from server.memory.store.delete_checks import refuses
 from server.settings import settings
@@ -74,7 +74,7 @@ FOR KEY SHARE
 _EXPIRED_AGE = (
     "SELECT greatest(extract(epoch FROM now() - created_at) - $1::float8, 0) FROM loom.jobs "
     "WHERE kind = 'delete_version_check' AND created_at >= coalesce($2::timestamptz, "
-    "'-infinity') ORDER BY created_at LIMIT 1"
+    f"'-infinity') AND {org_registry.pg_unfenced_sql('jobs.org')} ORDER BY created_at LIMIT 1"
 )
 
 

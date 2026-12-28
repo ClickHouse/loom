@@ -31,9 +31,21 @@ registration, no credential and no feed job.
   Loom's link reads admit no shadow row. A list read that joins the whole `edges` table
   takes such a link when the caller's label scope reads the shadow.
 - **Derived tables.** A table of `tables` is built from one family's items: one row per
-  item, or one per value of its `explode` facet. Its columns read facets (`facet:<field>`),
-  item columns (`item:<column>`, `item:container`) or the exploded value (`explode`),
-  each optionally followed by `|upper` or `|lower`.
+  item, one per value of its `explode` facet, or one per strong link of its
+  `explode_links` relation from the item to one of its `targets`. Its columns read facets
+  (`facet:<field>`), item columns (`item:<column>`, `item:container`), the exploded value
+  (`explode`), the value `targets` names for a link's target (`target`) or an attribute
+  of the link (`link:<attribute>`, such as `link:status` or `link:field.<field id>`),
+  each optionally followed by `|upper` or `|lower`. A missing attribute reads as `''`.
+- **Link tables.** A target of `targets` is a node no item is stored at: a
+  [board](../knowledge.md#boards) of a `github` source, `github://<owner>/projects/<number>`,
+  or an entity address. A link read keeps a link to such a node whenever it reads the
+  link's owner, and so does a link table: a row's item is one the caller reads, and its
+  link is one the edges would read, asserted by a document the caller reads, live,
+  strong, of no extractor version the links audit serves as a lead and under no derived
+  rule's name. A link that two asserters hold in one namespace, such as two sources
+  listing one board, is one row, with the attributes of the asserter whose name sorts
+  first.
 
 A logical table the binding does not project reads as an empty table, and the templates
 that need it answer `not_provided`, naming it.
@@ -140,38 +152,56 @@ The answer carries the spec the binding stores, with every default written out:
   family is of that kind, and to none otherwise. An explicit `{}` is kept.
 - `relations` defaults to the contract's relations under their own names. Each relation
   must be registered in one of the read namespaces and hold one edge type.
-- `tables` has no default: the `github` kind writes no release facets, so `release_items`
-  reads as empty until a spec derives it, for example:
+- `tables` has no default, so `release_items` reads as empty until a spec derives it. The
+  `github` kind writes no release facets: it writes a `member_of` link from each item of a
+  selected board to the board, which carries the board's status as `status` and each
+  other declared field's value as `field.<field id>` ([boards](../knowledge.md#boards)).
+  With a board for each release, a spec reads release membership from those links:
 
   ```json
   {
     "release_items": {
       "family": "issue",
-      "explode": "release",
+      "explode_links": "member_of",
+      "targets": {
+        "github://acme/projects/7": "26.3",
+        "github://acme/projects/8": "26.4"
+      },
       "columns": {
-        "release_version": "explode",
+        "release_version": "target",
         "issue_number": "item:number",
         "issue_repo": "item:container",
-        "status": "facet:release_status",
+        "status": "link:status",
         "issue_state": "facet:state|upper",
-        "fix_version": "facet:fix_version",
+        "fix_version": "link:field.F_fix_version",
         "updated_at": "item:updated_at"
       }
     }
   }
   ```
 
+  `tracker.release` and the release blockers count an item as an open blocker when its
+  board status is `Blockers` and its state `OPEN`. With one board for every release, a
+  version field of the board can name the release instead: one target, and
+  `"release_version": "link:field.<field id>"`. A board's address names its owner
+  lower-cased, and the stored spec names each target so.
+
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror, code store or derived namespace, a kind that is
 no source kind or keeps no numbered items (only `github` item addresses end in a number), an
 address outside its kind's, a decision relation (such as `supersedes`, which only decision
 lineage writes), a relation no read namespace registers, and a relation a read namespace
-registers as a derived rule, each with `BAD_STORE_SPEC`.
+registers as a derived rule, each with `BAD_STORE_SPEC`. The same holds for a link
+table's relation, and a link attribute a link table reads that its relation declares in no
+read namespace that registers it is refused `BAD_STORE_SPEC` too.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
-not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
-types of one relation, answers `VALIDATION_FAILED`. The add waits until every replica runs
-a build that reads such bindings, and answers 503 `rollout_incomplete` until then
+not end with `{number}`, a namespace named twice, an unknown column or table, two edge
+types of one relation, a target that is no board or entity address, a `target` or `link:`
+source in a table without `explode_links`, or `explode` beside `explode_links`, answers
+`VALIDATION_FAILED`. The add waits until every replica runs a build that reads such
+bindings, and one whose spec holds a link table until every replica reads link tables; it
+answers 503 `rollout_incomplete` until then
 ([upgrades](../../operations/upgrades.md#tracker-bindings-on-looms-store)).
 
 ## Item ids
@@ -262,12 +292,13 @@ loom call tracker.source.set_mapping org=acme name=code store=external
 
 - **To Loom's store.** `store: loom` takes a `store_spec`, or the one the binding kept from
   an earlier switch, and runs the checks of an add on Loom's store. It answers 503
-  `rollout_incomplete` until every replica reads such bindings. While some items have no
-  host document id, so their id follows their address, it refuses 422
-  `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
-  source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
-  filled spec and the count. A `mapping` sent with `store: loom` or a `store_spec` refuses
-  `BAD_INPUT`, `null` included: the binding keeps its mapping for the switch back. Any
+  `rollout_incomplete` until every replica reads such bindings, and, for a spec with a
+  link table, link tables. While some items have no host document id, so their id
+  follows their address, it refuses 422 `IDS_FOLLOW_ADDRESSES` and names the count in
+  `ids_follow_addresses`; a sync of their source records the ids, or
+  `allow_address_ids: true` accepts them. A dry run answers the filled spec and the count.
+  A `mapping` sent with `store: loom` or a `store_spec` refuses `BAD_INPUT`, `null`
+  included: the binding keeps its mapping for the switch back. Any
   other call refuses `allow_address_ids` with `BAD_INPUT`, and a call after which the
   binding reads its external database refuses `store_spec` the same way.
 - **Back to the external database.** `store: external` probes the database the binding
@@ -375,7 +406,8 @@ replayed. A review brief's tracker, history and blame sections all read the bind
 code namespace bound to it has no stored brief: the ingest builds none, and each
 `code.review_brief` call runs the full build, whose time the answer's `build_ms` reports.
 The binding keeps no copy of the documents, facets or links it reads; its registry row
-holds namespace names, kinds, facet fields and relation names, and no content.
+holds namespace names, kinds, facet fields, relation names, link attribute names and the
+targets of its link tables with the values an admin set for them, and no content.
 
 ## Load
 
@@ -387,7 +419,9 @@ the value by the facets' `(field, value)` key, then reads those items the same w
 `tracker.similar` reads its hits' items by their own refs, so that read names only the
 hits, however many repositories the namespace holds. A list read with neither, such as
 counts by severity or the health figures, reads every item of the namespace's
-containers, and each facet field it reads whole. `bench/tracker_store_load.py` loads a
+containers, and each facet field it reads whole. A link table reads the links of its
+relation to its targets in the read namespaces, and the documents and facets of only the
+items those links start from, by key. `bench/tracker_store_load.py` loads a
 store of a given size on a dedicated ClickHouse and measures each tracker op's latency
 against its budget; it makes no provider call. Its load writes each item's chunk, with a
 vector of the fake embedder, and a `github` source in each namespace, so Loom's search

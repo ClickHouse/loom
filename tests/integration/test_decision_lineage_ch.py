@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import as_aware_utc, naive_utc_now, utc_now
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
 from tests.integration import _versions as v
 from tests.integration._resources import unique_org
@@ -196,7 +197,8 @@ async def test_versions_mined_out_of_order_tile_by_said_time(org: str) -> None:
     (v2,) = [rid for rid in recs if rid not in (v1, v3)]
     assert (recs[v2]["valid_at"], recs[v2]["valid_to"]) == (_naive(t2), _naive(t3))
     assert recs[v1]["valid_to"] == _naive(t2)
-    assert [x.version_id for x in (await versions(org, NS, [key]))[key]] == [v1, v2, v3]
+    listed = (await versions(org, NS, [key]))[(NS, EXTRACTOR_AGENT, "-", "-", key)]
+    assert [x.version_id for x in listed] == [v1, v2, v3]
     inside = t2 + timedelta(hours=12)
     assert (await v.as_of(org, NS, key, inside)).record_id == v2
     assert (await v.as_of(org, NS, key, None)).record_id == v3

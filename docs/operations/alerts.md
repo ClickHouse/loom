@@ -1258,11 +1258,11 @@ into its index, and each pass checks it again, so the build goes on once there i
 and a build slot is free. An index that has been ready keeps serving past the budget,
 and only new builds are held.
 
-It also fires for 15 minutes of a vector graph table at 80% or more of
-`vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
-`loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under its part budget and stays there: the setting, or half the
-table's `max_parts_in_total` where that is less. With every table offered
+It also fires for 15 minutes of a vector graph table at 80% or more of its own part
+budget in active parts (`loom.vector_index.parts` against `loom.vector_index.part_budget`,
+matched on `table`): `vector_index_part_budget`, or half the table's `max_parts_in_total`
+where that is less. A new documents graph is placed in the documents graph table with the
+fewest active parts under its part budget and stays there. With every table offered
 (`vector_index_tables_per_class`) at its budget, a new documents build is held before it
 starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
@@ -1275,7 +1275,8 @@ modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
 otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
 document namespace, with the index table it is in and, to a platform admin, that
-table's active parts. Raise the setting the row names, or the cache on every replica
+table's active parts. Raise the setting the row names, or the table's
+`max_parts_in_total` where the status names that limit, or the cache on every replica
 ([document vector index](deployment.md#document-vector-index)), or set a namespace
 back to `brute_force` to give its graph's room, and its parts, to the others.
 
@@ -1441,6 +1442,62 @@ Then the settings that bound each leg:
   `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
+
+## LoomVectorMethodThreshold
+
+A vector scope has been at or above 0.8 of its serving method's threshold for 15 minutes,
+by its class and method: the share of `loom.vector.threshold_share`, which the vector
+method threshold watch's lease holder reports from its last pass. A scan's threshold is
+the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
+an `ivf` copy's is the larger of the rows its probed clusters hold against the scan
+threshold and its clusters against the router's 32,768; a graph's is the largest of its
+loaded bytes against the org's share of the index memory, its parts against
+`vector_index_part_budget` and its rebuild time against 22 hours. The
+private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+is the default of `vector_method_report_share`; a deployment that changes the setting
+reads the scopes listed at its own share in the report. The watch changes no method.
+
+First step: `loom knowledge vector-search report --every-org` lists each scope past the
+report share, ranked by its share of the scan CPU, with the methods that would bring it
+back under the share and the cost of the first. An admin of the namespace applies one
+with `loom knowledge vector-search set <method> --namespace <ns> --class <class> --apply`:
+`hnsw` for its documents (scope `whole namespace`), a memory scope (`--scope private` or
+`--scope shared`, each a graph of its own), or its rows of another class, `ivf` for its
+documents or a memory scope, and the class's scan (`codes_first`, or `exact` where the
+vector column carries no codec) with `brute_force`, which reads as the class's scan
+method. The `chunks` memory scope follows the `private` and `shared` scopes, so its
+entry recommends nothing and a set of those scopes changes it. A set of `ivf` or of the
+scan over a graph keeps the graph serving until the move's recall check passes. A scope
+whose configured method is still to serve and that a set of it would queue nothing for
+(a graph or clusters to build, a graph waiting for its copy's clusters, or a move
+waiting for its recall check) names that phase in place of a recommendation, and
+`loom knowledge vector-search status --namespace <ns>` says what holds it; a failed build
+or move is judged again, since a set starts it again. A scope whose graph or clusters
+would help but are withheld names why (`graph_refused`): every vector index turned off
+(`vector_index_memory_budget_bytes` is 0), a server below this release, a ClickHouse
+replica below the floor or unread (a graph alone), a document namespace's index to place
+anew while every index table offered is at its part budget or the org's share of it, or
+their parts are unread (a graph alone), or the graph or the `ivf` router past the memory
+budget or the org's share of it beside the graphs already held. The method is
+recommended again once the refusal clears. A scope with no recommendation otherwise
+needs fewer rows.
+
+## LoomVectorMethodNotHelping
+
+A scope that holds a built graph has had it not helping for an hour: at least 100 of its
+reads in the last hour, and `vector_method_not_helping_share` of them, were filtered,
+key-range or version-resolved, which the graph does not serve, or its rows fell below
+half of `knowledge_vector_index_min_chunks`. Its reads scan either way, so the graph
+costs memory and builds for nothing. A scope whose graph was never built is never
+flagged, nor is the `chunks` memory scope, whose graph follows the `private` and `shared`
+scopes.
+
+First step: the scope in `loom knowledge vector-search report --every-org`, which
+recommends the class's scan: `codes_first`, or `exact` where the vector column carries no
+codec, which
+`loom knowledge vector-search set brute_force --namespace <ns> --class <class> --apply`
+sets for a namespace's rows of the class. The flag clears once the scope no longer
+holds a graph.
 
 ## LoomAgentTrustSurging
 

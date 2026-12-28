@@ -406,17 +406,15 @@ def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) ->
 
 def remote_repo(repo: str, git_remote: str) -> str:
     """The repository GitHub is asked about for an entry named `repo`: the one its
-    `git_remote` names where the name carries a host (`git.example.com/team/loom`), which
-    GitHub answers 404 to, else `repo`. A GitHub repository is `owner/name` and a login
-    holds no dot and no colon, so a first part with either is a host, and so is the first
-    of three parts. `repo` too where the remote names none."""
-    first, _, rest = repo.partition("/")
-    if not rest or not ("." in first or ":" in first or "/" in rest.strip("/")):
+    `git_remote` names, whatever the entry is named. `repo` where the remote names none (a
+    path on the server) or names the same one in another letter case."""
+    if not remote_host(git_remote):
         return repo
     try:
-        return parse_remote(git_remote).repo
+        named = parse_remote(git_remote).repo
     except ValueError:
         return repo
+    return repo if named.lower() == repo.lower() else named
 
 
 def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:

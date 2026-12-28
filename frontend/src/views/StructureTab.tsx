@@ -85,7 +85,13 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
-import { confirmPlanReach, type DryRun, reachConfirmed } from "./structure/ReachConfirm";
+import {
+  confirmPlanReach,
+  type DryRun,
+  ReachUnread,
+  reachConfirmed,
+  toastDryRunFailed,
+} from "./structure/ReachConfirm";
 import { movedWords } from "./structure/MovedNotice";
 import { OrgChangeDialog, keepCopy } from "./structure/OrgChangeDialog";
 import { OrgNotice } from "./structure/OrgNotice";
@@ -98,7 +104,7 @@ import { ApplyFileDialog } from "./structure/ApplyFileDialog";
 import { BulkAcceptNotice } from "./structure/BulkAcceptNotice";
 import { StarterDialog } from "./structure/StarterDialog";
 import { SubtypesDialog, liveChildren } from "./structure/SubtypesDialog";
-import { applyTerms, entriesMax, termsFailure } from "../lib/ontologyRefusals";
+import { applyTerms, entriesMax, PlanUnread, termsFailure } from "../lib/ontologyRefusals";
 import {
   AddTermButton,
   DraftFromCode,
@@ -964,8 +970,8 @@ function Vocabulary({
   // The rows whose status write runs: a row takes one write at a time, the others stay free.
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const busy = useRef(new Set<string>());
-  // The rows whose org-scope dry run runs: each row's menu button and the status line say
-  // "Checking reach…".
+  // The rows whose org-scope dry run runs, and `accept-all` while Accept all reads its reach:
+  // the status line says "Checking reach…", and so does each such row's menu button.
   const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set());
   const checkingOf = (key: string) => (on: boolean) =>
     setChecking((was) => {
@@ -1285,8 +1291,10 @@ function Vocabulary({
       // A change refused because the term changed after the list was read says who changed
       // it, and the list is read again, so a retry sends the term's new digest. A list read
       // before a subtype was added opens the subtypes dialog from the refusal, and a restore
-      // past the namespace's live terms names the limit.
+      // past the namespace's live terms names the limit. An org dry run that failed short of
+      // a refusal saved nothing, and says so.
       const failed = (err: unknown) => {
+        if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause);
         if (
           err instanceof ApiError &&
           err.detail.reason === "type_has_children" &&
@@ -1361,10 +1369,12 @@ function Vocabulary({
 
   // How a seed term's change says it failed: one refused because the term changed after the
   // list was read says who changed it and reads the list again, so a retry sends the new
-  // digest; a server without the op says it does not support the change yet, and a show past
-  // the namespace's live terms names the limit.
+  // digest; a server without the op says it does not support the change yet, a show past
+  // the namespace's live terms names the limit, and an org dry run that failed short of a
+  // refusal says nothing was saved.
   const inheritedFailed = useCallback(
     (name: string, sent: InheritedAction | "copy") => (err: unknown) => {
+      if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause);
       const moved = termMoved(err);
       if (moved) {
         toast(movedWords("ui.structure.moved_row", moved, name), "info");
@@ -1388,8 +1398,9 @@ function Vocabulary({
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
   // confirmed, over the row as the list read it: the row follows the seed again and keeps its
-  // description and memory-facts use. At the org scope the follow's reach is its confirm,
-  // after what the drop keeps, as in a namespace.
+  // description and memory-facts use. At the org scope the copy is the org layer's, which the
+  // toast names, and the follow's reach is its confirm, after what the drop keeps, as in a
+  // namespace.
   const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
@@ -1415,7 +1426,10 @@ function Vocabulary({
         if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key), { lead: kept, danger: true })))
           return;
         await setInherited(identity, e, "follow");
-        toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
+        const dropped = orgScope
+          ? docsText("ui.structure.relation_dropped_copy_org", { name, org: identity.org })
+          : docsText("ui.structure.relation_dropped_copy", { name });
+        toast(dropped, "ok");
         refresh();
       } catch (err) {
         inheritedFailed(name, "follow")(err);
@@ -1430,14 +1444,18 @@ function Vocabulary({
   // A multi-term change is one apply of the terms as exported with one field changed, each
   // keeping its recorded source; it has no Undo. A refusal, a term changed after the list
   // was read, a busy server or another save says so in the toast and the list is read again.
+  // A failed export or plan (`PlanUnread`) saved nothing, so its failure is worded as a
+  // read: at the org scope after `unread`, which names what reach could not be checked.
   const multiFailed = useCallback(
-    (context: string) => (err: unknown) => {
+    (context: string, unread: string) => (err: unknown) => {
       const said = termsFailure(err, where);
       if (said) toast(said, "info");
-      else toastError(context, err);
+      else if (!(err instanceof PlanUnread)) toastError(context, err);
+      else if (orgScope) toastDryRunFailed(unread, err.cause);
+      else toastError(context, err.cause, { read: true });
       refresh();
     },
-    [where, refresh],
+    [where, refresh, orgScope],
   );
 
   // The subtypes dialog's two actions: retire the type with every live type below it, or
@@ -1498,7 +1516,11 @@ function Vocabulary({
     } catch (err) {
       // The dialog closed during the export or the plan: nothing was applied, nothing failed.
       const closed = run.signal.aborted && (err as Error).name === "AbortError";
-      if (!closed) multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
+      if (!closed)
+        multiFailed(
+          docsText("ui.structure.change_failed", { name: e.name }),
+          docsCount("ui.structure.subtypes.reach_failed", below.length, { name: e.name }),
+        )(err);
     } finally {
       checking(false);
       setSubtypesBusy(false);
@@ -1552,7 +1574,10 @@ function Vocabulary({
         document.querySelector<HTMLElement>(`[data-row-open][data-key="${CSS.escape(key)}"]`)?.focus();
         refresh();
       } catch (err) {
-        multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
+        multiFailed(
+          docsText("ui.structure.change_failed", { name: e.name }),
+          docsText("ui.structure.accept_parent_reach_failed", { name: e.name, parent }),
+        )(err);
       } finally {
         checking(false);
         busy.current.delete(key);
@@ -1843,7 +1868,13 @@ function Vocabulary({
           heading()?.focus();
           refresh();
         }}
-        onFailed={(err, starter) => multiFailed(docsText("ui.structure.bulk.failed", { starter }))(err)}
+        onFailed={(err, starter) =>
+          multiFailed(
+            docsText("ui.structure.bulk.failed", { starter }),
+            docsText("ui.structure.bulk.reach_failed", { starter }),
+          )(err)
+        }
+        onChecking={checkingOf("accept-all")}
       />
       {latestFile && (
         <p className="m-0 mt-1 break-words text-xs text-text-muted">

@@ -11,8 +11,7 @@ aggregate. Before the rows are released, each source must still serve the
 snapshot read, so a snapshot replaced or erased while the statement ran is
 never returned.
 
-A facets dataset is read apart (`facet_reads.query`): its rows are the live
-readable items of the namespace, with no snapshot.
+Facets and documents count the live readable items of the namespace without a snapshot.
 """
 
 from __future__ import annotations
@@ -40,30 +39,33 @@ from server.knowledge.store import documents as documents_repo
 from server.operations.reply_shape import ReplyResume
 
 _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
-# The dataset fields of a `facets` dataset and of a slot dataset: a plan of the other kind
-# leaves them unset, and the plan its receipt names leaves them out (`_plan`).
-_FACET_KEYS = {"kind", "sources", "kinds", "fields"}
+# Keep the receipt to the fields of the dataset kind the plan names.
+_FACET_KEYS = {"sources", "kinds", "fields"}
 _SLOT_KEYS = {"source_uri", "dataset_id"}
 
 
 def dataset_slot(d: QueryDataset) -> tuple[str, str]:
     """The source and dataset a slot dataset names."""
     # Set on every dataset here: `QueryDataset._kind_fields` requires both of a slot
-    # dataset, `handle_knowledge_query` hands a plan with a facets dataset to
-    # `facet_reads.query` and `knowledge.synthesize` refuses one, before any slot read.
+    # dataset. Both callers separate live item counts before any slot read.
     assert d.source_uri is not None and d.dataset_id is not None
     return d.source_uri, d.dataset_id
 
 
-def _plan(input: KnowledgeQueryInput, *, facets: bool) -> dict[str, Any]:
+def _plan(input: KnowledgeQueryInput) -> dict[str, Any]:
     """The plan the caller asked for, as the receipt names it: without org and namespace,
     the reply budget's fields, which shape the reply and not the plan, and the dataset
     fields of the other kind of plan."""
+    omitted = {
+        "dataset": _FACET_KEYS | {"kind"},
+        "facets": _SLOT_KEYS,
+        "documents": _FACET_KEYS | _SLOT_KEYS,
+    }
     return input.model_dump(
         exclude={
             "org": True,
             "namespace": True,
-            "datasets": {"__all__": _SLOT_KEYS if facets else _FACET_KEYS},
+            "datasets": {"__all__": omitted[input.datasets[0].kind]},
             **dict.fromkeys(ReplyResume.model_fields, True),
         }
     )
@@ -160,9 +162,10 @@ def _incomplete(s: QuerySnapshot) -> str:
 
 
 async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
-    facets = any(d.kind == "facets" for d in input.datasets)
-    plan = _plan(input, facets=facets)
-    if facets:
+    plan = _plan(input)
+    if any(d.kind == "documents" for d in input.datasets):
+        return await facet_reads.count_documents(input, plan)
+    if any(d.kind == "facets" for d in input.datasets):
         return await facet_reads.query(input, plan)  # which refuses a plan of any other dataset
     uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     with own_write_reads():  # a dataset an ingest or approval just published is read

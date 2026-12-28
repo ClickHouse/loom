@@ -15,7 +15,7 @@ import type { CascadeCounts } from "../api/assistant";
 import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
-import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
 import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
@@ -996,6 +996,9 @@ export interface KnowledgeSource {
   extractors?: SourceExtractor[];
   /** The re-derivation of its stored items after a change of its link profile. */
   derivation?: SourceDerivation | null;
+  /** Its unresolved-reference report, on a list read with `unresolved` by a namespace
+   *  admin; absent otherwise, and for a source whose links are not checked. */
+  unresolved?: UnresolvedReport | null;
 }
 
 /** One reference extractor a source's link profile runs, with what it did since this
@@ -1595,8 +1598,46 @@ export interface UnfurlView {
   stored?: UnfurlStoredView | null;
 }
 
+/** One group of a source's unresolved references: its checked links of one relation to
+ *  one container of one target scheme. `samples` are target addresses of its unresolved
+ *  links, as the server lists them. */
+export interface UnresolvedGroup {
+  relation: string;
+  /** `issue`, `https://<host>`, or "" for an address without one. */
+  scheme: string;
+  /** The address up to its last `/`: "" for one whose only `/` is its first character. */
+  container: string;
+  links: number;
+  unresolved: number;
+  /** In a scheme the source declares unresolvable: counted apart, never looked up. */
+  unresolvable: number;
+  samples: string[];
+}
+
+/** The links a source's items assert whose target the reader cannot read. */
+export interface UnresolvedReport {
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  /** The most unresolved first; the totals count every group. */
+  groups: UnresolvedGroup[];
+  /** More groups than `groups` lists. */
+  truncated: boolean;
+  /** When the check last ended a lap of the namespace's links; null before its first lap
+   *  and for a source with no checked link. */
+  checked_at: string | null;
+  /** False while the first walk of the namespace's links runs: what it has not reached is
+   *  in no count. */
+  complete: boolean;
+}
+
 export interface KnowledgeSourceList {
   sources: KnowledgeSource[];
+  /** Request fields a server a release behind did not apply. */
+  ignored_args?: string[] | null;
+  /** Request fields the answer served otherwise, with why: `unresolved` for a caller who
+   *  is not a namespace admin. */
+  applied?: AppliedOption[];
   /** Whether this deployment runs the sync worker. */
   enabled: boolean;
   /** False where add would refuse the namespace; absent from an older server. */
@@ -1631,6 +1672,36 @@ export interface KnowledgeSourceList {
   /** The most fields one search counts; absent from a server that counts none. */
   facet_count_fields_max?: number | null;
 }
+
+/** What a place's source list offers a source added there: a tracker source's private
+ *  teams kept for each team's members, and a chat source's private channels of a
+ *  restricted place, kept for each channel's members or not. */
+export interface SourceSwitches {
+  teamMembers: boolean;
+  slackPrivateChannels: boolean;
+  slackPrivateChannelMembers: boolean;
+}
+
+/** The switches a source list answers; each is off where an older server answers none. */
+export function sourceSwitches(
+  list: Pick<
+    KnowledgeSourceList,
+    "linear_private_team_members" | "slack_private_channels" | "slack_private_channel_members"
+  >,
+): SourceSwitches {
+  return {
+    teamMembers: list.linear_private_team_members === true,
+    slackPrivateChannels: list.slack_private_channels === true,
+    slackPrivateChannelMembers: list.slack_private_channel_members === true,
+  };
+}
+
+/** A place whose source list is not read: nothing private is offered. */
+export const NO_SOURCE_SWITCHES: SourceSwitches = {
+  teamMembers: false,
+  slackPrivateChannels: false,
+  slackPrivateChannelMembers: false,
+};
 
 export interface CopyCounts {
   expired_sources_week: number;
@@ -4026,6 +4097,21 @@ export interface SourceForm {
   duplicateReason: string;
 }
 
+/** Sets one field of a source form; each form's fields take it. */
+export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
+
+/** A github repository's ignore lists as a form types them, comma-separated. */
+export type IgnoreLists = Pick<SourceForm, "ignoreLabels" | "ignoreIssueAuthors" | "ignoreCommentAuthors">;
+/** What every repository a github form adds takes: its pull requests and ignore lists. */
+export type RepositoryOptions = Pick<SourceForm, "pulls"> & IgnoreLists;
+/** Those options before a person sets one: no pull requests and no ignore list. */
+export const REPOSITORY_DEFAULTS: Readonly<RepositoryOptions> = {
+  pulls: false,
+  ignoreLabels: "",
+  ignoreIssueAuthors: "",
+  ignoreCommentAuthors: "",
+};
+
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
@@ -4064,6 +4150,25 @@ export function sourceCredential(f: SourceForm): string {
 
 /** Every credential field of the form, empty: what a switch of kind or account clears. */
 export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** The form of a second tracker source that reads only the customer requests of `form`'s
+ *  teams or workspace, with its credential: the place `form` is added to does not read
+ *  them, and a restricted place picked for this one does. */
+export function customerRequestsForm(form: SourceForm): SourceForm {
+  return {
+    ...emptySourceForm(),
+    kind: "linear",
+    credentialMode: "shared",
+    name: form.name ? `${form.name}-requests` : "",
+    linearScope: form.linearScope,
+    teams: form.teams,
+    linearInclude: ["customer_requests"],
+    linearCredential: form.linearCredential,
+    credential: form.credential,
+    clientId: form.clientId,
+    clientSecret: form.clientSecret,
+  };
+}
 
 /** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
 export function toggleLinearInclude(include: readonly string[], set: string): string[] {
@@ -4197,10 +4302,7 @@ export function emptySourceForm(): SourceForm {
     githubAppId: "",
     githubInstallationId: "",
     repositories: "",
-    pulls: false,
-    ignoreLabels: "",
-    ignoreIssueAuthors: "",
-    ignoreCommentAuthors: "",
+    ...REPOSITORY_DEFAULTS,
     privateAttested: false,
     credential: "",
     linearCredential: "key",
@@ -4281,23 +4383,69 @@ export function ignoreEntries(text: string): string[] {
   return pieces(text, LINES, (p) => p.trim());
 }
 
-/** The repository items a github add sends, each with the ignore lists the form names and
- *  `pulls` when the form reads pull requests. */
-export function githubItems(f: SourceForm): Record<string, unknown>[] {
-  const lists = {
-    ...(f.pulls ? { pulls: true } : {}),
-    ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
-    ...(ignoreEntries(f.ignoreIssueAuthors).length
-      ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
-      : {}),
-    ...(ignoreEntries(f.ignoreCommentAuthors).length
-      ? { ignore_comment_authors: ignoreEntries(f.ignoreCommentAuthors) }
-      : {}),
-  };
+/** Each ignore list's form field and the repository item field it is sent as. */
+const IGNORE_FIELDS = [
+  ["ignoreLabels", "ignore_labels"],
+  ["ignoreIssueAuthors", "ignore_issue_authors"],
+  ["ignoreCommentAuthors", "ignore_comment_authors"],
+] as const;
+
+/** The ignore lists `f` names, as a repository item's fields: each only with an entry. */
+function ignoreListFields(f: IgnoreLists): Record<string, string[]> {
+  return Object.fromEntries(
+    IGNORE_FIELDS.flatMap(([key, field]) => {
+      const entries = ignoreEntries(f[key]);
+      return entries.length ? [[field, entries]] : [];
+    }),
+  );
+}
+
+/** A repository item's ignore entries under `field`. */
+const heldEntries = (item: Record<string, unknown>, field: string): string[] => {
+  const value = item[field];
+  return Array.isArray(value) ? value.map(String) : [];
+};
+
+/** A held repository item's ignore lists, as the form types them. */
+export function storedIgnoreLists(item: Record<string, unknown>): IgnoreLists {
+  return Object.fromEntries(
+    IGNORE_FIELDS.map(([key, field]) => [key, heldEntries(item, field).join(", ")]),
+  ) as IgnoreLists;
+}
+
+/** Whether `lists` names other entries than the held repository `item` holds. */
+export function ignoreListsChanged(lists: IgnoreLists, item: Record<string, unknown>): boolean {
+  return IGNORE_FIELDS.some(
+    ([key, field]) => ignoreEntries(lists[key]).join("\n") !== heldEntries(item, field).join("\n"),
+  );
+}
+
+/** The held repository `item` with the ignore lists `lists` names in place of its own: an
+ *  update's added item replaces the held one whole. */
+export function withIgnoreLists(item: Record<string, unknown>, lists: IgnoreLists): Record<string, unknown> {
+  const { ignore_labels: _, ignore_issue_authors: __, ignore_comment_authors: ___, ...kept } = item;
+  return { ...kept, ...ignoreListFields(lists) };
+}
+
+/** The repository items a github form adds, each with `pulls` when the form reads pull
+ *  requests and the ignore lists it names: a new source's, and those Edit items adds. */
+export function githubItems(f: Pick<SourceForm, "repositories"> & RepositoryOptions): Record<string, unknown>[] {
+  const options = { ...(f.pulls ? { pulls: true } : {}), ...ignoreListFields(f) };
   return githubRepositories(f.repositories).map((full) => {
     const [owner, name] = full.split("/");
-    return { type: "repository", owner, name, ...lists };
+    return { type: "repository", owner, name, ...options };
   });
+}
+
+/** What is wrong with a github form's ignore lists: the server's bounds on each. */
+export function ignoreListProblems(f: IgnoreLists): string[] {
+  const lists = IGNORE_FIELDS.map(([key]) => ignoreEntries(f[key]));
+  const problems: string[] = [];
+  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
+    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
+  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
+    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  return problems;
 }
 
 /** What keeps a github form from being checked: the repositories, the App's id and the
@@ -4309,11 +4457,7 @@ function githubProblems(f: SourceForm): string[] {
   if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
   if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
     problems.push("Installation ID: the number in the installation's settings address.");
-  const lists = [f.ignoreLabels, f.ignoreIssueAuthors, f.ignoreCommentAuthors].map(ignoreEntries);
-  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
-    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
-  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
-    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  problems.push(...ignoreListProblems(f));
   return problems;
 }
 
@@ -6180,6 +6324,45 @@ export type WorkerKind = "registered" | "assigned";
 export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): WorkerKind | null {
   if (!isWorkerSource(s)) return null;
   return isAssignedSource(s) ? "assigned" : "registered";
+}
+
+/** The assignment the server answered the subject that assigned the source, which Edit
+ *  assignment and a revision's Approve send back; null when the answer lacks a field the
+ *  assignment needs, names a selection the edit dialog has no field for, or carries a
+ *  generation a browser would send back rounded. */
+export function heldAssignment(detail: KnowledgeSourceDetail): SourceAssignment | null {
+  const a = detail.assignment;
+  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
+  if (
+    !a ||
+    !detail.worker_subject ||
+    !detail.reader ||
+    !a.ref ||
+    !a.profile_digest ||
+    !Number.isSafeInteger(a.generation) ||
+    (a.selection !== "selected" && a.selection !== "listed") ||
+    typeof a.changed_since !== "boolean" ||
+    typeof detail.paused !== "boolean" ||
+    typeof detail.max_documents !== "number" ||
+    !Number.isSafeInteger(detail.max_documents) ||
+    items.length === 0 ||
+    (a.selection === "listed" && items.length !== 1) ||
+    !items.every((id): id is string => typeof id === "string" && id !== "")
+  )
+    return null;
+  return {
+    name: detail.name,
+    worker_subject: detail.worker_subject,
+    reader: detail.reader,
+    ref: a.ref,
+    generation: a.generation,
+    profile_digest: a.profile_digest,
+    selection: a.selection,
+    changed_since: a.changed_since,
+    items: items.map((id) => ({ id })),
+    max_documents: detail.max_documents,
+    paused: detail.paused,
+  };
 }
 
 /** Who looks at a source: what a worker source's row offers them, and whether the

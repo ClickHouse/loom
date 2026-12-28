@@ -2,7 +2,9 @@
 (the record: tests/integration/_tracker_store_binding.py).
 
 - Every contract op answers alike over both stores but for `EXPECTED_CHANGES`, each of
-  which occurs. Left out: `tracker.similar` and `tracker.duplicate_check`, which rank
+  which occurs, release membership included: Loom's store reads it from the issues'
+  links to the release boards, with their status and fix version, and the external
+  database from its `release_items`. Left out: `tracker.similar` and `tracker.duplicate_check`, which rank
   with Loom's search over Loom's store and with the tracker's own legs over the external
   database, by design; `tracker.test_signal`, which reads a CI history neither store
   holds here; and `tracker.contract`, which reads no item: its catalogue is the
@@ -28,6 +30,7 @@ import pytest
 from tests.integration._tracker_store_binding import (
     NUMBERS,
     ONLY_EXTERNAL,
+    REPO,
     Binding,
     switch,
     to_loom,
@@ -189,6 +192,17 @@ async def test_every_contract_op_matches_except_listed(tracker_store_binding: Bi
     }
     assert differ == set(EXPECTED_CHANGES), sorted(differ ^ set(EXPECTED_CHANGES))
     assert not any(a.get("tracker_unavailable") for _, a in external + loom)
+    # the releases 26.3, 26.4 and 26.5, as both stores answer them
+    releases = [
+        [(x["ref"], x["status"], x["fix_version"]) for x in a["blockers"]]
+        for op, a in loom
+        if op == "tracker.release"
+    ]
+    assert releases == [
+        [(f"{REPO}#1", "Blockers", "26.3.1"), (f"{REPO}#4", "Blockers", "26.3.1")],
+        [(f"{REPO}#4", "Blockers", "26.4.1"), (f"{REPO}#2", "Fixed", "26.4.1")],
+        [],
+    ]
     sections = [s for op, a in external + loom if op == "tracker.answer" for s in a["sections"]]
     templates = {s["template"] for s in sections}
     assert templates == {"item", "release_blockers", "person_activity", "duplicates"}

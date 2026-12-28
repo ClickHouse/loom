@@ -2242,6 +2242,44 @@ async def test_a_reverted_procedure_revision_leaves_the_report_open_as_replaced(
 
 
 @pytest.mark.usefixtures("rolled_out")
+async def test_a_report_on_a_procedure_row_a_write_refuses_stays_open_until_it_is_rewritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report on a procedure is resolved over a row a procedure write
+    refuses, the line names another reason than `not_served_revision`, the report record
+    gets another version, or the accept after the row is written again in Loom's shape
+    does not resolve the report on that row's version."""
+    org = unique_org("corrw")
+    cid, sha, report = await _reported_in_process(monkeypatch, org, procedure=True)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    await _apply(org, cid, sha)
+    assert await _evaluated(monkeypatch, org, after_ok=9) == "accept"
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": PROCEDURE}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    row = {**key, "memory_type": "procedural"}
+    # The row keeps the item's graph and holds `tags` in another shape.
+    await memory_write.handle_memory_set(MemorySetInput(**row, value={**served.value, "tags": 7}))
+    before = await _stored_report(org, report)
+    second = await _apply(org, cid, sha)
+    assert [line.model_dump() for line in second.reports] == [
+        _line(report, "open", reason="not_served_revision")
+    ]
+    assert second.correction.plan_state == "partly_applied"
+    assert "apply" in second.correction.actions
+    record = await _stored_report(org, report)
+    assert (record["state"], record["version"]) == ("open", before["version"])
+    await memory_write.handle_memory_set(MemorySetInput(**row, value=dict(served.value)))
+    rewritten = await handle_memory_get(MemoryGetInput(**key))
+    third = await _apply(org, cid, sha)
+    assert [line.model_dump() for line in third.reports] == [
+        _line(report, "resolved", resolution_revision=str(rewritten.version))
+    ]
+    assert third.correction.plan_state == "applied"
+    stored = await _stored_report(org, report)
+    assert (stored["state"], stored["resolution_revision"]) == ("resolved", str(rewritten.version))
+
+
+@pytest.mark.usefixtures("rolled_out")
 async def test_a_resolve_that_fails_after_publication_is_retried_by_the_next_accept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

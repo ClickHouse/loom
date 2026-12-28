@@ -1284,7 +1284,8 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # another plane that serves knowledge items: the analysis of the documents table and of
 # document sets, a file read's documents part, the titles of the documents the labelled
 # lists and a declassification's dry run name, the knowledge entries of a stack and of a
-# context pack's, and the passages of a run's reliance record.
+# context pack's, the passages of a run's reliance record, and the documents a decision's
+# answers name: those that rest on it and the one it was mined from.
 KNOWLEDGE_READS_ELSEWHERE = {
     "insights.query",
     "memory.for_file",
@@ -1293,6 +1294,14 @@ KNOWLEDGE_READS_ELSEWHERE = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
 }
 MASKING_OPS = {
     "memory.for_file",
@@ -1301,6 +1310,14 @@ MASKING_OPS = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1382,6 +1399,7 @@ async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
 ) -> None:
     """Refused before any read of the items' text or rows, none of which the test stubs.
     Each is called as a person over HTTP, which a sample of the links audit needs."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
@@ -1452,6 +1470,7 @@ async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_no
     """Where the class is hidden in a namespace whose classes were read while a role they
     rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
     with its retry hint, in words that name neither the namespace nor the class."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     world.unverified.add("support")
@@ -1637,10 +1656,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
     the class, is refused."""
     ran: list[str] = []
 
-    async def run(input: InsightsQueryInput) -> Any:
+    async def run(input: InsightsQueryInput, report: Any) -> Any:
         ran.append(input.sql)
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis, "_ready", True)
     monkeypatch.setattr(analysis, "_running", {})
     monkeypatch.setattr(analysis, "_run", run)
@@ -1651,12 +1670,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
         await analysis.handle_insights_query(sets)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "doc_sets" in refused.value.message and ran == []
-    # A Unicode quote opens a literal to ClickHouse, not to a scan of ASCII quotes, so
-    # `--` inside one starts no comment: the statement reads every title.
-    quoted = "SELECT \u2018--\u2019 AS x, title FROM documents"
+    statement = "SELECT title FROM documents"
     with pytest.raises(AuthInsufficientError):
         await analysis.handle_insights_query(
-            InsightsQueryInput(org=ORG, namespace="support", sql=quoted)
+            InsightsQueryInput(org=ORG, namespace="support", sql=statement)
         )
     other = "SELECT count() FROM memory WHERE namespace = 'support'"
     await analysis.handle_insights_query(

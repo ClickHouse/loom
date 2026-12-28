@@ -138,12 +138,6 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "publishes a record head again at its version with the label columns of its "
             "writer's memory row, which every Postgres read of the head judges it by",
         ),
-        "capture_sweep": (
-            "carries",
-            "lands the captures observe.record accepted into the capture inbox: each entry "
-            "holds the memory row its request built, written with that row's label columns "
-            "as the op's own write stores them",
-        ),
         "label_item_upkeep": (
             "no_content",
             "stores the ids of the label sets whose items left Loom, beside the rows",
@@ -315,6 +309,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "quotes, labelled from those sources' documents",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
+        "knowledge_vector_method_watch": (
+            "no_content",
+            "records search timing and threshold checks in the vector index state tables",
+        ),
         "chunk_vector_clear": (
             "carries",
             "empties the vectors chunk rows still hold, in place, keeping every other column, "

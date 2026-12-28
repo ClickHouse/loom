@@ -11,6 +11,10 @@ ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor when thos
 
 ## Short answer
 
+The Claude Code and Codex plugins default to `toolset=coding` with both memory and
+code hooks enabled. Leave these settings alone for normal coding. For a read-only
+agent, memory-only hooks or automatic case lookup, [choose a setup](../features/integrations/mcp-clients.md#which-settings-do-i-need).
+
 Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. For one developer on one machine with no server to run, or for memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
@@ -175,12 +179,10 @@ get the tools; transcript capture needs a hook, which [Cursor](../features/integ
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
 command writes. Then add the [agent instructions](../features/integrations/agent-instructions.md)
-block to a coding client's rule file, so the agent knows when to call the tools; for a
-client other than Cursor, add `?toolset=coding` to the entry's URL (`--toolset coding`
-with `loom install`) so the tools the block names are listed. These clients do not say
-which repository they are in:
-[bind each coding client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository),
-in the project's own MCP file where the client has one.
+block to a coding client's rule file. If the entry has no toolset, pass
+`--toolset coding` to `loom install`. For a project entry with a repository header,
+[bind the client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository)
+and use `schema_profile=standard` to list memory and code tools together.
 
 ## Share a team namespace with separate credentials
 

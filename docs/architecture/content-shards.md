@@ -18,19 +18,52 @@ by `python scripts/codegen/content_schema.py` and checked by `make lint`. The ru
 (`server/core/schema/content_migrate.py`) applies the files to each shard's database against
 that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
-edited. ClickHouse retypes no sort-key column, so a file that changes one drops the table
-and makes it again, after a statement that refuses a shard where the table holds a row
-(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
-runner connects to the shard's database, so a warehouse holds several shards, each with its
-tables and ledger.
+edited. ClickHouse retypes no sort-key column and changes no table's index granularity, so a
+file that changes either drops the table and makes it again, after a statement that refuses
+a shard where the table holds a row (`005_lexical_layout.sql`): no such file drops a row.
+Table names are unqualified: the runner connects to the shard's database, so a warehouse
+holds several shards, each with its tables and ledger.
 
-Before it makes any table, the runner reads the member's database engine, the hosts
-`system.clusters` lists for the database (a row for each replica of each shard of its
-cluster) and the merge pool's size. A self-managed `Replicated` database on more than one
-host is refused (`ContentShardReplicated`): there `select_sequential_consistency` covers
-only quorum inserts, and every `placement` and head read relies on it. Every listed host
-counts, an inactive one too, since it comes back. On ClickHouse Cloud the tables are
-SharedMergeTree, where a sequential read sees every acknowledged insert.
+The rows of `postings` do not depend on the granularity, so on a shard that
+`008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
+the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
+restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
+recount and no search. A delete in that time misses the rows set aside, which then come
+back, and a search fails or finds too few postings. In the shard's database:
+
+```sql
+RENAME TABLE postings TO postings_kept;
+-- run the runner on the shard, then:
+INSERT INTO postings SELECT * FROM postings_kept;
+DROP TABLE postings_kept SETTINGS max_table_size_to_drop = 0;
+```
+
+`max_table_size_to_drop = 0` lifts the size limit past which ClickHouse refuses to drop or
+empty a table. The `INSERT` commits its parts as it writes them, so one that fails partway
+leaves some of the rows in `postings`, and running it again would copy them twice. A failed
+`INSERT` may also still be running: a client or proxy that gives up does not stop it, and
+`TRUNCATE` does not wait for it. After a failure, stop the copy first, then empty `postings`
+and copy again: `postings_kept` still holds every row. The warehouse's other shards may run
+the same statement, so the search for the copy names the shard's database:
+
+```sql
+-- on ClickHouse Cloud: FROM clusterAllReplicas(default, system.processes)
+SELECT query_id FROM system.processes
+WHERE current_database = currentDatabase() AND query LIKE 'INSERT INTO postings%';
+-- on ClickHouse Cloud: KILL QUERY ON CLUSTER default WHERE ...
+KILL QUERY WHERE query_id = '<id>' SYNC;
+TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0;
+INSERT INTO postings SELECT * FROM postings_kept;
+```
+
+Before it makes any table, the runner reads, on the warehouse's writer service, the database
+engine, the hosts `system.clusters` lists for the database (a row for each replica of each
+shard of its cluster) and the merge pool's size. A self-managed `Replicated` database on
+more than one host is refused (`ContentShardReplicated`): there
+`select_sequential_consistency` covers only quorum inserts, and every `placement` and head
+read relies on it. Every listed host counts, an inactive one too, since it comes back. On
+ClickHouse Cloud the tables are SharedMergeTree, where a sequential read sees every
+acknowledged insert.
 
 ## Keys and identity
 
@@ -121,8 +154,8 @@ a delete run with `lightweight_delete_mode = 'lightweight_update_force'` writes 
 part, which reads apply and merges fold in, instead of rewriting a compact part whole.
 `heads` uses granularity 256 and 4 KiB compression blocks; `vectors` and `chunk_terms`
 granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
-1,024 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
-fewer rows but cost more CPU a granule.
+2,048 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
+fewer rows but cost more CPU a granule, and 2,048 costs less CPU than 1,024.
 
 `segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
 with the batches that write it, so a merged part holds a run of versions and a key falls in
@@ -151,28 +184,30 @@ while the delete applies, after the done version's part lost its row.
 Every table sets `primary_key_lazy_load = 0`, so a part's primary index is in memory once
 the part is loaded, and leaves `prewarm_mark_cache` at its default, off: marks load as reads
 need them, so the mark cache holds those of the namespaces in use, not every part's. No
-table sets `cache_populated_by_fetch`: the inserting member writes its new and merged parts
-through its cache, and the other members cache parts as searches read them. Merges stop at
-4 GiB (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit
-the cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every
-part whose range brackets its key, and every heads part spans every document, so a full
-shard's partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's
-partition keeps to about 16 parts: the lexical leg reads a range of each term in every part,
-and its cost follows the ranges it reads. `heads` and `vectors` set
+table sets `cache_populated_by_fetch`: the writer service writes its new and merged parts
+through its cache, and the search service caches parts as searches read them ([warehouse
+services](content-directory.md#warehouse-services)). Merges stop at 4 GiB
+(`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit the
+cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every part
+whose range brackets its key, and every heads part spans every document, so a full shard's
+partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's partition
+keeps to about 16 parts: the lexical leg reads a range of each term in every part, and its
+cost follows the ranges it reads. `heads` and `vectors` set
 `merge_max_bytes_to_prewarm_cache` to their ceiling and
 `merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
-inserting member caches the compact parts it merges.
+writer service caches the compact parts it merges.
 
-Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the member's
-merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse lowers the
-largest merge once fewer entries are free and about six merges run at the ceiling at once.
-The migration files write it as `{free_entries_to_lower_merges}`, which the runner fills in
-from `system.metrics` `BackgroundMergesAndMutationsPoolSize`: the task count ClickHouse
-checks the setting against, which `system.server_settings` overstates where the server
-lowered its pool. ClickHouse checks the figure only at `CREATE` and `ALTER`, so a table
-keeps the figure of the pool it was made on. Every run of the runner therefore sets it again
-on each table whose figure differs (`content_migrate.set_figure`), before it applies a file:
-a run after a member is resized or replaced brings every table to the new pool.
+Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the writer
+service's merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse
+lowers the largest merge once fewer entries are free and about six merges run at the ceiling
+at once. The migration files write it as `{free_entries_to_lower_merges}`, which the runner
+fills in from `system.metrics` `BackgroundMergesAndMutationsPoolSize`: the task count
+ClickHouse checks the setting against, which `system.server_settings` overstates where the
+server lowered its pool. ClickHouse checks the figure only at `CREATE` and `ALTER`, so a
+table keeps the figure of the pool it was made on. Every run of the runner therefore sets it
+again on each table whose figure differs (`content_migrate.set_figure`), before it applies a
+file: a run after the writer service is resized or replaced brings every table to the new
+pool.
 
 ## Access groups
 
@@ -458,12 +493,13 @@ namespace with a `pass_marks` row of pass `recount`
 
 The `content_recount` worker runs under the Postgres authority, at start and then every
 `knowledge_content_recount_interval_seconds`, a pass running up to
-`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`). It
-reads the marks of `active` namespaces whose org takes work and recounts each in steps. What
-`term_df` should hold of a term is counted from the postings of the namespace's live
-versions by the writers' rule: a posting counts when its version's newest head is `live`
-and it carries that head's group index, so a version's postings under its old group, until
-the masking pass deletes them, count once.
+`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
+each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
+since it writes the corrections its reads decide. It reads the marks of `active` namespaces
+whose org takes work and recounts each in steps. What `term_df` should hold of a term is
+counted from the postings of the namespace's live versions by the writers' rule: a posting
+counts when its version's newest head is `live` and it carries that head's group index, so a
+version's postings under its old group, until the masking pass deletes them, count once.
 
 A step is a term range. The term space is cut into even ranges, as many as
 `knowledge_content_recount_range_postings` goes into the namespace's postings by `term_df`'s
@@ -528,6 +564,130 @@ first read and the corrections, so a retried insert adds them once and no later 
 corrections are taken for a duplicate. A path marks after the last attempt of the write it
 covers, so no recount that read before that attempt landed clears its mark. The pass holds
 no lease and runs no mutation.
+
+## Vectors of record
+
+A content namespace embeds with `content_embedding_model`, read only under the Postgres
+authority: `prefix:<dims>:<served>`, the served embedder's vectors cut to their first `dims`
+coordinates and renormalised, at most the model's width, where `<served>` is the label the
+served embedder stores its vectors under (`embedding_model` for a provider's model, the fake
+embedder's `fake-ngram-<embedding_dim>`). When the setting is empty it is
+`prefix:1024:<served>`, the width a 1,024-dimension prefix passed on five BEIR sets
+([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)), or the
+model's own width when that is narrower. A label the prefix embedder would refuse, one of
+another label or wider than `embedding_dim`, is refused by a placement and by a boot whose
+cell has content namespaces. A namespace embeds with the models its directory row names,
+never the configured one: a search with its serving model, a chunk with each model it is
+queued under (`server/embedding/content.py`). A search over memories and documents embeds
+its query once and cuts the document query from the same vector at the serving model's
+width. Memories keep the full width; no float copy of a content vector is kept.
+
+A chunk version's vector under a model is one `vectors` row
+(`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
+
+- `vector` holds the int8 values and `scale` one float32, the largest magnitude over 127, so
+  each coordinate is within half a step. A score is the query's dot product with the values
+  times the scale, the reference recall is measured against.
+- Its sign code, which `vector_codes.code` holds, has a bit set where the int8 value is
+  above 0, bit `j` of word `w` for dimension `64w + j`: sixteen words at 1,024 dimensions.
+  It is computed from the int8 values, so a code recomputed from a stored row equals the one
+  its writer inserted.
+- A query scores codes at signed 4-bit levels: each coordinate over its largest magnitude,
+  times 7, rounded. A code's score is `Σ_j 2^j (popcount(code ∧ pos_j) − popcount(code ∧
+neg_j))` over the three magnitude bits, six bit counts a word: the levels' dot product
+  with the code's bits, which ranks rows as the 4-bit query's dot product with their signs.
+- `input_hmac` is the HMAC-SHA-256 of the chunk's embedding input under a subkey HKDF
+  derives from the version's document key with a label of its own
+  (`content_seal.input_digest`), so a digest matches only for the document's writer, which
+  holds the key, and the key's bytes serve one algorithm each. The row also carries its
+  chunk's `hidden` flag and `hidden_passage`; no column of it is sealed.
+
+`bench/beir_knowledge.py --sign-codes 1024` measures both on a BEIR corpus's real vectors
+([results](../benchmarks/results.md#vectors-of-record-and-sign-codes)).
+
+A writer's batch keeps the vectors of the chunks an edit left alone
+(`server/knowledge/app/content_vectors.py`). It reads the document's live version's rows
+under the model, by the key prefix `(content_version, org_id, ns_id, doc_key)` and the
+model, so the read selects granules only in the parts that hold that version and no other
+document's rows. It matches them in process against the digests of the new chunks' inputs
+under the live version's key. A match is written for the new version with its digest under
+the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## A change of model
+
+A change of `content_embedding_model` is a new embedding space beside the old one, one
+namespace at a time (`server/knowledge/app/model_switch.py`). The process embeds every
+model from the one served model, so a change keeps `embedding_model` and names another
+width of it: a boot whose cell has a namespace serving another model's prefix refuses,
+since no embedder of the process could embed that namespace's queries.
+
+The directory row says where each namespace is
+([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
+never on its process's setting, which reaches the replicas one restart at a time:
+
+- `models` names the serving model first, which searches embed with, and while the
+  namespace switches the model it switches to.
+- `retired` names the models whose space on the namespace's shards is being deleted: no
+  search reads them and no write is queued under them. A model the row both switches to
+  and retires is built once its old space is gone.
+
+A boot decides, under one Postgres advisory lock that every write of a switch takes:
+
+1. Each switching row, one naming two models or retiring one, is pointed at the configured
+   model: the model it switched to is retired, and it switches to the configured model, or
+   serves it alone when it serves that model already. A switching row keeps its switch.
+2. Active rows that are not switching and serve another model start switching to it, in
+   name order, while at most `content_model_switches` rows switch.
+
+So every switching row then serves or switches to the configured model, and a step that
+frees a switch starts the next one toward the model its row now serves.
+
+A placement and a boot read their own process's setting, so a change of it is done only once
+a boot follows the last replica still on the old one. While the change rolls out, a replica
+on the old setting places a new namespace under the old model; unless the end of a running
+switch starts that namespace's switch, it waits for the next boot, and its searches work
+meanwhile, since every model cuts the one served model. A replica on the old setting that
+boots before the rollout ends points every switching row back at the old model, retiring the
+space built so far, and the next boot on the new setting points them forward again. After a
+rollout, restarting one replica starts any switch the old replicas left behind.
+
+A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
+It runs on each shard's writer service ([warehouse
+services](content-directory.md#warehouse-services)), since it writes what its reads decide:
+
+1. A row that retires models: once a read of the row confirms it still retires them, the
+   step deletes each one's `vectors` (a patch part, with `lightweight_delete_mode =
+'lightweight_update_force'`), queued chunks, centres and codes on each of the
+   namespace's shards, one lightweight delete a table on `(org_id, ns_id, model)`, and
+   takes that model's count in `metering` back to 0. It then clears `retired` by a
+   compare-and-set on the row it read, and a row left serving one model starts the next
+   switch in the same transaction. `vectors`' key leads with the content version, so its
+   delete reads every part of the namespace's partition.
+2. A row building a model: the writer queues each chunk it writes under both models, so a
+   chunk queued under the new model alone is one a step queued or one whose serving vector
+   landed first, and the new space lacks it. While a shard has one (a read of the
+   namespace's `embed_queue` keys in order, which stops at the first), the step reads no
+   more. Otherwise it reads the shard exactly: the live chunks with a serving vector and no
+   new one, and each live chunk without a new vector, queueing those not queued at their
+   version's own time, so they drain behind the namespace's new writes. The same statement
+   reads both models' counts of chunks without a vector in `metering`, under
+   `unembedded_chunks:<model>`, a signed delta the writer adds and its embedding takes back,
+   and the step writes the deltas that move them to what it found. The counts are
+   approximate, and no step decides on one: the statement does not read its tables at one
+   instant, and a drain's vectors and its delta are two inserts, so a drain that lands
+   during the read leaves a count off by the chunks it embeds, and two steps that read at
+   once write the same delta twice. The next exact read narrows the drift.
+3. Once no live chunk has a serving vector and no new one, so the new space holds every
+   chunk the serving one does, one compare-and-set names the new model alone and retires the
+   old one, and the step deletes it as in 1. Only the step whose compare-and-set wins writes
+   its read's delta of the new model's count, which no later step reads exactly; the old
+   model's count goes with its space. A chunk written meanwhile is queued under both, so it
+   holds the flip back only from its serving vector's landing to its new one's, and writes
+   between steps do not keep a switch open.
+
+The deletes run under the `knowledge.model_switch` path of the governance journal, a
+housekeeping path: no search embeds with the space they remove. A namespace that is not
+`active` waits.
 
 ## Registries
 

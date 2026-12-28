@@ -51,12 +51,13 @@ def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Respons
 def _write(base: str, token: str, org: str, docs: dict[str, tuple[str, list[str]]]) -> None:
     """One document per entry of `docs`, its address the key, its text and tags the value."""
     entries = [
-        {"source_uri": uri, "title": uri, "content": text, "tags": tags}
+        {"source_uri": uri, "title": uri, "content": text, "tags": tags, "labels": []}
         for uri, (text, tags) in docs.items()
     ]
     body = {"org": org, "namespace": NS, "entries": entries, "replace": True}
     r = _post(base, token, "knowledge.bulk_add", body)
     assert r.status_code == 200, r.text
+    assert len(r.json()["written"]) == len(entries), r.text[:600]
 
 
 def _query(

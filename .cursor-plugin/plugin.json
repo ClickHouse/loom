@@ -25,8 +25,8 @@
       "LOOM_MCP_URL": {
         "type": "string",
         "title": "Loom MCP URL",
-        "description": "Your Loom server's MCP endpoint: http://localhost:7777/mcp?toolset=coding when each member runs a single-user server, or https://<your server>/mcp for a team server with browser sign-in",
-        "default": "http://localhost:7777/mcp?toolset=coding"
+        "description": "Your Loom server's MCP endpoint: http://localhost:7777/mcp?toolset=coding&schema_profile=compact when each member runs a single-user server, or https://<your server>/mcp for a team server with browser sign-in",
+        "default": "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
       }
     },
     "required": ["LOOM_MCP_URL"]

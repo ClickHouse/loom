@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { withRequestBound } from "../../api";
 import {
   isOrgScope,
   type OntologyFileFormat,
@@ -121,11 +122,11 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * refused is offered while another row writes. An apply refused for terms changed since the
  * preview, or refused now, shows those terms as the server planned them now, to be chosen
  * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
- * row to review says the file changes nothing.
- * The earlier version is read in the file's format: a file picked in the other format drops
- * it. A document fault shows the faulty line in the document that holds it. At the org
- * scope Apply first confirms where what it sends reaches, or plans again when it changes
- * nothing now; a sent apply holds the dialog open until it answers.
+ * row to review says the file changes nothing. The earlier version is read in the file's
+ * format: a file picked in the other format drops it. A document fault shows the faulty line
+ * in the document that holds it. At the org scope Apply first confirms where what it sends
+ * reaches, or plans again when it changes nothing now; a sent apply holds the dialog open
+ * until it answers.
  */
 export function ApplyFileDialog({
   scope,
@@ -170,8 +171,8 @@ export function ApplyFileDialog({
   // status line counts them while that plan is in the table, after a failed re-plan too.
   const [changedSince, setChangedSince] = useState<{ plan: OntologyPlan; n: number } | null>(null);
   // The latest plan asked for, aborted when a later one is asked or the dialog goes: an earlier
-  // plan's answer is dropped and its prune confirm closes, so the table, the controls and the
-  // question follow the change made last.
+  // plan's request is cancelled, its answer dropped and its prune confirm closed, so the table,
+  // the controls and the question follow the change made last.
   const latestPlan = useRef<AbortController | null>(null);
   useEffect(() => () => latestPlan.current?.abort(), []);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
@@ -209,7 +210,8 @@ export function ApplyFileDialog({
     setPickError(null);
     setStatus(docsText("ui.structure.review.checking", { file: c.file.name }));
     try {
-      const answer = await planOntology(scope, planRequest(c));
+      // A later plan or the dialog's close cancels this request; the bound still ends it.
+      const answer = await planOntology(scope, planRequest(c), { signal: withRequestBound(asked.signal) });
       if (!latest()) return;
       const retiring = c.prune ? answer.rows.filter((row) => row.action === "retire") : [];
       if (retiring.length > agreed.current) {

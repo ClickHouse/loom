@@ -399,8 +399,7 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
     try:
         from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 
-        # BaseInstrumentor.__new__ has no type annotations.
-        instrumentor = HTTPXClientInstrumentor()  # type: ignore[no-untyped-call]
+        instrumentor = HTTPXClientInstrumentor()
         instrumentor.instrument(request_hook=_span_url, async_request_hook=_async_span_url)
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)

@@ -12,6 +12,9 @@ A spec that declares a link pattern also has it checked on the fixtures
 (`criteria.link_pattern`): a check beside the words, `link_pattern`, whose failure names
 its rule (`link_pattern:<rule>`) and the fixture file it broke on, never a link or an id.
 A commit carries it as `link_pattern_check`, apart from the report's `checks`.
+
+A server reads `person_listing` only once it lists the word among its `server_features`
+(`served`): an older one refuses a report that names it.
 """
 
 from __future__ import annotations
@@ -44,6 +47,8 @@ QUALIFY_BUDGET_S: Final = 300  # not a setting: one qualification's bound inside
 REASON_MAX: Final = 64  # not a setting: the commit op's bound on a reason
 FIXTURE_NAME_MAX: Final = 128  # not a setting: the commit op's bound on a fixture name
 VERSION_MAX: Final = 64  # not a setting: the commit op's bound on an API version
+# The word, and the claim answer's server feature that says the server reads it.
+PERSON_LISTING: Final = "person_listing"
 Stage = Literal["offline", "live"]
 Outcome = Literal["proven", "failed", "not_claimed"]
 _NOT_REASON = re.compile(r"[^a-z0-9_:.-]")
@@ -105,6 +110,9 @@ class WordResult:
     outcome: Outcome
     reason: str = ""  # a code, never upstream text
     fixture: str = ""  # the fixture directory's name
+    # On a proven `person_listing` alone: whether every person's listing enumerates all
+    # that person may open.
+    enumeration_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +171,7 @@ class CapabilityResult:
                     "outcome": r.outcome,
                     "reason": _bounded(_NOT_REASON, r.reason, REASON_MAX),
                     "fixture": _bounded(_NOT_FIXTURE, r.fixture, FIXTURE_NAME_MAX),
+                    **_enumeration(r),
                 }
                 for r in self.results
             ],
@@ -198,6 +207,24 @@ def _logged(results: Iterable[WordResult]) -> tuple[WordResult, ...]:
     return results
 
 
+def _enumeration(result: WordResult) -> dict[str, bool]:
+    """A proven `person_listing` result's flag, the one result that carries it."""
+    if result.word != PERSON_LISTING or result.outcome != "proven":
+        return {}
+    return {"enumeration_complete": result.enumeration_complete is True}
+
+
+def served(wire: dict[str, Any], person_listing: bool) -> dict[str, Any]:
+    """The commit's `qualification` as a server reads it: one that does not read
+    `person_listing` (a claim without PERSON_LISTING among its `server_features`) is sent
+    no result for the word, since its report parser and commit model refuse a word they
+    do not know."""
+    if person_listing:
+        return wire
+    kept = [r for r in wire["results"] if r["word"] != PERSON_LISTING]
+    return {**wire, "results": kept}
+
+
 async def _judged(
     word: Word,
     subject: Subject,
@@ -211,37 +238,44 @@ async def _judged(
     if criterion is None:
         return WordResult(word, "failed", "no_criterion", fixtures.name)
     bench = criteria.Bench(subject, fixtures, deadline)
-    reason = await _checked(criterion.offline, bench)
+    held = await _checked(criterion.offline, bench)
+    reason = "" if isinstance(held, criteria.Held) else held
     if not reason and (step := steps.get(word)) is not None:
         reason = await _checked(step, bench)
     if not reason and stage == "live" and criterion.live is not None:
         live = await _checked(criterion.live, bench)
         reason = f"live:{live}" if live else ""
-    return WordResult(word, "failed" if reason else "proven", reason, fixtures.name)
+    if reason:
+        return WordResult(word, "failed", reason, fixtures.name)
+    found = held.enumeration_complete if isinstance(held, criteria.Held) else None
+    return WordResult(word, "proven", "", fixtures.name, enumeration_complete=found)
 
 
-async def _checked(check: criteria.Check, bench: criteria.Bench) -> str:
-    """The check's failed rule, '' when it holds; a request the fixtures did not record
-    fails it whatever the reader made of the miss. A request the reader's pace would
-    start only past its deadline (`StepSpent`) fails it `deadline` as the deadline does:
-    the check ran out of time, and the upstream was not asked."""
+async def _checked[T: str | criteria.Held](
+    check: Callable[[criteria.Bench], Awaitable[T]], bench: criteria.Bench
+) -> T | str:
+    """The check's failed rule, '' or what it found when it holds; a request the
+    fixtures did not record fails it whatever the reader made of the miss. A request the
+    reader's pace would start only past its deadline (`StepSpent`) fails it `deadline` as
+    the deadline does: the check ran out of time, and the upstream was not asked."""
     missed = bench.fixtures.misses()
+    found: T | str
     try:
         async with asyncio.timeout_at(bench.deadline):
-            reason = await check(bench)
+            found = await check(bench)
     except (TimeoutError, StepSpent):
-        reason = "deadline"
+        found = "deadline"
     except FixtureMiss:
-        reason = "fixture_miss"
+        found = "fixture_miss"
     except criteria.NoEvidence:
-        reason = "no_fixtures"
+        found = "no_fixtures"
     except criteria.TooManyPages:
-        reason = "too_many_pages"
+        found = "too_many_pages"
     except ReaderError as e:
-        reason = f"reader:{e.code}"
+        found = f"reader:{e.code}"
     except Exception:  # noqa: BLE001 — a criterion that fails costs only its own word
-        reason = "harness_error"
-    return "fixture_miss" if bench.fixtures.misses() != missed else reason
+        found = "harness_error"
+    return "fixture_miss" if bench.fixtures.misses() != missed else found
 
 
 async def _link_checked(

@@ -134,6 +134,16 @@ def test_unlock_says_only_the_owner_unlocks() -> None:
     assert body["code"] == "OP_NOT_ON_MCP" and "only the user" in body["instead"]
 
 
+def test_the_vector_search_report_names_the_tab_and_the_command() -> None:
+    """An operator's read: MCP sends the agent to the dashboard's tab and the CLI command,
+    and HTTP keeps serving it."""
+    assert "knowledge.vector_search_report" in _MCP_HIDDEN_OPS
+    body = _call("knowledge.vector_search_report", {"org": "acme"})["structuredContent"]
+    assert body["code"] == "OP_NOT_ON_MCP"
+    assert "Index methods tab of the dashboard's Health page" in body["instead"]
+    assert "`loom knowledge vector-search report`" in body["instead"]
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [

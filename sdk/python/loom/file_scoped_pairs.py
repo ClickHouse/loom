@@ -6,8 +6,25 @@ import re
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
-from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_intent import (
+    _COMMAND,
+    _REPORT_REQUEST,
+    _SEPARATOR,
+    _TEMPORAL,
+    ClassRole,
+    class_roles,
+    paired_locations,
+    sentences,
+    simple_report,
+)
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _locations,
+    _ordered_anchors,
+    class_report,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -32,8 +49,13 @@ _OTHER = re.compile(
     r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
     r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
 )
-
-
+OTHER_CLASS_TARGET = re.compile(
+    r"n['’]t\b|\b(?:not|no|never|cannot|neither|nor|or|then|except|excluding|instead|without|"
+    r"whether|unless|rather|but|also|alongside|plus|including|another|"
+    r"avoid|avoids|references?|callers?|callees?|helpers?|"
+    r"methods|functions|files|paths|classes|definitions?|declarations?)\b",
+    re.I,
+)
 _WIDTHS = "one two three four five six seven eight nine ten eleven twelve".split()
 
 
@@ -171,10 +193,17 @@ class Rejection(NamedTuple):
 
 class Method(NamedTuple):
     declaration: _Declaration
+    operation: _Words
     verbs: _Words
-    identifiers: _Words
+    body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
+    conditions: tuple[_Words, ...]
+    inputs: frozenset[bytes] = frozenset()
+
+    @property
+    def identifiers(self) -> _Words:
+        return self.operation | self.body
 
 
 def direct_method(catalog: FileCatalog, fn: Node, label: str, path: str) -> _Declaration | None:
@@ -386,3 +415,292 @@ def paths(
         if not any(_supports(action, other, method, terms) for method in evidence):
             return ()
     return tuple(dict.fromkeys(loc.path for loc in pair))
+
+
+class SharedFile(NamedTuple):
+    path: str
+    first: str
+    second: str
+    left: bytes
+    right: bytes
+    report: _Words
+    modifiers: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        # Each method must connect its own detail to the same reported input.
+        left: set[bytes] = set()
+        right: set[bytes] = set()
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in (self.first, self.second):
+                continue
+            body = method.body
+            if owner == self.first and self.left in body:
+                left.update(self.report & body)
+            if owner == self.second and self.right in body:
+                right.update(self.report & body)
+        return bool(left & right)
+
+
+_MORE_ACTIONS = re.compile(
+    r"\b(?:along|together|paired|combined|coupled|joined) with\b"
+    r"|\b(?:followed|besides|additionally|separately)\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b"
+    r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
+    r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
+    re.I,
+)
+_SEPARATE = re.compile(
+    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
+    r"repos?|repositor(?:y|ies)|locations?|separate|different|distinct|other|elsewhere|"
+    r"additional|alternate|unrelated|second|third|only|exclusively)\b",
+    re.I,
+)
+# The listing can cover just one subtree. An absent directory name is
+# no evidence that a location constraint can be ignored.
+_SCOPE = re.compile(
+    r"\b(?:under|within|inside|outside|below|beneath|underneath|above|over|at|near|"
+    r"in(?! (?:the )?(?:absence|case|event) of)|from(?! (?:an?|the) ))\b",
+    re.I,
+)
+_QUALIFIER = re.compile(
+    r"\b(?:in|from|against|with|by|via|using|despite|although|so that|at|to|"
+    r"under|within|through|around|into|over|between|per|like|about|whose|that)\b",
+    re.I,
+)
+
+_TRAILING = re.compile(
+    r"[a-z]+ly|clockwise|otherwise|backwards?|forwards?|today|tomorrow|yesterday|twice|often|sometimes|always|"
+    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there|offline|online|overnight|"
+    r"late|next|upfront|afterwards?",
+    re.I,
+)
+
+
+_ACTION = re.compile(r"([a-z]+) (?:(?:an?|the|each|every) )?(?:([a-z]+) )?([a-z]+)")
+_ADVERB = re.compile(
+    r"always|still|already|often|sometimes|even|now|first|just|again|really|[a-z]+ly"
+)
+
+
+def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
+    # Keep one verb, an optional determiner, at most one modifier, and a
+    # simple object. Neither the predicate nor a condition can supply it.
+    head = _SEPARATOR.split(action, maxsplit=1)[0]
+    head = _TEMPORAL.split(head, maxsplit=1)[0]
+    head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
+    tail = action[len(head) :]
+    if _COMMAND.search(tail) or _REPORT_REQUEST.search(tail) or "you" in tail.split():
+        return None
+    while head:
+        first, _, rest = head.partition(" ")
+        if not _ADVERB.fullmatch(first) or first in {"apply", "supply", "multiply", "reply"}:
+            break
+        head = rest
+    match = _ACTION.fullmatch(head)
+    if not match or _TRAILING.fullmatch(match[3]):
+        return None
+    word = next(terms(match[3]), None)
+    verb = next(terms(match[1]), None)
+    modifier = frozenset(terms(match[2] or ""))
+    if not word or not verb or word == verb or word in modifier or (match[2] and not modifier):
+        return None
+    return word, modifier
+
+
+def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
+    # A bare directory name can also restrict the search to another subtree.
+    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
+    for path in paths:
+        words.difference_update(path.lower().split("/")[:-1])
+    return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
+
+
+def restricted_location(text: str) -> bool:
+    return bool(
+        _SCOPE.search(text)
+        or _SEPARATE.search(text)
+        or re.search(
+            r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
+            r"revision|version|fork|HEAD)\b",
+            text,
+            re.I,
+        )
+    )
+
+
+def unscoped_report(text: str) -> bool:
+    """A location attached to the class in the report still restricts the answer."""
+    return class_report(text) and not restricted_location(text)
+
+
+def reported_classes(
+    catalog: FileCatalog, query: str, terms: _Terms
+) -> SharedFile | RelatedActions | None:
+    """Find two named classes that can account for both questions in a report."""
+    if "  " in query:
+        return None
+    pair = paired_locations(query)
+    if not pair or not pair.report or not (roles := class_roles(query)):
+        return None
+    names = {v.name for v in roles}
+    if (
+        _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+        or OTHER_CLASS_TARGET.search(query)
+        or _SEPARATE.search(query)
+        or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
+        or set(_ordered_anchors(query)) - names
+        or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
+        or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in names)
+    ):
+        return None
+    a, b = (indexed_class(catalog, v.name) for v in roles)
+    if not a or not b or not _locations(query, (a.path, b.path)):
+        return None
+    if not directories_agree(catalog, query, a.path, b.path):
+        return None
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    if a.path != b.path:
+        if re.search(r"\bbranch(?:es)?\b", query, re.I):
+            return None
+        return _related_actions(pair.report, roles, a, b, terms)
+    if (
+        not simple_report(pair.report)
+        or _SCOPE.search(pair.report)
+        or max(a.start, b.start) <= min(a.end, b.end)
+    ):
+        return None
+    subjects = set(terms(a.name + " " + b.name))
+    left, right = (frozenset(terms(v.action)) for v in roles)
+    # Even a prompt word such as "branch" in "which branch in Ticket"
+    # is part of the question. It cannot independently link the methods.
+    questions = sentences(query)[-1].text
+    report = frozenset(terms(pair.report)).difference(terms(questions))
+    if not report:
+        return None
+
+    first, second = (_object(v.action, terms) for v in roles)
+    if not first or not second:
+        return None
+    x, y = first[0], second[0]
+    if x in subjects or x in right or y in subjects or y in left:
+        return None
+    modifiers = (first[1] | second[1]).difference(terms(pair.report))
+    return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
+
+
+class _Details(NamedTuple):
+    words: _Words
+    bounds: _Words = frozenset()
+    guard: _Words = frozenset()
+
+
+class RelatedActions(NamedTuple):
+    owners: tuple[str, str]
+    paths: tuple[str, str]
+    details: tuple[_Details, _Details]
+    names: tuple[_Words, _Words]
+    report: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        """Require separate details, with a reported value used alongside the other subject."""
+        covered: set[str] = set()
+        together = False
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in self.owners:
+                continue
+            i = self.owners.index(owner)
+            other = self.names[1 - i]
+            request = self.details[i]
+            if not request.bounds <= method.body:
+                continue
+            if request.guard and not any(request.guard <= c for c in method.conditions):
+                continue
+            details = method.body & request.words
+            # A mention of the second class alone explains neither operation.
+            if not (specific := details - other):
+                continue
+            covered.add(owner)
+            if specific & self.report and details & other:
+                together = True
+        return together and len(covered) == 2
+
+
+def _nouns(text: str) -> str:
+    # An article can make a request word an ordinary noun.
+    return re.sub(r"\b(an?|the) list\b", r"\1 collection", text, flags=re.I)
+
+
+def _details(action: str, terms: _Terms) -> _Details | None:
+    verb, _, tail = action.partition(" ")
+    if (
+        _ADVERB.fullmatch(verb)
+        or _SEPARATOR.search(action)
+        or _COMMAND.search(tail)
+        or _REPORT_REQUEST.search(_nouns(tail))
+        or re.search(
+            r"\b(?:you|they|we|i|it|he|she|must|should|that|which|is|are|was|were)\b", tail, re.I
+        )
+    ):
+        return None
+    # A condition such as "on payment failure" cannot supply the object.
+    # Check an explicit decision input against a predicate and check
+    # both endpoints of a placement against the same method.
+    guard = bounds = frozenset[bytes]()
+    if decision := re.search(r" based on (?:the )?([a-zA-Z]+)(?: mode| state)?$", tail):
+        tail = tail[: decision.start()]
+        guard = frozenset(terms(decision[1]))
+        if len(guard) != 1:
+            return None
+    elif span := re.search(r" after (?:an?|the) ([a-zA-Z]+) before (?:an?|the) ([a-zA-Z]+)$", tail):
+        tail = tail[: span.start()]
+        bounds = frozenset(terms(span[1] + " " + span[2]))
+        if len(bounds) != 2:
+            return None
+    # A source of the value is not an operand of the handoff.
+    tail = re.sub(r" returned by (?:the|an?) [a-z]+(?= to )", "", tail, count=1)
+    groups = tail.split(" to ")
+    if len(groups) > 2 or re.search(r"\b(?:before|after|by|on)\b", tail):
+        return None
+    for group in groups:
+        item = re.sub(r"^(?:an?|the) ", "", group)
+        if (
+            not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item)
+            or re.search(r"\w+(?:ing|ly)\b", item)
+            or _TRAILING.fullmatch(item.split()[-1])
+        ):
+            return None
+    words = (frozenset(terms(" ".join(groups))) | guard | bounds).difference(terms("self cls"))
+    return _Details(words, bounds, guard)
+
+
+def _related_actions(
+    report: str, roles: tuple[ClassRole, ClassRole], a: _Declaration, b: _Declaration, terms: _Terms
+) -> RelatedActions | None:
+    if not simple_report(_nouns(report)) or _SCOPE.search(
+        re.sub(r" in [a-z]+ (?:mode|state)$", "", report)
+    ):
+        return None
+    first, second = (frozenset(terms(r.name)) for r in roles)
+    left, right = (_details(r.action, terms) for r in roles)
+    if not left or not right:
+        return None
+    words = left.words - right.words - first, right.words - left.words - second
+    seen = frozenset(terms(report)) - first - second
+    if (
+        not words[0] - second
+        or not words[1] - first
+        or not any(
+            item & other and item & seen for item, other in zip(words, (second, first), strict=True)
+        )
+    ):
+        return None
+    details = left._replace(words=words[0]), right._replace(words=words[1])
+    return RelatedActions(
+        (a.qualified, b.qualified), (a.path, b.path), details, (first, second), seen
+    )

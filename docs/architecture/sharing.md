@@ -356,7 +356,11 @@ So does an operation its spec keeps to a role or a subject (`LiveReach.audience_
 the audience reads as a viewer and is no subject, whatever the caller holds. A live
 source's rows carry no user, so a token pinned to one user is refused `live.query`, while
 a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per request from
+(`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+`memory.record.history`, whose records are keyed without a user: for an audience they
+serve the records, and versions, written for no one user that both the caller and the
+audience read, and refuse a query with a time field, whose past-time block counts nothing
+the audience cut. What the audience reads is read once per request from
 the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
@@ -364,10 +368,12 @@ search, count instead: their ranked reads also rank the namespaces the audience 
 which the gate noted after the caller's own check passed, serve none of their rows, and
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
-caller reads and the audience does not, read the same way
-([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
-also cost it what no count covers (the mirrored copies of the namespaces it reads, the
-memories of one user, the rows of a label set that carries items). An answer that lost no
+caller reads and the audience does not, ranked by their vector reads alone
+([labels](labels.md#reading-a-shadow)), and so do the two record reads, for the records
+their page would have held and the versions of the record asked. Such a leg stays
+`searched` unless the audience also cost it what no count covers (the mirrored copies of
+the namespaces it reads, the memories or records of one user, the rows of a label set that
+carries items). An answer that lost no
 candidate reads complete for the audience, and the summary never states either count
 ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority
@@ -560,9 +566,11 @@ hidden value:
   grep line cut around its match, a title a labelled list or a declassification's dry run
   cut to its answer's bound) also masks the part of a value it begins or ends with on each
   cut side, at least three characters, as the cut can split a value in two; a whole value
-  such as a title or a tag masks only whole spellings. A person value also matches its
-  handle, an address its key. When the item's values are more than one read takes, its
-  texts read `masked` whole;
+  such as a title or a tag masks only whole spellings. Spellings that overlap in a text
+  read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
+  and the text is counted under the class of each that does not lie inside another. A
+  person value also matches its handle, an address its key. When the item's values are
+  more than one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -580,7 +588,8 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values;
+  as `["masked"]` there too, and each other string by the row's own hidden values, whole
+  when it holds one longer than 1,024 characters;
 - in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
   under the names the record's namespace hides: an identity attribute whose name, or the
   column of the catalogue's live operation it is read from, is the field's reads
@@ -633,7 +642,11 @@ marks of a repository document read and the sections that describe a symbol, mas
 before its budget counts them), a citation check's discussion, the passage around
 each quote a correction's citations are served with (cut on both sides), the title,
 description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
-the title of each document `governance.labelled_list` names (a listed row, a cited item, a
+the documents a decision's answers name: those that rest on it (`decision.record`,
+`decision.outcome`, `memory.backlinks`) and the one it was mined from (a search's quote,
+the source of a decision history and of a proposed revision, the review queue's item with
+no turn around a quote of a revision whose text or turn lines spell a hidden value), the
+title of each document `governance.labelled_list` names (a listed row, a cited item, a
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
@@ -698,18 +711,21 @@ live leg whose rows cannot be masked reads `unavailable: reach_unverified`. A st
 knowledge entries cannot be masked serves none of them, and `degraded` names
 `memory.stack: knowledge_dropped`; a search whose linked items cannot be masked expands no
 hit, its `links_expand` leg reads `unavailable` and `degraded` names
-`search: links_expand_dropped`. Off a collection a role that cannot be read is no admin's:
-a caller whose check as an admin of the namespace cannot be verified, and a bot, a trusted
-caller or a person audience whose role by its grants cannot be read, read the classes the
-grant maps list and never every class, and a service account whose own grant cannot be
-read takes no role from its creator. A read that masks is then served, with those classes.
-A read that refuses a hidden class (the reads above that mask nothing, a facet filter and
-an original file's download) answers 503 `field_classes_unavailable` where the class is
-hidden only in namespaces read that way, as the request may read it and the call can be
-sent again, and its 403 where a class is hidden in a namespace whose roles were all read.
-No class is written until every live replica masks
-([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
-was masked, by class and surface.
+`search: links_expand_dropped`; a decision's answers whose documents cannot be masked
+serve no title, topic or turn of them, and `degraded` names the read left out
+(`resting_documents_unread`, `decision_trust: item_facts_unread`,
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Off a
+collection a role that cannot be read is no admin's: a caller whose check as an admin of
+the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
+role by its grants cannot be read, read the classes the grant maps list and never every
+class, and a service account whose own grant cannot be read takes no role from its
+creator. A read that masks is then served, with those classes. A read that refuses a
+hidden class (the reads above that mask nothing, a facet filter and an original file's
+download) answers 503 `field_classes_unavailable` where the class is hidden only in
+namespaces read that way, as the request may read it and the call can be sent again, and
+its 403 where a class is hidden in a namespace whose roles were all read. No class is
+written until every live replica masks ([rolling upgrades](rolling-upgrades.md), rule
+777). `loom.read.masked_values` counts what was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through

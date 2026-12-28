@@ -56,6 +56,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
 };
 const STEPS: Record<MatchStep, string> = {
   email: "found from the email (stored beside it, or in the participant's stored identity)",
+  directory: "found from the email in the source's user directory",
   slack_id: "found from the email by the Slack workspace",
   supplied: "given",
 };
@@ -1231,6 +1232,11 @@ function PreviewStep({
                 onCheckedChange={() => onSuggest(s.label)}
               />
               {s.sample_turn && <p className="ml-6 text-xs text-text-muted">“{s.sample_turn}”</p>}
+              {s.upstream_id && (
+                <p className="ml-6 text-xs text-text-muted">
+                  Account {s.upstream_id}: add it under Accounts in other sources to search its items.
+                </p>
+              )}
             </div>
           ))}
         </fieldset>

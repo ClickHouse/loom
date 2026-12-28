@@ -48,7 +48,7 @@ class _Parts:
         if sql == budget.PARTS:
             return {"parts": self.tables.get(p["table"], 0)}
         if sql == budget.MAX_PARTS:
-            return {"own": self.limits.get(p["table"], ""), "server": 100_000}
+            return {"engine": "MergeTree", "own": self.limits.get(p["table"], ""), "plain": 100_000}
         assert sql == budget.ORG_PARTS, sql
         return {"parts": self.orgs.get(p["table"], 0)}
 

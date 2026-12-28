@@ -5,9 +5,11 @@ history), and what an erasure of them would change (docs/architecture/speaker-er
 The person's upstream ids are resolved before any block, each with the step that found it:
 a chat member id a map stores beside one of the person's emails (S8) or a chat
 workspace's lookup answers for an email, a chat member id or a code-host, tracker or wiki
-user id held by a participant whose stored identity holds an email's person key (S10),
-and each id the request gives, the code-host logins and the code-host, tracker and wiki
-user ids among them; a chat member id the request leaves out is none of them. Every block
+user id held by a participant whose stored identity holds an email's person key (S10), a
+code-host, tracker or wiki user id a source's user directory holds under one of the
+emails, read with that source's own credential (`person_directory.lookup`), and each id
+the request gives, the code-host logins and the code-host, tracker and wiki user ids
+among them; a chat member id the request leaves out is none of them. Every block
 matches documents by the person's keys, every chat member id and user id among them, as
 an erasure built from the answer does, and in a repository's namespace lists the
 change-history rows of the person's code-host logins, each login answered as those rows
@@ -117,7 +119,8 @@ from server.erasure.store.speaker_items import Item, dumps, key_text
 from server.knowledge.app import identity_stream, legal_holds, person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
-from server.knowledge.domain.discussion import normalize_name
+from server.knowledge.domain.discussion import Participant, normalize_name
+from server.knowledge.domain.kinds.base import KindSpec
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, hold_label
 from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.app import entity_key, speaker_decisions
@@ -135,7 +138,7 @@ MAX_DECISIONS_LISTED = 500  # not a setting: quoting and naming decisions listed
 PREVIEW_CONCURRENCY = 4  # not a setting: namespace blocks at once (~25 MB each)
 PREVIEW_DEADLINE_S = 20.0  # not a setting: no block starts after it
 PENDING_SCAN = 2000  # not a setting: unmapped heads a names preview reads per namespace
-LABEL_SCAN = 500  # not a setting: speaker labels a suggestion reads per unchecked source
+LABEL_SCAN = 500  # not a setting: speaker labels a suggestion reads per source scanned
 # not a setting: the share of PREVIEW_DEADLINE_S the lookups of the person's ids and their
 # names take; the blocks keep the rest
 LOOKUP_S = 10.0
@@ -377,12 +380,18 @@ class _Ids:
     stored_in: frozenset[str]
     logins: tuple[str, ...]  # the code-host logins given, as the histories searched write them
     # The ids given that key the authors of their kind's items (`sm.keys_items`), then
-    # those S10 found that none of them is
+    # those S10 found, then those a source's user directory found, that none before is
     items: tuple[sm.MatchedId, ...]
     names: Mapping[str, str]  # chat member id -> the name its account shows now
     # ns -> its chat sources whose workspace's names were not read in full: a member id
     # with no name may have one there
     names_unread: Mapping[str, tuple[str, ...]]
+    # (kind, id) of each item id a source's user directory found -> the login or name the
+    # directory holds for it
+    account_names: Mapping[tuple[str, str], str]
+    # ns -> its sources whose user directory was not read in full: an account of the
+    # person's there may not be found
+    directory_unread: Mapping[str, tuple[str, ...]]
     repositories: Mapping[str, str]  # a searched repository namespace -> its repository
     # The chat member ids found from an email, as a block that answers them lists them
     resolved: tuple[SpeakerResolved, ...]
@@ -445,13 +454,32 @@ def _logins(input: ErasureSpeakerPreviewInput) -> tuple[str, ...]:
     )
 
 
-def _item_ids(input: ErasureSpeakerPreviewInput) -> tuple[sm.MatchedId, ...]:
-    """The upstream ids given that key the authors of their kind's items, each once."""
-    return tuple(
-        sm.MatchedId(kind, ident, "supplied")
-        for kind, ident in _upstream(input)
-        if sm.keys_items(kind, ident)
-    )
+def _item_ids(input: ErasureSpeakerPreviewInput) -> list[tuple[str, str]]:
+    """The upstream ids given that key the authors of their kind's items, each once, as
+    (kind, id)."""
+    return [(kind, ident) for kind, ident in _upstream(input) if sm.keys_items(kind, ident)]
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectoryId:
+    """A user id a source's user directory holds under one of the person's emails, as its
+    kind's maps store it, with the login or name the directory holds for it."""
+
+    namespace: str
+    kind: str
+    id: str
+    name: str
+
+
+def _directory_ids(directory: person_directory.Directory) -> list[_DirectoryId]:
+    """Each account the sources' directories found, in the namespace of the source that
+    found it; an id its kind's maps never store keys no one, and is left out."""
+    return [
+        _DirectoryId(ns, a.kind, ident, a.name)
+        for (ns, _), accounts in sorted(directory.found.items())
+        for a in accounts
+        if (ident := sm.item_id(a.kind, a.id))
+    ]
 
 
 def _spelled(logins: Sequence[str], stored: Iterable[str]) -> tuple[str, ...]:
@@ -515,17 +543,17 @@ def _within_request(
     input: ErasureSpeakerPreviewInput,
     namespaces: Sequence[str],
     stored: Sequence[docs.StoredId],
-    upstream: Sequence[docs.IdentifiedId],
+    upstream: Iterable[docs.IdentifiedId | _DirectoryId],
     slack: docs.SlackResolution,
 ) -> tuple[list[str], frozenset[str]]:
     """(the namespaces searched, those left unsearched): each namespace in turn while the
     chat member ids given, with those its maps store beside an email or on a participant
     whose identity holds an email's key (S8, S10) and its workspaces' lookups found, and
-    the upstream ids given, with those S10 found there (`upstream`), each with those of
-    the namespaces before it number at most MAX_IDENTIFIERS, the most of a kind an erasure
-    request takes. Every one keys every block and the request, so a namespace that would
-    take them past it is left out whole, never searched by part of the person's ids. An id
-    left out is none of them."""
+    the upstream ids given, with those S10 or its sources' user directories found there
+    (`upstream`), each with those of the namespaces before it number at most
+    MAX_IDENTIFIERS, the most of a kind an erasure request takes. Every one keys every
+    block and the request, so a namespace that would take them past it is left out whole,
+    never searched by part of the person's ids. An id left out is none of them."""
     left_out = set(input.identifiers.left_out_slack_user_ids)
     chat: dict[str, set[str]] = {}
     for r in stored:
@@ -555,6 +583,7 @@ async def _resolve(
     stored_rows: Sequence[docs.StoredId],
     identified: docs.IdentifiedIds,
     slack: docs.SlackResolution,
+    directory: person_directory.Directory,
     searched: Collection[str],
     logins: tuple[str, ...],
     repositories: Mapping[str, str],
@@ -565,11 +594,12 @@ async def _resolve(
     read on a participant whose identity holds an email's key and a workspace's lookup
     found in the namespaces `searched`, none the request leaves out; S10's are found by
     their email as S8's are. The item ids given, then each other upstream id S10 read
-    there that none of them is, found by email too. Each workspace that answered and that
-    a namespace in `searched` reads is asked every id's name, side by side, by
-    `deadline`. A chat source whose workspace did not answer, or whose names pass was not
-    read in full, reads no names: a member id may be one of its members, so whether it
-    has a name in that namespace is not known."""
+    there that none of them is, found by email too, then each one the user directory of a
+    source there holds under an email (`sm.resolve_item_ids`), with the login or name it
+    holds. Each workspace that answered and that a namespace in `searched` reads is asked
+    every id's name, side by side, by `deadline`. A chat source whose workspace did not
+    answer, or whose names pass was not read in full, reads no names: a member id may be
+    one of its members, so whether it has a name in that namespace is not known."""
     left_out = frozenset(input.identifiers.left_out_slack_user_ids)
 
     def kept_of(rows: Sequence[docs.StoredId]) -> list[docs.StoredId]:
@@ -578,9 +608,14 @@ async def _resolve(
     by_identity = kept_of(identified.member_ids)
     kept = [*kept_of(stored_rows), *by_identity]
     upstream = {(u.kind, u.id) for u in identified.upstream_ids if u.namespace in searched}
-    given = _item_ids(input)
-    found_only = upstream - {(m.kind, m.id) for m in given}
-    items = (*given, *(sm.MatchedId(k, i, "email") for k, i in sorted(found_only)))
+    listed = [d for d in _directory_ids(directory) if d.namespace in searched]
+    items = sm.resolve_item_ids(_item_ids(input), upstream, {(d.kind, d.id) for d in listed})
+    account_names: dict[tuple[str, str], str] = {}
+    for d in listed:
+        account_names.setdefault((d.kind, d.id), d.name)
+    directory_unread: dict[str, list[str]] = {}
+    for ns, name in sorted(directory.unread):
+        directory_unread.setdefault(ns, []).append(name)
     stored: dict[str, set[str]] = {}
     for r in kept:
         stored.setdefault(r.email, set()).add(r.id)
@@ -619,6 +654,8 @@ async def _resolve(
         items=items,
         names=names,
         names_unread={ns: tuple(sorted(n)) for ns, n in names_unread.items()},
+        account_names=account_names,
+        directory_unread={ns: tuple(n) for ns, n in directory_unread.items()},
         repositories=repositories,
         resolved=_resolved(lookups, stored),
         identified=frozenset((sm.CHAT_KIND, r.id) for r in by_identity) | upstream,
@@ -744,8 +781,11 @@ async def speaker_preview(
     preview_id = str(uuid.uuid4())
     record = speaker_items.PreviewWriter(org, preview_id)
     srcs = await docs.sources_of(org, searched)
-    slack = await docs.resolve_slack_org(
-        srcs, emails, names_wanted=bool(given.slack_user_ids), deadline=lookups_by
+    slack, directory = await asyncio.gather(
+        docs.resolve_slack_org(
+            srcs, emails, names_wanted=bool(given.slack_user_ids), deadline=lookups_by
+        ),
+        person_directory.lookup(srcs.served, emails, deadline=lookups_by),
     )
     # One whose copies in its mirror were not counted (`docs.MAX_MIRRORS_COUNTED`) is left
     # unsearched too.
@@ -753,7 +793,7 @@ async def speaker_preview(
         input,
         [ns for ns in searched if ns not in srcs.uncounted],
         [*stored, *identified.member_ids],
-        identified.upstream_ids,
+        [*identified.upstream_ids, *_directory_ids(directory)],
         slack,
     )
     in_search = frozenset(searched)
@@ -766,6 +806,7 @@ async def speaker_preview(
         stored,
         identified,
         slack,
+        directory,
         in_search,
         spelled,
         searched_repositories,
@@ -1870,18 +1911,26 @@ def _names_lines(ctx: _Ctx, ns: str, matched: Sequence[sm.MatchedId]) -> list[Sp
 
 def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerUnchecked]:
     """A source the identifiers given cannot search: its items key authors by an id of a
-    kind of which the request gives, and S10 found, none (`KindSpec.author_id_form`), or
-    some or all of them name authors by display name alone. A request of names and chat
-    member ids alone searches by label, so it is answered such a line only for a kind
-    whose turns carry no names (`KindSpec.names_authors`)."""
+    kind of which the request gives, and S10 and the sources' user directories found,
+    none (`KindSpec.author_id_form`), or some or all of them name authors by display name
+    alone. A source whose items key authors by id and whose own directory was not read
+    is a `directory_unreadable` line instead, whatever ids were found: an account of the
+    person's there may be missed. A request of names and chat member ids alone searches by
+    label, so it is answered such a line only for a kind whose turns carry no names
+    (`KindSpec.names_authors`); and the names given search the items that name their
+    authors by display name, so a request with names is answered no line for those."""
     by_label = not (person.emails or ctx.input.identifiers.upstream_ids)
-    given = {m.kind for m in ctx.ids.items}  # S10's ids among them
+    given = {m.kind for m in ctx.ids.items}  # S10's and the directories' ids among them
+    unread = ctx.ids.directory_unread.get(ns, ())
     out: list[SpeakerUnchecked] = []
     for s in ctx.sources_in(ns).served:
         spec = source_kinds.spec(s.kind)
         if spec is None or not spec.author_id_form or (by_label and spec.names_authors):
             continue
         keyed = spec.authors_keyed(s.items)
+        if keyed != "none" and s.name in unread:
+            out.append(_directory_line(_source_label(ctx, ns, s.name), s.name, spec))
+            continue
         if keyed == "all" and s.kind in given:
             continue
         label = _source_label(ctx, ns, s.name)
@@ -1897,6 +1946,8 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
                 f"not find the person's items there. Give the id as {spec.author_id_form}, "
                 "or add the name as it appears there, to search them."
             )
+        elif person.names and spec.names_authors:
+            continue  # the names given search the items named by display name
         else:
             some = "some of its items name" if keyed == "some" else "its items name"
             why = (
@@ -1910,6 +1961,19 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
             )
         )
     return out
+
+
+def _directory_line(label: str, name: str, spec: KindSpec) -> SpeakerUnchecked:
+    """A source whose items key their authors by account id, whose user directory could
+    not be read under the emails."""
+    return SpeakerUnchecked(
+        source_name=name,
+        documents=None,
+        reason="directory_unreadable",
+        hint=f"{label}: Loom couldn't read the source's user directory, so the person's "
+        "account there was not looked up by email. Preview again, or give the id as "
+        f"{spec.author_id_form} to search their items there.",
+    )
 
 
 # ============================================================
@@ -1995,7 +2059,10 @@ def _matched_ids(
         uid = _uid(m.kind, m.id)
         shown = sorted(labels.get(uid, ()))
         chat = m.kind == sm.CHAT_KIND
-        current = ctx.ids.names.get(m.id, "") if chat else ""
+        # A chat member's name now, or the login or name a source's directory holds
+        current = (
+            ctx.ids.names.get(m.id, "") if chat else ctx.ids.account_names.get((m.kind, m.id), "")
+        )
         out.append(
             SpeakerMatchedId(
                 kind=m.kind,
@@ -2129,18 +2196,32 @@ async def _suggestions(
     unchecked: Sequence[SpeakerUnchecked],
 ) -> list[SpeakerNameSuggestion]:
     """Labels the person's email or Slack matches carry that the names given lack, and
-    labels of unchecked sources that resemble the person; each with its item count per
-    source and a sample turn, never a bot's or an app's. A suggestion matches nothing
-    until it is added as a name."""
+    labels that resemble the person of the unchecked sources and of every other source of
+    an upstream kind; each with its item count per source, a sample turn and the upstream
+    id its sampled participant holds, never a bot's or an app's. A suggestion matches
+    nothing until it is added as a name, or its id as an upstream id."""
     org = ctx.input.org
     candidates = {k for k in labels_seen if k not in person.names}
-    # The sources with documents not checked, and those whose items no email or id finds.
-    names = sorted({u.source_name for u in unchecked if u.documents or u.reason == "no_author_ids"})
-    if names:
-        for key in await docs.top_labels(org, ns, source_names=names, per_source=LABEL_SCAN):
-            label = key.removeprefix("name:")
-            if label not in person.names and sm.resembles(label, ctx.given):
-                candidates.add(label)
+    # The sources with documents not checked, and those whose items no email or id finds,
+    # their user directory unread among them.
+    unread = ctx.ids.directory_unread.get(ns, ())
+    names = {
+        u.source_name
+        for u in unchecked
+        if u.documents
+        or u.reason == "no_author_ids"
+        or (u.reason == "directory_unreadable" and u.source_name in unread)
+    }
+    # A source the ids found key in full answers no line, but a second account of the
+    # person's there, which its user directory holds under no email given, is found by its
+    # label alone.
+    keyed = {s.name for s in ctx.sources_in(ns).served if s.kind in sm.UPSTREAM_KINDS} - names
+    of_unchecked, of_keyed = await asyncio.gather(
+        _resembling(ctx, ns, person, names), _resembling(ctx, ns, person, keyed)
+    )
+    candidates |= of_unchecked
+    others = of_keyed - candidates
+    candidates |= others
     if not candidates:
         return []
     counted = await docs.label_counts(org, ns, sorted(f"name:{c}" for c in candidates))
@@ -2148,34 +2229,65 @@ async def _suggestions(
     for row in counted:
         by_label.setdefault(row.label.removeprefix("name:"), []).append(row)
     ranked = sorted(by_label.items(), key=lambda kv: (-sum(r.items for r in kv[1]), kv[0]))
-    # Sampled past the bound and cut after the bots are dropped, so a bot among the top
-    # labels does not shorten the list.
+    # Sampled past the bound and cut after the bots, and the keyed sources' labels of an
+    # account already found, are dropped, so neither among the top labels shortens the list.
     ranked = ranked[:SUGGESTIONS_SAMPLED]
     samples, bots = await _samples(ctx, ns, {label: rows[0] for label, rows in ranked})
-    ranked = [(label, rows) for label, rows in ranked if label not in bots][: sm.MAX_SUGGESTIONS]
-    return [
-        SpeakerNameSuggestion(
-            label=samples.get(label, (label, ""))[0],
-            sources=[
-                SpeakerSuggestionSource(name=r.source_tag.removeprefix("source:"), items=r.items)
-                for r in sorted(rows, key=lambda r: (-r.items, r.source_tag))
-            ],
-            sample_turn=samples.get(label, ("", ""))[1],
+    found = set(ctx.ids.item_uids)
+    dropped = bots | {k for k, s in samples.items() if k in others and s.upstream_id in found}
+    ranked = [(label, rows) for label, rows in ranked if label not in dropped][: sm.MAX_SUGGESTIONS]
+    out: list[SpeakerNameSuggestion] = []
+    for label, rows in ranked:
+        sample = samples.get(label, _Sample(label, ""))
+        sources = [
+            SpeakerSuggestionSource(name=r.source_tag.removeprefix("source:"), items=r.items)
+            for r in sorted(rows, key=lambda r: (-r.items, r.source_tag))
+        ]
+        out.append(
+            SpeakerNameSuggestion(
+                label=sample.label,
+                sources=sources,
+                sample_turn=sample.turn,
+                upstream_id=sample.upstream_id,
+            )
         )
-        for label, rows in ranked
-    ]
+    return out
+
+
+async def _resembling(
+    ctx: _Ctx, ns: str, person: sm.ClearPerson, names: Collection[str]
+) -> set[str]:
+    """The labels of the sources `names` that resemble a name given or an email's local
+    part and are none of the names given."""
+    if not names:
+        return set()
+    keys = await docs.top_labels(
+        ctx.input.org, ns, source_names=sorted(names), per_source=LABEL_SCAN
+    )
+    labels = (key.removeprefix("name:") for key in keys)
+    return {k for k in labels if k not in person.names and sm.resembles(k, ctx.given)}
+
+
+@dataclass(frozen=True, slots=True)
+class _Sample:
+    label: str  # as a turn, or the participant list, writes it
+    turn: str  # the turn's first words; '' where the label only attends
+    # The sampled participant's user id as a request gives it (`<kind>:<id>`), '' where it
+    # keeps none of a kind whose items key their authors by one
+    upstream_id: str = ""
 
 
 async def _samples(
     ctx: _Ctx, ns: str, picked: Mapping[str, docs.LabelCount]
-) -> tuple[dict[str, tuple[str, str]], set[str]]:
-    """(normalized label -> (the label as a turn writes it, that turn's first words), from
-    one sampled document a label, or where the label only attends there its spelling on
-    the participant list and no words; the labels whose sampled participant its map marks
-    as a bot or an app, as a chat sync does from the workspace's member directory)."""
+) -> tuple[dict[str, _Sample], set[str]]:
+    """(normalized label -> its sample, from one sampled document a label: the turn where
+    it speaks, or where the label only attends there its spelling on the participant list
+    and no words, with the user id its participant holds; the labels whose sampled
+    participant its map marks as a bot or an app, as a chat sync does from the
+    workspace's member directory)."""
     uris = sorted({r.sample_uri for r in picked.values()})
     loaded = await docs.load_current(ctx.input.org, ns, uris)
-    out: dict[str, tuple[str, str]] = {}
+    out: dict[str, _Sample] = {}
     bots: set[str] = set()
     for label, row in picked.items():
         d = loaded.get(row.sample_uri)
@@ -2185,13 +2297,23 @@ async def _samples(
         turn = next((t for t in d.turn_map.turns if normalize_name(t.speaker) == label), None)
         p = next((p for p in people if normalize_name(p.name) == label), None)
         if turn is not None:
-            out[label] = (turn.speaker, sm.turn_body(d.text, turn)[: sm.SAMPLE_CHARS])
             p = people[turn.speaker_ref] if 0 <= turn.speaker_ref < len(people) else p
+            body = sm.turn_body(d.text, turn)[: sm.SAMPLE_CHARS]
+            out[label] = _Sample(turn.speaker, body, _suggested_id(p))
         elif p is not None:
-            out[label] = (p.name, "")
+            out[label] = _Sample(p.name, "", _suggested_id(p))
         if p is not None and p.non_human:
             bots.add(label)
     return out, bots
+
+
+def _suggested_id(p: Participant | None) -> str:
+    """The participant's user id as `identifiers.upstream_ids` takes it, '' for none of a
+    kind whose items key their authors by one (a chat member id is given apart)."""
+    if p is None or p.store_kind not in sm.UPSTREAM_KINDS:
+        return ""
+    ident = sm.item_id(p.store_kind, p.store_id)
+    return _uid(p.store_kind, ident) if ident else ""
 
 
 async def _titles(
@@ -2242,13 +2364,14 @@ async def _light_block(
     matched: Sequence[sm.MatchedId],
 ) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
     """A namespace no turn map of which names the person: what could not be checked,
-    suggestions when something could not, the titles that may name them, the decisions a
-    stored record of which holds the person's keys as owner or decision maker, which a
-    confirmation reads there as in a full block, and what the block answers beside
-    documents; with the decisions' rows of the preview record, and the block's finder,
-    which holds the rows found from the person's items behind its mirror lines."""
+    suggestions when something could not or a source of an upstream kind may hold another
+    account of theirs, the titles that may name them, the decisions a stored record of
+    which holds the person's keys as owner or decision maker, which a confirmation reads
+    there as in a full block, and what the block answers beside documents; with the
+    decisions' rows of the preview record, and the block's finder, which holds the rows
+    found from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
-    suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked) if unchecked else []
+    suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked)
     block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles))
     await _holding(ctx, block, ns)
     await _judge_block(ctx, block)

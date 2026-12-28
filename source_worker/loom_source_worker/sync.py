@@ -131,11 +131,13 @@ listing (`conformance.harness.qualify`): its recorded fixtures, then live checks
 the upstream, within QUALIFY_BUDGET_S. Each call a live check makes of the reader is a
 step of the turn's share. What ends the turn at a step (an upstream rate limit, a stop,
 a lost claim) ends it once the report is made, and no live check after it calls the
-upstream. The turn's last commit carries the report as `qualification`. A harness that
-fails costs the turn nothing: the report says so. When a mirrored source's `qualify`
-names a `canary` and the report passes `document_permissions`, the turn puts that access
-probe before the listing, keeps its id out of the absence check, and its last commit says
-whether the put was stored (`canary_put`); the server reads it and retires it.
+upstream. The turn's last commit carries the report as `qualification`, with its
+`person_listing` result only for a server that lists `person_listing` among its
+`server_features`. A harness that fails costs the turn nothing: the report says so. When a
+mirrored source's `qualify` names a `canary` and the report passes `document_permissions`,
+the turn puts that access probe before the listing, keeps its id out of the absence check,
+and its last commit says whether the put was stored (`canary_put`); the server reads it
+and retires it.
 
 Every last commit to a server that lists `contract_declared` carries the contract the
 bound spec declares (`conformance.contract`) as `contract`, so a commit an older server
@@ -1234,6 +1236,8 @@ class _Turn(_Paced):
         # never sent one.
         qualify = source.get("qualify")
         self._qualify = isinstance(qualify, dict) and CONTRACT_V2 in features
+        # Whether the server reads a report's `person_listing` result.
+        self._person_listing = harness.PERSON_LISTING in features
         # Whether the turn binds a revision of the spec, which it qualifies and never lists.
         self._revision_turn = isinstance(qualify, dict) and qualify.get("revision") is True
         # When the turn stops reading: its last commit's reserve before the claim ends,
@@ -1644,7 +1648,7 @@ class _Turn(_Paced):
         if done and not self._absence_retires:
             arguments["absence_retires"] = False
         if done and self._qualification is not None:
-            arguments["qualification"] = self._qualification
+            arguments["qualification"] = harness.served(self._qualification, self._person_listing)
             if self._link_check is not None:
                 arguments["link_pattern_check"] = self._link_check
         if done and self._canary is not None:
