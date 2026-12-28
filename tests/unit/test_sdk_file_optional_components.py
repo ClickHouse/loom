@@ -578,3 +578,18 @@ def test_a_mapping_method_can_also_duplicate_the_positional_argument(change: str
     read = _VALUES.replace("parse_address(fragment)", "parse_address(fragment, **opts)")
     writer = _FORWARD.replace("self.parts =", f"{change}\n        self.parts =")
     _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+def test_a_parser_can_reject_an_option_alongside_a_positional_component() -> None:
+    read = _VALUES.replace("parse_address(fragment)", "parse_address(fragment, **opts)").replace(
+        "return Fields",
+        "for key in opts:\n        if key == 'format': raise TypeError(key)\n    return Fields",
+    )
+    writer = _FORWARD.replace("self.parts =", "options['format'] = 'ascii'\n        self.parts =")
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+    _check(
+        {_WRITER: writer, _LOADER: read.replace("'format'", "'scheme'")},
+        _QUERY,
+        _EXPECT,
+        links=_LINKS,
+    )

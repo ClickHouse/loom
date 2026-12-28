@@ -422,25 +422,22 @@ def _input(
     caller: ast.FunctionDef,
 ) -> bool:
     init = caller.args
-    setup = _body(caller)[:-1]
     parameter = fn.args.args[0].arg
-    sent = _option_keys(setup, init.kwarg.arg, set()) if init.kwarg and fn.args.kwarg else {}
+    positional = parameter == field
+    # Only strings reach a conditional store. A positional None cannot take that path.
+    if positional and isinstance(_body(caller)[-1], ast.If):
+        return False
+    if not fn.args.kwarg:
+        return positional
+    if not init.kwarg or names[fn.args.kwarg.arg] != 1:
+        return False
+    if not positional and field in {a.arg for a in (*init.args, *init.kwonlyargs)}:
+        return False
+    setup = _body(caller)[:-1]
+    sent = _option_keys(setup, init.kwarg.arg, set() if positional else {field})
     # A positional argument cannot also be supplied through a keyword mapping.
     if parameter in sent:
         return False
-    if parameter == field:
-        if init.kwarg and fn.args.kwarg and _changes(setup, init.kwarg.arg, field, sent):
-            return False
-        # The conditional store accepts only strings. None cannot take that path.
-        return not isinstance(_body(caller)[-1], ast.If)
-    if (
-        not fn.args.kwarg
-        or names[fn.args.kwarg.arg] != 1
-        or not init.kwarg
-        or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
-    ):
-        return False
-    sent[field] = 0
     steps = _body(fn)[:-1]
     received = _option_keys(steps, fn.args.kwarg.arg, set(sent))
     # A change after conversion can still affect a guard before the return.
@@ -448,6 +445,8 @@ def _input(
         steps, fn.args.kwarg.arg, field, received
     ):
         return False
+    if positional:
+        return True
     # A mapping lookup must distinguish an empty value from a missing one.
     for step in before:
         name, value = _assigned(step)
