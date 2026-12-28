@@ -1,11 +1,12 @@
 """A content slice's IVF lists (server/knowledge/domain/vector_lists.py): list ids carry
-their generation, only the newest complete generation is read, each vector joins its
-nearest centre's list and never a zero centre's unless every centre is zero, whatever its
-batch and at a near tie too, scored a block at a time, a batch codes again exactly the versions it restores, narrows or widens, and the
-close of one that did not land codes again those it moved while they stay live. A training
-builds the generation after the newest complete one, never generation 0, once its slice is
-due; it merges every list below the minimum and puts about the square root of the lists
-above them; a recompute sets each list to its rows' unit mean, an empty one to zero."""
+their generation, only the newest complete generation is read, each vector joins its nearest
+centre's list and never a zero centre's unless every centre is zero, whatever its batch and
+at a near tie too, scored a block at a time, a batch codes again exactly the versions it
+restores, narrows or widens, and the close of one that did not land codes again those it
+moved while they stay live. A training builds the generation after the newest complete one,
+never generation 0, once its slice is due; it merges every list below the minimum and puts
+about the square root of the lists above them; a recompute sets each list to its rows' unit
+mean, an empty one to zero."""
 
 from __future__ import annotations
 

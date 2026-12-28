@@ -9,7 +9,8 @@ training's generation and mark are cleaned up by the next check, whether or not 
 is due; a namespace that moves trains nothing; a narrowing written after the new centres
 wins over the re-list, and the second pass codes a row that landed during the first; a
 recompute skips a slice with a live mark and sets each centre to what its list keeps; and
-the coverage check codes exactly the vectors that have no code row, off one anti-join."""
+the coverage check codes exactly the vectors that have no code row, their keys read off one
+anti-join."""
 
 from __future__ import annotations
 
@@ -476,7 +477,7 @@ async def test_a_recompute_skips_a_slice_with_a_live_mark_then_sets_each_centre_
 async def test_the_coverage_check_codes_exactly_the_vectors_with_no_code_row(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A page a row: the vectors still come off one anti-join.
+    # A page a row: the keys still come off one anti-join, and each page reads its vector.
     monkeypatch.setattr(settings, "content_relist_page_rows", 1)
     statements: list[str] = []
     fixed_rows = ch_stream.fixed_rows
@@ -501,7 +502,7 @@ async def test_the_coverage_check_codes_exactly_the_vectors_with_no_code_row(
     )
     statements.clear()
     assert await vt.cover(shard, entry) == 2
-    assert statements == ["/* content:uncoded_vectors "]
+    assert statements == ["/* content:uncoded_vectors "] + ["/* content:uncoded_page "] * 2
     after = await _codes(entry)
 
     def sent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

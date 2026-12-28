@@ -4006,9 +4006,9 @@ class KnowledgeSettings(BaseModel):
     # a check counts the slice's code rows.
     content_training_check_seconds: Annotated[float, LIVE] = Field(default=600.0, gt=0)
     # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
-    # dimensions. A training gives a slice at most one list per 76 of them. A process runs
-    # one training at a time, which holds its sample and about half as much again in
-    # k-means' temporaries: keep that within the memory a writer process can spare.
+    # dimensions. A training gives a slice at most one list per 76 of them. A server's
+    # processes run one sample and k-means at a time, which hold the sample and about half
+    # as much again: keep that within the memory a pod spares beside its web processes.
     content_training_sample_rows: Annotated[int, LIVE] = Field(default=1_048_576, ge=1)
     # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
     # with their int8 vectors.

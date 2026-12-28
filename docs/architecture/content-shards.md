@@ -809,10 +809,10 @@ The writer of a namespace's lowest bucket on a shard trains that shard's slice, 
 bucket's lease (`server/knowledge/app/vector_training.py`). A batch starts a check of the
 slice once `content_training_check_seconds` have passed since the last one, and a batch
 inside that window leaves its check for the window's end, so rows that land then are looked
-at though no batch follows. A process runs one check at a time, since a training holds its
-sample and k-means' temporaries. A check counts the slice's code rows by model and
-generation, one scan of `vector_codes`' key columns, and trains each space that is due, the
-serving model's and the one a switch builds (`vector_lists.due`):
+at though no batch follows. A check whose bucket lost its lease or is stopping reads
+nothing. A check counts the slice's code rows by model and generation, one scan of
+`vector_codes`' key columns, and trains each space that is due, the serving model's and the
+one a switch builds (`vector_lists.due`):
 
 - a space with no complete generation once its code rows pass `content_exhaustive_rows`;
 - a trained one once it holds `content_retrain_growth` times the rows its complete row
@@ -831,12 +831,15 @@ A training builds generation g+1 after g, the newest complete one:
    nothing. Every other generation of the space, what a stopped training left, is deleted.
 2. It samples the slice's vectors by their key's hash, 76 rows a list and at most
    `content_training_sample_rows`, and runs spherical k-means into a list per
-   `content_list_rows` code rows. A list with fewer than `content_list_min_rows` sample
-   rows is merged into its nearest, a round at a time, so each centre is the unit mean of at
+   `content_list_rows` code rows. A list with fewer than `content_list_min_rows` sample rows
+   is merged into its nearest, a round at a time, so each centre is the unit mean of at
    least that many vectors; a coarse level of about the square root of the lists' number
-   sits above them. The centres go in one insert, as int8 with a scale, and the training
-   waits the send bound: every batch that read the generations before they were visible
-   has landed, and every later batch codes into both generations.
+   sits above them. The sample and k-means hold the sample and about half as much again, so
+   a server's processes run them one at a time, under a lock on a file they share, which a
+   cancelled training's k-means holds until its thread ends; the rest of a training runs
+   beside other slices'. The centres go in one insert, as int8 with a scale, and the
+   training waits the send bound: every batch that read the generations before they were
+   visible has landed, and every later batch codes into both generations.
 3. The re-list reads g's code rows `content_relist_page_rows` at a time in key order, the
    newest row of each key with its int8 vector, read by the content versions the page
    names. Each chunk with no g+1 row at the same or a later `ins_time` is coded into g+1 by
@@ -878,10 +881,12 @@ counts in the next recompute's means and in the slice's rows.
 
 The coverage check (`vector_training.cover`) codes each vector of the namespace's live
 versions with no code row in its space's newest complete generation, by the same assignment
-and with its version's group index in its writer bucket. Its rows come off one anti-join of
-`vectors` on the code rows, read once and streamed, `content_relist_page_rows` at a time,
-with no time limit: it reads every part of the namespace's partition once, however many
-pages its rows fill. A restore's re-list and a move's check before its flip are this call.
+and with its version's group index in its writer bucket. The vectors' keys come off one
+anti-join of `vectors` on the code rows, with no time limit, which reads the key columns of
+the namespace's partition once. They go to a temporary file as fast as the response sends
+them, so the scan never waits on the coding, whose pages of `content_relist_page_rows` keys
+then read their vectors by content version. A restore's re-list and a move's check before
+its flip are this call.
 
 The sample, the re-list, the recompute and the coverage check are background scans and keep
 the default read settings; the read of the marks sends `ch.SHARD_KEYED_READ`. The deletes

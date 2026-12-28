@@ -4,12 +4,12 @@ codes again is a read by key, content version first, with the keyed-read setting
 reads of the centres keep the defaults; a code row carries its vector's sign code; a bitmap
 rebuild recomputes each row it deletes from the groups the namespace keeps, as a batch
 writes them, and binds no list longer than one form field carries. A training's scans (its
-sample, its re-list's pages, the uncoded vectors, the centre layout) keep the defaults and
-its mark read is keyed; the uncoded vectors come a page at a time off one anti-join; a
-re-listed row keeps its group index and `ins_time`; a complete
-row records its lists and rows; a training's deletes keep one generation, and a recompute
-inserts its centres before it deletes the rows they replace.
-tests/integration/test_content_writers_pg.py runs them on ClickHouse."""
+sample, its re-list's pages, the uncoded keys and their pages' vectors, the centre layout)
+keep the defaults and its mark read is keyed; the uncoded keys are read whole off one
+anti-join before each page reads its vectors by content version; a re-listed row keeps its
+group index and `ins_time`; a complete row records its lists and rows; a training's deletes
+keep one generation, and a recompute inserts its centres before it deletes the rows they
+replace. tests/integration/test_content_writers_pg.py runs them on ClickHouse."""
 
 from __future__ import annotations
 
@@ -217,6 +217,8 @@ class _Shard(_Client):
         self.streams = streams or {}
         self.done: list[tuple[str, Any]] = []
         self.external: list[Any] = []
+        # Each stream's marker as it opened and as it closed, in order.
+        self.streamed: list[tuple[str, str]] = []
 
     async def query_all(
         self,
@@ -244,7 +246,10 @@ class _Shard(_Client):
             for c in chunks:
                 yield c
 
+        name = marker.split("content:")[-1].strip()
+        self.streamed.append(("open", name))
         yield body()
+        self.streamed.append(("closed", name))
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.done.append(("insert", (table, rows)))
@@ -332,16 +337,21 @@ async def test_the_training_scans_keep_the_default_settings_and_the_mark_read_is
     assert await store.slice_rows(client, 7, 9) == {("m", 0): 12}  # type: ignore[arg-type]
     drawn = await store.sample(client, 7, 9, "m", dim=2, rows=1, of=12, seed=4)  # type: ignore[arg-type]
     assert drawn.dtype == np.int8 and drawn.tolist() == [[3, -4]]
-    assert [p async for p in store.uncoded(client, 7, 9, "m", 0, dim=2, rows=10)] == []  # type: ignore[arg-type]
+    client.streams |= {
+        "uncoded_vectors": [_uncoded_keys([0])],
+        "uncoded_page": [_uncoded_vectors([0])],
+    }
+    [page] = [p async for p in store.uncoded(client, 7, 9, "m", 0, dim=2, rows=10)]  # type: ignore[arg-type]
+    assert page.chunks.tolist() == [0]
     await store.layout(client, 7, 9, "m", 1)  # type: ignore[arg-type]
     await store.marks(client, 7, 9, [store.TRAINING])  # type: ignore[arg-type]
     by_marker = {sql.split("*/")[0].split("content:")[1]: s for sql, _, s in client.sent}
-    # The uncoded vectors' anti-join, streamed for as long as its caller codes them, has
-    # no time limit.
+    # The uncoded keys' anti-join, a scan however long, has no time limit.
     assert by_marker == {
         "slice_rows ": None,
         "training_sample ": None,
         "uncoded_vectors ": {"max_execution_time": 0},
+        "uncoded_page ": None,
         "centre_layout ": None,
         "slice_marks ": ch.SHARD_KEYED_READ,
     }
@@ -457,28 +467,56 @@ async def test_a_recompute_inserts_its_centres_then_deletes_the_rows_they_replac
     assert params["before"] == 1234 and params["generation"] == 1
 
 
-def _uncoded_rows(count: int) -> list[dict[str, Any]]:
-    return [
-        {
-            "doc_key": bytes([i]) * 16,
-            "content_version": 5,
-            "chunk": i,
-            "access_group": b"\x01" * 16,
-            "vec": [i, -i],
-        }
-        for i in range(count)
+def _uncoded_keys(chunks: list[int]) -> bytes:
+    """The anti-join's rows of `chunks`, a document each, in content versions 5 and 6."""
+    keys = np.zeros(len(chunks), dtype=store._UNCODED_KEY)
+    for i, c in enumerate(chunks):
+        keys[i] = (bytes([c]) * 16, 5 + c % 2, c, b"\x01" * 16)
+    return keys.tobytes()
+
+
+def _uncoded_vectors(chunks: list[int]) -> bytes:
+    rows = [
+        {"doc_key": bytes([c]) * 16, "content_version": 5 + c % 2, "chunk": c, "vec": [c, -c]}
+        for c in chunks
     ]
+    return _rowbinary(store._UNCODED_PAGE_ROW, 2, rows)
 
 
-async def test_the_uncoded_vectors_come_a_page_at_a_time_off_one_anti_join() -> None:
-    body = _rowbinary(store._UNCODED_ROW, 2, _uncoded_rows(5))
-    # Chunks that end inside a row and pages that end inside a chunk.
-    client = _Shard(streams={"uncoded_vectors": [body[:30], body[30:200], body[200:]]})
-    pages = [p async for p in store.uncoded(client, 7, 9, "m", 1, dim=2, rows=2)]  # type: ignore[arg-type]
-    assert [p.chunks.tolist() for p in pages] == [[0, 1], [2, 3], [4]]
-    assert pages[1].doc_keys == [b"\x02" * 16, b"\x03" * 16]
-    assert pages[2].values.dtype == np.int8 and pages[2].values.tolist() == [[4, -4]]
-    assert pages[0].groups == [b"\x01" * 16] * 2
-    [(sql, params, _)] = client.sent
+async def test_the_uncoded_keys_are_read_whole_before_each_page_reads_its_vectors() -> None:
+    keys = _uncoded_keys([0, 1, 2, 3, 4, 7, 8])
+    # Chunk 3's vector is gone, and chunk 9 is coded: its version's read returns it too.
+    vectors = _uncoded_vectors([0, 1, 2, 4, 9])
+    client = _Shard(
+        streams={
+            # Chunks that end inside a row.
+            "uncoded_vectors": [keys[:30], keys[30:200], keys[200:]],
+            "uncoded_page": [vectors[:7], vectors[7:]],
+        }
+    )
+    pages = store.uncoded(client, 7, 9, "m", 1, dim=2, rows=2)  # type: ignore[arg-type]
+    first = await anext(pages)
+    # The anti-join's response ended before the caller got its first page: coding a page
+    # never keeps it waiting.
+    assert client.streamed == [
+        ("open", "uncoded_vectors"),
+        ("closed", "uncoded_vectors"),
+        ("open", "uncoded_page"),
+        ("closed", "uncoded_page"),
+    ]
+    rest = [p async for p in pages]
+    # A key whose vector is gone is left out, and a page left with none is skipped.
+    assert [p.chunks.tolist() for p in [first, *rest]] == [[0, 1], [2], [4]]
+    assert first.doc_keys == [b"\x00" * 16, b"\x01" * 16]
+    assert first.versions.tolist() == [5, 6] and first.groups == [b"\x01" * 16] * 2
+    assert rest[1].values.dtype == np.int8 and rest[1].values.tolist() == [[4, -4]]
+    [(sql, params, settings), *reads] = client.sent
     assert sql.startswith("/* content:uncoded_vectors */") and "LIMIT {rows" not in sql
+    # The scan reads keys alone, with no time limit.
+    assert "vector" not in sql.split("*/")[1].split("FROM")[0]
+    assert settings == {"max_execution_time": 0}
     assert (params["first"], params["last"]) == store.generation_range(1)
+    # Each page reads its vectors by the content versions it names.
+    assert [r[0].split("*/")[0] for r in reads] == ["/* content:uncoded_page "] * 4
+    assert [r[1]["versions"] for r in reads] == [[5, 6], [5, 6], [5, 6], [5]]
+    assert {(r[1]["model"], r[1]["dim"], r[2]) for r in reads} == {("m", 2, None)}

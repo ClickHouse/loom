@@ -271,10 +271,11 @@ re-check fails. The writer is the only process that inserts vectors, so its leas
 embedding as it fences every other write.
 
 The writer of a namespace's lowest bucket on a shard trains that shard's slice under its
-lease: a batch starts a check of its own, at most one every `content_training_check_seconds`
-and one at a time in a process, that trains each space that is due, beside the batches, with
-its inserts sent as theirs are ([training](content-shards.md#training)). A release or a
-handover stops it, and a stopped training's generation is deleted by the next check.
+lease: a batch starts a check of its own, at most one every
+`content_training_check_seconds`, that trains each space that is due, beside the batches,
+with its inserts sent as theirs are ([training](content-shards.md#training)). A release, a
+handover or a lost lease stops it, and a stopped training's generation is deleted by the
+next check.
 
 ## A change of bucket count
 

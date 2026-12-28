@@ -1,27 +1,33 @@
 """A content slice's training (server/knowledge/app/vector_training.py), on fakes: the
-writer of the namespace's lowest bucket on a shard trains that shard's slice; a space
-trains once it is due, the serving one also once its probes were raised; a mark is live
-only while the lease that wrote it holds the same nonce; a namespace that is not `active`
-trains nothing and clears its mark; a mark whose second write fails is cleared; a check
-deletes what a training left of a space that is not due; an old generation is deleted,
-centres first and code rows after the send bound; the re-list codes each chunk with no row at
-the same or a later `ins_time` in the new generation, with the writers' assignment; and
-a recompute leaves a slice with a live mark as it is.
+writer of the namespace's lowest bucket on a shard trains that shard's slice; a space trains
+once it is due, the serving one also once its probes were raised; a check whose bucket lost
+its lease reads nothing; a mark is live only while the lease that wrote it holds the same
+nonce; a namespace that is not `active` trains nothing and clears its mark; a mark whose
+second write fails is cleared; a check deletes what a training left of a space that is not
+due; an old generation is deleted, centres first and code rows after the send bound; the
+re-list codes each chunk with no row at the same or a later `ins_time` in the new
+generation, with the writers' assignment; a recompute leaves a slice with a live mark as it
+is; and a server's processes take the training lock one at a time, for a training's sample
+and k-means alone, a cancelled one's k-means holding it until its thread ends.
 tests/integration/test_vector_training_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import os
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from server.core import content_directory, leases, rmt_carry
+from server.core import content_directory, file_lock, leases, rmt_carry, runtime_files
 from server.core.content_directory import Entry, ShardRange
 from server.knowledge.app import vector_training as vt
 from server.knowledge.domain import vector_lists
@@ -441,3 +447,137 @@ async def test_a_failed_check_is_logged_and_a_stop_ends_it_quietly(
     monkeypatch.setattr(vt, "check", stopped)
     await vt.run(_trainer())
     assert "stopped with its lease" in caplog.text
+
+
+async def test_a_check_whose_bucket_lost_its_lease_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+
+    async def generations(*_a: Any) -> list[vector_lists.Generation]:
+        read.append("generations")
+        return []
+
+    monkeypatch.setattr(store, "generations", generations)
+    with pytest.raises(vt.Stopped):
+        await vt.check(_trainer(held=False))
+    assert read == []
+
+
+def _lock_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """The training lock's file under `tmp_path`, polled every 10 ms."""
+    monkeypatch.setattr(runtime_files, "server_file", lambda name: str(tmp_path / f"loom-{name}"))
+    monkeypatch.setattr(vt, "_LOCK_POLL_S", 0.01)
+    return str(tmp_path / "loom-content-training.lock")
+
+
+def _locked(path: str) -> bool:
+    """Whether another descriptor, as another process's would, holds the lock on `path`."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        file_lock.lock_exclusive(fd)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+async def test_a_servers_processes_take_the_training_lock_one_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = _lock_path(monkeypatch, tmp_path)
+    # Another process holds it: the training waits.
+    other = os.open(path, os.O_RDWR | os.O_CREAT)
+    file_lock.lock_exclusive(other)
+    waiting = asyncio.create_task(vt._training_lock())
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    os.close(other)
+    held = await asyncio.wait_for(waiting, 1)
+    assert _locked(path)
+    # A wait cancelled while another holds it leaves nothing held.
+    second = asyncio.create_task(vt._training_lock())
+    await asyncio.sleep(0.05)
+    second.cancel()
+    await asyncio.gather(second, return_exceptions=True)
+    os.close(held)
+    assert not _locked(path)
+
+
+async def test_a_cancelled_trainings_k_means_holds_the_lock_until_its_thread_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A cancel ends the await, not the thread, which holds the sample until it returns.
+    path = _lock_path(monkeypatch, tmp_path)
+    started, finish = threading.Event(), threading.Event()
+
+    def train(*_a: Any, **_k: Any) -> vector_lists.Trained:
+        started.set()
+        finish.wait(5)
+        raise vt.Stopped()
+
+    monkeypatch.setattr(vector_lists, "train", train)
+    lock = await vt._training_lock()
+    task = asyncio.create_task(vt._k_means(_trainer(), lock, np.zeros((1, 2), np.int8), 1, 1))
+    await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _locked(path)
+    finish.set()
+    for _ in range(100):
+        if not _locked(path):
+            break
+        await asyncio.sleep(0.01)
+    assert not _locked(path)
+
+
+async def test_a_training_holds_the_lock_for_its_sample_and_k_means_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = _lock_path(monkeypatch, tmp_path)
+    seen: list[tuple[str, bool]] = []
+
+    async def width(*_a: Any) -> int:
+        return 2
+
+    async def sample(*_a: Any, **_k: Any) -> np.ndarray:
+        seen.append(("sample", _locked(path)))
+        return np.ones((40, 2), dtype=np.int8)
+
+    def train(*_a: Any, **_k: Any) -> vector_lists.Trained:
+        seen.append(("k-means", _locked(path)))
+        unit = np.asarray([[1.0, 0.0]], dtype=np.float32)
+        return vector_lists.Trained(unit, np.asarray([40]), unit, np.asarray([0]))
+
+    async def centres(*_a: Any) -> vector_lists.Centres:
+        return vector_lists.centres_of(1, [(vector_lists.list_id(1, 0), [100, 0], 0.01)])
+
+    async def relist(*_a: Any) -> None:
+        seen.append(("re-list", _locked(path)))
+
+    async def recompute(*_a: Any, **_k: Any) -> None:
+        seen.append(("recompute", _locked(path)))
+
+    async def keep_only(*_a: Any, **_k: Any) -> None:
+        pass
+
+    monkeypatch.setattr(store, "width", width)
+    monkeypatch.setattr(store, "sample", sample)
+    monkeypatch.setattr(vector_lists, "train", train)
+    monkeypatch.setattr(store, "centres", centres)
+    monkeypatch.setattr(vt, "relist", relist)
+    monkeypatch.setattr(vt, "recompute", recompute)
+    monkeypatch.setattr(vt, "_keep_only", keep_only)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    shard = _Shard()
+    await vt._build(_trainer(shard), "m", [], {("m", 0): 5000}, None)
+    assert seen == [
+        ("sample", True),
+        ("k-means", True),
+        ("re-list", False),
+        ("re-list", False),
+        ("recompute", False),
+    ]
+    assert [table for table, _ in shard.done] == ["vector_centres", "vector_centres"]

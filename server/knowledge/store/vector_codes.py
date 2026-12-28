@@ -11,6 +11,7 @@ keep the defaults.
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import AsyncGenerator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -207,14 +208,14 @@ _DELETE_OTHER_CODES = (
     "AND ns_id = {ns_id:UInt64} AND model = {model:String} "
     "AND (list < {first:UInt32} OR list > {last:UInt32})"
 )
-# The vectors under a model of the namespace's live versions that have no code row in one
-# generation, an anti-join of `vectors` on the code rows, each with its version's access
+# The keys under a model of the namespace's live versions' vectors that have no code row in
+# one generation, an anti-join of `vectors` on the code rows, each with its version's access
 # group: what a restore's re-list and a move's coverage check code. One scan with the
-# default read settings, which reads the namespace's partition of `vectors` once and
-# streams its rows; a key a retried insert stored twice comes once.
+# default read settings, which reads the key columns of the namespace's partition of
+# `vectors` once and no vector; a key a retried insert stored twice comes once.
 _UNCODED = (
     "/* content:uncoded_vectors */ SELECT x.doc_key, x.content_version, x.chunk, "
-    "l.access_group, CAST(x.vector AS Array(Float32)) AS vec FROM vectors AS x "
+    "l.access_group FROM vectors AS x "
     "INNER JOIN (SELECT doc_key, content_version, "
     "argMax(access_group, head_version) AS access_group FROM heads "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY doc_key, content_version "
@@ -225,15 +226,26 @@ _UNCODED = (
     "AND list >= {first:UInt32} AND list <= {last:UInt32}) AS c "
     "ON x.doc_key = c.doc_key AND x.content_version = c.content_version AND x.chunk = c.chunk "
     "WHERE x.org_id = {org_id:UInt64} AND x.ns_id = {ns_id:UInt64} AND x.model = {model:String} "
-    "AND length(x.vector) = {dim:UInt32} LIMIT 1 BY x.content_version, x.doc_key, x.chunk"
+    "LIMIT 1 BY x.content_version, x.doc_key, x.chunk"
 )
-# The anti-join runs as long as its caller takes to code the rows it streams.
+# The scan runs as long as it takes: its keys go to a spool as fast as they come.
 _UNCODED_SETTINGS: Final = {"max_execution_time": 0}
-_UNCODED_ROW: Final = (
+_UNCODED_KEY: Final = np.dtype(
+    [("doc_key", "V16"), ("content_version", "<u8"), ("chunk", "<u4"), ("access_group", "V16")]
+)
+# The vectors of a page of uncoded keys, read by the content versions the page names, as
+# `vectors`' key leads. A background read, with the default read settings, as a code page's.
+_UNCODED_PAGE = (
+    "/* content:uncoded_page */ SELECT doc_key, content_version, chunk, "
+    "CAST(vector AS Array(Float32)) AS vec FROM vectors "
+    "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND model = {model:String} AND length(vector) = {dim:UInt32} "
+    "LIMIT 1 BY content_version, doc_key, chunk"
+)
+_UNCODED_PAGE_ROW: Final = (
     ("doc_key", "V16"),
     ("content_version", "<u8"),
     ("chunk", "<u4"),
-    ("access_group", "V16"),
     ("vec", ch_stream.VECTOR),
 )
 
@@ -769,13 +781,42 @@ class Uncoded:
     values: np.ndarray  # int8
 
 
-def _uncoded_page(got: np.ndarray) -> Uncoded:
+async def _uncoded_page(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    model: str,
+    dim: int,
+    keys: np.ndarray,
+) -> Uncoded:
+    """The vectors of `keys` (`_UNCODED_KEY` rows), read by the content versions they name;
+    a key whose vector is gone, or of another width, is left out."""
+    layout = ch_stream.vector_layout(_UNCODED_PAGE_ROW, dim)
+    parts: list[np.ndarray] = []
+    for versions in ch_params.chunks(sorted({int(v) for v in keys["content_version"]})):
+        params = {**_key(org_id, ns_id), "model": model, "dim": dim, "versions": versions}
+        parts += [got async for got in ch_stream.fixed_rows(client, _UNCODED_PAGE, params, layout)]
+    at = {
+        (bytes(k), int(v), int(c)): i
+        for i, (k, v, c) in enumerate(
+            zip(keys["doc_key"], keys["content_version"], keys["chunk"], strict=True)
+        )
+    }
+    values = np.zeros((len(keys), dim), dtype=np.int8)
+    found = np.zeros(len(keys), dtype=bool)
+    for got in parts:
+        for row in got:
+            i = at.get((bytes(row["doc_key"]), int(row["content_version"]), int(row["chunk"])))
+            if i is not None:
+                values[i] = row["vec"]
+                found[i] = True
+    kept = keys[found]
     return Uncoded(
-        [bytes(k) for k in got["doc_key"]],
-        got["content_version"].astype(np.uint64),
-        got["chunk"].astype(np.uint32),
-        [bytes(g) for g in got["access_group"]],
-        got["vec"].astype(np.int8),
+        [bytes(k) for k in kept["doc_key"]],
+        kept["content_version"].astype(np.uint64),
+        kept["chunk"].astype(np.uint32),
+        [bytes(g) for g in kept["access_group"]],
+        values[found],
     )
 
 
@@ -790,30 +831,19 @@ async def uncoded(
     rows: int,
 ) -> AsyncGenerator[Uncoded, None]:
     """The vectors under `model` of the namespace's live versions with no code row in
-    `generation`, `rows` at a time, off one streamed anti-join, so each is read once
-    however many pages they fill. The server sends on as the caller takes pages."""
+    `generation`, `rows` keys at a time. The keys come off one anti-join, written to a
+    temporary file as fast as the response sends them, so its scan runs once and never
+    waits on the caller's coding; each page's vectors are then read by its content
+    versions (`_uncoded_page`). A page whose vectors are all gone is skipped."""
     first, last = generation_range(generation)
-    params = {
-        **_key(org_id, ns_id),
-        "model": model,
-        "first": first,
-        "last": last,
-        "dim": dim,
-    }
-    layout = ch_stream.vector_layout(_UNCODED_ROW, dim)
-    parts: list[np.ndarray] = []
-    count = 0
-    async for got in ch_stream.fixed_rows(
-        client, _UNCODED, params, layout, settings=_UNCODED_SETTINGS
-    ):
-        parts.append(got)
-        count += len(got)
-        if count < rows:
-            continue
-        held = np.concatenate(parts)
-        while len(held) >= rows:
-            yield _uncoded_page(held[:rows])
-            held = held[rows:]
-        parts, count = [held], len(held)
-    if count:
-        yield _uncoded_page(np.concatenate(parts))
+    params = {**_key(org_id, ns_id), "model": model, "first": first, "last": last}
+    with tempfile.TemporaryFile() as spool:
+        async for got in ch_stream.fixed_rows(
+            client, _UNCODED, params, _UNCODED_KEY, settings=_UNCODED_SETTINGS
+        ):
+            got.tofile(spool)
+        spool.seek(0)
+        while len(keys := np.fromfile(spool, dtype=_UNCODED_KEY, count=rows)):
+            page = await _uncoded_page(client, org_id, ns_id, model, dim, keys)
+            if page.doc_keys:
+                yield page

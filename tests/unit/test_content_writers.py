@@ -3654,11 +3654,11 @@ async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(
     assert len(fakes.trainings) == 2
 
 
-async def test_a_processs_training_checks_run_one_at_a_time(
+async def test_two_slices_checks_run_side_by_side_in_a_process(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A training holds its sample and k-means' temporaries: two at once could take more
-    # memory than a writer process can spare.
+    # Only a training's sample and k-means run one at a time (`vector_training`): a check,
+    # and a training's re-lists, run beside another slice's.
     running: list[int] = []
     most: list[int] = []
     go = asyncio.Event()
@@ -3678,10 +3678,30 @@ async def test_a_processs_training_checks_run_one_at_a_time(
     cw._check_training(first, "shard")  # type: ignore[arg-type]
     cw._check_training(second, "shard")  # type: ignore[arg-type]
     await asyncio.sleep(0.05)
-    assert running == [1] and second.training is not None and not second.training.done()
+    assert sorted(running) == [1, 2]
     go.set()
     await asyncio.gather(first.training, second.training)  # type: ignore[arg-type]
-    assert most == [1, 1]
+    assert most == [1, 2]
+
+
+async def test_a_check_waiting_for_its_window_stops_when_its_lease_is_lost(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is not None
+    await b.training
+    await cw._batch(b, [], [_vector(100)])
+    pending = b.training
+    assert pending is not None and not pending.done()
+    # The renewal found the row taken over: the bucket is forgotten, its check with it.
+    b.lease.lost = True
+    cw._forget(b)
+    await asyncio.gather(pending, return_exceptions=True)
+    await asyncio.sleep(0.3)
+    assert pending.cancelled() and len(fakes.trainings) == 1
 
 
 async def test_a_training_check_runs_in_no_requests_context(

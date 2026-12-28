@@ -1107,6 +1107,9 @@ async def test_while_a_generation_trains_a_code_row_joins_both_generations(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    # No training check: with no mark under the bucket's nonce, generation 2 reads as a
+    # stopped training's, which a check deletes before the vectors' batch reads it.
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
     entry = await _namespace(shards, "cw-dual")
     # Generation 1 is complete; generation 2 trains, its complete row not stored yet.
     await _centres(entry, 1, {0: (0, 0, 0, 100), 1: (0, 0, 0, 0, 100)}, complete=True)

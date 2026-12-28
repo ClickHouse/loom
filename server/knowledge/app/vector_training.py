@@ -4,20 +4,21 @@ Loom Lite run no content writer, so nothing here runs there.
 
 A slice is a namespace's rows on one shard, with a space of its own under each model. The
 writer of the namespace's lowest writer bucket on the shard checks the slice after a batch,
-once `content_training_check_seconds` have passed since its last check, one check at a time
-in the process (`content_writer`). A check (`check`) trains each space that is due: one with
-no complete generation once its code rows pass `content_exhaustive_rows`, a trained one once
-they reach `content_retrain_growth` times the rows its generation was trained on, and the
-serving model's once the recall check raised the slice's probes. It deletes what a training
-that stopped or failed left of a space that is not due. It trains generation g+1 under that
-bucket's lease (`train`):
+once `content_training_check_seconds` have passed since its last check, one check of the
+slice at a time (`content_writer`). A check (`check`) trains each space that is due: one
+with no complete generation once its code rows pass `content_exhaustive_rows`, a trained one
+once they reach `content_retrain_growth` times the rows its generation was trained on, and
+the serving model's once the recall check raised the slice's probes. It deletes what a
+training that stopped or failed left of a space that is not due. It trains generation g+1
+under that bucket's lease (`train`):
 
 1. It writes the slice's `training` mark with the lease's nonce, records the masking pass's
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
    `active`. It deletes what a stopped training left: every generation but g.
-2. Spherical k-means on a sample of the slice's vectors, its small lists merged, inserted
-   in one insert; then it waits the send bound, so every batch that read the generations
-   before g+1's centres were visible has landed. Every later batch codes into both.
+2. Spherical k-means on a sample of the slice's vectors, one sample at a time across the
+   server's processes (`_training_lock`), its small lists merged, inserted in one insert;
+   then it waits the send bound, so every batch that read the generations before g+1's
+   centres were visible has landed. Every later batch codes into both.
 3. The re-list: each chunk whose newest generation-g row has no g+1 row at the same or a
    later `ins_time` is read with its int8 vector, assigned its g+1 list with the writers'
    own `vector_lists.assign`, and coded into g+1 with the g row's group index and
@@ -38,14 +39,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from typing import Final
 
 import numpy as np
 
-from server.core import ch, content_directory, leases, rmt_carry
+from server.core import ch, content_directory, file_lock, leases, rmt_carry, runtime_files
 from server.core.vectors.index import ivf
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.vector_lists import COARSE, FINE, UNTRAINED, Centres
@@ -59,6 +62,10 @@ log = logging.getLogger(__name__)
 # The leases this module takes (the fault gate's census reads it): none. A training runs
 # under its writer bucket's lease, whose row it reads to tell a live mark from a stopped one.
 LEASE_KINDS: tuple[str, ...] = ()
+
+# How often a training waiting for another process's sample and k-means looks again.
+# not a setting: the wait itself is the other training's.
+_LOCK_POLL_S: Final = 1.0
 
 
 class Stopped(Exception):
@@ -113,7 +120,9 @@ async def check(t: Trainer) -> None:
     """Train each space of the slice that is due (`vector_lists.due`), one at a time, and
     clean up a space that is not: what a training that stopped or failed left, every
     generation but the newest complete one. Only the slice's trainer checks it, one check
-    at a time, so no training of the slice runs meanwhile."""
+    at a time, so no training of the slice runs meanwhile. A check whose bucket lost its
+    lease, or is stopping, while it waited for its turn reads nothing."""
+    t.raise_if_stopped()
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     found = await store.generations(t.client, org_id, ns_id)
     coded = await store.slice_rows(t.client, org_id, ns_id)
@@ -192,28 +201,27 @@ async def _build(
         list_rows=settings.content_list_rows,
         sample_rows=settings.content_training_sample_rows,
     )
-    drawn = await store.sample(
-        t.client,
-        org_id,
-        ns_id,
-        model,
-        dim=dim,
-        # `lists_for` gives one list to a sample below 76 rows.
-        rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
-        of=rows,
-        seed=target,
-    )
+    lock = await _training_lock()
+    try:
+        drawn = await store.sample(
+            t.client,
+            org_id,
+            ns_id,
+            model,
+            dim=dim,
+            # `lists_for` gives one list to a sample below 76 rows.
+            rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
+            of=rows,
+            seed=target,
+        )
+        t.raise_if_stopped()
+    except BaseException:
+        os.close(lock)
+        raise
     if not len(drawn):
+        os.close(lock)
         return
-    t.raise_if_stopped()
-    trained = await asyncio.to_thread(
-        vector_lists.train,
-        drawn,
-        lists,
-        min_rows=settings.content_list_min_rows,
-        seed=target,
-        stop=t.raise_if_stopped,
-    )
+    trained = await _k_means(t, lock, drawn, lists, target)
     del drawn
     with t.sending():
         await t.client.insert("vector_centres", _centre_rows(t, model, target, trained))
@@ -235,6 +243,55 @@ async def _build(
     if probes is not None and not probes.cleared:
         await _clear(t, probes)
     await _keep_only(t, model, target, centres=done is not None, codes=True)
+
+
+async def _training_lock() -> int:
+    """The server's training lock, held until the descriptor returned is closed: one
+    sample and k-means at a time across the server's processes, since each holds its
+    sample and about half as much again, by a lock on a file they share
+    (`runtime_files.server_file`). The wait polls, so a cancelled one holds nothing, and
+    the kernel drops the lock with its process. The rest of a training, its re-lists and
+    its recompute a page at a time, runs beside other slices'."""
+    path = runtime_files.server_file("content-training") + ".lock"
+    fd = runtime_files.open_private(path, os.O_RDWR | os.O_CREAT)
+    try:
+        while True:
+            try:
+                file_lock.lock_exclusive(fd)
+                return fd
+            except BlockingIOError:
+                await asyncio.sleep(_LOCK_POLL_S)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+async def _k_means(
+    t: Trainer, lock: int, drawn: np.ndarray, lists: int, target: int
+) -> vector_lists.Trained:
+    """`vector_lists.train` of `drawn` in a thread, which a cancel does not end: it runs on
+    to its next stop check holding the sample, so the training lock (`lock`) goes when the
+    thread ends, not when the await does."""
+    job = asyncio.ensure_future(
+        asyncio.to_thread(
+            vector_lists.train,
+            drawn,
+            lists,
+            min_rows=settings.content_list_min_rows,
+            seed=target,
+            stop=t.raise_if_stopped,
+        )
+    )
+    job.add_done_callback(lambda done: _unlock(lock, done))
+    return await asyncio.shield(job)
+
+
+def _unlock(lock: int, job: asyncio.Future[vector_lists.Trained]) -> None:
+    """Let the training lock go once k-means ended, and read its outcome, which a
+    cancelled await left unread."""
+    os.close(lock)
+    if not job.cancelled():
+        job.exception()
 
 
 def _centre_rows(
@@ -578,10 +635,10 @@ async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -
     in its space's newest complete generation (generation 0's one list for a space with
     none), as the writers do: its list from `vector_lists.assign`, its version's group
     index in its writer bucket. A version whose group the bucket does not hold admits
-    nobody and gets none. The vectors come off one anti-join, read once and coded a page at
-    a time (`store.uncoded`). A restore's re-list and a move's coverage check before its
-    flip, each run while its operation holds the namespace's writer leases. The rows
-    inserted."""
+    nobody and gets none. Their keys come off one anti-join, spooled whole before any is
+    coded, and each page's vectors are read by key (`store.uncoded`). A restore's re-list
+    and a move's coverage check before its flip, each run while its operation holds the
+    namespace's writer leases. The rows inserted."""
     org_id, ns_id = entry.org_id, entry.ns_id
     found = await store.generations(client, org_id, ns_id)
     inserted = 0

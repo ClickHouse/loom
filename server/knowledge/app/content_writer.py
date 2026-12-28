@@ -35,8 +35,8 @@ assigned against the slice's centres read just before it is sent, and a bitmap r
 each principal and source its groups name (`content_vectors`); the close of a batch that
 did not land codes such a version again under its head's group. The writer of a
 namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
-check a batch starts, at most one every `content_training_check_seconds` and one at a time
-in a process, which a release stops (`vector_training`). A change of a namespace's bucket count
+check a batch starts, at most one every `content_training_check_seconds`, which a release
+or a lost lease stops (`vector_training`). A change of a namespace's bucket count
 (`change_buckets`) stops every writer of the namespace first.
 """
 
@@ -248,9 +248,6 @@ class _Writers:
     renewer: asyncio.Task[None] | None = None
     # The idle releases running.
     releasing: set[asyncio.Task[None]] = field(default_factory=set)
-    # Held by the training check that runs: one at a time in a process, since a training
-    # holds its sample and k-means' temporaries, about 1.5 GiB at the default sample.
-    training: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 _writers = _Writers()
@@ -275,6 +272,9 @@ def held_bucket(org: str, namespace: str, bucket: int) -> Bucket | None:
 def _forget(b: Bucket) -> None:
     if _writers.buckets.get(b.key) is b:
         del _writers.buckets[b.key]
+    if b.training is not None:
+        # A training check, waiting for its time or running, stops with the lease.
+        b.training.cancel()
 
 
 # -- leases ---------------------------------------------------------------------------------
@@ -1084,27 +1084,25 @@ def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:
 
 async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int) -> None:
     """`b`'s training check (`vector_training.run`), once `content_training_check_seconds`
-    have passed since the last one started and no other check of the process runs, and
-    once more after a check during which a batch landed. A batch inside that window leaves
-    its check for the window's end, so the rows that landed then are looked at though no
-    batch follows."""
+    have passed since the last one started, and once more after a check during which a
+    batch landed. A batch inside that window leaves its check for the window's end, so the
+    rows that landed then are looked at though no batch follows."""
     while True:
         interval = float(settings.content_training_check_seconds)
         wait = b.training_checked + interval - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
-        async with _writers.training:
-            b.training_again = False
-            b.training_checked = time.monotonic()
-            trainer = vector_training.Trainer(
-                b.entry,
-                shard_id,
-                shard,
-                b.lease.nonce,
-                lambda: _sending(b),
-                lambda: b.lease.held and not b.stopping,
-            )
-            await vector_training.run(trainer)
+        b.training_again = False
+        b.training_checked = time.monotonic()
+        trainer = vector_training.Trainer(
+            b.entry,
+            shard_id,
+            shard,
+            b.lease.nonce,
+            lambda: _sending(b),
+            lambda: b.lease.held and not b.stopping,
+        )
+        await vector_training.run(trainer)
         if not b.training_again:
             return
 
