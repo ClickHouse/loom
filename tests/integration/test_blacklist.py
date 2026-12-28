@@ -585,3 +585,37 @@ async def test_a_copy_in_flight_across_a_sweep_does_not_bring_the_row_back(
                     await handlers.handle_memory_unpin(MemoryUnpinInput(**scope))
         assert swept == [1]
         assert await _live_text(call) is None
+
+
+@pytest.mark.asyncio
+async def test_a_touch_of_many_keys_leaves_out_the_one_swept_meanwhile_and_touches_the_rest(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the deletion of one key refuses the whole batch, or when the touch brings
+    the deleted key back."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        for key, text in (("k", f"the {word} opens it"), ("k1", "nothing opens it")):
+            note = {**_NOTE, "memory_key": key}
+            # No verdict moves a row between the touch's read and its commit.
+            await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
+        insert, swept = lifecycle.insert_versions_over_heads, []
+
+        async def after_a_sweep(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
+            if not swept and len(rows) == 2:
+                swept.append((await call("blacklist.add", pattern=word, sweep=True))["swept"])
+            return await insert(rows, *args, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_sweep)
+        monkeypatch.setattr(memory_repo, "insert_versions_over_heads", after_a_sweep)
+        out = await handlers.handle_memory_touch(
+            MemoryTouchInput(
+                org=ORG, namespace=ns, agent="t", memory_keys=["k", "k1"], ttl_seconds=3600
+            )
+        )
+        assert swept == [1]
+        assert [(r.memory_key, r.touched) for r in out.results] == [("k", False), ("k1", True)]
+        rows = (await call("memory.list", agent="t"))["entries"]
+        assert [(row["memory_key"], row["expires_at"] is not None) for row in rows] == [
+            ("k1", True)
+        ]

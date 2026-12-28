@@ -546,8 +546,8 @@ class AdmissionContendedError(LoomServerError):
 
 
 class SourceDeletedError(AdmissionContendedError):
-    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
-    a touch, an unpin). Nothing was written; one that reads its heads again finds none
+    """503 — a copy of a memory deleted since the copy read it (a status mark, a touch, an
+    unpin). Nothing was written; one that reads its heads again finds none
     there."""
 
 

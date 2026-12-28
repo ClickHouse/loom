@@ -109,8 +109,8 @@ again and leaves the deleted one; a write of one memory answers the 503. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
-Under Postgres the copy commits only
-over the head it read (`heads_unchanged`), and a head written since refuses it.
+Under Postgres the copy commits only over the head it read (`copies_unchanged`): a head
+written since refuses it, and one deleted since is a deleted row to a batch, as above.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded

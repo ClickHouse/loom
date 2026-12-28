@@ -310,7 +310,7 @@ async def write_versions_by_ids(
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
-        # Under Postgres the commit is over each head read (`heads_unchanged`) and keeps
+        # Under Postgres the commit is over each head read (`copies_unchanged`) and keeps
         # the newer version: a row is the head unless it is older than its read.
         heads = (
             {
@@ -1625,7 +1625,7 @@ async def _tombstone_heads(
                 committed = await pg_publish.commit(
                     rows,
                     refuse_values=True,
-                    admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
+                    admission=pg_memory.Admission(recheck=pg_memory.copies_unchanged(rows, heads)),
                 )
             except (pg_memory.HeadMoved, MemoryProtectedError):
                 rereads += 1
