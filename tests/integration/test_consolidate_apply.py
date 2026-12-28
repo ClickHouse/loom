@@ -281,6 +281,106 @@ async def test_a_pair_allowed_without_an_exception_stays_out_of_a_merge(
         assert (answer["status"], answer["reason"]) == ("skipped", "changed")
 
 
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "resume"])
+async def test_allow_in_progress_protects_the_peer_from_a_saved_merge(
+    call: Call,
+    stores: Any,
+    org: str,
+    namespace: str,
+    monkeypatch: pytest.MonkeyPatch,
+    resume: bool,
+) -> None:
+    """Apply a preview after settlement activates the source but before the exception lands."""
+    from server.core import pg
+    from server.memory.api.models_admin import MemoryConsolidateApplyInput
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.app import conflicts_ops, consolidate, consolidate_apply
+    from server.memory.app.conflicts import mark_peers_conflicted
+    from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.store import write_fence
+
+    await _seed(call, namespace)
+    clusters = await _preview(call, org, namespace, rows=6)
+    cat = clusters["cat_food"]
+    ids = {m["memory_key"]: m["memory_id"] for m in cat["members"]}
+    apply = MemoryConsolidateApplyInput.model_validate(
+        {
+            "org": org,
+            "namespace": namespace,
+            "agent": AGENT,
+            "clusters": [cat, clusters["deploy_day"]],
+        }
+    )
+    assert all(consolidate_apply._verifies(apply, sent) for sent in apply.clusters)
+    if resume:
+        # The first apply stored its summary but stopped before the tombstones.
+        async def interrupted(*args: Any, **kwargs: Any) -> consolidate._Retired:
+            return consolidate._Retired([], list(_CAT))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consolidate, "_retire_merged", interrupted)
+            first_only = apply.model_copy(update={"clusters": apply.clusters[:1]})
+            [first] = (await consolidate_apply.handle_memory_consolidate_apply(first_only)).clusters
+            assert first.reason == "members_left_live"
+
+    # Start Allow both at the other key, outside the cluster.
+    other = await _ok(
+        call,
+        "memory.set",
+        namespace,
+        {
+            "memory_key": "daily_ration",
+            "memory_type": "semantic",
+            "value": "The office cat Mog eats 90 g of kibble on weekdays.",
+            "classify": False,
+            "labels": [],
+            "wait_for_verdict": True,
+        },
+    )
+    target, peer = other["memory_id"], ids["cat_food"]
+    assert (
+        await mark_peers_conflicted(
+            org=org, namespace=namespace, new_memory_id=target, peer_ids=[peer]
+        )
+        == "conflict"
+    )
+    publish = conflicts_ops._allow_pairs
+    answers = []
+
+    async def apply_before_publish(*args: Any, **kwargs: Any) -> None:
+        if pg.enabled():
+            await deliver_namespace(org, namespace)
+        # Use the store without waiting for the decision that this call has paused.
+        with monkeypatch.context() as patch:
+            patch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
+            answers.extend(
+                (await consolidate_apply.handle_memory_consolidate_apply(apply)).clusters
+            )
+        await publish(*args, **kwargs)
+
+    monkeypatch.setattr(conflicts_ops, "_allow_pairs", apply_before_publish)
+    decision = ConflictsResolveInput(
+        org=org,
+        namespace=namespace,
+        decision="allow",
+        memory_id=target,
+        peer_id=peer,
+        reason="The weekday portion is larger.",
+    )
+    assert (await conflicts_ops.handle_conflicts_resolve(decision)).resolved
+    [answer, unrelated] = answers
+    assert unrelated.status == "applied" and sorted(unrelated.retired_keys) == sorted(_DEPLOY)
+    assert answer.retired_keys == []
+    assert answer.reason == ("members_left_live" if resume else "changed")
+    if pg.enabled():
+        await deliver_namespace(org, namespace)
+    live = await _live(call, namespace)
+    assert {k: live[k]["value"] for k in _CAT} == _CAT
+    assert set(_DEPLOY).isdisjoint(live)
+    [again] = await _apply(call, namespace, [cat])
+    assert (again["status"], again["reason"]) == ("skipped", "changed")
+
+
 @pytest.mark.parametrize("allow", [False, True], ids=["pending", "allowed"])
 async def test_an_open_or_accepted_pair_stays_out_of_a_merge(
     call: Call,

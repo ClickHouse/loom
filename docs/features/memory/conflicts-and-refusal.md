@@ -1345,7 +1345,9 @@ An exception by key protects later text too, until an admin removes it under
 **Conflicts**.
 If a member comes under review or receives an exception after the preview,
 `memory.consolidate_apply` skips its cluster as `changed`. Other clusters can still
-merge. Preview again after the review.
+merge. If a reviewer is saving **Allow both**, Loom waits for that decision on
+either key. If the wait ends first, Loom leaves the sources in place. A summary
+already saved stays visible. Review the result and preview again.
 
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:

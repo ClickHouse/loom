@@ -4049,7 +4049,9 @@ The To decide tabs, in order:
   Under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since
-  the preview is skipped until it is previewed again. The preview of one agent's
+  the preview is skipped until it is previewed again. When several sources share a
+  key, open each one by its memory ID. If only some copies were retired, Loom
+  checks the chosen ID before opening it. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
   to no user. A duplicate memory's key opens its text beside the text of the memory it
   duplicates, each read by its id (`memory.get_by_id`) when it opens. A sensitive memory

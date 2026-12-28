@@ -2574,6 +2574,7 @@ async def test_one_accepted_value_keeps_its_own_key(
         {food["memory_id"]} if kept else set()
     )
     if kept:
+        _canonical_writes(monkeypatch, _existing(_FOOD_ID, "dog_food"))
         with pytest.raises(consolidate._HeldSince):
             await consolidate._write_canonical(
                 _CH([]),

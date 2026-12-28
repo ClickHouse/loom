@@ -930,6 +930,51 @@ describe("Near-duplicates to merge", () => {
     expect(api.consolidateApply).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["route", ""])("keeps exact links when one session of key %j was retired", async (key) => {
+    const c = cluster(1);
+    c.members = c.members?.map((m) => ({ ...m, memory_key: key }));
+    c.merged_keys = [key, key];
+    vi.mocked(api.consolidateApply).mockResolvedValue({
+      clusters: [{ ...answerOf(c, "applied", "members_left_live"), retired_keys: [key] }],
+    });
+    await previewed(previewOf(1, { consolidated: [c] }));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    expect(await screen.findByText(/Summary saved at city\/1\. 1 memory deleted\./)).toBeInTheDocument();
+    expect(screen.getByText(/Some copies share a key/)).toBeVisible();
+    const gone = screen.getByRole("button", { name: /^Open memory .*id-1-a$/ });
+    const link = screen.getByRole("button", { name: /^Open memory .*id-1-b$/ });
+    const current = {
+      found: true,
+      memory_id: "id-1-b",
+      namespace: "team",
+      memory_key: key,
+      agent: "claude-code",
+      session_id: "second",
+      user_id: "one",
+      value: "moved to city 1 in autumn",
+      version: 2,
+      pinned: false,
+      created_at: null,
+    };
+    vi.mocked(api.getMemoryById)
+      .mockResolvedValueOnce({ ...current, found: false, memory_id: "id-1-a" })
+      .mockResolvedValueOnce(current);
+    await userEvent.click(gone);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This copy is no longer available. Check the other sources in this group.",
+        "info",
+      ),
+    );
+    await userEvent.click(link);
+    await waitFor(() =>
+      expect(useStore.getState().inspectedScope).toEqual({ memoryId: "id-1-b", namespace: "team", exact: true }),
+    );
+    expect(useStore.getState().inspectedOwner?.session_id).toBe("second");
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a changed cluster as skipped and offers a new preview", async () => {
     vi.mocked(api.consolidateApply).mockImplementation(async (_s, _a, clusters) => ({
       clusters: clusters.map((c) => answerOf(c, "skipped", "changed")),

@@ -1,17 +1,17 @@
-"""Serialize ClickHouse head checks and memory inserts across serving processes."""
+"""Serialize memory inserts and checks that span commits across serving processes."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
-from server.core import lease_writes
+from server.core import lease_writes, leases
 from server.core.ch import write_attempts, write_limit_s
 from server.core.leases import SlotGroup
-from server.core.naming import is_shadow
+from server.core.naming import is_shadow, target_of
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit, other_names
 from server.memory.domain.expire_reasons import is_sweep_tombstone
@@ -38,6 +38,26 @@ def _admission_wait_s() -> float:
 def _deletion_wait_s() -> float:
     """A forget's ordered take always waits: one that may not wait refuses at once."""
     return write_limit_s()
+
+
+def merge_keys(
+    org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient
+) -> AbstractAsyncContextManager[bool]:
+    """Exclude a merge while Allow both activates a pair and records its exception.
+
+    An exception follows the key across writers and sessions. The merge can
+    include just the peer, and can read the active version before publication.
+    Take all affected keys in order, in batches, on either authority.
+    """
+    scope = target_of(namespace)
+    names = []
+    for key in set(keys):
+        encoded = json.dumps([org, scope, key], separators=(",", ":")).encode()
+        names.append("memory_merge/" + hashlib.sha256(encoded).hexdigest())
+    # Match the 48-second work limit of the outer apply claim.
+    return leases.holding_all(
+        names, ttl_s=120, wait_s=_admission_wait_s(), ch=_lease_client(ch), settle_writes=True
+    )
 
 
 def lease_name(key: IdentityKey) -> str:

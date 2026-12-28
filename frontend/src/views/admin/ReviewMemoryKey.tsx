@@ -26,9 +26,11 @@ export function MemoryKey({
   beginLookup,
   kind,
   primary,
+  includeId,
 }: {
   focusKey?: string;
   primary?: boolean;
+  includeId?: boolean;
   kind?: "retired" | "replacement";
   memoryId: string;
   memKey?: string;
@@ -38,7 +40,14 @@ export function MemoryKey({
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
-  const label = memKey === undefined ? `Related memory ${memoryId.slice(0, 12)}…` : memKey.trim() ? memKey : memoryId;
+  const label =
+    memKey === undefined
+      ? `Related memory ${memoryId.slice(0, 12)}…`
+      : !memKey.trim()
+        ? memoryId
+        : includeId
+          ? `${memKey} · ${memoryId}`
+          : memKey;
   const open = async () => {
     const signal = beginLookup();
     setOpening(true);
@@ -48,6 +57,10 @@ export function MemoryKey({
         signal: queueReadSignal(signal),
       });
       if (!mounted.current || signal.aborted) return;
+      if (includeId && !row.found) {
+        toast("This copy is no longer available. Check the other sources in this group.", "info");
+        return;
+      }
       if (
         !row.found ||
         row.namespace !== namespace ||

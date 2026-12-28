@@ -70,7 +70,13 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import conflict_resolver, conflicts, consolidation_runs, protection_gate
+from server.memory.store import (
+    conflict_resolver,
+    conflicts,
+    consolidation_runs,
+    protection_gate,
+    write_fence,
+)
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -1069,8 +1075,6 @@ async def _write_canonical(
     except Exception as e:  # re-raised: the cluster is recorded as failed
         log.warning("consolidate: the summary's embed failed: %s", error_summary(e))
         raise _EmbedFailed() from e
-    if await _allowed_members(ch, input, cluster):
-        raise _HeldSince(canonical_key)
     label = _merged_label(cluster)
     canonical_key, head = await _summary_target(
         input,
@@ -1122,8 +1126,15 @@ async def _write_canonical(
             await fence_committed(fence, op="consolidate.merge", ch=ch)
         await _link_lineage(ch, input, cluster, canonical_row)
 
+    keys = [str(row["memory_key"]) for row in cluster]
     try:
-        async with fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer:
+        async with (
+            write_fence.merge_keys(input.org, input.namespace, keys, ch=ch) as held,
+            fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer,
+        ):
+            if not held or await _allowed_members(ch, input, cluster):
+                claimed.discard(canonical_key)
+                raise _HeldSince(canonical_key)
             await memory_repo.insert_versions_over_heads(
                 [canonical_row],
                 [head],
@@ -1270,24 +1281,29 @@ async def _retire_batch(
 
     # A review can activate a member without changing its text, then record
     # an exception before we retry. Check the summary as well as each source.
+    checked = [saved, *members]
+    keys = [str(row["memory_key"]) for row in checked]
     for _ in range(settings.pg_admission_rounds):
-        allowed = await _allowed_members(ch, input, [saved, *members])
-        if summary_id in allowed:
-            return _RetiredBatch({}, set(ids))
-        leaves = await protection_gate.skipper(input.org, namespace, "delete", ch=ch)
         try:
-            await memory_repo.write_versions_by_ids(
-                input.org,
-                ids,
-                _tombstone,
-                namespace=namespace,
-                ch=ch,
-                skip=_skip_held,
-                guard_row=summary,
-                strong=True,
-                exact=True,
-            )
-            return _RetiredBatch(versions, held_ids)
+            async with write_fence.merge_keys(input.org, input.namespace, keys, ch=ch) as held:
+                if not held:
+                    return None
+                allowed = await _allowed_members(ch, input, checked)
+                if summary_id in allowed:
+                    return _RetiredBatch({}, set(ids))
+                leaves = await protection_gate.skipper(input.org, namespace, "delete", ch=ch)
+                await memory_repo.write_versions_by_ids(
+                    input.org,
+                    ids,
+                    _tombstone,
+                    namespace=namespace,
+                    ch=ch,
+                    skip=_skip_held,
+                    guard_row=summary,
+                    strong=True,
+                    exact=True,
+                )
+                return _RetiredBatch(versions, held_ids)
         except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
             # A disputed or replaced summary cannot justify further retirements.
             current = await memory_repo.heads_by_ids_for_write(

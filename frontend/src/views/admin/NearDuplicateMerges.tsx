@@ -49,6 +49,12 @@ const notReached = (r: ConsolidationApplyResult | undefined) => r?.status === "s
 const needsComparison = (r: ConsolidationApplyResult | undefined) =>
   r?.status === "applied" && r.reason === "members_left_live";
 
+function countKeys(keys: readonly string[]) {
+  const counts = new Map<string, number>();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+}
+
 /** What one cluster's answer says on its card. */
 export function mergeResultWords(r: ConsolidationApplyResult): string {
   const n = r.retired_keys?.length ?? 0;
@@ -410,6 +416,12 @@ function ClusterCard({
   const members = cluster.members ?? [];
   const partial = needsComparison(result);
   const merged = result?.status === "applied" || result?.status === "already_applied";
+  // Retirements name keys, but a key can belong to several sessions.
+  // Only hide their links if all of those copies were retired.
+  const copies = countKeys(members.map((m) => m.memory_key));
+  const retired = countKeys(result?.retired_keys ?? []);
+  const allRetired = (key: string) => (retired.get(key) ?? 0) >= (copies.get(key) ?? 1);
+  const ambiguous = partial && [...retired.keys()].some((key) => copies.has(key) && !allRetired(key));
   return (
     <li>
       <Panel>
@@ -431,10 +443,15 @@ function ClusterCard({
         <ul className="mt-1 space-y-2">
           {members.map((m) => (
             <li key={m.memory_id}>
-              {merged && (!partial || result?.retired_keys?.includes(m.memory_key)) ? (
+              {merged && (!partial || allRetired(m.memory_key)) ? (
                 <span className="font-mono text-xs">{m.memory_key || m.memory_id}</span>
               ) : (
-                <MemoryKey beginLookup={beginLookup} memoryId={m.memory_id} memKey={m.memory_key} />
+                <MemoryKey
+                  beginLookup={beginLookup}
+                  memoryId={m.memory_id}
+                  memKey={m.memory_key}
+                  includeId={(copies.get(m.memory_key) ?? 0) > 1}
+                />
               )}
               <p className="text-sm whitespace-pre-wrap break-words">
                 {m.value}
@@ -453,6 +470,9 @@ function ClusterCard({
         {result && (
           <div className="mt-3 flex flex-wrap items-center gap-2" role="status">
             <p className="text-sm">{mergeResultWords(result)}</p>
+            {ambiguous && (
+              <p className="text-sm">Some copies share a key. Open each ID to check which copy is still available.</p>
+            )}
             {(partial || (result.status === "skipped" && result.reason === "changed")) && (
               <Button type="secondary" htmlType="button" disabled={busy} onClick={onPreviewAgain}>
                 Preview again
