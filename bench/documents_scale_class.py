@@ -156,13 +156,13 @@ admission needs a passing failover row of each authority (`proved_authorities`).
 first's row counts only when its report holds what the second holds itself to: the
 class, a corpus that admits, the reference shape, the build the second's server serves,
 every leg of the class passed (`class_legs_pass`), every target met, a passing run
-verdict, and in its `admission` block a passed restore drill of its own deployment by
-that build, not the drill the second read (`other_refusals`). On a ClickHouse authority
-deployment the drill restores and times the memory authority's own store; on a Postgres
-one it reconciles the restored ClickHouse against a copy of the Postgres it does not
-restore, so each deployment's recovery is timed under its own authority. The first run,
-with no other report, exits 3. The admission block's `needs` names each authority not
-proved, then why the other report proved none this run lacks.
+verdict, and in its `admission` block a passed restore drill by that build other than
+the one the second read (`other_refusals`). It must be another drill because what a
+drill restores and times depends on the authority: on a ClickHouse authority deployment
+it restores and times the memory authority's own store, and on a Postgres one it
+reconciles the restored ClickHouse against a copy of the Postgres it does not restore.
+The first run, with no other report, exits 3. The admission block's `needs` names each
+authority not proved, then why the other report proved none this run lacks.
 
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
@@ -5222,7 +5222,7 @@ class Authorities(NamedTuple):
     @property
     def needs(self) -> list[str]:
         """Each authority of `AUTHORITIES` not proved, then the note on the other
-        authority's report while one is."""
+        authority's report, if any."""
         unproved: list[str] = [a for a in AUTHORITIES if a not in self.proved]
         return [*unproved, self.note] if self.note else unproved
 

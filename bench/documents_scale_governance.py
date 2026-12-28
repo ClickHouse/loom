@@ -391,8 +391,8 @@ class Shape:
         every component and zone can be stopped and started."""
         if self.kind not in get_args(ShapeKind):
             raise ShapeRefused(f"kind: one of {', '.join(get_args(ShapeKind))}")
-        if self.authority not in get_args(Authority):
-            raise ShapeRefused(f"authority: one of {', '.join(get_args(Authority))}")
+        if self.authority not in dsc.AUTHORITIES:
+            raise ShapeRefused(f"authority: one of {', '.join(dsc.AUTHORITIES)}")
         # The leg stops the first server, so another must serve `--base-url` through it.
         if len(self.servers) < 2 or not all(s.url for s in self.servers):
             raise ShapeRefused("servers: at least two, each with its url")
@@ -784,7 +784,7 @@ def storage_authority(base_url: str) -> Authority:
     named = (
         httpx.get(f"{base_url.rstrip('/')}/v1/health", timeout=30).json().get("storage_authority")
     )
-    if named not in get_args(Authority):
+    if named not in dsc.AUTHORITIES:
         raise Halt(f"/v1/health names no memory authority (it says {named!r})")
     return named  # type: ignore[no-any-return]
 

@@ -19,7 +19,8 @@ Every refusal comes before any write, and a dry run meets the same ones:
   on documents clusters trained within its label sets (`shadow_clusters`)
   (`rules.derived_refusal`): `no_derived_scope` on a class no shadow holds rows of, and
   `label_predicate` for `hnsw`, whose graph cannot apply the per-reader label
-  predicate; `ivf` on another class is `method_unavailable` (`methods.SERVED`);
+  predicate; `ivf` on conversations is `method_unavailable` (`methods.SERVED`), and on
+  memory, as every method but `hnsw` is, `scope_not_settable` (below);
 - 422 `scope_not_settable` for a scope the status lists and no set writes
   (`rules.READ_ONLY`: memory's `chunks`, which follows its two scopes, documents'
   `mirror`, whose method is fixed, and memory's `derived`, whose memories the fact

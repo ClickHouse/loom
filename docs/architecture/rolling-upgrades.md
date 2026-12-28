@@ -25800,15 +25800,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `skipped` when no part answered, with `audience` only when the router found that the
       cut alone kept the call from `ok`. With a part that failed on its own, such as one
       skipped for a column that a part that answered does not have or a search part read
-      partly for its own timeout, the leg keeps the call's `partial` or `unavailable` with
-      no reason. The SDK's `asker_note` reads a leg with `audience`, or a count under
-      `withheld.audience`, as live evidence the audience withheld, and the broker's
-      classify step reads a leg there the same way. An N-1 build that skips no such call
-      answers the same call or part `not_found`, a call with its close matches, as for an
-      operation that does not exist. An N-1 build that skips a call sent alone but
-      predates the composite part's skip answers an ad hoc call's skip without `generated`
-      and `statement_digest`, and a composite's live part `not_found`, so the composite
-      call's leg reads `partial` or `unavailable` with no reason. An N-1 build that
+      partly for its own timeout or for a source that is not current, the leg keeps the
+      call's `partial` or `unavailable` with no reason. The SDK's `asker_note` reads a leg
+      with `audience`, or a count under `withheld.audience`, as live evidence the audience
+      withheld, and the broker's classify step reads a leg there the same way. An N-1
+      build that skips no such call answers the same call or part `not_found`, a call with
+      its close matches, as for an operation that does not exist. An N-1 build that skips
+      a call sent alone but predates the composite part's skip answers an ad hoc call's
+      skip without `generated` and `statement_digest`, and a composite's live part
+      `not_found`, so the composite call's leg reads `partial` or `unavailable` with no
+      reason. An N-1 build that
       already skips the composite part answers it `skipped` with `audience` and the ad hoc
       skip with both fields, but its reply leg of the composite call reads `partial` or
       `unavailable` with no reason. An N-1 build that gives that leg `audience` whenever a
@@ -25817,10 +25818,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       above as the cut's, and keeps the call's own state beside a part that failed in any
       other way. Neither of these two counts the cut in `withheld`, so on the second the
       reply to a composite call with a part cut and another part failed gives `asker_note`
-      nothing, where N's counts the cut. While both builds serve, the same request reads
-      either way by the replica that answers; neither runs the call or serves a row of a
-      namespace the audience does not read, and both answer a namespace the caller cannot
-      read `not_found`. Nothing is stored, so a rollback needs no step.
+      nothing, where N's counts the cut. An N-1 build that counts the cut reads a search
+      part answered `partial` with `audience` as held back for the audience by that reason
+      alone, or by its legs alone, and so gives the call's leg `audience` where N keeps the
+      call's state when a source of the part is not current, is left to connect or is
+      withheld by an admin, or a copy was withheld for a reason other than the audience,
+      and, by the reason alone, also when the audience cut the first leg the part did not
+      search ahead of a leg that failed on its own. While both builds serve, the same
+      request reads either way by the replica that answers; neither runs the call or serves
+      a row of a namespace the audience does not read, and both answer a namespace the
+      caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
       `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
@@ -26040,7 +26047,89 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
       gate does not check this rule.
 
-1044. **A request ledger row copies an argument under the name of a measurement, a
+1044. **A collection-wide source's acknowledgement** (`514_collection_wide_ack_gate.sql`,
+      statement-free; `exposure.COLLECTION_WIDE_ACK_MIGRATION`). A source read by every
+      reader of its collection keeps, in its options, the acknowledgement of a person who
+      confirmed what it exposes and how many people read it (`collection_wide_ack`), a
+      worker, push or table source's declaration of its upstream's rights
+      (`upstream_rights`), and the time an acknowledgement fell due (`ack_due_at`). N-1
+      reads none of them. Its rewrite of a source holding its own credential (a pause, an
+      update) builds the options from the fields it knows and drops them, and so does its
+      assignment that changes a worker source, which encodes the row again from the call;
+      any other N-1 rewrite of a worker row keeps them in its history options. Its add,
+      update and assignment name
+      `collection_wide_ack` and `upstream_rights` in `ignored_args`. Its `grants.create`
+      refuses `dry_run` or `preview_sha256` outside a grant to `public` (422
+      `nothing_to_preview`), while its invitation and approval name both in
+      `ignored_args` and would run a dry run for real, so N's dashboard sends one only
+      after N answered 409 `acknowledgement_stale`, which N answers only once the mark
+      holds. Before every live process reports the migration
+      (`instances.fleet_at_cached`), N stores an add or assignment that needs an
+      acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
+      `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
+      `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
+      after the mark one whose check before its write ran before it, and turns no join
+      into a request. A source whose keys an N-1 rewrite dropped reads as one never
+      acknowledged: no grant is checked against it, a worker source's card answers
+      `declaration_due` until it is declared, and its admin declares and renews it from its
+      card. From the mark, a person's add or assignment without the hash a dry run
+      answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`
+      without a declaration), a grant, invitation or approval that adds a person past a
+      stored count is refused 409 `acknowledgement_stale` until a person confirms it with
+      the dry run's `preview_sha256`, and such a join becomes a request. A dry run's Who
+      reads offers (`paths`) leave out `mirrored` until the fleet holds
+      `LIST_ORIGIN_MIGRATION` (and `ACCESS_LISTS_MIGRATION` on an assignment's preview)
+      and `observed` until it holds `OBSERVED_MIGRATION`
+      (`collection_wide_ack.ready_paths`), so the dashboard never sends a pick N-1 would
+      store as `namespace`. A rollback leaves the option keys in place until an older
+      build rewrites the row as above, and N reads those left on the next upgrade.
+      `tests/unit/test_collection_wide_ack.py` checks the due path before the mark,
+      `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
+      gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
+
+1045. **A disclosure, a skill review, a decision on a change request and a dry run of a
+      skill decision keep no stored answer** (no migration; wire change: `replays` of
+      `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
+      `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
+      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
+      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
+      which calls keep an answer (`Operation.keeps_answer`), and a call that names
+      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
+      the key included, so a repeat of the key runs the handler, which alone decides the
+      call: a review, a decision on a change request and a disclosure are a person's own
+      call, a disclosure also by the person's rights over each item and the target, and
+      a dry run of `skill.decide` is judged by the namespace's publish rule. A repeated
+      review writes nothing and answers the approval or the publication the first call
+      left. A repeated decision on a change request answers `decided: false` with the
+      state the first call left, an accept that revised the memory included: N answers a
+      change that does not wait before it compares the version the call names, where
+      N-1's handler answers such a repeat 409 `MEMORY_MOVED`. A repeated disclosure is
+      checked again on the row as it is then, and a confirm repeated after it landed
+      writes what the same call sent with no key writes. The other calls of
+      `memory.set`, `memory.update_by_id` and `skill.decide` keep their stored answer on
+      both builds. N-1 stores the answer of each of these calls for 24 hours and serves
+      it, with `X-Idempotent-Replay: true`, to a repeat the role gate admits, by the
+      same caller, who holds each role the first call's handler was admitted at on a
+      namespace, and, for `memory.update_by_id`, the op's role on the namespace the
+      answer records. A call is answered by the build of the replica it reaches: while
+      both serve, a repeat that reaches an N-1 replica can be served the answer N-1
+      stored for the key, and one that reaches N runs. N takes no in-progress claim for
+      these calls, so a duplicate that reaches N while the first call runs is answered
+      by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with
+      another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Each of these ops
+      is idempotent, so by default an SDK resends a call after a timeout, under the
+      call's key: where the first attempt reached N-1, N-1 answers the resend 503
+      `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. A first
+      call on N leaves no claim and no answer, so a repeat of it that reaches N-1 runs
+      the handler there, and N-1 stores that call's answer for 24 hours. An answer N-1
+      stored expires unread once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_idempotency_transport.py`,
+      `tests/unit/test_idempotency_no_replay_ops.py` and
+      `tests/unit/test_change_requests.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
+1046. **A request ledger row copies an argument under the name of a measurement, a
       count, a flag, a mode or a fixed word only where its op declares the field and the
       field takes the value sent, and its `source_id` is the source the request proved**
       (no migration, no stored form or wire field changes): nothing is gated. Each build
@@ -26151,6 +26240,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- while a base build serves, this build's Who reads offers, read in the gate's process
+  through its ClickHouse (`collection_wide_ack.ready_paths`), keep `namespace`, and keep
+  `mirrored` and `observed` on an add, and `mirrored` on an assignment's preview, only
+  where the base build carries the migration each one's write waits for
+  (`who_reads_offers_wait_for_the_fleet`, rule 1044);
 - while a base build without the archive import job table serves, this build answers
   `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once

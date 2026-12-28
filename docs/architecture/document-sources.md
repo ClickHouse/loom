@@ -5146,6 +5146,118 @@ erasure deletes every set row that names the user (`knowledge_presenter_sets.del
 and the next pass writes each item's set without them. A namespace erasure deletes the
 namespace's listing rows and its mirror's sets.
 
+### A collection-wide copy of per-item content
+
+A source whose upstream restricts items per person, read as `namespace`, gives every
+reader of its collection every item: a choice no permission check later narrows. Loom
+lets a person make it only knowingly, and keeps the count of readers they accepted.
+
+`server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
+a source stored collection-wide that holds its own credential and whose kind's
+`document_permissions` capability says the upstream can restrict items (a chat or
+tracker source with no private container excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
+or carries mail. A dry run answers what it exposes (read through the source's credential
+for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
+its items name and the copies it stores, `exposure.stored_exposure`), its readers
+(`server/identity/app/collection_readers.py`: the live grants of the collection and the
+collections above it as `sharing.reach_map` reads them, each group expanded through its
+members, a grant whose role ranks no read left out, a grant to `everyone` read as every
+person granted in the org, and a `public` grant flagged apart only on the collection it
+names, the one it opens) and `ack_hash`, a hash of the exposure's digest
+(`Exposure.hash_parts`) and the count (`exposure.ack_hash`), never of the access path.
+The add's own write verifies the hash sent with `widening.require_preview` (409
+`preview_changed`) and stores `collection_wide_ack`: the time, the count, the hash and
+an exposure summary of at most 20 roots and their titles (the dry run names up to 200),
+never the title of an item under a root. It names no person, nor does a declaration
+(`upstream_rights`: its value and time): the governance journal's record of the write
+names its actor, so no source option holds a person for an erasure to rewrite. The three
+keys live in the source's options (`options_json`, and for a worker row its history
+options), written through the governed source write, and the governance journal records
+them (`collection_wide_ack` as a limit on its count, `upstream_rights` by value,
+`ack_due_at` by presence).
+
+Only a person's act over HTTP acknowledges (`document_rules.person_over_http`, the
+predicate of `require_person`, whose act `collection_wide_ack` an update's
+acknowledgement takes). Any other caller's add or assignment is stored with
+`ack_due_at`, and so is a person's without a valid hash before the fleet runs
+`exposure.COLLECTION_WIDE_ACK_MIGRATION`, so an agent can register a source without
+standing in for the person who accepts its readers.
+
+Every grant write that adds a person checks the count. Each calls `renew_for_grant` or
+`stamp_widened` outside the grant's claim: `widened_by` reads the acknowledged sources
+at or under the namespace that still take an acknowledgement (`takes_ack`; one
+statement, `store.acknowledged_in`, sequentially, of their address and options only)
+and, only when it finds one, the readers before and after the grant, every namespace's
+in one read of the lineage grants (`collection_readers.widened_in`). An `everyone` grant
+on a lineage, or one being added, takes one more read (`grants_repo.org_people_among`):
+the number of people granted in the org and which of the people the grants name are
+among them, never the org's list. It lists a source only when the grant adds a reader
+and the readers with it exceed the stored count. It counts each subject as the handle
+its grant is written under (`aliases.canonical_subject`), so a grant to a verified
+address of a person who reads adds no one. A renewal or a stamp skips a source removed
+or replaced since. The readers of an `everyone` grant (every person granted anywhere in
+the org) and of a group (its members) change without a grant on the collection, so such
+a change is counted only at the next renewal, or at the next grant on the collection
+that adds a reader.
+
+`grants.create`, `grants.invite` and `grants.approve` run the grant's checks that hold
+no claim first (`grants.check_grant`: the role ceiling, the principal, the namespace
+name and the field classes), so a grant they refuse renews nothing, then refuse 409
+`acknowledgement_stale` until a person's call carries the hash of their dry run
+(`grant_hash`, over the op, the place, the subject, the role and each source's counts),
+then store each source's acknowledgement at its new count under the namespace's sources
+lease, reading it again there. A check under the grant's claim (a downgrade, the last
+admin) can still refuse after the renewal, which leaves the acknowledgement at a count
+above its readers: a later grant that adds readers up to that count, which the person
+accepted, takes no renewal. A join that would widen one becomes a request. The other
+writes that insert grant rows (adopting a namespace, a snapshot restore, the repository
+maintainers' sync, an instance import, an accepted invitation) stamp the widened sources
+due before their write and again after it, and so does every grant write after its own.
+A write over several namespaces (the maintainers' sync, an import) reads the
+acknowledged sources of all of them in one statement and the readers only of a namespace
+holding one, and the check after a write reads the sources and the readers once for
+every namespace written. The check before the write answers the people the grant adds to
+each place it read (`Widening`), and the check after it (`stamp_written`) counts only
+those as added: it runs only when the grant adds someone, and stamps a source whose
+readers now exceed its count and include one of them. So a grant to someone who reads
+already (an elevation, a re-grant, a no-op join) stamps nothing, however an `everyone`
+grant or a group grew since the count was stored, while of two grants that land after
+one renewal, or after each one's first check, the check that runs last counts both and
+stamps the source. A source acknowledged after the first check is stamped when its
+readers now exceed its count, as the acknowledgement's own check after its write does.
+An agent share grants an `agent:` subject, which adds no reader, so it stamps nothing.
+Before every live process keeps acknowledgements no grant write is checked or stamped: a
+check skipped then answers that the grant adds no one, so the check after a write the
+mark overtook stamps nothing either, and that check reads no fleet. `keeping` reads the
+fleet's state for the migration and refuses with a retryable 503 (`fleet_unread`) while
+it cannot be read, so a failed read never passes a write the acknowledgement may need.
+Each caller asks before its write (a snapshot restore before its target's claim and
+namespace row, once its checks pass, so a refusal leaves no namespace without its admin
+grant), and a grant that adds no person (an agent, a service account or `public`, which
+`countable` leaves out) asks nothing, a join and an approval included. The readers read
+again after an acknowledged write (`recheck`) fail nothing, since the write has landed:
+readers it cannot read stamp the source due, a stamp that fails is logged, and an add
+starts its index first.
+
+The acknowledged hash binds the roots, so a change that adds one outgrows the
+acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
+name). An assignment that does registers again, as a new one would, and its preview
+states the acknowledgement `ack_due`, as the row is stored until a person sends the
+hash. An update that does (a native source's item change, a chat source's channels)
+stamps the source due in the same row (`regrown`), since an update takes no
+acknowledgement beside another change. Removing roots keeps the acknowledgement.
+
+`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
+row, whether a collection-wide source takes an acknowledgement and whether it is due;
+list and inspect add `public_grant` from one read of the namespace's own grants
+(`collection_readers.opened_publicly`), since a `public` grant opens only the collection
+it names. A grant's renewal lists each source with its two counts and no exposure, since
+a root's title is the upstream's content and the person accepts the count.
+`tests/unit/test_grant_writes_ack.py` walks the server's code for every grant write,
+into ClickHouse or the Postgres authority's grant rows, and fails on one that is not
+listed with the class it takes.
+
 ### Threat model
 
 | Threat                                                                            | Boundary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Enforced by                                                                            |

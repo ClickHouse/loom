@@ -342,6 +342,11 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     )
     if below_live:
         return {"shadow_ivf.waiting": len(due)}
+    # A retire takes no build slot, so a pass of retires alone, as every pass is with
+    # every index turned off, reads no builds in flight.
+    building = any(
+        (held.get((*ot, methods.SHADOW_METHOD_SLOT)) or {}).get("value") == vi.IVF for ot in due
+    )
     embedder = get_embedder()
     env = Pass(
         model=embedder.model_name,
@@ -349,7 +354,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         slots=held,
         states={(s.org, s.namespace): s for s in after.states},
         started=after.started,
-        flights=await after.flights(),
+        flights=await after.flights() if building else budget.Flights(),
     )
     outcome: Counter[str] = Counter()
     for org, target in due:
@@ -713,17 +718,15 @@ def _cursor(held: object, runs: Sequence[domain.SetRun]) -> copy_repo.RewriteKey
 
 
 async def _waits(t: _Turn, unapplied: int, value: str) -> str:
-    """The build, as `value`, waits for ClickHouse to apply `unapplied` deletes of the
-    rows its rewrite moved, as the documents build does (`vector_ivf_build._waits`): the
-    count goes into its detail once, when the wait begins, so the row's age is the
-    wait's, and the build fails once it has waited `DELETES_WAIT_SECONDS`."""
-    if WAITING not in t.detail:
-        t.detail[WAITING] = unapplied
-        t.log("waits for its deletes", unapplied=unapplied)
-        return await t.write(value)
-    if t.build_age_ms >= vector_ivf_build.DELETES_WAIT_SECONDS * 1000:
-        return await _fail(t, vi.DELETES_UNAPPLIED)
-    return value
+    """The shadow's build waits for its rewrite's deletes as the documents build does
+    (`vector_ivf_build.wait_deletes`)."""
+    return await vector_ivf_build.wait_deletes(
+        t,
+        unapplied,
+        value,
+        age_ms=t.build_age_ms,
+        fail=lambda: _fail(t, vi.DELETES_UNAPPLIED),
+    )
 
 
 async def _generation(

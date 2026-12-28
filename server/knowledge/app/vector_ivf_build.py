@@ -96,7 +96,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, Protocol
 
 import numpy as np
 
@@ -949,20 +949,49 @@ async def delete_moved(
     detail["rewritten"] = int(detail.get("rewritten") or 0) + len(keys)
 
 
-async def _waits(t: _Turn, unapplied: int, value: str) -> str:
+class Rewriting(Protocol):
+    """A build turn whose rewrite moved rows (`wait_deletes`): a namespace's, or a
+    derived shadow's (`shadow_clusters`)."""
+
+    detail: dict[str, Any]
+
+    def log(self, what: str, **facts: Any) -> None: ...
+
+    async def write(self, value: str, *stamp: str) -> str: ...
+
+
+async def wait_deletes(
+    t: Rewriting,
+    unapplied: int,
+    value: str,
+    *,
+    age_ms: int,
+    fail: Callable[[], Awaitable[str]],
+) -> str:
     """The build, as `value`, waits for ClickHouse to apply `unapplied` deletes of the
     rows its rewrite moved: the count goes into its detail once, when the wait begins,
-    so the row's age is the wait's, and the build fails once it has waited
-    DELETES_WAIT_SECONDS. The rewrite reads them before each batch and the check once a
-    turn, and neither sleeps on them, so a build that waits takes no other namespace's
-    time."""
+    so the row's age (`age_ms`) is the wait's, and the build fails (`fail`) once it has
+    waited DELETES_WAIT_SECONDS. The rewrite reads them before each batch and the check
+    once a turn, and neither sleeps on them, so a build that waits takes no other
+    namespace's time."""
     if WAITING not in t.detail:
         t.detail[WAITING] = unapplied
         t.log("waits for its deletes", unapplied=unapplied)
         return await t.write(value)
-    if t.state.build_age_ms >= DELETES_WAIT_SECONDS * 1000:
-        return await _fail(t, vi.DELETES_UNAPPLIED, value)
+    if age_ms >= DELETES_WAIT_SECONDS * 1000:
+        return await fail()
     return value
+
+
+async def _waits(t: _Turn, unapplied: int, value: str) -> str:
+    """The namespace's build waits for its rewrite's deletes (`wait_deletes`)."""
+    return await wait_deletes(
+        t,
+        unapplied,
+        value,
+        age_ms=t.state.build_age_ms,
+        fail=lambda: _fail(t, vi.DELETES_UNAPPLIED, value),
+    )
 
 
 async def _verify(t: _Turn) -> str:
