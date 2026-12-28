@@ -971,22 +971,66 @@ def test_a_revocation_reaches_every_account_that_names_its_subject(store: _Store
     assert [a["subject"]["token_id"] for a in store.audits] == ["lee@acme.io", *handles]
 
 
-def test_a_subject_more_accounts_name_than_a_change_reaches_is_revoked_under_no_spelling(
-    store: _Store,
-) -> None:
-    """Fails when a revocation whose subject more accounts name than one read takes is
-    recorded under some of its spellings: the read raises, and no row and no audit is
-    written, as for a directory that cannot be read."""
-    from server.auth import aliases, subject_revocation
+def _named_past_the_whole_read(store: _Store) -> None:
+    """One pair more than the whole read of a tie takes names the address `lee@acme.io`,
+    each under its own handle, and as many name the handle `u-lee`, each with its own
+    address."""
+    from server.auth import aliases
 
+    count = aliases.WHOLE_TIE_ROWS + 1
     store.accounts += [
         {"org": "acme", "owner_email": f"u-lee-{i:04}", "contact_email": "lee@acme.io"}
-        for i in range(aliases.WHOLE_TIE_ROWS + 1)
+        for i in range(count)
     ]
+    store.accounts += [
+        {"org": "acme", "owner_email": "u-lee", "contact_email": f"lee-{i:04}@acme.io"}
+        for i in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("subject", "written"),
+    [
+        ("Lee@Acme.io", ["Lee@Acme.io", "lee@acme.io"]),
+        ("lee@acme.io", ["lee@acme.io"]),
+        ("U-Lee", ["U-Lee"]),
+    ],
+)
+def test_a_subject_more_pairs_name_than_the_read_takes_is_revoked_as_written(
+    store: _Store, subject: str, written: list[str]
+) -> None:
+    """Fails when a revocation whose subject more pairs name than one read takes records
+    nothing, records a tied spelling, or returns: the subject as written, and an email's
+    lower case, hold a row and an audit each, once when they are equal, the token check
+    refuses them, no spelling the directory pairs with the subject holds a row, and the
+    call raises."""
+    from server.auth import aliases, subject_revocation
+
+    _named_past_the_whole_read(store)
     with pytest.raises(aliases.TooManySpellings):
-        asyncio.run(subject_revocation.revoke_in_org("acme", "lee@acme.io", by="admin:ops"))
-    assert store.revocations == [] and store.audits == []
-    assert not revocation.revoked_in("lee@acme.io", "acme", issued_at=None)
+        asyncio.run(subject_revocation.revoke_in_org("acme", subject, by="admin:ops"))
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in written)
+    assert [a["subject"]["token_id"] for a in store.audits] == written
+    assert all(revocation.revoked_in(s, "acme", issued_at=None) for s in written)
+    assert not revocation.revoked_in("u-lee-0000", "acme", issued_at=None)
+    assert not revocation.revoked_in("lee-0000@acme.io", "acme", issued_at=None)
+
+
+def test_the_route_refuses_a_subject_more_pairs_name_than_the_read_takes(store: _Store) -> None:
+    """Fails when the route answers such a subject with anything but 409
+    `PRECONDITION_FAILED`, when the answer does not say what is revoked and what to send
+    next, or when a token of the subject as written still verifies."""
+    _named_past_the_whole_read(store)
+    body = {"org": "acme", "subject": "Lee@Acme.io"}
+    answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
+    detail = answer.json()["detail"]
+    assert (answer.status_code, detail["code"]) == (409, "PRECONDITION_FAILED")
+    assert detail["retryable"] is False
+    assert "the subject as written is revoked" in detail["message"]
+    assert "by its exact spelling" in detail["message"]
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in ("Lee@Acme.io", "lee@acme.io"))
+    with pytest.raises(TokenError, match="revoked"):
+        verify_token(mint_token("Lee@Acme.io", "acme", ["ns"], ["writer"]))
 
 
 def test_a_directory_that_cannot_be_read_revokes_nothing(store: _Store) -> None:

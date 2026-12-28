@@ -22,16 +22,17 @@ person but let only the rows the gate reads set the person's role. Where reachin
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
 `spellings` reads every pair that names its subject, where each other read of one
-subject's tie takes `TIE_ROWS` accounts: a change keyed by exact spelling is written
-under each spelling or, past `WHOLE_TIE_ROWS` pairs, under none (`TooManySpellings`).
-A reader that matches a grant row's subject against a subject's spellings takes
-them through `grant_spellings`, which leaves the reserved subject `public` to
-the public principal, or through `account_grant_spellings` where its key is
-always an account. A reader that asks the gate about an account's grants names it
-by `account_grant_subjects`, since the gate reads the name `public` as the public
-principal. A reader keyed by an account reads the account's own spellings
-(`account_spellings`): the directory ties the name `public` to an account that
-keeps it as its address too, which is another account.
+subject's tie takes `TIE_ROWS` accounts: a change keyed by exact spelling is
+written under each spelling or, past `WHOLE_TIE_ROWS` pairs, under no spelling
+the directory ties (`TooManySpellings`). A reader that matches a grant row's
+subject against a subject's spellings takes them through `grant_spellings`, which
+leaves the reserved subject `public` to the public principal, or through
+`account_grant_spellings` where its key is always an account. A reader that asks
+the gate about an account's grants names it by `account_grant_subjects`, since
+the gate reads the name `public` as the public principal. A reader keyed by an
+account reads the account's own spellings (`account_spellings`): the directory
+ties the name `public` to an account that keeps it as its address too, which is
+another account.
 
 A person's verified aliases (`server.auth.alias_rows`: an address an org admin entered
 and the person proved by signing in with it) name the person as a verified email does,
@@ -250,7 +251,9 @@ class TieCut(Exception):
 class TooManySpellings(Exception):
     """The whole read of a subject's tie (`spellings`) found more than `WHOLE_TIE_ROWS`
     pairs: the subject is tied to more accounts than a change keyed by exact spelling
-    reaches. The read answers no part of them, so its caller changes nothing."""
+    reaches. The read answers no part of them: a subject revocation records the subject
+    as written (`subject_revocation.revoke_in_org`), and every other caller changes
+    nothing."""
 
     def __init__(self) -> None:
         super().__init__(

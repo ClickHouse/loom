@@ -230,12 +230,25 @@ async def revoke_in_org(
     """`revoke_subject` in `org` for `subject` and every spelling `org`'s directory
     pairs with it, its email verified or not (`aliases.spellings`): an email
     (and its lower case) reaches the login handle of the account naming it, a
-    handle its email. Raises, revoking nothing, when the directory cannot be read."""
-    from server.auth.aliases import spellings
+    handle its email. Raises, revoking nothing, when the directory cannot be read.
+    A subject that more pairs name than that read takes is revoked as written, an
+    email under its lower case too, as any spelling is, and under no spelling the
+    directory pairs with it: the call then raises `aliases.TooManySpellings`."""
+    from server.auth.aliases import TooManySpellings, spellings
 
+    subject = subject.strip()
+    over: TooManySpellings | None = None
+    try:
+        reached = await spellings(org, subject)
+    except TooManySpellings as e:
+        # The spellings `spellings` lists with no directory read. The raise after them
+        # says no other spelling was reached.
+        reached, over = [subject], e
+        if "@" in subject and subject.lower() != subject:
+            reached.append(subject.lower())
     recorded = []
     errors = []
-    for s in await spellings(org, subject.strip()):
+    for s in reached:
         try:
             recorded.append((s, await record(s, org=org, by=by, reason=reason, at=at)))
         except Exception as e:  # noqa: BLE001 — finish every revocation that was recorded
@@ -248,4 +261,6 @@ async def revoke_in_org(
             errors.append(e)
     if errors:
         raise errors[0]
+    if over is not None:
+        raise over
     return completed
