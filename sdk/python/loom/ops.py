@@ -9649,6 +9649,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "if_record_version": "",
+        "ttl_seconds": "",
         "audience": "audience",
     },
     "memory.set": {
@@ -41469,6 +41470,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41496,6 +41498,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]

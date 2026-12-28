@@ -1045,6 +1045,25 @@ async def _assessed_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, scope=scope, ch=ch)
 
 
+async def _active_records_of_key(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The key's newest active record under a target and its derived shadow, which a
+    ClickHouse record write folds onto: any writer's, and one writer's."""
+    from server.memory.store import records
+
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", ch=ch)
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", identity=("a", "u1", "-"), ch=ch)
+
+
+async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest active record of each key a finding names: a links read's, which leaves
+    out one past its end, and a record write's, whatever its end."""
+    from server.memory.store import records
+
+    refs = [(NS, "finding", "k1"), (NS, "finding", "k2")]
+    await records.scoped_record_rows(ORG, refs, ch=ch)
+    await records.scoped_record_rows(ORG, refs, for_write=True, ch=ch)
+
+
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The documents resting on some decisions: the reverse table's prefix."""
     from server.knowledge.store import document_links
@@ -1387,6 +1406,18 @@ def cases() -> list[Case]:
             _assessed_fields,
             {"scope": ("own_user", "own_session")},
             rows=_ASSESSED_ROWS,
+        ),
+        Case(
+            "records.active_records_of_key",
+            "server.memory.store.records",
+            _active_records_of_key,
+            {},
+        ),
+        Case(
+            "records.scoped_record_rows",
+            "server.memory.store.records",
+            _scoped_record_rows,
+            {},
         ),
         Case(
             "knowledge.resting_pages",

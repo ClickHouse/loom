@@ -21315,6 +21315,7 @@ type MemoryRecordWriteInput struct {
 	Fields              map[string]RecordFieldInput `json:"fields"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
+	TTLSeconds          Optional[int64]             `json:"ttl_seconds,omitempty"`
 	IfRecordVersion     Optional[string]            `json:"if_record_version,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
 	IncludePerItem      json.RawMessage             `json:"include_per_item,omitempty"`
